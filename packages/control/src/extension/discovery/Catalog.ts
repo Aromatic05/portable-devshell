@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import { routes, streams, type ControlRouteDeclaration } from "@portable-devshell/extension/control";
 import type {
     ExtensionManifest,
@@ -7,7 +8,6 @@ import type {
 
 import { ExtensionPointRegistry } from "../registration/PointRegistry.js";
 import { readExtensionDeclarations } from "../registration/Registration.js";
-import { registrationKey } from "../../util/Input.js";
 
 export interface ExtensionCatalogRegistration {
     readonly declaration: ExtensionPointDeclaration;
@@ -33,7 +33,7 @@ export class ExtensionCatalog {
     }
 
     get(pointId: string, id: string): ExtensionCatalogRegistration | undefined {
-        return this.#registrations.get(registrationKey(pointId, id));
+        return this.#registrations.get(Input.registrationKey(pointId, id));
     }
 
     getExtension(extensionId: string): ExtensionCatalogGeneration | undefined {
@@ -105,7 +105,7 @@ export class ExtensionCatalog {
         );
         for (const registration of registrations) {
             this.#registrations.set(
-                registrationKey(registration.pointId, registration.id),
+                Input.registrationKey(registration.pointId, registration.id),
                 registration,
             );
         }
@@ -135,7 +135,7 @@ export class ExtensionCatalog {
         );
         for (const registration of registrations) {
             const existing = this.#registrations.get(
-                registrationKey(registration.pointId, registration.id),
+                Input.registrationKey(registration.pointId, registration.id),
             );
             if (existing === undefined || existing.extensionId === extensionId)
                 continue;

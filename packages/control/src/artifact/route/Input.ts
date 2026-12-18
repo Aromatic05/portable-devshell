@@ -1,17 +1,16 @@
 import {
-    createRemoteError,
     controlErrorCodes,
     type ArtifactShareInput,
     type ArtifactTransferStartInput,
     type ArtifactViewImageInput,
     type JsonValue,
+    Input,
 } from "@portable-devshell/shared";
-import { isRecord, readString } from "../../util/Input.js";
 
 export function readArtifactViewImageInput(
     params?: JsonValue,
 ): ArtifactViewImageInput {
-    if (!isRecord(params))
+    if (!Input.isRecord(params))
         throw invalid("artifact.viewImage requires parameters.");
     const instance = readOptionalString(params.instance, "instance");
     const handle = readOptionalString(params.handle, "handle");
@@ -28,13 +27,13 @@ export function readArtifactViewImageInput(
 }
 
 export function readArtifactImageRef(params?: JsonValue): string {
-    if (!isRecord(params))
+    if (!Input.isRecord(params))
         throw invalid("artifact.readImage requires parameters.");
     return readRequiredString(params.imageRef, "imageRef");
 }
 
 export function readArtifactShareInput(params?: JsonValue): ArtifactShareInput {
-    if (!isRecord(params))
+    if (!Input.isRecord(params))
         throw invalid("artifact.createShare requires parameters.");
     const expiresInSeconds = readPositiveInteger(
         params.expiresInSeconds,
@@ -68,7 +67,7 @@ export function readArtifactShareInput(params?: JsonValue): ArtifactShareInput {
 export function readArtifactTransferStartInput(
     params?: JsonValue,
 ): ArtifactTransferStartInput {
-    if (!isRecord(params))
+    if (!Input.isRecord(params))
         throw invalid("artifact.startTransfer requires parameters.");
     const instance = readOptionalString(params.instance, "instance");
     const handle = readOptionalString(params.handle, "handle");
@@ -112,7 +111,7 @@ export function readArtifactTransferStartInput(
 }
 
 export function readDefaultInstance(params?: JsonValue): string {
-    if (!isRecord(params))
+    if (!Input.isRecord(params))
         throw invalid("Artifact request requires a source instance.");
     const explicit = readOptionalString(
         params.defaultInstance,
@@ -125,20 +124,20 @@ export function readDefaultInstance(params?: JsonValue): string {
 }
 
 export function readShareId(params?: JsonValue): string {
-    if (!isRecord(params))
+    if (!Input.isRecord(params))
         throw invalid("Artifact share request requires shareId.");
     return readRequiredString(params.shareId, "shareId");
 }
 
 export function readTransferId(params?: JsonValue): string {
-    if (!isRecord(params))
+    if (!Input.isRecord(params))
         throw invalid("Artifact transfer request requires transferId.");
     return readRequiredString(params.transferId, "transferId");
 }
 
 export function readArtifactSubscriptionFromSeq(params?: JsonValue): number {
     if (
-        !isRecord(params) ||
+        !Input.isRecord(params) ||
         typeof params.fromSeq !== "number" ||
         !Number.isSafeInteger(params.fromSeq) ||
         params.fromSeq < 0
@@ -169,17 +168,4 @@ function readRequiredString(
     return result;
 }
 
-function readOptionalString(
-    value: JsonValue | undefined,
-    field: string,
-): string | undefined {
-    return value === undefined ? undefined : readString(value, field, undefined, invalid);
-}
-
-function invalid(message: string) {
-    return createRemoteError({
-        code: controlErrorCodes.invalidTarget,
-        message,
-        retryable: false,
-    });
-}
+const { fail: invalid, optionalString: readOptionalString } = Input.parser(controlErrorCodes.invalidTarget);

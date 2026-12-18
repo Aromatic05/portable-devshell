@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { asInstanceName, ControlPathHome, createRemoteError, runtimeErrorCodes, type ReverseEnrollmentState } from "@portable-devshell/shared";
-import type { StateNode } from "../../../object/Api.js";
-import { ObjectRegistry } from "../../../object/Public.js";
+import type { ObjectRegistry, StateNode } from "../../../object/Api.js";
+import { openRegistryState } from "../../../object/Public.js";
 import type { ReverseEnrollmentCredential, StoredReverseDeviceCode } from "../Api.js";
 import { credentialMatches, formatDeviceCode, hashSecret, normalizeDeviceCode, safeHashEquals, type ReverseCredentialRecord } from "./Record.js";
 
@@ -11,17 +11,22 @@ const STATE_PATH = "/network/reverse/credentials";
 
 export class ReverseCredentialStore {
     readonly #activationQueues = new Map<string, Promise<void>>();
-    readonly #ownedRegistry?: ObjectRegistry;
+    readonly #dispose: () => void;
     readonly #state: StateNode<Record<string, ReverseCredentialRecord>>;
 
     constructor(homeDirectory?: string, objectRegistry?: ObjectRegistry) {
-        const paths = new ControlPathHome(homeDirectory);
-        const registry = objectRegistry ?? (this.#ownedRegistry = new ObjectRegistry(join(paths.controlHomeDir, "control.sqlite3")));
-        this.#state = registry.getState<Record<string, ReverseCredentialRecord>>(STATE_PATH)
-            ?? registry.state<Record<string, ReverseCredentialRecord>>(STATE_PATH, "network.reverse.credentials", {}, "sqlite");
+        const opened = openRegistryState<Record<string, ReverseCredentialRecord>>(
+            join(new ControlPathHome(homeDirectory).controlHomeDir, "control.sqlite3"),
+            objectRegistry,
+            STATE_PATH,
+            "network.reverse.credentials",
+            {},
+        );
+        this.#dispose = opened.dispose;
+        this.#state = opened.state;
     }
 
-    dispose(): void { this.#ownedRegistry?.dispose(); }
+    dispose(): void { this.#dispose(); }
 
     async createDeviceCode(instance: string): Promise<StoredReverseDeviceCode> {
         asInstanceName(instance);

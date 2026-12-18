@@ -1,6 +1,4 @@
-import { createRemoteError, isOwnerControlSubject, type JsonValue } from "@portable-devshell/shared";
-import { defineControlObject, ownerRead, ownerWrite, type ControlObjectInvocationContext, type ControlObjectSpec } from "../../util/ControlObject.js";
-import { isRecord, readRecord, readString } from "../../util/Input.js";
+import { createRemoteError, isOwnerControlSubject, type JsonValue, ControlObject, Input, type ControlObjectInvocationContext, type ControlObjectSpec } from "@portable-devshell/shared";
 import type { PeerCoordinator } from "./Coordinator.js";
 
 export {
@@ -27,8 +25,8 @@ export {
 
 const invalidPeer = (message: string) => createRemoteError({ code: "invalid_request", message, retryable: false });
 const deniedPeer = (message: string) => createRemoteError({ code: "permission_denied", message, retryable: false });
-const readPeerPayload = (value: unknown) => readRecord(value, "Peer request payload", () => invalidPeer("Peer request payload must be a JSON object."));
-const readField = (payload: Record<string, unknown>, field: string) => readString(payload[field], `Field '${field}'`, { trim: true }, invalidPeer);
+const readPeerPayload = (value: unknown) => Input.record(value, "Peer request payload", () => invalidPeer("Peer request payload must be a JSON object."));
+const readField = (payload: Record<string, unknown>, field: string) => Input.string(payload[field], `Field '${field}'`, { trim: true }, invalidPeer);
 const readStrings = (value: unknown, field: string): string[] => {
     if (!Array.isArray(value) || value.some((v) => typeof v !== "string" || v.length === 0)) {
         throw invalidPeer(`Field '${field}' must be an array of non-empty strings.`);
@@ -41,27 +39,27 @@ const peerCaller = (ctx: ControlObjectInvocationContext) => ({
 });
 
 export function createPeerControlObject(coordinator: PeerCoordinator): ControlObjectSpec {
-    return defineControlObject({
+    return ControlObject.define({
         objectId: "/network/peers",
         nodeKind: "state",
         methods: {
-            discover: ownerRead((input, ctx) =>
+            discover: ControlObject.ownerRead((input, ctx) =>
                 coordinator.discover(readField(readPeerPayload(input), "targetHost"), peerCaller(ctx)) as unknown as JsonValue),
-            list: ownerRead((_input, ctx) => ({ nodes: coordinator.listNodes(peerCaller(ctx)) }) as unknown as JsonValue),
-            authorize: ownerWrite(async (input, ctx) => {
+            list: ControlObject.ownerRead((_input, ctx) => ({ nodes: coordinator.listNodes(peerCaller(ctx)) }) as unknown as JsonValue),
+            authorize: ControlObject.ownerWrite(async (input, ctx) => {
                 const payload = readPeerPayload(input);
                 return (await coordinator.authorizeCredential({
                     allowedPorts: readStrings(payload.allowedPorts, "allowedPorts"),
                     initiatorHost: peerCaller(ctx).host,
-                    metadata: isRecord(payload.metadata) ? payload.metadata : undefined,
+                    metadata: Input.isRecord(payload.metadata) ? payload.metadata : undefined,
                     publicKey: typeof payload.publicKey === "string" ? payload.publicKey : undefined,
                     signal: ctx.signal,
                     targetHost: readField(payload, "targetHost"),
                 })) as unknown as JsonValue;
             }),
-            renew: ownerWrite(async (input, ctx) =>
+            renew: ControlObject.ownerWrite(async (input, ctx) =>
                 (await coordinator.renewCredential(peerCaller(ctx).host, readField(readPeerPayload(input), "grantId"))) as unknown as JsonValue),
-            offer: ownerWrite(async (input, ctx) => {
+            offer: ControlObject.ownerWrite(async (input, ctx) => {
                 const payload = readPeerPayload(input);
                 return (await coordinator.exchangeOffer({
                     initiatorHost: peerCaller(ctx).host,
@@ -70,7 +68,7 @@ export function createPeerControlObject(coordinator: PeerCoordinator): ControlOb
                     targetHost: readField(payload, "targetHost"),
                 })) as unknown as JsonValue;
             }),
-            connect: ownerWrite(async (input, ctx) => {
+            connect: ControlObject.ownerWrite(async (input, ctx) => {
                 const payload = readPeerPayload(input);
                 const initiatorHost = readField(payload, "initiatorHost");
                 const targetHost = readField(payload, "targetHost");
@@ -92,7 +90,7 @@ export function createPeerControlObject(coordinator: PeerCoordinator): ControlOb
                     initiatorHost: result.grant.initiatorHost, state: result.state, targetHost: result.grant.targetHost,
                 } as unknown as JsonValue;
             }),
-            revoke: ownerWrite((input, ctx) => {
+            revoke: ControlObject.ownerWrite((input, ctx) => {
                 const payload = readPeerPayload(input);
                 const grantId = typeof payload.grantId === "string" && payload.grantId.trim().length > 0 ? payload.grantId : undefined;
                 const host = typeof payload.host === "string" && payload.host.trim().length > 0 ? payload.host : undefined;
@@ -108,7 +106,7 @@ export function createPeerControlObject(coordinator: PeerCoordinator): ControlOb
                 const count = coordinator.revokeByHost(host!, reason);
                 return { count, revoked: count > 0 } as JsonValue;
             }),
-            grants: ownerRead((input, ctx) => {
+            grants: ControlObject.ownerRead((input, ctx) => {
                 const payload = input === undefined || input === null ? {} : readPeerPayload(input);
                 const requestedHost = typeof payload.host === "string" && payload.host.trim().length > 0 ? payload.host : undefined;
                 const caller = peerCaller(ctx);

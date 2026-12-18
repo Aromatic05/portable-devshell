@@ -3,6 +3,7 @@ import {
     parseConfigGlobalDraft,
     type ConfigGlobalDraft,
     type ControlGlobalConfig,
+    Input,
 } from "@portable-devshell/shared";
 
 import {
@@ -10,7 +11,6 @@ import {
     createCoreConfigRegistry,
 } from "../../domain/Registry.js";
 import type { ConfigTomlDocument } from "../TomlCodec.js";
-import { readRecord } from "../../../util/Input.js";
 
 export class ControlGlobalTomlDocument {
     readonly #registry: ConfigRegistry;
@@ -20,7 +20,7 @@ export class ControlGlobalTomlDocument {
     }
 
     decode(document: ConfigTomlDocument): ConfigGlobalDraft {
-        const record = readRecord(document, "config", () =>
+        const record = Input.record(document, "config", () =>
             configInputError("parse", [], "config.document.object", "must be an object"),
         );
         const version = readDocumentVersion(record.version);
@@ -46,7 +46,7 @@ export class ControlGlobalTomlDocument {
     }
 
     encode(config: ControlGlobalConfig): ConfigTomlDocument {
-        return compact({
+        return Input.compactDeep<ConfigTomlDocument>({
             version: 2,
             control: {
                 artifactDirectTransfer: config.control.artifactDirectTransfer,
@@ -61,7 +61,7 @@ export class ControlGlobalTomlDocument {
                 modelOutput: config.mcp.modelOutput,
                 oauth2:
                     config.mcp.oauth2.approval === "token"
-                        ? compact({
+                        ? Input.compact({
                               approval: config.mcp.oauth2.approval,
                               token: config.mcp.oauth2.token,
                           })
@@ -92,7 +92,7 @@ export class ControlGlobalTomlDocument {
                 listenPort: config.web.listenPort,
                 oauth2:
                     config.web.auth.mode === "oauth2"
-                        ? compact(config.web.auth.oauth2)
+                        ? Input.compact(config.web.auth.oauth2)
                         : undefined,
                 publicBaseUrl: config.web.publicBaseUrl,
                 token:
@@ -128,19 +128,4 @@ function readDocumentVersion(value: unknown): number {
         );
     }
     return value;
-}
-
-function compact(value: unknown): ConfigTomlDocument {
-    return compactValue(value) as ConfigTomlDocument;
-}
-
-function compactValue(value: unknown): unknown {
-    if (Array.isArray(value)) return value.map(compactValue);
-    if (typeof value !== "object" || value === null || value instanceof Date)
-        return value;
-    return Object.fromEntries(
-        Object.entries(value)
-            .filter(([, entry]) => entry !== undefined)
-            .map(([key, entry]) => [key, compactValue(entry)]),
-    );
 }

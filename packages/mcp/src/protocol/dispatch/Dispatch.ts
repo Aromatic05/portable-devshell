@@ -15,6 +15,7 @@ import {
     type ContextRecord,
     type ToolCallContext,
     type ToolCallProvenance,
+    Input,
 } from "@portable-devshell/shared";
 
 import {
@@ -220,7 +221,7 @@ export class McpEndpointDispatch {
         const baseCallInput =
             this.#policy.defaultFileEditResultDetail !== undefined &&
             toolName === "file_edit" &&
-            isRecord(routed.input) &&
+            Input.isRecord(routed.input) &&
             routed.input.resultDetail === undefined
                 ? {
                       ...routed.input,
@@ -394,7 +395,7 @@ function appendStructuredComments(
     value: JsonValue,
     comments: readonly string[],
 ): JsonValue {
-    if (!isRecord(value)) return value;
+    if (!Input.isRecord(value)) return value;
     const existing = Array.isArray(value.comment)
         ? value.comment.filter(
               (entry): entry is string =>
@@ -421,7 +422,7 @@ function clampMcpSyncWaitInput(
     explicitCap: boolean,
     startedAt: number,
 ): { input: JsonValue; deadlineMs?: number; requestedWaitMs?: number } {
-    if (maxSyncWaitMs === undefined || !isRecord(input)) {
+    if (maxSyncWaitMs === undefined || !Input.isRecord(input)) {
         return { input };
     }
     const deadlineMs = startedAt + maxSyncWaitMs;
@@ -474,14 +475,9 @@ function runningTimeoutWaitMs(result: McpEndpointResult): number | undefined {
     const value =
         result instanceof McpNativeToolResult ? result.structuredContent : result;
     return (
-        isRecord(value) &&
+        Input.isRecord(value) &&
         value.termination === "running" &&
         value.waitReason === "timeout" && typeof value.waitMs === "number"
     ) ? value.waitMs : undefined;
 }
 
-function isRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}

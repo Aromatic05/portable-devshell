@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 
 import {
     ControlPathHome,
+    Protocol,
     toConfigView,
     WORKER_PROTOCOL_RANGE,
     type ConfigView,
@@ -420,7 +421,7 @@ function validateProtocolRange(
 ): ControlUpdateProtocolRange {
     const minimum = parseProtocolVersion(range.min);
     const maximum = parseProtocolVersion(range.max);
-    if (compareProtocolVersionParts(minimum, maximum) > 0) {
+    if (Protocol.compareVersion(minimum, maximum) > 0) {
         throw new Error(`${label} protocol range min must not exceed max.`);
     }
     return { max: range.max, min: range.min };
@@ -437,35 +438,13 @@ function protocolRangesOverlap(
 }
 
 function compareProtocolVersions(left: string, right: string): number {
-    return compareProtocolVersionParts(
-        parseProtocolVersion(left),
-        parseProtocolVersion(right),
-    );
-}
-
-function compareProtocolVersionParts(
-    left: readonly [number, number, number],
-    right: readonly [number, number, number],
-): number {
-    for (let index = 0; index < left.length; index += 1) {
-        const difference = left[index]! - right[index]!;
-        if (difference !== 0) return difference;
-    }
-    return 0;
+    return Protocol.compareVersion(parseProtocolVersion(left), parseProtocolVersion(right));
 }
 
 function parseProtocolVersion(
     value: string,
 ): readonly [number, number, number] {
-    const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u.exec(value);
-    if (match === null) throw new Error(`Invalid protocol version ${value}.`);
-    const version = [
-        Number(match[1]),
-        Number(match[2]),
-        Number(match[3]),
-    ] as const;
-    if (!version.every(Number.isSafeInteger)) {
-        throw new Error(`Invalid protocol version ${value}.`);
-    }
+    const version = Protocol.parseVersion(value);
+    if (version === undefined) throw new Error(`Invalid protocol version ${value}.`);
     return version;
 }

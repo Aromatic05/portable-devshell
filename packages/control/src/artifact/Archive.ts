@@ -12,10 +12,9 @@ import {
 
 import type { Extract, Headers, Pack } from "tar-stream";
 
-import { createRemoteError } from "@portable-devshell/shared";
+import { createRemoteError, Fs } from "@portable-devshell/shared";
 
 import { createArtifactHasher, updateManifestHash } from "./host/Hash.js";
-import { assertPlainDirectory } from "../util/Fs.js";
 import type {
     ArtifactDirectoryArchiveLimits,
     ArtifactDirectoryManifestResult,
@@ -252,7 +251,7 @@ async function extractDirectoryArchive(
 
 async function collectEntries(root: string): Promise<SourceEntry[]> {
     const canonicalRoot = resolve(root);
-    await assertPlainDirectory(canonicalRoot, "Directory archive source", (msg) =>
+    await Fs.assertPlainDirectory(canonicalRoot, "Directory archive source", (msg) =>
         artifactError("artifact.directoryUnsafe", msg),
     );
     const entries: SourceEntry[] = [];

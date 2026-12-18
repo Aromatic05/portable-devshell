@@ -1,4 +1,5 @@
 import { CONTROL_HOST } from "./Control.js";
+import { EventStreamReader, readStreamGapPayload, type EventStreamPort } from "./Stream.js";
 import type { Endpoint } from "../transport/endpoint/Endpoint.js";
 import { createPortClient } from "../transport/endpoint/PortClient.js";
 import type { MessageStream } from "../transport/packet/Stream.js";
@@ -107,4 +108,48 @@ export function bindObjectPath(endpoint: Endpoint, path: string): BoundObjectCli
         invoke: (method, input, options) => objects.invoke(path, method, input, options),
         subscribe: (options) => objects.subscribe(path, options),
     };
+}
+
+export type ObjectMethodRule = "empty" | "none" | "passthrough" | string | readonly string[];
+
+export function createObjectTransport<T>(
+    endpoint: Endpoint,
+    path: string,
+    methods: Readonly<Record<string, ObjectMethodRule>>,
+    extras?: (obj: BoundObjectClient) => Partial<T>,
+): T {
+    const obj = bindObjectPath(endpoint, path);
+    const out: Record<string, unknown> = {};
+    for (const [name, rule] of Object.entries(methods)) {
+        out[name] =
+            rule === "none"
+                ? (signal?: AbortSignal) => obj.invoke(name, undefined, signal ? { signal } : undefined)
+                : rule === "empty"
+                  ? (signal?: AbortSignal) => obj.invoke(name, {}, signal ? { signal } : undefined)
+                  : rule === "passthrough"
+                    ? (input?: unknown, signal?: AbortSignal) => obj.invoke(name, input, signal ? { signal } : undefined)
+                    : typeof rule === "string"
+                      ? (value?: unknown, signal?: AbortSignal) => obj.invoke(name, value === undefined ? undefined : { [rule]: value }, signal ? { signal } : undefined)
+                      : (...args: unknown[]) => {
+                            const input: Record<string, unknown> = {};
+                            for (let i = 0; i < rule.length; i += 1) {
+                                if (args[i] !== undefined) input[rule[i]!] = args[i];
+                            }
+                            const signal = args[rule.length] as AbortSignal | undefined;
+                            return obj.invoke(name, input, signal ? { signal } : undefined);
+                        };
+    }
+    if (extras !== undefined) Object.assign(out, extras(obj));
+    return out as T;
+}
+
+export async function openObjectEventStream<Event>(
+    obj: BoundObjectClient,
+    options: ObjectSubscribeOptions,
+    decodeEvent: (payload: JsonValue | undefined) => Event,
+): Promise<EventStreamPort<Event>> {
+    return new EventStreamReader<Event>(await obj.subscribe(options), {
+        decodeEvent,
+        readGap: readStreamGapPayload,
+    });
 }

@@ -1,4 +1,5 @@
-import { ObservableState, toViewModelError } from "../../client/Snapshot.js";
+import { Errors } from "../../util/Errors.js";
+import { ObservableState} from "../../client/Snapshot.js";
 import { InstanceEventSubscription, type InstanceEventSubscriptionStatus } from "../../client/Stream.js";
 import { type GoalSnapshot, isGoalEvent, type TaskEvent } from "./Model.js";
 import type { TaskTransport } from "./Transport.js";
@@ -106,7 +107,7 @@ export class GoalViewModel {
             return envelope.lastSeq;
         } catch (error) {
             if (!this.#valid(key, version, epoch)) return undefined;
-            this.#updateInstance(instance, (s) => ({ ...s, failure: toViewModelError(error) }));
+            this.#updateInstance(instance, (s) => ({ ...s, failure: Errors.toError(error) }));
             return undefined;
         }
     }

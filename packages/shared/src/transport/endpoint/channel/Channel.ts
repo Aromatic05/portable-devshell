@@ -1,3 +1,4 @@
+import { Errors } from "../../../util/Errors.js";
 import type { Readable, Writable } from "node:stream";
 
 export interface Channel {
@@ -41,7 +42,7 @@ export abstract class ChannelBase implements Channel {
                 listener(data);
             } catch (error) {
                 received = false;
-                console.warn(asError(error));
+                console.warn(Errors.toError(error));
             }
         }
         return received;
@@ -65,7 +66,7 @@ export abstract class ChannelBase implements Channel {
         try {
             listener(this.#closeError);
         } catch (error) {
-            console.warn(asError(error));
+            console.warn(Errors.toError(error));
         }
     }
 
@@ -74,10 +75,6 @@ export abstract class ChannelBase implements Channel {
 }
 
 export function asChannelError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
-}
-
-function asError(error: unknown): Error {
     return error instanceof Error ? error : new Error(String(error));
 }
 

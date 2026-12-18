@@ -1,3 +1,4 @@
+import { Errors } from "../../../util/Errors.js";
 import {
     ChannelBase,
     asChannelError,
@@ -59,7 +60,7 @@ export class WebChannel implements Channel {
         options: WebChannelConnectOptions,
         signal?: AbortSignal,
     ): Promise<WebChannel> {
-        if (signal?.aborted === true) throw abortError(signal);
+        if (signal?.aborted === true) throw Errors.abort(signal, "WebSocket connection was aborted.");
         const protocols = [...(options.protocols ?? [])];
         const socket = (options.webSocketFactory ?? defaultWebSocketFactory)(
             options.url,
@@ -99,7 +100,7 @@ export class WebChannel implements Channel {
                         `WebSocket closed during connect: ${event.code ?? 1006} ${event.reason ?? ""}`.trim(),
                     ),
                 );
-            const aborted = () => finishFailure(abortError(signal!));
+            const aborted = () => finishFailure(Errors.abort(signal!, "WebSocket connection was aborted."));
 
             socket.addEventListener("open", opened);
             socket.addEventListener("error", failed);
@@ -136,7 +137,7 @@ export class WebChannel implements Channel {
         try {
             await operation;
         } catch (error) {
-            const normalized = asError(error);
+            const normalized = Errors.toError(error);
             this.#finish(normalized);
             throw normalized;
         }
@@ -171,7 +172,7 @@ export class WebChannel implements Channel {
                 );
             }
         } catch (closeError) {
-            this.#finish(asError(closeError));
+            this.#finish(Errors.toError(closeError));
             return;
         }
         this.#finish(error);
@@ -186,11 +187,11 @@ export class WebChannel implements Channel {
                     try {
                         listener(data);
                     } catch (error) {
-                        console.warn(asError(error));
+                        console.warn(Errors.toError(error));
                     }
                 }
             })
-            .catch((error: unknown) => this.#finish(asError(error)));
+            .catch((error: unknown) => this.#finish(Errors.toError(error)));
     };
 
     readonly #error = (): void => {
@@ -224,7 +225,7 @@ export class WebChannel implements Channel {
             try {
                 listener(this.#closeError);
             } catch (listenerError) {
-                console.warn(asError(listenerError));
+                console.warn(Errors.toError(listenerError));
             }
         }
     }
@@ -264,16 +265,6 @@ async function toBytes(value: unknown): Promise<Uint8Array> {
 
 function closeReason(error: Error | undefined): string {
     return (error?.message ?? "channel closed").slice(0, 120);
-}
-
-function abortError(signal: AbortSignal): Error {
-    return signal.reason instanceof Error
-        ? signal.reason
-        : new Error("WebSocket connection was aborted.");
-}
-
-function asError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
 }
 
 const SERVER_HEARTBEAT_INTERVAL_MS = 20_000;

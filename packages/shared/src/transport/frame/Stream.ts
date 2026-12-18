@@ -1,3 +1,4 @@
+import { Errors } from "../../util/Errors.js";
 import { ChannelBase, asChannelError } from "../endpoint/channel/Channel.js";
 import { frameResetCodes } from "./Codec.js";
 
@@ -198,7 +199,7 @@ export class FrameStreamState implements FrameStream {
         try {
             await this.#host.consumeStream(this, value.byteLength);
         } catch (error) {
-            throw normalizeError(error);
+            throw Errors.toError(error);
         }
         this.#flushFinishedReaders();
         return value;
@@ -313,6 +314,3 @@ export class FrameStreamState implements FrameStream {
     }
 }
 
-function normalizeError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
-}

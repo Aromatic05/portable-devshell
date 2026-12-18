@@ -1,3 +1,4 @@
+import { Errors } from "../../util/Errors.js";
 import type { EnvelopeCodec } from "../envelope/Codec.js";
 import type { FrameProtocol } from "../frame/Protocol.js";
 import { Rpc } from "../packet/Rpc.js";
@@ -210,7 +211,7 @@ export class PeerLinkManager {
         options: EnsurePeerOptions = {},
     ): Promise<PeerLinkStatus> {
         if (options.signal?.aborted) {
-            throw toError(
+            throw Errors.toError(
                 options.signal.reason ?? new Error("Direct peer upgrade aborted."),
             );
         }
@@ -488,7 +489,7 @@ export class PeerLinkManager {
                     abort.signal,
                 );
             } catch (error) {
-                dialSession?.abort(toError(error));
+                dialSession?.abort(Errors.toError(error));
                 if (this.#ownedNegotiating(targetHost, abort) === undefined) {
                     return this.status(targetHost);
                 }
@@ -510,7 +511,7 @@ export class PeerLinkManager {
         const attachCaller = (callerSignal?: AbortSignal): Promise<PeerLinkStatus> => {
             if (callerSignal?.aborted) {
                 return Promise.reject(
-                    toError(
+                    Errors.toError(
                         callerSignal.reason ?? new Error("Direct peer upgrade aborted."),
                     ),
                 );
@@ -534,7 +535,7 @@ export class PeerLinkManager {
                     callerSignal.removeEventListener("abort", onCallerAbort);
                     release(true);
                     reject(
-                        toError(
+                        Errors.toError(
                             callerSignal.reason ?? new Error("Direct peer upgrade aborted."),
                         ),
                     );
@@ -590,7 +591,7 @@ export class PeerLinkManager {
             this.#updateNegotiating(scope.peerHost, abort, "verifying", grant.grantId);
             await this.attachVerifiedChannel(grant, channel, "acceptor", abort.signal);
         } catch (error) {
-            session.abort(toError(error));
+            session.abort(Errors.toError(error));
             if (
                 !this.#closed &&
                 !this.#revokedGrants.has(grant.grantId) &&
@@ -865,6 +866,3 @@ export class PeerLinkManager {
     }
 }
 
-function toError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
-}

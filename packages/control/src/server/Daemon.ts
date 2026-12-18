@@ -1,4 +1,4 @@
-import { mkdirSync, statSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { parse } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import {
     ControlPathHome,
     ControlPidFile,
     ControlSocketFile,
+    Fs,
 } from "@portable-devshell/shared";
 
 import { Control } from "../Control.js";
@@ -132,7 +133,7 @@ export function resolveControlDaemonWorkingDirectory(
     const controlHomeDir = new ControlPathHome(homeDirectory).controlHomeDir;
     try {
         mkdirSync(controlHomeDir, { recursive: true });
-        if (isExistingDirectory(controlHomeDir)) return controlHomeDir;
+        if (Fs.isDirectory(controlHomeDir)) return controlHomeDir;
     } catch {
         // Fall back to an existing persistent directory below.
     }
@@ -141,7 +142,7 @@ export function resolveControlDaemonWorkingDirectory(
         safeHomeDirectory(),
         rootWorkingDirectory(),
     ]) {
-        if (candidate !== undefined && isExistingDirectory(candidate)) {
+        if (candidate !== undefined && Fs.isDirectory(candidate)) {
             return candidate;
         }
     }
@@ -220,14 +221,6 @@ function renderStartupFailure(error: unknown): string {
 
 function writeStartupDiagnostic(message: string): void {
     process.stderr.write(`[${new Date().toISOString()}] STARTUP ${message}\n`);
-}
-
-function isExistingDirectory(path: string): boolean {
-    try {
-        return statSync(path).isDirectory();
-    } catch {
-        return false;
-    }
 }
 
 function safeHomeDirectory(): string | undefined {

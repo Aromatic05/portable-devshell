@@ -25,9 +25,10 @@ import { randomUUID } from "node:crypto";
 import {
     createRemoteError,
     type ArtifactPayloadDescriptor,
+    Errors,
+    Fs,
 } from "@portable-devshell/shared";
 
-import { atomicWriteJson, isMissing as isNotFound } from "../../util/Fs.js";
 
 import { createArtifactDirectoryArchive } from "../Archive.js";
 import { artifactHashFile, createArtifactHasher } from "./Hash.js";
@@ -157,7 +158,7 @@ export class ArtifactHostPayloadStore {
                 payloadId,
                 version: RECORD_VERSION,
             };
-            await atomicWriteJson(this.#metadataPath(payloadId), stored);
+            await Fs.atomicWriteJson(this.#metadataPath(payloadId), stored);
             return { descriptor, expiresAtMs, payloadId };
         } catch (error) {
             await rm(temporaryPath, { force: true }).catch(() => undefined);
@@ -250,7 +251,7 @@ export class ArtifactHostPayloadStore {
                     await this.close(payloadId);
                 }
             } catch (error: unknown) {
-                if (isNotFound(error)) {
+                if (Errors.isEnoent(error)) {
                     await this.#removePayloadFiles(payloadId);
                     continue;
                 }
@@ -290,7 +291,7 @@ export class ArtifactHostPayloadStore {
             try {
                 existed = (await stat(metadataPath)).isFile();
             } catch (error: unknown) {
-                if (!isNotFound(error)) throw error;
+                if (!Errors.isEnoent(error)) throw error;
             }
             await rm(metadataPath, { force: true });
             await rm(this.#dataPath(payloadId), { force: true });
@@ -334,7 +335,7 @@ export class ArtifactHostPayloadStore {
                 value = undefined;
             }
         } catch (error: unknown) {
-            if (!isNotFound(error)) throw error;
+            if (!Errors.isEnoent(error)) throw error;
             throw artifactError(
                 "artifact.payloadNotFound",
                 "Host payload is unavailable.",
@@ -350,7 +351,7 @@ export class ArtifactHostPayloadStore {
         try {
             data = await stat(this.#dataPath(payloadId));
         } catch (error: unknown) {
-            if (!isNotFound(error)) throw error;
+            if (!Errors.isEnoent(error)) throw error;
         }
         if (
             data === undefined ||

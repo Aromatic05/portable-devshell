@@ -7,14 +7,11 @@ import {
     type JsonValue,
     type ControlPortContext,
     type ExtensionSnapshot,
-} from "@portable-devshell/shared";
-import {
-    defineControlObject,
-    ownerRead,
-    ownerWrite,
+    ControlObject,
+    Input,
     type ControlObjectInvocationContext,
     type ControlObjectSpec,
-} from "../../util/ControlObject.js";
+} from "@portable-devshell/shared";
 
 import { requireRecord } from "./Record.js";
 import { installOfficialExtensionInControl } from "./CatalogInstall.js";
@@ -28,12 +25,6 @@ import type {
 import type { InstanceRegistry } from "../../instance/Api.js";
 import type { ObjectRegistry } from "../../object/Api.js";
 import { attachObjectChangeStream } from "../../object/Public.js";
-import {
-    assertOnlyKeys as checkOnlyKeys,
-    isRecord,
-    readRecord as readInputRecord,
-    readString,
-} from "../../util/Input.js";
 
 export interface ExtensionControlObjectOptions {
     cliCommands?: CliCommandPort;
@@ -73,19 +64,19 @@ export function createExtensionControlObject(
     };
     const readPageCall = (payload: JsonValue | undefined, idKey: "itemId" | "rowId", label: string) => {
         const rec = readRecord(payload, label);
-        const pageId = readString(rec.pageId, `${label} pageId`, undefined, invalid);
+        const pageId = Input.string(rec.pageId, `${label} pageId`, undefined, invalid);
         if (rec.kind === "read") return { pageId, request: { kind: "read" as const } };
         if (rec.kind === "action") {
-            const actionId = readString(rec.actionId, `${label} actionId`, undefined, invalid);
-            const targetId = rec[idKey] === undefined ? undefined : readString(rec[idKey], `${label} ${idKey}`, undefined, invalid);
+            const actionId = Input.string(rec.actionId, `${label} actionId`, undefined, invalid);
+            const targetId = rec[idKey] === undefined ? undefined : Input.string(rec[idKey], `${label} ${idKey}`, undefined, invalid);
             return { pageId, request: { actionId, kind: "action" as const, ...(targetId === undefined ? {} : { [idKey]: targetId }) } };
         }
         throw invalid(`${label} kind must be read or action.`);
     };
-    return defineControlObject({
+    return ControlObject.define({
         objectId: "/extensions",
         methods: {
-            disable: ownerWrite(async (input, context) => {
+            disable: ControlObject.ownerWrite(async (input, context) => {
                 requireLifecycleManagement(context);
                 const parsed = readDisable(input);
                 await port.disable(
@@ -94,15 +85,15 @@ export function createExtensionControlObject(
                 );
                 return (await requireRecord(port, parsed.extensionId)) as unknown as JsonValue;
             }),
-            enable: ownerWrite(async (input, context) => {
+            enable: ControlObject.ownerWrite(async (input, context) => {
                 requireLifecycleManagement(context);
                 const id = readExtensionId(input);
                 await port.enable(id);
                 return (await requireRecord(port, id)) as unknown as JsonValue;
             }),
-            get: ownerRead(async (input) =>
+            get: ControlObject.ownerRead(async (input) =>
                 (await requireRecord(port, readExtensionId(input))) as unknown as JsonValue),
-            install: ownerWrite(async (input, context) => {
+            install: ControlObject.ownerWrite(async (input, context) => {
                 requireLocalInstallManagement(context);
                 const parsed = readInstallSource(input);
                 return (await port.install(
@@ -112,7 +103,7 @@ export function createExtensionControlObject(
                         : { expectedExtensionId: parsed.expectedExtensionId },
                 )) as unknown as JsonValue;
             }),
-            installFromCatalog: ownerWrite(async (input, context) => {
+            installFromCatalog: ControlObject.ownerWrite(async (input, context) => {
                 requireLifecycleManagement(context);
                 const parsed = readInstallFromCatalog(input);
                 const configuredDefault = control?.configuredDefault?.();
@@ -133,21 +124,21 @@ export function createExtensionControlObject(
                     ...(parsed.version === undefined ? {} : { version: parsed.version }),
                 })) as unknown as JsonValue;
             }),
-            list: ownerRead(async () => (await port.list()) as unknown as JsonValue),
-            reload: ownerWrite(async (input, context) => {
+            list: ControlObject.ownerRead(async () => (await port.list()) as unknown as JsonValue),
+            reload: ControlObject.ownerWrite(async (input, context) => {
                 requireLifecycleManagement(context);
                 const id = readExtensionId(input);
                 await port.reload(id);
                 return (await requireRecord(port, id)) as unknown as JsonValue;
             }),
-            remove: ownerWrite(async (input, context) => {
+            remove: ControlObject.ownerWrite(async (input, context) => {
                 requireLifecycleManagement(context);
                 const parsed = readRemove(input);
                 return (await port.remove(parsed.extensionId, parsed.purge)) as unknown as JsonValue;
             }),
-            snapshot: ownerRead(async (_input, context) =>
+            snapshot: ControlObject.ownerRead(async (_input, context) =>
                 await revisioned().snapshot(context.portContext ?? ({ signal: context.signal } as ControlPortContext)) as unknown as JsonValue),
-            tuiPage: ownerWrite(async (input, context) => {
+            tuiPage: ControlObject.ownerWrite(async (input, context) => {
                 requirePeer(context, "tui");
                 const tuiPages = requirePort(control?.tuiPages, "TUI pages are not available.");
                 const call = readPageCall(input, "itemId", "tui.page");
@@ -157,15 +148,15 @@ export function createExtensionControlObject(
                     signal: context.signal,
                 })) as unknown as JsonValue;
             }),
-            tuiPages: ownerRead((_input, context) => {
+            tuiPages: ControlObject.ownerRead((_input, context) => {
                 requirePeer(context, "tui");
                 return [...requirePort(control?.tuiPages, "TUI pages are not available.").list()] as unknown as JsonValue;
             }),
-            webApplications: ownerRead((_input, context) => {
+            webApplications: ControlObject.ownerRead((_input, context) => {
                 requirePeer(context, "web");
                 return [...requirePort(control?.webApplications, "Web applications are not available.").list()] as unknown as JsonValue;
             }),
-            webPage: ownerWrite(async (input, context) => {
+            webPage: ControlObject.ownerWrite(async (input, context) => {
                 requirePeer(context, "web");
                 const webPages = requirePort(control?.webPages, "Web pages are not available.");
                 const call = readPageCall(input, "rowId", "web.page");
@@ -175,7 +166,7 @@ export function createExtensionControlObject(
                     signal: context.signal,
                 })) as unknown as JsonValue;
             }),
-            webPages: ownerRead((_input, context) => {
+            webPages: ControlObject.ownerRead((_input, context) => {
                 requirePeer(context, "web");
                 return [...(control?.webPages?.list() ?? [])] as unknown as JsonValue;
             }),
@@ -189,7 +180,7 @@ export function createExtensionControlObject(
                 stream,
                 revisioned().objectRegistry,
                 value.fromRevision,
-                (change) => change.kind === "extension" && isRecord(change.detail) && Array.isArray(change.detail.extensionIds),
+                (change) => change.kind === "extension" && Input.isRecord(change.detail) && Array.isArray(change.detail.extensionIds),
                 (change) => ({ extensionIds: (change.detail as { extensionIds: JsonValue[] }).extensionIds, revision: change.revision }),
             );
         },
@@ -212,13 +203,13 @@ export function createExtensionControlObject(
                 requireLifecycleManagement(context);
                 if (method === "enable") { await port.enable(id); return (await requireRecord(port, id)) as unknown as JsonValue; }
                 if (method === "disable") {
-                    const cascade = isRecord(input) && input.cascade === true;
+                    const cascade = Input.isRecord(input) && input.cascade === true;
                     await port.disable(id, cascade ? { cascade: true } : undefined);
                     return (await requireRecord(port, id)) as unknown as JsonValue;
                 }
                 if (method === "reload") { await port.reload(id); return (await requireRecord(port, id)) as unknown as JsonValue; }
                 if (method === "remove") {
-                    const purge = isRecord(input) && input.purge === true;
+                    const purge = Input.isRecord(input) && input.purge === true;
                     return (await port.remove(id, purge)) as unknown as JsonValue;
                 }
                 throw invalid(`Unsupported extension node method: ${method}`);
@@ -270,7 +261,7 @@ function readInstallSource(payload: JsonValue | undefined): {
         ["expectedExtensionId", "sourcePath"],
         "extension.install",
     );
-    const sourcePath = readString(
+    const sourcePath = Input.string(
         value.sourcePath,
         "extension.install sourcePath",
         undefined,
@@ -302,11 +293,11 @@ function readInstallFromCatalog(payload: JsonValue | undefined): {
     const version =
         value.version === undefined
             ? undefined
-            : readString(value.version, "extension.installFromCatalog version", { trim: true }, invalid);
+            : Input.string(value.version, "extension.installFromCatalog version", { trim: true }, invalid);
     const instance =
         value.instance === undefined
             ? undefined
-            : readString(value.instance, "extension.installFromCatalog instance", { trim: true }, invalid);
+            : Input.string(value.instance, "extension.installFromCatalog instance", { trim: true }, invalid);
     if (
         value.noRuntime !== undefined &&
         typeof value.noRuntime !== "boolean"
@@ -359,19 +350,4 @@ function readExtensionIdValue(value: JsonValue | undefined): string {
     throw invalid("extensionId must match [a-z][a-z0-9-]*.");
 }
 
-const readRecord = (payload: JsonValue | undefined, operation: string) =>
-    readInputRecord<Record<string, JsonValue>>(payload, operation, invalid);
-
-const assertOnlyKeys = (
-    value: Record<string, JsonValue>,
-    keys: readonly string[],
-    operation: string,
-) => checkOnlyKeys(value, keys, operation, invalid);
-
-function invalid(message: string): Error {
-    return createRemoteError({
-        code: controlErrorCodes.extensionInvalid,
-        message,
-        retryable: false,
-    });
-}
+const { fail: invalid, onlyKeys: assertOnlyKeys, record: readRecord } = Input.parser(controlErrorCodes.extensionInvalid);

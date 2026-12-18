@@ -1,6 +1,7 @@
 import {
     hasRemoteInstanceAccess,
     type ContextTransport,
+    Protocol,
 } from "@portable-devshell/shared";
 import type { McpHttpAccess, McpHttpListener } from "./Api.js";
 import type { McpAuthConfig, McpOAuthApprovalConfig } from "../oauth/Config.js";
@@ -62,7 +63,7 @@ export class McpHost {
         this.#runtimeState = state;
         this.#contexts = state.context;
         const configuredOAuth = oauthConfig(config.instances);
-        const trustProxy = config.trustProxy ?? isLoopbackHost(config.listenHost);
+        const trustProxy = config.trustProxy ?? Protocol.isLoopbackHost(config.listenHost);
         const localBindOrigins = buildLocalBindOrigins(
             config.listenHost,
             config.listenPort,
@@ -363,6 +364,3 @@ function defaultOAuthConfig() {
     };
 }
 
-function isLoopbackHost(host: string): boolean {
-    return host === "127.0.0.1" || host === "::1" || host === "localhost";
-}

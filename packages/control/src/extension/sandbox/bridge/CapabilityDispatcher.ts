@@ -1,6 +1,7 @@
 import {
     isInstanceControlPermissionsSubsetOf, isRemoteAclSubsetOf, isRemoteInstanceAllowed,
     parseDelegatedInstanceSecurity, statelessMcpContextId, type ControlInstanceAdminOperation,
+    Input,
 } from "@portable-devshell/shared";
 import type { ExtensionConfig, ExtensionJsonValue } from "@portable-devshell/extension";
 import type {
@@ -217,7 +218,7 @@ export class SandboxCapabilityDispatcher {
             const sourcePolicy = assertModelArtifactTarget(scope, source, true);
             const targetPolicy = target === undefined ? undefined : assertModelArtifactTarget(scope, target, true);
             if (authority !== source) throw new Error(`Model ${label} cannot override authorityInstance to ${authority}.`);
-            return compact({
+            return Input.compact({
                 createdByContextId: scope.effectiveContextId,
                 ownerInstanceId: sourcePolicy.instanceId,
                 targetInstanceId: targetPolicy?.instanceId,
@@ -344,7 +345,7 @@ export class SandboxCapabilityDispatcher {
             "assets.listBundles": () => options.assets.listBundles(),
             "assets.projectBundle": bySpec<SandboxAssetProjectInput, Awaited<ReturnType<ExtensionAssetCapability["projectBundle"]>>>(
                 "assets.projectBundle", ASSET_PROJECT_SPEC,
-                (v, { signal }) => options.assets.projectBundle({ ...compact({ overwrite: v.overwrite }), generation: v.generation, signal, target: { ...v.target } }),
+                (v, { signal }) => options.assets.projectBundle({ ...Input.compact({ overwrite: v.overwrite }), generation: v.generation, signal, target: { ...v.target } }),
             ),
             "assets.removeBundle": byField("generation", async (g) => { await options.assets.removeBundle(g); }),
             "assets.resolveBundle": byField("generation", (g) => options.assets.resolveBundle(g)),
@@ -365,7 +366,7 @@ export class SandboxCapabilityDispatcher {
             ),
             "database.execute": bySpec<SandboxDatabaseExecuteInput, ReturnType<ExtensionDatabaseCapabilityControl["execute"]>>(
                 "database.execute", DB_EXECUTE_SPEC,
-                (p) => db().execute(p.id, { ...compact({ parameters: p.parameters }), mode: p.mode, sql: p.sql } as ExtensionSqlCommand, p.transaction),
+                (p) => db().execute(p.id, { ...Input.compact({ parameters: p.parameters }), mode: p.mode, sql: p.sql } as ExtensionSqlCommand, p.transaction),
             ),
             "database.open": byField("name", (n) => db().openHandle(n)),
 
@@ -428,7 +429,7 @@ export class SandboxCapabilityDispatcher {
                 const context: ExtensionServiceCallContext = enforceScope
                     ? buildAuthoritativeServiceCallContext(ctx.scope, v.context, ctx.signal, options.resolveInstancePolicy, options.isInstanceMasked)
                     : { ...(v.context ?? {}), localOwner: false, signal: ctx.signal };
-                return await services().call({ ...compact({ input: v.input }), context, operation: v.operation, serviceId: v.serviceId });
+                return await services().call({ ...Input.compact({ input: v.input }), context, operation: v.operation, serviceId: v.serviceId });
             },
             "services.has": byField("serviceId", (id) => services().has(id)),
             "services.list": (_ctx, input) =>
@@ -554,11 +555,6 @@ type FieldSpec =
     | { readonly optional?: true; readonly parse: (value: unknown, field: string) => unknown };
 type RecordSpec = Readonly<Record<string, FieldSpec>>;
 
-const compact = <T extends Record<string, unknown>>(entries: T): { [K in keyof T]?: Exclude<T[K], undefined> } => {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(entries)) if (v !== undefined) out[k] = v;
-    return out as { [K in keyof T]?: Exclude<T[K], undefined> };
-};
 const requireRecord = (input: unknown, label: string): Record<string, unknown> => {
     if (typeof input !== "object" || input === null || Array.isArray(input)) {
         throw new TypeError(`Extension sandbox capability ${label} input must be an object.`);
@@ -680,7 +676,7 @@ function buildAuthoritativeServiceCallContext(
     if (scope === undefined) {
         // Background / non-invocation callback: never carries Owner, Context, or targeting authority.
         return {
-            ...compact({ allowedExtensions: hint?.allowedExtensions === undefined ? undefined : [...hint.allowedExtensions], requestId: hint?.requestId }),
+            ...Input.compact({ allowedExtensions: hint?.allowedExtensions === undefined ? undefined : [...hint.allowedExtensions], requestId: hint?.requestId }),
             localOwner: false, signal,
         };
     }
@@ -705,7 +701,7 @@ function buildAuthoritativeServiceCallContext(
         throw new Error(`Instance ${resolvedInstance} is masked in this Context.`);
     }
     return {
-        ...compact({
+        ...Input.compact({
             allowedExtensions, ctxId: resolvedCtxId,
             entryInstance: !scope.localOwner ? entryInstance : undefined,
             instance: resolvedInstance,

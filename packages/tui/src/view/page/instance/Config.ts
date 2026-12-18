@@ -2,6 +2,7 @@ import {
     configInstanceChangedPaths,
     configInstanceRequiresRestart,
     type JsonValue,
+    Input,
 } from "@portable-devshell/shared";
 
 import type { BoxModel } from "../../../layout/Box.js";
@@ -13,8 +14,7 @@ import {
     makeBox,
 } from "../Support.js";
 import {
-    asRecord,
-    editorDraft,
+        editorDraft,
     readPath,
 } from "../../../state/editor/Draft.js";
 import {
@@ -622,9 +622,9 @@ function instanceDraft(
 ): Record<string, JsonValue> {
     const entries = reader.config.view?.instances;
     const existing = Array.isArray(entries)
-        ? entries.find((entry) => asRecord(entry)?.name === instanceName)
+        ? entries.find((entry) => Input.asRecord(entry)?.name === instanceName)
         : undefined;
-    const record = asRecord(existing);
+    const record = Input.asRecord(existing);
 
     return record === undefined
         ? {

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 
-import { resolveInstanceControlPermissions } from "@portable-devshell/shared";
+import { resolveInstanceControlPermissions, Fs } from "@portable-devshell/shared";
 import type {
     ExtensionContext,
     ExtensionJsonValue,
@@ -24,11 +24,6 @@ import {
     type ExtensionGenerationActivatorOptions,
 } from "./Activation.js";
 import { readExtensionManifest } from "./Manifest.js";
-import {
-    assertPlainDirectory,
-    assertPlainFile,
-    resolveContainedPath,
-} from "../../util/Fs.js";
 
 export interface ExtensionLoaderOptions
     extends ExtensionCapabilityAssemblerOptions,
@@ -96,12 +91,12 @@ export class ExtensionLoader {
         const dataDirectory = this.#paths.dataDirectory(id);
         const runtimeRoot = this.#paths.runtimeDirectory(id, generation);
         const stateDirectory = this.#paths.stateDirectory(id);
-        const entryPath = resolveContainedPath(
+        const entryPath = Fs.resolveContained(
             codeDirectory,
             manifest.entry,
             "Extension entry",
         );
-        await assertPlainFile(entryPath, `Extension entry for ${id}`);
+        await Fs.assertPlainFile(entryPath, `Extension entry for ${id}`);
         const logger = this.#loggerFactory(id, generation);
         const registrations = new ExtensionRegistrationBuilder(
             manifest,
@@ -117,7 +112,7 @@ export class ExtensionLoader {
         };
         await this.#prepareRuntimeRoot(runtimeRoot);
         await mkdir(runtimeRoot, { mode: 0o700, recursive: true });
-        await assertPlainDirectory(
+        await Fs.assertPlainDirectory(
             runtimeRoot,
             `Extension runtime generation root for ${id}`,
         );
@@ -187,7 +182,7 @@ export class ExtensionLoader {
             preparation = (async () => {
                 await rm(runtimeRoot, { force: true, recursive: true });
                 await mkdir(runtimeRoot, { mode: 0o700, recursive: true });
-                await assertPlainDirectory(
+                await Fs.assertPlainDirectory(
                     runtimeRoot,
                     "Extension runtime generation root",
                 );

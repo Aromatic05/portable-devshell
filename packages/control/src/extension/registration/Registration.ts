@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import type {
     ExtensionManifest,
     ExtensionPoint,
@@ -5,7 +6,6 @@ import type {
 } from "@portable-devshell/extension";
 
 import { ExtensionPointRegistry } from "./PointRegistry.js";
-import { isRecord, registrationKey } from "../../util/Input.js";
 
 export interface ExtensionRuntimeRegistration {
     readonly binding: unknown;
@@ -26,14 +26,14 @@ export class ExtensionRegistrationSet {
     constructor(entries: readonly ExtensionRuntimeRegistration[]) {
         this.#entries = new Map(
             entries.map((entry) => [
-                registrationKey(entry.pointId, entry.id),
+                Input.registrationKey(entry.pointId, entry.id),
                 entry,
             ]),
         );
     }
 
     get(pointId: string, id: string): ExtensionRuntimeRegistration | undefined {
-        return this.#entries.get(registrationKey(pointId, id));
+        return this.#entries.get(Input.registrationKey(pointId, id));
     }
 
     list(pointId?: string): readonly ExtensionRuntimeRegistration[] {
@@ -86,7 +86,7 @@ export class ExtensionRegistrationBuilder {
             binding,
             this.#validationContext(id),
         );
-        const key = registrationKey(pointId, id);
+        const key = Input.registrationKey(pointId, id);
         if (this.#bindings.has(key)) {
             throw new TypeError(
                 `Extension ${this.#manifest.id} registered ${pointId}/${id} more than once.`,
@@ -102,7 +102,7 @@ export class ExtensionRegistrationBuilder {
             this.#points,
         )) {
             const binding = this.#bindings.get(
-                registrationKey(entry.pointId, entry.id),
+                Input.registrationKey(entry.pointId, entry.id),
             );
             if (binding === undefined) {
                 throw new TypeError(
@@ -165,7 +165,7 @@ export function readExtensionDeclarations(
 }
 
 function readPointId(value: unknown): string {
-    if (isRecord(value) && typeof value.id === "string") return value.id;
+    if (Input.isRecord(value) && typeof value.id === "string") return value.id;
     throw new TypeError(
         "Extension registration requires an Extension Point descriptor.",
     );

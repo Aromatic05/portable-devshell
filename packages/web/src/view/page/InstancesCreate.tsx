@@ -1,3 +1,4 @@
+import { Format } from "@portable-devshell/shared";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import type {
     InstanceCreateDraft,
@@ -466,7 +467,7 @@ function buildDraft(
     };
     if (form.provider === "ssh") {
         const host = required(form.sshHost, "SSH host");
-        draft.ssh = { command: `ssh ${quoteArgument(host)}` };
+        draft.ssh = { command: `ssh ${Format.quoteArg(host)}` };
     }
     if (form.provider === "docker" || form.provider === "podman") {
         switch (form.containerMode) {
@@ -517,10 +518,6 @@ function required(value: string, label: string): string {
     const trimmed = value.trim();
     if (trimmed.length === 0) throw new Error(`${label} is required.`);
     return trimmed;
-}
-
-function quoteArgument(value: string): string {
-    return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
 function containerModeLabel(mode: ContainerMode): string {

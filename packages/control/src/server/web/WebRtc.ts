@@ -1,11 +1,10 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { accessSync, constants } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 
-import { ChannelBase, type Channel } from "@portable-devshell/shared";
+import { ChannelBase, type Channel, Errors, Fs } from "@portable-devshell/shared";
 
 import { resolveControlDaemonWorkingDirectory } from "../Daemon.js";
 
@@ -99,7 +98,7 @@ class WebRtcServerChannel extends ChannelBase {
         try {
             await operation;
         } catch (error) {
-            const normalized = toError(error);
+            const normalized = Errors.toError(error);
             this.close(normalized);
             throw normalized;
         }
@@ -505,7 +504,7 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
                 try {
                     pending.onOpen(channel);
                 } catch (error) {
-                    channel.close(toError(error));
+                    channel.close(Errors.toError(error));
                 }
                 return;
             }
@@ -651,21 +650,9 @@ export function resolveWebRtcBridgeExecutable(options: {
             ? "devshell-worker.exe"
             : "devshell-worker";
     const installedPath = resolve(home, "bin", installedName);
-    if (isReadableFile(installedPath)) {
+    if (Fs.isReadableFile(installedPath)) {
         return installedPath;
     }
     return "devshell-worker";
 }
 
-function isReadableFile(path: string): boolean {
-    try {
-        accessSync(path, constants.R_OK);
-        return true;
-    } catch {
-        return false;
-    }
-}
-
-function toError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
-}

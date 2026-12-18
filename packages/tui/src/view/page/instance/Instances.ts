@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import type { InstanceSnapshot, JsonValue } from "@portable-devshell/shared";
 
 import { isTuiTerminalSupported } from "../../../terminal/control/Capability.js";
@@ -13,8 +14,7 @@ import {
     runtimeStatus,
 } from "../Support.js";
 import {
-    asRecord,
-    editorDraft,
+        editorDraft,
     readPath,
 } from "../../../state/editor/Draft.js";
 import {
@@ -200,7 +200,7 @@ function configuredProvider(
     const entries = reader.config.view?.instances;
     if (!Array.isArray(entries)) return undefined;
     const configured = entries
-        .map((value) => asRecord(value))
+        .map((value) => Input.asRecord(value))
         .find((value) => value?.name === name);
     return typeof configured?.provider === "string"
         ? configured.provider

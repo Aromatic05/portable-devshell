@@ -12,6 +12,7 @@ import {
     type ToolCallContext,
     type ToolCallFailureStage,
     type ToolCallPresentation,
+    Input,
 } from "@portable-devshell/shared";
 
 import type { WorkerToolInvoker } from "../worker/Invoker.js";
@@ -219,7 +220,7 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
         }
 
         const createsTask = hookValue.toolName === "bash_run" ||
-            (hookValue.toolName === "task_manage" && record(innerInput)?.command === "create");
+            (hookValue.toolName === "task_manage" && Input.asRecord(innerInput)?.command === "create");
         let reservation: WorkerToolSchedulerReservation;
         try {
             reservation = this.#toolCallScheduler.reserve(
@@ -367,7 +368,7 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                         const native = isPresentedToolCallResult(result);
                         const id = taskResultId(native ? result.result : result);
                         if (id !== undefined) {
-                            const task = record(record(native ? result.result : result)?.task);
+                            const task = Input.asRecord(Input.asRecord(native ? result.result : result)?.task);
                             const state = task?.status ?? task?.state;
                             execution.task = {
                                 id, start: "confirmed", completed: true, native,
@@ -386,7 +387,7 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                     return result;
                 } catch (error) {
                     if (createsTask && execution.task === undefined) {
-                        const details = record(toRemoteErrorBody(error)?.details);
+                        const details = Input.asRecord(toRemoteErrorBody(error)?.details);
                         const id = details?.taskId;
                         const start = details?.taskStart;
                         if (typeof id === "string" && id.length > 0 && (start === "confirmed" || start === "unknown")) {
@@ -496,7 +497,7 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                     (hookValue.toolName === "file_read" ||
                         hookValue.toolName === "artifact_viewImage") &&
                     hasNativePresentation &&
-                    record(result) !== undefined &&
+                    Input.asRecord(result) !== undefined &&
                     "structuredContent" in (result as Record<string, JsonValue>)
                         ? (result as Record<string, JsonValue>).structuredContent!
                         : result;
@@ -723,20 +724,16 @@ interface TaskCreationEvidence {
     readonly running: boolean;
 }
 
-function record(value: JsonValue | undefined): Record<string, JsonValue> | undefined {
-    return value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
-}
-
 function taskResultId(value: JsonValue | undefined): string | undefined {
-    const id = record(record(value)?.task)?.id;
+    const id = Input.asRecord(Input.asRecord(value)?.task)?.id;
     return typeof id === "string" && id.length > 0 ? id : undefined;
 }
 
 function assertTaskDelivery(task: TaskCreationEvidence | undefined, value: JsonValue, callId: string): void {
     if (task === undefined) return;
-    const result = task.native ? record(value)?.structuredContent : value;
+    const result = task.native ? Input.asRecord(value)?.structuredContent : value;
     if (!task.completed || taskResultId(result) !== task.id ||
-        record(result)?.error !== undefined || (task.native && record(value)?.isError === true)) {
+        Input.asRecord(result)?.error !== undefined || (task.native && Input.asRecord(value)?.isError === true)) {
         throw outboundHookFailure(task.completed, callId);
     }
 }
@@ -749,14 +746,14 @@ function preserveTaskError(error: unknown, task: TaskCreationEvidence): Error {
         ...body,
         code: body?.code ?? runtimeErrorCodes.providerFailed,
         details: {
-            ...(record(details) ?? (details === undefined ? {} : { originalDetails: details })),
+            ...(Input.asRecord(details) ?? (details === undefined ? {} : { originalDetails: details })),
             taskId: task.id,
             taskStart: task.start,
         },
         message: `${message} (taskId=${task.id}). Inspect this task before deciding what to do (task_input without input, or task_inspect for a PTY); do not repeat the creation call. ${errorMessage(error)}`,
         retryable: false,
     });
-    const payload = record(readToolCallErrorPayload(error));
+    const payload = Input.asRecord(readToolCallErrorPayload(error));
     return payload === undefined ? preserved : attachToolCallErrorPayload(preserved, {
         ...payload,
         error: preserved.toBody() as unknown as JsonValue,
@@ -821,7 +818,7 @@ function readOutboundImageBlocks(
     if (!Array.isArray(content)) return [];
     const blocks: OutboundImageBlock[] = [];
     for (const entry of content) {
-        const rec = record(entry);
+        const rec = Input.asRecord(entry);
         if (
             rec !== undefined &&
             rec.type === "image" &&
@@ -883,18 +880,18 @@ async function persistPostOutboundFileReadImages(
     prePresentation: ToolCallPresentation | undefined,
     persistImage: ToolCallPresentationImagePersister,
 ): Promise<JsonValue> {
-    const envelope = record(outboundEnvelope);
+    const envelope = Input.asRecord(outboundEnvelope);
     if (envelope === undefined || !("structuredContent" in envelope)) {
         return outboundEnvelope;
     }
-    const root = record(envelope.structuredContent);
+    const root = Input.asRecord(envelope.structuredContent);
     if (root === undefined || !Array.isArray(root.files)) {
         return outboundEnvelope;
     }
 
     let slotCount = 0;
     for (const fileValue of root.files) {
-        const file = record(fileValue);
+        const file = Input.asRecord(fileValue);
         if (file !== undefined && Array.isArray(file.images)) {
             slotCount += file.images.length;
         }
@@ -912,7 +909,7 @@ async function persistPostOutboundFileReadImages(
     let mutated = false;
     const nextFiles: JsonValue[] = [];
     for (const fileValue of root.files) {
-        const file = record(fileValue);
+        const file = Input.asRecord(fileValue);
         if (file === undefined || !Array.isArray(file.images) || file.images.length === 0) {
             nextFiles.push(fileValue);
             continue;
@@ -921,7 +918,7 @@ async function persistPostOutboundFileReadImages(
         let fileMutated = false;
         for (const imageValue of file.images) {
             const currentSlot = slotIndex++;
-            const imageRecord = record(imageValue);
+            const imageRecord = Input.asRecord(imageValue);
             if (imageRecord === undefined) {
                 nextImages.push(imageValue);
                 continue;
@@ -1080,7 +1077,7 @@ function outboundHookFailure(executionCompleted: boolean, callId: string): Error
 const DEFAULT_TASK_INPUT_WAIT_MS = 5_000;
 
 function limitRemainingWait(toolName: string, input: JsonValue, remainingMs: number): JsonValue {
-    const args = record(input);
+    const args = Input.asRecord(input);
     if (args === undefined) return input;
     if (toolName === "code_eval" && typeof args.source === "string") {
         const timeout = args.timeoutMs ?? 120_000;

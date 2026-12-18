@@ -1,3 +1,4 @@
+import { Input } from "../util/Input.js";
 import {
     spawn,
     type ChildProcess,
@@ -456,7 +457,7 @@ export class ControlLifecycleManager {
         try {
             const result = await this.#rpcClient.request("status", options);
             if (
-                !isJsonRecord(result) ||
+                !Input.isRecord(result) ||
                 typeof result.instanceCount !== "number"
             ) {
                 throw new Error("Invalid core.status response.");
@@ -779,10 +780,6 @@ function isFileMissingError(error: unknown): error is NodeJS.ErrnoException {
     );
 }
 
-function isJsonRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isPositiveInteger(value: unknown): value is number {
     return (
         typeof value === "number" && Number.isSafeInteger(value) && value > 0
@@ -798,7 +795,7 @@ function readReady(result: Record<string, unknown>): boolean {
 function readMemorySnapshot(
     value: unknown,
 ): ControlServerMemorySnapshot | undefined {
-    if (!isJsonRecord(value)) return undefined;
+    if (!Input.isRecord(value)) return undefined;
     const fields = [
         "rssBytes",
         "heapUsedBytes",

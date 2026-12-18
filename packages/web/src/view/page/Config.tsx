@@ -3,6 +3,8 @@ import {
     canRebuildWorker,
     configInstanceChangedPaths,
     configInstanceRequiresRestart,
+    Errors,
+    Input,
 } from "@portable-devshell/shared";
 import type {
     ConfigDraft,
@@ -16,7 +18,7 @@ import { useDomainSnapshot, useWebDomains } from "../../app/domain/Context.js";
 import { useUnsavedChangesGuard } from "../../app/UnsavedChanges.js";
 import type { WebStore } from "../../state/Store.js";
 import {
-    asRecord, configInstances,
+    configInstances,
     buildInstancePatch,
     formatRemoteInstanceList,
     parseRemoteInstanceList,
@@ -262,7 +264,7 @@ export function Config({
             setEditor({ baselineText: text, text });
             setFeedback({ kind: "success", text: "Reloaded from Control." });
         } catch (error) {
-            if (requestEpoch === epoch.current) setFeedback({ kind: "error", text: readError(error) });
+            if (requestEpoch === epoch.current) setFeedback({ kind: "error", text: Errors.message(error) });
         } finally {
             if (requestEpoch === epoch.current) { working.current = false; setBusy(false); }
         }
@@ -602,7 +604,7 @@ function parseInstance(raw: string): {
             return { error: "Instance configuration requires provider." };
         return { value: record };
     } catch (error) {
-        return { error: `Invalid JSON: ${readError(error)}` };
+        return { error: `Invalid JSON: ${Errors.message(error)}` };
     }
 }
 
@@ -616,10 +618,10 @@ function fullValidationDraft(
         ? configInstances(configView).map((entry) => (entry.name === selected ? cleanNext : stripViewOnlyInstanceFields(entry)) as never)
         : [cleanNext as never];
     return {
-        control: asRecord(configView?.control) as ConfigDraft["control"],
+        control: Input.asRecord(configView?.control) as ConfigDraft["control"],
         instances,
-        mcp: asRecord(configView?.mcp) as ConfigDraft["mcp"],
-        web: asRecord(configView?.web) as ConfigDraft["web"],
+        mcp: Input.asRecord(configView?.mcp) as ConfigDraft["mcp"],
+        web: Input.asRecord(configView?.web) as ConfigDraft["web"],
     };
 }
 
@@ -633,7 +635,7 @@ function readPath(
 ): JsonValue | undefined {
     let current: JsonValue | undefined = value;
     for (const segment of path.split(".")) {
-        const record = asRecord(current);
+        const record: Record<string, JsonValue> | undefined = Input.asRecord(current);
         if (record === undefined) return undefined;
         current = record[segment];
     }
@@ -649,7 +651,7 @@ function setPath(
     const segments = path.split(".");
     let current = root;
     for (const segment of segments.slice(0, -1)) {
-        const existing = asRecord(current[segment]);
+        const existing = Input.asRecord(current[segment]);
         const child = existing === undefined ? {} : { ...existing };
         current[segment] = child;
         current = child;
@@ -687,8 +689,4 @@ function Field({
             {children}
         </label>
     );
-}
-
-function readError(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
 }

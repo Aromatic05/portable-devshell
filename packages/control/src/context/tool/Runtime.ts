@@ -1,6 +1,7 @@
 import type { ToolCallRegistration } from "@portable-devshell/shared";
 import {
-    contextErrorCodes, controlErrorCodes, createRemoteError, resolveWorkspaceEnvPeers, runtimeErrorCodes, toRemoteErrorBody, type EnvironmentTransport, type JsonValue, type ProcessTransport, type ContextRecord, type ToolCallContext, type ToolCallExternalBinding, type WorkspaceEnvRecord, } from "@portable-devshell/shared";
+    contextErrorCodes, controlErrorCodes, createRemoteError, resolveWorkspaceEnvPeers, runtimeErrorCodes, toRemoteErrorBody, type EnvironmentTransport, type JsonValue, type ProcessTransport, type ContextRecord, type ToolCallContext, type ToolCallExternalBinding, type WorkspaceEnvRecord,
+    Input, } from "@portable-devshell/shared";
 import type { ContextApi } from "../Api.js";
 import {
     contextToolDefinitions,
@@ -11,7 +12,6 @@ import {
     readEnvironmentInfoInput,
     readRemoteEnvironmentInput,
 } from "./Input.js";
-import { isRecord as isJsonRecord } from "../../util/Input.js";
 
 type CurrentMemory = {
     name: string;
@@ -281,7 +281,7 @@ class ContextToolRuntime {
                 return {
                     ...base,
                     command: "attach",
-                    details: isJsonRecord(details)
+                    details: Input.isRecord(details)
                         ? details
                         : { result: details },
                     message:

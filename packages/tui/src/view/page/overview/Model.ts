@@ -1,8 +1,4 @@
-import {
-    formatBytes,
-    formatDuration,
-    formatPercent,
-} from "../../presentation/Format.js";
+import { Format } from "@portable-devshell/shared";
 
 export type TuiOverviewTone =
     "normal" | "muted" | "accent" | "success" | "warning" | "danger";
@@ -72,8 +68,8 @@ export interface TuiOverviewPresentation {
 }
 
 export const formatOverviewDuration = (seconds: number): string =>
-    formatDuration(seconds, "—");
+    Format.duration(seconds, "—");
 export const formatOverviewPercent = (value: number | undefined): string =>
-    formatPercent(value, "—");
+    Format.percent(value, "—");
 export const formatOverviewBytes = (bytes: number): string =>
-    formatBytes(bytes, "0 B");
+    Format.bytes(bytes, "0 B");

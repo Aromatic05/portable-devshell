@@ -4,11 +4,12 @@ import {
     recoverArtifactTransferStatus, runtimeErrorCodes, toRemoteErrorBody,
     type ArtifactEventType, type ArtifactPayloadDescriptor, type ArtifactTransferRecord,
     type ArtifactTransferResult, type ArtifactTransferStartInput, type WorkerArtifactApi,
+    Input,
 } from "@portable-devshell/shared";
 import {
     ARTIFACT_RECORD_VERSION, ArtifactRecordStore, applyInstanceSlotMigration, artifactRemoteError,
     compactTerminalRecords, isInstanceSlotLive, matchesAnyInstanceSlot, mutateAndPersistRecord,
-    resolveInstanceSlotId, resolveLiveInstanceName, toJsonValue, type StoredArtifactTransfer,
+    resolveInstanceSlotId, resolveLiveInstanceName, type StoredArtifactTransfer,
 } from "./RecordStore.js";
 import type { ArtifactOwnershipOptions } from "./Api.js";
 import type { ArtifactEventRecorder } from "./Api.js";
@@ -348,7 +349,7 @@ export class ArtifactTransferService {
     }
 
     async #emitTransferEvent(transfer: StoredArtifactTransfer, type: ArtifactEventType): Promise<void> {
-        this.#options.recordEvent(transfer.defaultInstance, type, toJsonValue(transfer.record));
+        this.#options.recordEvent(transfer.defaultInstance, type, Input.toJsonValue(transfer.record));
     }
 
     #resolveTransferWaiters(record: ArtifactTransferRecord): void {

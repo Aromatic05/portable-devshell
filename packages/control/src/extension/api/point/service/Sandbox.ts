@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import {
     provides,
@@ -29,8 +30,8 @@ export const servicesProvidesSandboxCodec: ExtensionSandboxPointCodec =
             context: ExtensionPointSandboxInvocationContext,
         ): Promise<unknown> {
             validateServiceBinding(binding, context);
-            const value = readRecord(input, "Service invocation");
-            const operation = readString(value.operation, "operation");
+            const value = Input.record(input, "Service invocation");
+            const operation = Input.string(value.operation, "operation");
             const invocation = readInvocationContext(value.context, signal);
             return await binding.invoke(
                 operation,
@@ -45,7 +46,7 @@ export function createServiceSandboxBinding(
     context: ExtensionPointValidationContext,
     bridge: ExtensionPointSandboxBridge,
 ): ExtensionServiceBinding {
-    const desc = readRecord(
+    const desc = Input.record(
         descriptor,
         `Extension ${context.extensionId} ${provides.id}/${context.id} sandbox descriptor`,
     );
@@ -151,7 +152,7 @@ function readInvocationContext(
     value: ExtensionJsonValue | undefined,
     signal: AbortSignal,
 ): ExtensionServiceInvocationContext {
-    const record = readRecord(value, "Service invocation context");
+    const record = Input.record(value, "Service invocation context");
     const allowedExtensions =
         Array.isArray(record.allowedExtensions) &&
         record.allowedExtensions.every((entry) => typeof entry === "string")
@@ -159,7 +160,7 @@ function readInvocationContext(
             : undefined;
     return Object.freeze({
         ...(allowedExtensions === undefined ? {} : { allowedExtensions }),
-        callerExtensionId: readString(
+        callerExtensionId: Input.string(
             record.callerExtensionId,
             "callerExtensionId",
         ),
@@ -180,19 +181,3 @@ function readInvocationContext(
     });
 }
 
-function readRecord(
-    value: ExtensionJsonValue | undefined,
-    label: string,
-): Record<string, ExtensionJsonValue> {
-    if (typeof value === "object" && value !== null && !Array.isArray(value))
-        return value as Record<string, ExtensionJsonValue>;
-    throw new TypeError(`${label} must be an object.`);
-}
-
-function readString(
-    value: ExtensionJsonValue | undefined,
-    field: string,
-): string {
-    if (typeof value === "string" && value.length > 0) return value;
-    throw new TypeError(`${field} must be a non-empty string.`);
-}

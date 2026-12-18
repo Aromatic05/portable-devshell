@@ -2,6 +2,7 @@
 // lifecycle; attach opens the bidirectional stream and exposes it as a typed
 // TerminalAttachment (seed/output/ack plus input and resize).
 
+import { Input } from "../../util/Input.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import { createPortClient } from "../../transport/endpoint/PortClient.js";
 import type { MessageStream } from "../../transport/packet/Stream.js";
@@ -229,7 +230,7 @@ function readSessionMessage(
 function readTerminalStreamMessage(
     envelope: EventStreamEnvelope,
 ): TerminalStreamMessage | undefined {
-    const payload: Record<string, JsonValue> = record(envelope.payload) ?? {};
+    const payload: Record<string, JsonValue> = Input.asRecord(envelope.payload) ?? {};
     if (envelope.name === "seed") {
         const session = payload.session;
         const snapshot =
@@ -383,10 +384,3 @@ function readState(value: unknown): TerminalSessionState {
     return value;
 }
 
-function record(
-    value: JsonValue | undefined,
-): Record<string, JsonValue> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? value
-        : undefined;
-}

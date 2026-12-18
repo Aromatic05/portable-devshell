@@ -1,4 +1,4 @@
-import { type JsonValue } from "@portable-devshell/shared";
+import { type JsonValue, Input } from "@portable-devshell/shared";
 import { type BoxModel } from "../../../../layout/Box.js";
 import type { TuiDomainReader } from "../../../../app/control/Reader.js";
 import { type TuiAppState } from "../../../../state/store/Model.js";
@@ -16,16 +16,16 @@ export function buildConnectionsOverviewBoxes(
     const entry = reader.instances.instances.find(
         (candidate) => candidate.name === instance,
     );
-    const mcp = asRecord(reader.config.view?.mcp);
+    const mcp = Input.asRecord(reader.config.view?.mcp);
     const instanceConfig =
         instance !== undefined &&
         Array.isArray(reader.config.view?.instances)
             ? reader.config.view.instances.find(
-                  (candidate) => asRecord(candidate)?.name === instance,
+                  (candidate) => Input.asRecord(candidate)?.name === instance,
               )
             : undefined;
-    const instanceRecord = asRecord(instanceConfig);
-    const instanceMcp = asRecord(instanceRecord?.mcp);
+    const instanceRecord = Input.asRecord(instanceConfig);
+    const instanceMcp = Input.asRecord(instanceRecord?.mcp);
     const provider =
         typeof instanceRecord?.provider === "string"
             ? instanceRecord.provider
@@ -201,14 +201,6 @@ function publicMcpEndpoint(
     } catch {
         return "unavailable";
     }
-}
-
-function asRecord(
-    value: unknown,
-): Record<string, JsonValue> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? (value as Record<string, JsonValue>)
-        : undefined;
 }
 
 export function buildConnectionsPageBoxes(

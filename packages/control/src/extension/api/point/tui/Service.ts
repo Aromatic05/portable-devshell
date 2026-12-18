@@ -1,89 +1,21 @@
-import {
-    pages,
-    type TuiPageBinding,
-    type TuiPageDeclaration,
-    type TuiPageRequest,
-} from "@portable-devshell/extension/tui";
-import type {
-    TuiPageDescriptor,
-    TuiPageSnapshot,
-} from "@portable-devshell/shared";
+import { Input } from "@portable-devshell/shared";
+import { pages, type TuiPageRequest } from "@portable-devshell/extension/tui";
+import type { TuiPageDescriptor, TuiPageSnapshot } from "@portable-devshell/shared";
 import type { ExtensionHost } from "../../../host/index.js";
+import { ExtensionPageService } from "../PageService.js";
 
 export interface TuiPagePort {
     invoke(
         pageId: string,
         request: TuiPageRequest,
-        context: {
-            localOwner: boolean;
-            requestId: string;
-            signal: AbortSignal;
-        },
+        context: { localOwner: boolean; requestId: string; signal: AbortSignal },
     ): Promise<TuiPageSnapshot>;
     list(): readonly TuiPageDescriptor[];
 }
 
-export class TuiExtensionPageService implements TuiPagePort {
-    readonly #extensions: Pick<
-        ExtensionHost,
-        "acquireRegistration" | "listDeclarations"
-    >;
-
-    constructor(
-        extensions: Pick<
-            ExtensionHost,
-            "acquireRegistration" | "listDeclarations"
-        >,
-    ) {
-        this.#extensions = extensions;
-    }
-
-    list(): readonly TuiPageDescriptor[] {
-        return this.#extensions
-            .listDeclarations(pages.id)
-            .map((registration) => {
-                const declaration =
-                    registration.declaration as TuiPageDeclaration;
-                return Object.freeze({
-                    extensionId: registration.extensionId,
-                    id: declaration.id,
-                    title: declaration.title,
-                });
-            })
-            .sort(
-                (left, right) =>
-                    left.title.localeCompare(right.title) ||
-                    left.id.localeCompare(right.id),
-            );
-    }
-
-    async invoke(
-        pageId: string,
-        request: TuiPageRequest,
-        context: {
-            localOwner: boolean;
-            requestId: string;
-            signal: AbortSignal;
-        },
-    ): Promise<TuiPageSnapshot> {
-        const acquired = await this.#extensions.acquireRegistration(
-            pages.id,
-            pageId,
-        );
-        const { lease, registration } = acquired;
-        try {
-            if (typeof registration.binding !== "function")
-                throw new TypeError(
-                    `TUI page ${pageId} has an invalid binding.`,
-                );
-            const snapshot = await (registration.binding as TuiPageBinding)(
-                request,
-                Object.freeze(context),
-            );
-            return validateSnapshot(snapshot, pageId);
-        } finally {
-            lease.release();
-        }
+export class TuiExtensionPageService extends ExtensionPageService<TuiPageRequest, TuiPageSnapshot> implements TuiPagePort {
+    constructor(extensions: Pick<ExtensionHost, "acquireRegistration" | "listDeclarations">) {
+        super(extensions, pages.id, "TUI", validateSnapshot);
     }
 }
 
@@ -91,11 +23,11 @@ function validateSnapshot(
     value: TuiPageSnapshot,
     pageId: string,
 ): TuiPageSnapshot {
-    if (!isRecord(value) || !Array.isArray(value.items))
+    if (!Input.isRecord(value) || !Array.isArray(value.items))
         throw new TypeError(`TUI page ${pageId} returned an invalid snapshot.`);
     const itemIds = new Set<string>();
     for (const item of value.items) {
-        if (!isRecord(item) || !Array.isArray(item.summary)) {
+        if (!Input.isRecord(item) || !Array.isArray(item.summary)) {
             throw new TypeError(`TUI page ${pageId} returned an invalid item.`);
         }
         const itemId = readSnapshotText(item.id, pageId, "item id");
@@ -123,7 +55,7 @@ function validateSnapshot(
             if (!Array.isArray(item.actions)) invalid(pageId, "item actions");
             const actionIds = new Set<string>();
             for (const action of item.actions) {
-                if (!isRecord(action)) invalid(pageId, "item action");
+                if (!Input.isRecord(action)) invalid(pageId, "item action");
                 const actionId = readSnapshotText(
                     action.id,
                     pageId,
@@ -144,7 +76,7 @@ function validateSnapshot(
 }
 
 function validateLine(value: unknown, pageId: string): void {
-    if (!isRecord(value)) invalid(pageId, "line");
+    if (!Input.isRecord(value)) invalid(pageId, "line");
     readSnapshotText(value.text, pageId, "line text");
     if (
         value.tone !== undefined &&
@@ -177,8 +109,4 @@ function assertUnique(
 
 function invalid(pageId: string, label: string): never {
     throw new TypeError(`TUI page ${pageId} returned invalid ${label}.`);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }

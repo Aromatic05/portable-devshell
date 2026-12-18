@@ -1,4 +1,4 @@
-import { bindObjectPath } from "../../client/Object.js";
+import { createObjectTransport } from "../../client/Object.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import type { DebugPatchLoadRequest, DebugPatchSummary, DebugTargetSummary } from "./Model.js";
 
@@ -10,13 +10,7 @@ export interface DebugTransport {
     unload(patchId: string): Promise<DebugPatchSummary>;
 }
 
-export function createDebugTransport(endpoint: Endpoint): DebugTransport {
-    const obj = bindObjectPath(endpoint, "/debug/patches");
-    return {
-        list: () => obj.invoke("list"),
-        load: (patch) => obj.invoke("load", patch),
-        release: (patchId) => obj.invoke("release", { patchId }),
-        targets: () => obj.invoke("targets"),
-        unload: (patchId) => obj.invoke("unload", { patchId }),
-    };
-}
+export const createDebugTransport = (endpoint: Endpoint): DebugTransport =>
+    createObjectTransport(endpoint, "/debug/patches", {
+        list: "none", load: "passthrough", release: "patchId", targets: "none", unload: "patchId",
+    });

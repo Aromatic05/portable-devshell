@@ -4,6 +4,7 @@ import {
     type ToolCallProvenance,
     type ToolDefinition,
     controlErrorCodes,
+    Input,
 } from "@portable-devshell/shared";
 
 import { McpToolSchemaUnavailableError } from "./Schema.js";
@@ -52,7 +53,7 @@ export function readMcpProvenanceInput(input: JsonValue): {
     input: JsonValue;
     provenance: ToolCallProvenance;
 } {
-    if (!isRecord(input)) return { input, provenance: {} };
+    if (!Input.isRecord(input)) return { input, provenance: {} };
     const hasPurpose = Object.hasOwn(input, "purpose");
     const hasExplanation = Object.hasOwn(input, "explanation");
     if (!hasPurpose && !hasExplanation) return { input, provenance: {} };
@@ -112,7 +113,7 @@ export function readMcpRoutedInput(
     instanceRoutingEnabled: boolean,
     defaultInstance: string,
 ): { input: JsonValue; instance: string } {
-    if (!isRecord(input)) {
+    if (!Input.isRecord(input)) {
         return { input, instance: defaultInstance };
     }
     const target = input.instance;
@@ -137,7 +138,7 @@ function withInputProperty(
     property: Record<string, JsonValue>,
     requiredProperty = false,
 ): ToolDefinition {
-    if (!isRecord(tool.inputSchema)) {
+    if (!Input.isRecord(tool.inputSchema)) {
         throw new McpToolSchemaUnavailableError(tool.name);
     }
     const inputSchema = structuredClone(tool.inputSchema);
@@ -165,8 +166,8 @@ function addInputProperty(
     property: Record<string, JsonValue>,
     requiredProperty: boolean,
 ): boolean {
-    if (schema.type === "object" || isRecord(schema.properties)) {
-        const properties = isRecord(schema.properties) ? schema.properties : {};
+    if (schema.type === "object" || Input.isRecord(schema.properties)) {
+        const properties = Input.isRecord(schema.properties) ? schema.properties : {};
         schema.properties = { ...properties, [name]: property };
         if (requiredProperty) {
             const required = Array.isArray(schema.required)
@@ -190,7 +191,7 @@ function addInputProperty(
 
     let changed = false;
     for (const variant of variants) {
-        if (!isRecord(variant)) continue;
+        if (!Input.isRecord(variant)) continue;
         const target =
             typeof variant.$ref === "string"
                 ? resolveLocalDefinition(root, variant.$ref)
@@ -214,10 +215,10 @@ function resolveLocalDefinition(
     reference: string,
 ): Record<string, JsonValue> | undefined {
     const prefix = "#/$defs/";
-    if (!reference.startsWith(prefix) || !isRecord(root.$defs))
+    if (!reference.startsWith(prefix) || !Input.isRecord(root.$defs))
         return undefined;
     const definition = root.$defs[reference.slice(prefix.length)];
-    return isRecord(definition) ? definition : undefined;
+    return Input.isRecord(definition) ? definition : undefined;
 }
 
 function optionalString(
@@ -255,8 +256,3 @@ function invalidArguments(message: string) {
     });
 }
 
-function isRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}

@@ -1,8 +1,7 @@
 import { WORKER_GENERATION_RETENTION_MS } from "../../Config.js";
 import { resolve } from "node:path";
-import { accessSync, constants } from "node:fs";
 
-import { RemoteError, runtimeErrorCodes } from "@portable-devshell/shared";
+import { RemoteError, runtimeErrorCodes, Fs } from "@portable-devshell/shared";
 
 import { WorkerBinary } from "../../../Binary.js";
 import { type SpawnFunction } from "../../../../transport/endpoint/channel/worker/Command.js";
@@ -81,7 +80,7 @@ export class LocalInstall {
             target.os === "windows"
                 ? resolve(home, "bin", workerInstalledAliasFileName(target))
                 : resolve(home, "bin", "devshell-worker");
-        if (isReadableFile(executable)) return executable;
+        if (Fs.isReadableFile(executable)) return executable;
         return (await this.provisionExecutable(env)).executablePath;
     }
 
@@ -116,11 +115,3 @@ export class LocalInstall {
 
 }
 
-function isReadableFile(path: string): boolean {
-    try {
-        accessSync(path, constants.R_OK);
-        return true;
-    } catch {
-        return false;
-    }
-}

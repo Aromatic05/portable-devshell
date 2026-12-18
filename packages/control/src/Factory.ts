@@ -26,7 +26,7 @@ import {
 } from "@portable-devshell/extension/capability";
 import { ReverseConnections } from "@portable-devshell/core";
 import { createExtensionRuntime } from "./extension/index.js";
-import { CodeExtensionObjectService } from "./extension/Public.js";
+import { CodeExtensionObjectService, syncCapabilityObjectHandlers } from "./extension/Public.js";
 import type { ExtensionRuntime } from "./extension/Api.js";
 import { ExtensionArtifactCapabilityControl } from "./extension/api/cap/artifact/index.js";
 import { ExtensionAssetCapabilityControl } from "./extension/api/cap/asset/index.js";
@@ -46,7 +46,7 @@ import { ControlHttpServer } from "./server/http/index.js";
 import { ControlState } from "./State.js";
 import type { ControlConfig } from "./config/index.js";
 import type { ControlInstances } from "./instance/index.js";
-import { readInstanceRemoteAcl } from "./instance/Public.js";
+import { createInstanceAccessors, readInstanceRemoteAcl } from "./instance/Public.js";
 import {
     createObjectCore,
     registerEventStreams,
@@ -107,17 +107,12 @@ export class ControlFactory {
     }): Promise<{ state: ControlState; server: ControlServer }> {
         const controlPaths = new ControlPathHome(options.homeDirectory ?? homedir());
         const getConfig = () => options.config.require();
-        const findConfiguredInstance = (name: string) => getConfig().instances.find((item) => item.name === name);
-        const isExtensionEnabledOnInstance = (instanceName: string, extensionId: string): boolean => {
-            const configured = findConfiguredInstance(instanceName);
-            return configured === undefined ? true : isInstanceExtensionEnabled(configured.extensions, extensionId);
-        };
-        const resolveConfiguredInstanceId = (instanceName: string): string | undefined => {
-            const runtime = options.instances.registry.get(instanceName);
-            if (runtime?.config?.id !== undefined) return runtime.config.id;
-            const configured = findConfiguredInstance(instanceName);
-            return configured === undefined ? undefined : resolveEffectiveInstanceId(configured);
-        };
+        const {
+            findConfigured: findConfiguredInstance,
+            isExtensionEnabled: isExtensionEnabledOpt,
+            resolveInstanceId: resolveConfiguredInstanceId,
+        } = createInstanceAccessors(options.instances.registry, getConfig);
+        const isExtensionEnabledOnInstance = isExtensionEnabledOpt!;
         const toolRegistry = createToolCallRegistry({ isExtensionEnabled: isExtensionEnabledOnInstance });
         const http = new ControlHttpServer();
         let composedState: ControlState | undefined;
@@ -190,6 +185,7 @@ export class ControlFactory {
             }
         };
         syncInstancesNow();
+        let onRegistryChangeExtra: ((event: import("./object/Api.js").ObjectRegistryChangeEvent) => void) | undefined;
         objectCoreCleanups.push(
             objectCore.registry.onChange((event) => {
                 if (event.kind === "config") {
@@ -202,9 +198,10 @@ export class ControlFactory {
                     ) {
                         options.instances.notifyChange("config");
                     }
-                    return;
+                } else if (event.kind === "instance" && event.detail !== undefined) {
+                    syncInstancesNow();
                 }
-                if (event.kind === "instance" && event.detail !== undefined) syncInstancesNow();
+                onRegistryChangeExtra?.(event);
             }),
         );
         try {
@@ -607,20 +604,18 @@ export class ControlFactory {
             };
             contexts.api.registry.syncObjectRegistry?.();
             syncCapabilitiesNow();
-            objectCoreCleanups.push(
-                objectCore.registry.onChange((event) => {
-                    if (event.kind === "config") {
-                        syncConfigInstanceNodes();
-                        contexts.api.registry.syncObjectRegistry?.();
-                        syncCapabilitiesNow();
-                        toolRegistry.refreshCatalog?.();
-                    } else if (event.kind === "instance" && event.detail !== undefined) {
-                        contexts.api.registry.syncObjectRegistry?.();
-                        syncCapabilitiesNow();
-                    }
-                }),
-                extensions.onChange(syncCapabilitiesNow),
-            );
+            onRegistryChangeExtra = (event) => {
+                if (event.kind === "config") {
+                    syncConfigInstanceNodes();
+                    contexts.api.registry.syncObjectRegistry?.();
+                    syncCapabilitiesNow();
+                    toolRegistry.refreshCatalog?.();
+                } else if (event.kind === "instance" && event.detail !== undefined) {
+                    contexts.api.registry.syncObjectRegistry?.();
+                    syncCapabilitiesNow();
+                }
+            };
+            objectCoreCleanups.push(extensions.onChange(syncCapabilitiesNow));
             const code = createCodeRuntime({
                 config: getConfig,
                 contexts: contexts.api,
@@ -660,8 +655,6 @@ export class ControlFactory {
             });
             const composedServer = new ControlServer({
                 http,
-                artifact: state.artifact,
-                code,
                 config: getConfig,
                 configEditor: {
                     getConfigView: () => configEditor.getConfigView(),
@@ -672,25 +665,18 @@ export class ControlFactory {
                     validateConfigDraft: (params) => configEditor.validateConfigDraft(params),
                 },
                 configRegistry: options.config.registry,
-                contexts: state.contexts,
-                debug: state.debug,
-                secret: state.secretService,
                 extensionSandbox: this.#extensionSandbox,
-                extensions: state.extensions,
                 instanceCreate,
                 instanceEditor,
-                instanceEnvStore,
                 instanceLoadFailures: () => options.config.instanceLoadFailures,
                 instances: options.instances.registry,
-                onConnectionDetached: (connectionId) => options.instances.connectionClosed(connectionId),
-                internalControl: { endpoint: internalEndpoint },
                 mcp,
-                modelCommands: state.modelCommands,
-                objectCore,
+                onConnectionDetached: (connectionId) => options.instances.connectionClosed(connectionId),
                 restart: options.restart,
                 reverse: { credentials: reverseCredentials, directHost: reverseDirectHost, ingress: reverseIngress },
                 shutdown: options.shutdown,
                 socketPath: options.socketPath,
+                state,
                 web,
             });
             server = composedServer;
@@ -749,4 +735,3 @@ export function resolveControlExtensionAssetLimits(
         maxLogicalBytes: 512 * 1024 * 1024,
     };
 }
-import { syncCapabilityObjectHandlers } from "./extension/Public.js";

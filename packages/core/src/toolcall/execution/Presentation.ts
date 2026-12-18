@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import type { JsonValue, ToolCallPresentation } from "@portable-devshell/shared";
 
 // MCP presentation has one outbound payload contract. Rewrite must preserve
@@ -14,10 +15,10 @@ export function mcpOutboundResult(result: JsonValue, presentation: ToolCallPrese
 }
 
 export function assertMcpOutboundResult(value: JsonValue): void {
-    if (!isRecord(value) || !("structuredContent" in value) ||
+    if (!Input.isRecord(value) || !("structuredContent" in value) ||
         !Array.isArray(value.content) ||
         (value.isError !== undefined && typeof value.isError !== "boolean") ||
-        value.content.some((entry) => !isRecord(entry) ||
+        value.content.some((entry) => !Input.isRecord(entry) ||
             (entry.type === "text"
                 ? typeof entry.text !== "string"
                 : entry.type !== "image" || typeof entry.data !== "string" || typeof entry.mimeType !== "string"))) {
@@ -25,6 +26,3 @@ export function assertMcpOutboundResult(value: JsonValue): void {
     }
 }
 
-function isRecord(value: JsonValue): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}

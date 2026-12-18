@@ -1,3 +1,4 @@
+import { Input } from "../../../util/Input.js";
 import type { JsonValue } from "../../../types/Json.js";
 import { compactModelInputSchema } from "../SchemaCompaction.js";
 import {
@@ -5,8 +6,7 @@ import {
     CONSUMER_ONLY_INPUT_PROPERTIES,
     REMOTE_CONSUMER_ONLY_INPUT_PROPERTIES,
     REMOTE_INSTANCE_INPUT_DESCRIPTION,
-    isRecord,
-    toolSupportsRemoteInstance,
+        toolSupportsRemoteInstance,
     toolSupportsTaskHandles,
     type AgentModelToolDefinitionLike,
     type AgentModelToolProjectionOptions,
@@ -70,9 +70,9 @@ export function projectAgentModelTools(
                       ? compact.taskHandleDescription
                       : compact.description;
             const codeMeta =
-                isRecord(tool._meta) &&
-                isRecord(tool._meta.devshell) &&
-                isRecord(tool._meta.devshell.code)
+                Input.isRecord(tool._meta) &&
+                Input.isRecord(tool._meta.devshell) &&
+                Input.isRecord(tool._meta.devshell.code)
                     ? tool._meta.devshell.code
                     : undefined;
             return {
@@ -97,14 +97,14 @@ export function readInputHints(
     meta: JsonValue | undefined,
 ): Readonly<Record<string, string>> {
     if (
-        !isRecord(meta) ||
-        !isRecord(meta.devshell) ||
-        !isRecord(meta.devshell.mcp)
+        !Input.isRecord(meta) ||
+        !Input.isRecord(meta.devshell) ||
+        !Input.isRecord(meta.devshell.mcp)
     ) {
         return {};
     }
     const inputHints = meta.devshell.mcp.inputHints;
-    if (!isRecord(inputHints)) return {};
+    if (!Input.isRecord(inputHints)) return {};
     return Object.fromEntries(
         Object.entries(inputHints).filter(
             (entry): entry is [string, string] => typeof entry[1] === "string",
@@ -157,8 +157,8 @@ function projectAgentModelInputSchema(
 }
 
 function injectRemoteInstancePropertySchema(schema: JsonValue): JsonValue {
-    if (!isRecord(schema) || schema.type !== "object") return schema;
-    const properties = isRecord(schema.properties) ? schema.properties : {};
+    if (!Input.isRecord(schema) || schema.type !== "object") return schema;
+    const properties = Input.isRecord(schema.properties) ? schema.properties : {};
     if (properties.instance !== undefined) return schema;
     return {
         ...schema,
@@ -173,9 +173,9 @@ function injectRemoteInstancePropertySchema(schema: JsonValue): JsonValue {
 }
 
 function projectTaskHandlePropertySchema(schema: JsonValue): JsonValue {
-    if (!isRecord(schema) || !isRecord(schema.properties)) return schema;
+    if (!Input.isRecord(schema) || !Input.isRecord(schema.properties)) return schema;
     const taskProp = schema.properties.task;
-    if (!isRecord(taskProp)) return schema;
+    if (!Input.isRecord(taskProp)) return schema;
     const updatedTaskProp: Record<string, JsonValue> = {
         ...taskProp,
         type: "integer",

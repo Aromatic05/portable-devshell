@@ -2,8 +2,11 @@ import {
     controlErrorCodes,
     createRemoteError,
     hasRemoteInstanceAccess,
+    isInstanceExtensionEnabled,
     isRemoteInstanceAllowed,
+    resolveEffectiveInstanceId,
     resolveRemoteInstanceAcl,
+    type ControlConfig,
 } from "@portable-devshell/shared";
 
 import type { InstanceRegistry } from "./Registry.js";
@@ -65,4 +68,26 @@ export function filterAllowedRemoteInstances<T extends { readonly name: string }
     return candidates.filter((candidate) =>
         isRemoteInstanceAllowed(entryInstance, candidate.name, acl),
     );
+}
+
+export function createInstanceAccessors(
+    instances: RemoteInstanceAclLookup,
+    config?: () => ControlConfig,
+) {
+    const findConfigured = (name: string) => config?.().instances.find((item) => item.name === name);
+    return {
+        findConfigured,
+        isExtensionEnabled: config === undefined
+            ? undefined
+            : (instanceName: string, extensionId: string): boolean => {
+                const configured = findConfigured(instanceName);
+                return configured === undefined ? true : isInstanceExtensionEnabled(configured.extensions, extensionId);
+            },
+        resolveInstanceId: (instanceName: string): string | undefined => {
+            const runtime = instances.get(instanceName);
+            if (runtime?.config?.id !== undefined) return runtime.config.id;
+            const configured = findConfigured(instanceName);
+            return configured === undefined ? undefined : resolveEffectiveInstanceId(configured);
+        },
+    };
 }

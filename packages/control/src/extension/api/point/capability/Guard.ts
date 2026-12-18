@@ -2,7 +2,7 @@ import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import { compileCapabilityToCodeObject, objects as capabilityObjects, type CanonicalCapabilityObjectDescriptor } from "@portable-devshell/extension/capability";
 import type { CodeObjectBinding, CodeObjectDeclaration, CodeObjectInvocationContext } from "@portable-devshell/extension/code";
 import { controlErrorCodes, createRemoteError } from "@portable-devshell/shared";
-import { evaluateCapabilityMethodAccess } from "../../../../object/Public.js";
+import { evaluateCapabilityMethodAccess, isOwnerPrincipal } from "../../../../object/Public.js";
 import type { ObjectDispatcher, ObjectMethodHandler } from "../../../../object/Api.js";
 import type { SecretServiceApi } from "../../../../secret/Api.js";
 import { dispatchSecretStoreRequest } from "../../../../secret/Public.js";
@@ -197,4 +197,3 @@ export function filterAccessibleCapabilityMethods<
             evaluateCapabilityMethodAccess({ enabled: options.enabled, isOwner: options.isOwner, method }).allowed,
     );
 }
-import { isOwnerPrincipal } from "../../../../object/Public.js";

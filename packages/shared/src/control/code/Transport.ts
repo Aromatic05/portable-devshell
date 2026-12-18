@@ -1,3 +1,4 @@
+import { Input } from "../../util/Input.js";
 import { CONTROL_HOST } from "../../client/Control.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import { createPortClient } from "../../transport/endpoint/PortClient.js";
@@ -66,7 +67,7 @@ export function createCodeTransport(endpoint: Endpoint): CodeTransport {
 }
 
 function readEvalResult(value: JsonValue | undefined): CodeEvalResult {
-    const body = readRecord(value, "Code eval result");
+    const body = Input.record(value, "Code eval result");
     if (typeof body.hasValue !== "boolean")
         throw new TypeError("Code eval result hasValue must be a boolean.");
     if (!Array.isArray(body.logs))
@@ -82,7 +83,7 @@ function readEvalResult(value: JsonValue | undefined): CodeEvalResult {
 }
 
 function readEvalMeta(value: JsonValue | undefined): CodeEvalMeta {
-    const body = readRecord(value, "Code eval meta");
+    const body = Input.record(value, "Code eval meta");
     if (typeof body.callId !== "string")
         throw new TypeError("Code eval meta callId must be a string.");
     if (typeof body.durationMs !== "number" || !Number.isFinite(body.durationMs))
@@ -103,7 +104,7 @@ function readEvalMeta(value: JsonValue | undefined): CodeEvalMeta {
 }
 
 function readLogEntry(value: JsonValue | undefined): CodeLogEntry {
-    const body = readRecord(value, "Code log entry");
+    const body = Input.record(value, "Code log entry");
     if (!isLogLevel(body.level))
         throw new TypeError("Code log entry level is invalid.");
     if (typeof body.text !== "string")
@@ -126,11 +127,3 @@ function isLogLevel(value: JsonValue | undefined): value is CodeLogLevel {
     );
 }
 
-function readRecord(
-    value: JsonValue | undefined,
-    label: string,
-): Record<string, JsonValue> {
-    if (typeof value === "object" && value !== null && !Array.isArray(value))
-        return value;
-    throw new TypeError(`${label} must be an object.`);
-}

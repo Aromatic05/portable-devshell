@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { deriveCapabilityUuid, isValidInstanceUuid, uuidv5, type JsonValue, type TreeNodeKind } from "@portable-devshell/shared";
-import { KeyedMutex } from "../util/KeyedLock.js";
+import { deriveCapabilityUuid, isValidInstanceUuid, uuidv5, type JsonValue, type TreeNodeKind, KeyedMutex } from "@portable-devshell/shared";
 import { ObjectStorage, StreamNode, type StoredStateRecord, type StreamRetention } from "./Storage.js";
 import {
     CONTROL_ROOT_UUID, DEVSHELL_CONTEXT_NAMESPACE, defineOwn, freezeCompact, isValidSegment,
@@ -124,6 +123,10 @@ export class ObjectRegistry {
         return this.#secretPaths.has(path) ? undefined : (this.#states.get(path) as StateNode<T> | undefined);
     }
 
+    ensureState<T>(path: string, definitionId: string, initial: T, backing: StateBacking, options?: StateNodeOptions): StateNode<T> {
+        return this.getState<T>(path) ?? this.state<T>(path, definitionId, initial, backing, options);
+    }
+
     state<T>(path: string, definitionId: string, initial: T, backing: StateBacking, options: StateNodeOptions = {}): StateNode<T> {
         if (!path.startsWith("/")) throw new Error(`StateNode path must be canonical: ${path}`);
         for (const segment of path.slice(1).split("/")) assertSegment(segment, "object path");
@@ -243,13 +246,13 @@ export class ObjectRegistry {
     }
 
     upsertControlObject(objectId: string, definitionId: string, status: DevObjectStatus = "active", nodeKind: TreeNodeKind = "capability", identity?: string): DevObject {
-        const path = objectId.startsWith("/") ? objectId : `/control/${objectId}`;
-        for (const segment of path.slice(1).split("/")) assertSegment(segment, "object path");
+        if (!objectId.startsWith("/")) throw new Error(`Control object path must be canonical: ${objectId}`);
+        for (const segment of objectId.slice(1).split("/")) assertSegment(segment, "object path");
         const current = this.#controlObjects.get(objectId);
         const initial = deriveCapabilityUuid(CONTROL_ROOT_UUID, `control:${objectId}`);
         const uuid = identity ?? current?.uuid ?? (this.#retired.has(initial) ? randomUUID() : initial);
-        const next: DevObject = Object.freeze({ definitionId, kind: "control" as const, nodeKind, objectId, path, revision: (current?.revision ?? 0) + 1, status, uuid });
-        return this.#commit(this.#controlObjects, objectId, next, { kind: "control", path, targetUuid: uuid });
+        const next: DevObject = Object.freeze({ definitionId, kind: "control" as const, nodeKind, objectId, path: objectId, revision: (current?.revision ?? 0) + 1, status, uuid });
+        return this.#commit(this.#controlObjects, objectId, next, { kind: "control", path: objectId, targetUuid: uuid });
     }
 
     removeControlObject(objectId: string): boolean {
@@ -267,7 +270,7 @@ export class ObjectRegistry {
         this.#streams.get(existing.uuid)?.close();
         this.#streams.delete(existing.uuid);
         this.#controlObjects.delete(objectId);
-        this.bumpPolicyEpoch({ kind: "control", path: existing.path ?? `/control/${existing.objectId}`, removed: true, targetUuid: existing.uuid });
+        this.bumpPolicyEpoch({ kind: "control", path: existing.path ?? existing.objectId, removed: true, targetUuid: existing.uuid });
         return true;
     }
 
@@ -428,7 +431,7 @@ export class ObjectRegistry {
         map.set(key, value);
         if (event.kind === "control") {
             const node = this.#controlObjects.get(String(key))!;
-            const path = node.path ?? `/control/${node.objectId}`;
+            const path = node.path ?? node.objectId;
             if (node.nodeKind === "state") this.#emit({ ...event, path });
             else this.bumpPolicyEpoch({ ...event, path });
         } else {

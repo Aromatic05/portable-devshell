@@ -5,13 +5,13 @@ import {
     type ContextMessageStatus,
     type MessageEntry,
     type MessagePreferencesSnapshot,
+    Format,
 } from "@portable-devshell/shared";
 
 import { tuiMessagesHistoryRows } from "../../../../terminal/Public.js";
 
 export { tuiMessagesHistoryRows } from "../../../../terminal/Layout.js";
 
-import { workspaceFolderName } from "../../../presentation/Workspace.js";
 
 import type { TuiAppState } from "../../../../state/store/Model.js";
 import { currentTuiRoute } from "../../../../state/route/State.js";
@@ -129,8 +129,8 @@ function projectTuiMessageSessions(
         sessions.set(key, {
             ctxId,
             instance,
-            latestAt: laterTimestamp(current?.latestAt, input.latestAt),
-            startedAt: earlierTimestamp(current?.startedAt, input.startedAt),
+            latestAt: Format.later(current?.latestAt, input.latestAt),
+            startedAt: Format.earlier(current?.startedAt, input.startedAt),
             status: input.status ?? current?.status,
             workspace: input.workspace ?? current?.workspace,
         });
@@ -363,7 +363,7 @@ function groupMessageSessions(sessions: readonly TuiMessageSession[]): Array<{
             label:
                 session.workspace === undefined
                     ? session.instance
-                    : workspaceFolderName(session.workspace),
+                    : Format.workspaceName(session.workspace),
             sessions: [],
         };
         current.sessions.push(session);
@@ -580,24 +580,6 @@ export function renderTuiMessageComposerLines(
             ? renderTuiMessageComposerSegments(line.text, cursor - line.start, visible)
             : [{ text: line.text || " " }],
     );
-}
-
-function laterTimestamp(
-    left: string | undefined,
-    right: string | undefined,
-): string {
-    if (left === undefined) return right ?? "";
-    if (right === undefined) return left;
-    return left.localeCompare(right) >= 0 ? left : right;
-}
-
-function earlierTimestamp(
-    left: string | undefined,
-    right: string | undefined,
-): string {
-    if (left === undefined) return right ?? "";
-    if (right === undefined) return left;
-    return left.localeCompare(right) <= 0 ? left : right;
 }
 
 function messageSummary(text: string): string | undefined {

@@ -1,5 +1,6 @@
+import { Errors } from "@portable-devshell/shared";
 import type { WebState } from "./Model.js";
-import { errorMessage, withRequestTimeout } from "./Request.js";
+import { withRequestTimeout } from "./Request.js";
 
 export interface WebOperationAccess {
     getState(): WebState;
@@ -61,7 +62,7 @@ export class WebOperationCoordinator {
         } catch (error) {
             if (!controller.signal.aborted) controller.abort(error);
             if (!this.access.isCurrent(generation)) return false;
-            this.complete(operation, { error: errorMessage(error) });
+            this.complete(operation, { error: Errors.message(error) });
             return false;
         } finally {
             aborted.dispose();
@@ -76,7 +77,7 @@ export class WebOperationCoordinator {
         this.#controllers.clear();
         this.#failures.clear();
         for (const [operation, controller] of controllers) {
-            this.#failures.set(operation, errorMessage(error));
+            this.#failures.set(operation, Errors.message(error));
             controller.abort(error);
         }
     }
@@ -104,18 +105,12 @@ function abortPromise(signal: AbortSignal): {
     const promise = new Promise<never>((_resolve, reject) => {
         rejectPromise = reject;
     });
-    const abort = (): void => rejectPromise(abortError(signal));
+    const abort = (): void => rejectPromise(Errors.abort(signal, "Web operation was aborted."));
     signal.addEventListener("abort", abort, { once: true });
     return {
         dispose: () => signal.removeEventListener("abort", abort),
         promise,
     };
-}
-
-function abortError(signal: AbortSignal): Error {
-    return signal.reason instanceof Error
-        ? signal.reason
-        : new Error("Web operation was aborted.");
 }
 
 function operationLabel(operation: string): string {

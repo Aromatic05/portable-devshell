@@ -1,7 +1,8 @@
+import { Errors } from "../../util/Errors.js";
 import type { AuthStatus, OAuthApprovalDecision, OAuthApprovalRequest } from "./Model.js";
 import type { AuthTransport } from "./Transport.js";
 import { withRequestTimeout } from "../../client/Request.js";
-import { PollingProjection, toViewModelError } from "../../client/Snapshot.js";
+import { PollingProjection} from "../../client/Snapshot.js";
 
 export interface AuthViewModelState {
     approvalFailure?: Error;
@@ -64,7 +65,7 @@ export class AuthViewModel {
         } catch (error) {
             if (generation === this.#projection.generation) {
                 this.#decidedApprovals.delete(approvalId);
-                this.#projection.patch({ approvalFailure: toViewModelError(error) });
+                this.#projection.patch({ approvalFailure: Errors.toError(error) });
                 await this.refresh();
             }
             throw error;
@@ -86,7 +87,7 @@ export class AuthViewModel {
             return true;
         } catch (error) {
             if (!current()) return false;
-            this.#projection.patch({ failure: toViewModelError(error) });
+            this.#projection.patch({ failure: Errors.toError(error) });
             return false;
         }
     }
@@ -106,7 +107,7 @@ export class AuthViewModel {
                 approvals: approvals.filter((a) => a.status !== "pending" || !this.#decidedApprovals.has(a.approvalId)),
             });
         } catch (error) {
-            if (current()) this.#projection.patch({ approvalFailure: toViewModelError(error) });
+            if (current()) this.#projection.patch({ approvalFailure: Errors.toError(error) });
         }
     }
 }

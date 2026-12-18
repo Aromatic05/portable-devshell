@@ -1,3 +1,4 @@
+import { Fs } from "@portable-devshell/shared";
 import { readFile } from "node:fs/promises";
 
 import {
@@ -6,7 +7,6 @@ import {
 } from "@portable-devshell/extension";
 
 import type { ExtensionPathLayout } from "../state/Layout.js";
-import { assertPlainDirectory, assertPlainFile } from "../../util/Fs.js";
 
 export async function readExtensionManifest(
     paths: ExtensionPathLayout,
@@ -14,12 +14,12 @@ export async function readExtensionManifest(
     generation: string,
 ): Promise<ExtensionManifest> {
     const codeDirectory = paths.generationDirectory(id, generation);
-    await assertPlainDirectory(
+    await Fs.assertPlainDirectory(
         codeDirectory,
         `Extension generation directory for ${id}`,
     );
     const manifestPath = paths.manifestFile(id, generation);
-    await assertPlainFile(manifestPath, `Extension manifest for ${id}`);
+    await Fs.assertPlainFile(manifestPath, `Extension manifest for ${id}`);
     const manifest = parseExtensionManifest(
         JSON.parse(await readFile(manifestPath, "utf8")) as unknown,
     );

@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 
 export function validateServicePayload(
@@ -19,7 +20,7 @@ function checkSchema(
 ): string[] {
     if (schema === false) return [`${path} is disallowed by schema`];
     if (schema === true || schema === undefined) return [];
-    if (!isRecord(schema)) return [];
+    if (!Input.isRecord(schema)) return [];
 
     if (typeof schema.$ref === "string") {
         const ref = schema.$ref;
@@ -156,11 +157,11 @@ function checkSchema(
     }
 
     if (
-        (type === "object" || isRecord(schema.properties)) &&
-        isRecord(value)
+        (type === "object" || Input.isRecord(schema.properties)) &&
+        Input.isRecord(value)
     ) {
         const issues: string[] = [];
-        const properties = isRecord(schema.properties) ? schema.properties : {};
+        const properties = Input.isRecord(schema.properties) ? schema.properties : {};
         const required = Array.isArray(schema.required)
             ? schema.required.filter(
                   (entry): entry is string => typeof entry === "string",
@@ -177,7 +178,7 @@ function checkSchema(
                     issues.push(`unexpected key "${key}"`);
                 }
             }
-        } else if (isRecord(schema.additionalProperties)) {
+        } else if (Input.isRecord(schema.additionalProperties)) {
             for (const [key, entryValue] of Object.entries(value)) {
                 if (key in properties) continue;
                 issues.push(
@@ -219,7 +220,7 @@ function resolveJsonPointer(
     let current: ExtensionJsonValue | undefined = root;
     for (const rawSegment of pointer.slice(2).split("/")) {
         const segment = rawSegment.replace(/~1/gu, "/").replace(/~0/gu, "~");
-        if (!isRecord(current) || !(segment in current)) return undefined;
+        if (!Input.isRecord(current) || !(segment in current)) return undefined;
         current = current[segment];
     }
     return current;
@@ -256,7 +257,7 @@ function checkPrimitiveType(
                 ? undefined
                 : `${path} must be an array (got ${describeRuntimeType(value)})`;
         case "object":
-            return isRecord(value)
+            return Input.isRecord(value)
                 ? undefined
                 : `${path} must be an object (got ${describeRuntimeType(value)})`;
         default:
@@ -287,8 +288,3 @@ function deepEqual(a: ExtensionJsonValue, b: ExtensionJsonValue): boolean {
     return false;
 }
 
-function isRecord(
-    value: ExtensionJsonValue | undefined,
-): value is Record<string, ExtensionJsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}

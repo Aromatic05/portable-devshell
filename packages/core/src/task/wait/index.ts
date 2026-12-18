@@ -11,6 +11,7 @@ import {
     type ToolCallContext,
     type WaitDetachInput,
     type WaitRecord,
+    Input,
 } from "@portable-devshell/shared";
 
 import type { WaitLeasePort } from "../Api.js";
@@ -496,7 +497,7 @@ export class WaitService {
 function readDocument(filePath: string): WaitDocument {
     if (!existsSync(filePath)) return { version: 1, waits: [], notifications: [] };
     const value = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
-    if (!isRecord(value) || value.version !== 1 || !Array.isArray(value.waits))
+    if (!Input.isRecord(value) || value.version !== 1 || !Array.isArray(value.waits))
         throw new Error(`Wait state is invalid: ${filePath}`);
     if (value.notifications !== undefined && !Array.isArray(value.notifications))
         throw new Error(`Wait notifications are invalid: ${filePath}`);
@@ -508,13 +509,9 @@ function readDocument(filePath: string): WaitDocument {
 }
 
 function readString(value: JsonValue, field: string): string | undefined {
-    return isRecord(value) && typeof value[field] === "string"
+    return Input.isRecord(value) && typeof value[field] === "string"
         ? value[field]
         : undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 async function delay(ms: number, signal?: AbortSignal): Promise<void> {

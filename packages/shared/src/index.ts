@@ -5,7 +5,7 @@ export { ControlLifecycleManager, ControlLogger, ControlPidFile } from "./client
 export { ControlPathHome, ControlPathRuntime, ControlSocketFile, hashWorkspaceEnvKey, isWindowsNamedPipePath, normalizeWorkspaceEnvKeyPath, removeControlIpcEndpoint } from "./client/Path.js";
 export { withRequestTimeout } from "./client/Request.js";
 export { ServerSession } from "./client/Session.js";
-export { readStreamGap, type InstanceEventRecord, type InstanceEventSource, type InstanceEventStreamGap, type InstanceEventStreamPort, type InstanceEventStreamSlice, STREAM_GAP_CODE, type StreamMessage } from "./client/Stream.js";
+export { isStreamGapError, readStreamGap, type InstanceEventRecord, type InstanceEventSource, type InstanceEventStreamGap, type InstanceEventStreamPort, type InstanceEventStreamSlice, STREAM_GAP_CODE, type StreamMessage } from "./client/Stream.js";
 export { type AuthExplainActor, type AuthExplainEffectiveSpace, type AuthExplainRequest, type AuthExplainResult, type AuthStatus, generateOAuth2ApprovalToken, type OAuthApprovalDecision, type OAuthApprovalKind, type OAuthApprovalRequest } from "./control/auth/Model.js";
 export { type AuthTransport, createAuthTransport } from "./control/auth/Transport.js";
 export { AuthViewModel } from "./control/auth/ViewModel.js";
@@ -26,7 +26,7 @@ export { ConfigViewModel } from "./control/config/ViewModel.js";
 export { InstanceConfigViewModel } from "./control/instance/ViewModel.js";
 export { type ReverseControlMessage, type ReverseDeviceCodeResult, type ReverseDirectCandidate, type ReverseDirectEndpointsControlMessage, type ReverseEnrollmentRequest, type ReverseInviteCreateInput, type ReverseInviteCreateResult, type ReverseInviteRecord, type ReverseMigrateCancelControlMessage, type ReverseMigrateControlMessage, type ReverseMigrationDirective, type ReverseSseFrame, type ReverseUpstreamBatch, type ReverseWorkerConnectionState } from "./execution/reverse/Model.js";
 export { isReverseInviteCode, reverseInviteCommands } from "./execution/reverse/InviteCommand.js";
-export { type ConnectionTransport, createConnectionTransport } from "./execution/reverse/Transport.js";
+export { type ConnectionTransport, createConnectionTransport, type PeerTransport, createPeerTransport } from "./execution/reverse/Transport.js";
 export { type DebugInvocationSummary, type DebugPatchLoadRequest, type DebugPatchScope, type DebugPatchSummary, type DebugTargetSummary } from "./control/debug/Model.js";
 export { createDebugTransport, type DebugTransport } from "./control/debug/Transport.js";
 export {
@@ -255,3 +255,23 @@ export {
     type QrMatrix,
 } from "./mobile/QrCode.js";
 export { CONTROL_CONFIG_CORE_JSON_SCHEMA, getControlConfigCoreJsonSchema, type ControlConfigJsonSchemaSection } from "./control/config/Schema.js";
+export { Errors } from "./util/Errors.js";
+export { Input, type InputFail, type ReadIntegerOptions, type ReadStringOptions } from "./util/Input.js";
+export { Format, type JsonFormatLimits } from "./util/Format.js";
+export { Protocol } from "./util/Protocol.js";
+export {
+    ControlObject,
+    type ControlObjectDefinitionSpec,
+    type ControlObjectDispatchHandler,
+    type ControlObjectExtraDefinition,
+    type ControlObjectHandleView,
+    type ControlObjectInvocationContext,
+    type ControlObjectMethodDescriptor,
+    type ControlObjectMethodHandler,
+    type ControlObjectMethodSpec,
+    type ControlObjectSpec,
+    type ControlObjectVisibility,
+} from "./util/ControlObject.js";
+export { KeyedMutex, KeyedReadWriteLock } from "./util/Lock.js";
+export { Fs, type AtomicWriteFileOptions, type AtomicWriteJsonOptions } from "./util/Fs.js";
+export { Http } from "./util/Http.js";

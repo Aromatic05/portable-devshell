@@ -1,8 +1,7 @@
-// Reverse enrollment belongs to the Control connection domain; observed
-// connection state belongs to the instance process snapshot.
-
-import { bindObjectPath } from "../../client/Object.js";
+import { createObjectTransport } from "../../client/Object.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
+import type { PeerOfferExchangeResult } from "../../transport/endpoint/PeerManager.js";
+import type { SignedPeerCredential } from "../../transport/endpoint/SecurePeer.js";
 import type {
     ReverseDeviceCodeResult,
     ReverseInviteCreateInput,
@@ -23,17 +22,29 @@ export interface ConnectionTransport {
     startMigration(input: { controllerUrl: string; spkiSha256?: string }, signal?: AbortSignal): Promise<ReverseMigrationDirective>;
 }
 
-export function createConnectionTransport(endpoint: Endpoint): ConnectionTransport {
-    const obj = bindObjectPath(endpoint, "/network/reverse");
-    return {
-        cancelMigration: (signal) => obj.invoke("cancelMigration", {}, { signal }),
-        createCode: (instance, signal) => obj.invoke("createCode", { instance }, { signal }),
-        createInvite: (input = {}, signal) => obj.invoke("createInvite", { ...input }, { signal }),
-        getMigrationStatus: (signal) => obj.invoke("getMigrationStatus", {}, { signal }),
-        listInvites: (signal) => obj.invoke("listInvites", {}, { signal }),
-        revokeInvite: (inviteId, signal) => obj.invoke("revokeInvite", { inviteId }, { signal }),
-        revokeToken: (instance, signal) => obj.invoke("revokeToken", { instance }, { signal }),
-        rotateToken: (instance, signal) => obj.invoke("rotateToken", { instance }, { signal }),
-        startMigration: (input, signal) => obj.invoke("startMigration", input, { signal }),
-    };
+export const createConnectionTransport = (endpoint: Endpoint): ConnectionTransport =>
+    createObjectTransport(endpoint, "/network/reverse", {
+        cancelMigration: "empty", createCode: "instance", createInvite: "passthrough",
+        getMigrationStatus: "empty", listInvites: "empty", revokeInvite: "inviteId",
+        revokeToken: "instance", rotateToken: "instance", startMigration: "passthrough",
+    });
+
+export interface PeerTransport {
+    authorize<T = SignedPeerCredential & { grantId: string; expiresAt: number }>(
+        input: { readonly targetHost: string; readonly allowedPorts: readonly string[]; readonly publicKey: string; readonly metadata?: Record<string, unknown> },
+        signal?: AbortSignal,
+    ): Promise<T>;
+    connect(input: { readonly initiatorHost: string; readonly targetHost: string; readonly allowedPorts: readonly string[]; readonly stunServers?: readonly string[] }, signal?: AbortSignal): Promise<unknown>;
+    discover(targetHost: string, signal?: AbortSignal): Promise<unknown>;
+    grants(host?: string, signal?: AbortSignal): Promise<unknown>;
+    list(signal?: AbortSignal): Promise<unknown>;
+    offer(input: { readonly targetHost: string; readonly offerSdp: string }, signal?: AbortSignal): Promise<PeerOfferExchangeResult>;
+    renew(grantId: string, signal?: AbortSignal): Promise<SignedPeerCredential & { grantId: string; expiresAt: number }>;
+    revoke(input: { readonly grantId?: string; readonly host?: string; readonly reason?: string }, signal?: AbortSignal): Promise<unknown>;
 }
+
+export const createPeerTransport = (endpoint: Endpoint): PeerTransport =>
+    createObjectTransport(endpoint, "/network/peers", {
+        authorize: "passthrough", connect: "passthrough", discover: "targetHost", grants: ["host"],
+        list: "empty", offer: "passthrough", renew: "grantId", revoke: "passthrough",
+    });

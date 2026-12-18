@@ -1,5 +1,5 @@
-import { bindObjectPath } from "../../client/Object.js";
-import { EventStreamReader, readStreamGapPayload, type EventStreamPort } from "../../client/Stream.js";
+import { createObjectTransport, openObjectEventStream } from "../../client/Object.js";
+import type { EventStreamPort } from "../../client/Stream.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import type { JsonValue } from "../../types/Json.js";
 import type { ContextExternalBinding, ContextInstanceReference, ContextQuery, ContextRecord } from "./Model.js";
@@ -32,34 +32,21 @@ export interface ContextTransport {
     reconcileInstance(instance: string, signal?: AbortSignal): Promise<void>;
 }
 
-export function createContextTransport(endpoint: Endpoint): ContextTransport {
-    const obj = bindObjectPath(endpoint, "/contexts");
-    return {
-        snapshot: async (signal) => readContextSnapshot(await obj.invoke("snapshot", undefined, { signal })),
-        subscribe: async (fromRevision) => new EventStreamReader(
-            await obj.subscribe({ fromRevision }),
-            { decodeEvent: readContextChangeEvent, readGap: readStreamGapPayload },
-        ),
-        disable: (ctxId, signal) => obj.invoke("disable", { ctxId }, { signal }),
-        ensureAutoSession: (input, signal) => obj.invoke(
-            "ensureAutoSession",
-            {
-                ...(input.autoRemote === undefined ? {} : { autoRemote: input.autoRemote }),
-                instance: input.instance,
-                ...(input.principal === undefined ? {} : { principal: input.principal }),
-                workspace: input.workspace,
-            },
-            { signal },
-        ),
-        list: (query, signal) => obj.invoke("list", query, { signal }),
-        renew: (ctxId, signal) => obj.invoke("renew", { ctxId }, { signal }),
-        resolve: (input, signal) => obj.invoke("resolve", input, { signal }),
-        referenceInstance: (ctxId, instance, signal) => obj.invoke("referenceInstance", { ctxId, instance }, { signal }),
-        validateForInstance: (ctxId, instance, signal) => obj.invoke("validateForInstance", { ctxId, instance }, { signal }),
-        detachInstance: (instance, signal) => obj.invoke("detachInstance", { instance }, { signal }),
-        reconcileInstance: async (instance, signal) => { await obj.invoke("reconcileInstance", { instance }, { signal }); },
-    };
-}
+export const createContextTransport = (endpoint: Endpoint): ContextTransport =>
+    createObjectTransport<ContextTransport>(
+        endpoint,
+        "/contexts",
+        {
+            detachInstance: "instance", disable: "ctxId", ensureAutoSession: "passthrough",
+            list: "passthrough", referenceInstance: ["ctxId", "instance"], renew: "ctxId",
+            resolve: "passthrough", validateForInstance: ["ctxId", "instance"],
+        },
+        (obj) => ({
+            reconcileInstance: async (instance, signal) => { await obj.invoke("reconcileInstance", { instance }, { signal }); },
+            snapshot: async (signal) => readContextSnapshot(await obj.invoke("snapshot", undefined, { signal })),
+            subscribe: (fromRevision) => openObjectEventStream(obj, { fromRevision }, readContextChangeEvent),
+        }),
+    );
 
 function readContextSnapshot(value: JsonValue | undefined): ContextSnapshot {
     const r = typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;

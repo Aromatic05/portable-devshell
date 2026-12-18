@@ -8,12 +8,12 @@ import {
     type ControlPortStreamHandler,
     type JsonValue,
     type MessageStream,
+    Input,
+    type ControlObjectSpec,
 } from "@portable-devshell/shared";
-import type { ControlObjectSpec } from "../util/ControlObject.js";
-import { isRecord, readRecord } from "../util/Input.js";
 import type { ObjectCoreRuntime } from "./Api.js";
 import type { ObjectRegistry, ObjectRegistryChangeEvent } from "./Registry.js";
-import type { StreamNode, StreamRetention } from "./Storage.js";
+import type { StreamEvent, StreamNode, StreamReadResult, StreamRetention } from "./Storage.js";
 import {
     CONTROL_ROOT_UUID,
     ObjectError,
@@ -51,7 +51,7 @@ export function registerEventStreams(
             scope: "control",
         });
         core.dispatcher.registerHandler(id, (handle, _method, input) => {
-            const query = readRecord(input, "stream.read");
+            const query = Input.record(input, "stream.read");
             const stream = core.registry.getStream(handle.uuid);
             if (!stream) throw new Error(`Stream not found: ${handle.path}`);
             if ((query.fromSeq !== undefined || query.uuid !== undefined) && query.uuid !== handle.uuid) {
@@ -127,7 +127,7 @@ export function attachObjectChangeStream(
 }
 
 const requireObjectPayload = (raw: unknown, op: string): Record<string, JsonValue> =>
-    isRecord(raw) ? (raw as Record<string, JsonValue>) : invalidObjectRequest(`object.${op} requires an object payload.`);
+    Input.isRecord(raw) ? (raw as Record<string, JsonValue>) : invalidObjectRequest(`object.${op} requires an object payload.`);
 const requireNonEmptyField = (payload: Record<string, JsonValue>, field: string, op: string): string => {
     const v = payload[field];
     if (typeof v !== "string" || v.trim().length === 0) invalidObjectRequest(`object.${op} requires a non-empty ${field}.`);
@@ -184,7 +184,8 @@ function serializeVisibleObject(entry: VisibleObjectEntry): JsonValue {
     } as unknown as JsonValue;
 }
 
-function watchRoot(stream: MessageStream, { dispatcher, registry }: ObjectCoreRuntime, principal: Principal): void {
+function watchRoot(stream: MessageStream, { dispatcher, registry }: ObjectCoreRuntime, principal: Principal, signal?: AbortSignal): void {
+    if (signal?.aborted) return;
     const snapshot = (): string => {
         const access = new Map<string, string>();
         return JSON.stringify(dispatcher.headers(principal, undefined, access).map((node) => [node, access.get(node.uuid) ?? ""]));
@@ -192,7 +193,14 @@ function watchRoot(stream: MessageStream, { dispatcher, registry }: ObjectCoreRu
     let previous = snapshot();
     let pending = false;
     let closed = false;
-    const close = () => { closed = true; unsubscribe(); };
+    const close = () => {
+        if (closed) return;
+        closed = true;
+        unsubscribe();
+        if (typeof offCancel === "function") offCancel();
+        if (typeof offClose === "function") offClose();
+        signal?.removeEventListener("abort", close);
+    };
     const unsubscribe = registry.onChange(() => {
         if (pending || closed) return;
         pending = true;
@@ -205,9 +213,102 @@ function watchRoot(stream: MessageStream, { dispatcher, registry }: ObjectCoreRu
             void stream.send({ name: "event", payload: { revision: registry.revision } }).catch(close);
         });
     });
-    stream.onCancel(close);
-    stream.onClose(close);
+    const offCancel = stream.onCancel(close);
+    const offClose = stream.onClose(close);
+    signal?.addEventListener("abort", close, { once: true });
     void stream.send({ name: "seed", payload: { revision: registry.revision } }).catch(close);
+}
+
+export interface AttachStreamNodeOptions {
+    readonly authorize?: () => boolean;
+    readonly formatEvent?: (entry: StreamEvent) => { readonly payload: JsonValue; readonly seq?: number };
+    readonly formatGap?: (page: StreamReadResult, requestedFromSeq: number) => { readonly payload: JsonValue; readonly seq?: number };
+    readonly formatSeed?: (page: StreamReadResult) => JsonValue;
+    readonly fromSeq?: number;
+    readonly limit?: number;
+    readonly onExternalChange?: (closeIfDenied: () => void) => () => void;
+    readonly perEventAfterSeed?: boolean;
+    readonly signal?: AbortSignal;
+}
+
+export async function attachStreamNode(
+    stream: MessageStream,
+    source: StreamNode,
+    options: AttachStreamNodeOptions = {},
+): Promise<void> {
+    let cursor = options.fromSeq;
+    let seeded = false;
+    let closed = false;
+    let sending = false;
+    let pending = true;
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+    const cleanups: (() => void)[] = [];
+    const close = () => {
+        if (closed) return;
+        closed = true;
+        for (const fn of cleanups.splice(0)) fn();
+        options.signal?.removeEventListener("abort", close);
+        void stream.close().catch((error: unknown) => console.warn(error));
+        resolveDone();
+    };
+    async function drain(): Promise<void> {
+        if (sending) return;
+        sending = true;
+        try {
+            while (pending && !closed) {
+                pending = false;
+                if (options.authorize && !options.authorize()) { close(); return; }
+                const requested = cursor;
+                const page = source.read({ fromSeq: cursor, ...(options.limit === undefined ? {} : { limit: options.limit }) });
+                if (page.gap) {
+                    cursor = page.oldestSeq;
+                    seeded = options.perEventAfterSeed === true;
+                    pending = cursor <= page.headSeq;
+                    const gapMsg = options.formatGap ? options.formatGap(page, requested ?? page.oldestSeq) : { payload: page as unknown as JsonValue };
+                    await stream.send({ name: "gap", payload: gapMsg.payload, ...(gapMsg.seq === undefined ? {} : { seq: gapMsg.seq }) });
+                    continue;
+                }
+                if (seeded && options.perEventAfterSeed) {
+                    for (const entry of page.events) {
+                        if (closed) return;
+                        const ev = options.formatEvent ? options.formatEvent(entry) : { payload: entry as unknown as JsonValue, seq: entry.seq };
+                        await stream.send({ name: "event", payload: ev.payload, ...(ev.seq === undefined ? {} : { seq: ev.seq }) });
+                        cursor = entry.seq + 1;
+                    }
+                    pending = (cursor ?? 1) <= page.headSeq;
+                    continue;
+                }
+                const isSingleLiveEvent = seeded && page.events.length === 1 && page.events[0]!.seq === page.headSeq;
+                cursor = (page.events.at(-1)?.seq ?? page.headSeq) + 1;
+                seeded = true;
+                pending = cursor <= page.headSeq;
+                if (isSingleLiveEvent) {
+                    const entry = page.events[0]!;
+                    const ev = options.formatEvent ? options.formatEvent(entry) : { payload: entry as unknown as JsonValue };
+                    await stream.send({ name: "event", payload: ev.payload, ...(ev.seq === undefined ? {} : { seq: ev.seq }) });
+                } else {
+                    await stream.send({ name: "seed", payload: options.formatSeed ? options.formatSeed(page) : (page as unknown as JsonValue) });
+                }
+            }
+        } finally {
+            sending = false;
+        }
+    }
+    if (options.signal?.aborted) { close(); return; }
+    for (const off of [stream.onCancel(close), stream.onClose(close), source.subscribe(() => { pending = true; void drain().catch(close); })]) {
+        if (typeof off === "function") cleanups.push(off);
+    }
+    const offExternal = options.onExternalChange?.(() => { if (options.authorize && !options.authorize()) close(); });
+    if (offExternal) cleanups.push(offExternal);
+    options.signal?.addEventListener("abort", close, { once: true });
+    try {
+        await drain();
+    } catch {
+        close();
+        return;
+    }
+    if (!closed) await done;
 }
 
 function watchEvents(
@@ -217,53 +318,22 @@ function watchEvents(
     principal: Principal,
     handle: ObjectHandle,
     payload: Record<string, JsonValue>,
+    signal?: AbortSignal,
 ): void {
-    const isAuthorized = () => core.dispatcher.explain(principal, handle, "read").allowed;
-    if (!isAuthorized()) invalidObjectRequest("Stream is not readable.");
+    const authorize = () => core.dispatcher.explain(principal, handle, "read").allowed;
+    if (!authorize()) invalidObjectRequest("Stream is not readable.");
     if (
         ((payload.uuid !== undefined || payload.fromSeq !== undefined) && payload.uuid !== source.uuid) ||
         (payload.fromSeq !== undefined && (!Number.isSafeInteger(payload.fromSeq) || Number(payload.fromSeq) < 1))
     ) {
         invalidObjectRequest("A stream cursor requires the matching UUID and sequence.");
     }
-    let cursor = payload.fromSeq as number | undefined;
-    let seeded = false;
-    let closed = false;
-    let sending = false;
-    let pending = true;
-    const close = () => {
-        if (closed) return;
-        closed = true;
-        offStream();
-        offRegistry();
-        void stream.close().catch((error: unknown) => console.warn(error));
-    };
-    async function drain(): Promise<void> {
-        if (sending) return;
-        sending = true;
-        try {
-            while (pending && !closed) {
-                pending = false;
-                if (!isAuthorized()) { close(); return; }
-                const page = source.read({ fromSeq: cursor });
-                const isSingleLiveEvent = seeded && page.events.length === 1 && page.events[0]!.seq === page.headSeq;
-                cursor = page.gap ? page.oldestSeq : (page.events.at(-1)?.seq ?? page.headSeq) + 1;
-                seeded = !page.gap;
-                pending = cursor <= page.headSeq;
-                await stream.send({
-                    name: page.gap ? "gap" : isSingleLiveEvent ? "event" : "seed",
-                    payload: (isSingleLiveEvent ? page.events[0] : page) as unknown as JsonValue,
-                });
-            }
-        } finally {
-            sending = false;
-        }
-    }
-    const offStream = source.subscribe(() => { pending = true; void drain().catch(close); });
-    const offRegistry = core.registry.onChange(() => { if (!isAuthorized()) close(); });
-    stream.onCancel(close);
-    stream.onClose(close);
-    void drain().catch(close);
+    void attachStreamNode(stream, source, {
+        authorize,
+        fromSeq: payload.fromSeq as number | undefined,
+        onExternalChange: (check) => core.registry.onChange(check),
+        signal,
+    });
 }
 
 export function createObjectRouteModule(options: ObjectRouteModuleOptions): ControlPortDefinition {
@@ -271,7 +341,7 @@ export function createObjectRouteModule(options: ObjectRouteModuleOptions): Cont
         "object",
         {
             list: (request, context) => {
-                const payload = request.payload === undefined ? {} : isRecord(request.payload) ? request.payload : invalidObjectRequest("object.list payload must be an object.");
+                const payload = request.payload === undefined ? {} : Input.isRecord(request.payload) ? request.payload : invalidObjectRequest("object.list payload must be an object.");
                 const principal = resolvePrincipal(context, payload.as, options);
                 const prefix = payload.prefix === undefined ? undefined : typeof payload.prefix === "string" ? payload.prefix : invalidObjectRequest("object.list prefix must be a string.");
                 try {
@@ -318,10 +388,10 @@ export function createObjectRouteModule(options: ObjectRouteModuleOptions): Cont
                 const path = requireNonEmptyField(payload, "path", "subscribe");
                 const principal = resolvePrincipal(context, payload.as, options);
                 try {
-                    if (path === "/") { watchRoot(stream, options.objectCore, principal); return; }
+                    if (path === "/") { watchRoot(stream, options.objectCore, principal, context.signal); return; }
                     const handle = options.objectCore.dispatcher.resolve(principal, path);
                     const source = options.objectCore.registry.getStream(handle.uuid);
-                    if (source) { watchEvents(stream, options.objectCore, source, principal, handle, payload); return; }
+                    if (source) { watchEvents(stream, options.objectCore, source, principal, handle, payload, context.signal); return; }
                     if (!isOwnerPrincipal(principal)) invalidObjectRequest("Management subscriptions require owner authority.");
                 } catch (error) { mapObjectError(error); }
                 const subscriber = options.subscriptions?.[path];

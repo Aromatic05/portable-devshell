@@ -8,6 +8,7 @@ import {
     TRANSPORT_RPC_RESULT_UNCERTAIN_CODE,
     type JsonValue,
     type ToolCallContext,
+    Input,
 } from "@portable-devshell/shared";
 import { randomUUID } from "node:crypto";
 
@@ -30,7 +31,7 @@ export class WorkerToolInvoker {
 
     async confirmWaitLease(owner: string, task: string): Promise<boolean> {
         const result = await this.#waitLeaseRequest("process.wait.confirm", { owner, id: task });
-        return isRecord(result) && result.retained === true;
+        return Input.isRecord(result) && result.retained === true;
     }
 
     async reconcileWaitLeases(owners: readonly string[]): Promise<void> {
@@ -63,7 +64,7 @@ export class WorkerToolInvoker {
             });
 
         const operationId = context?.operationId ?? randomUUID();
-        const command = isRecord(input) ? input.command : undefined;
+        const command = Input.isRecord(input) ? input.command : undefined;
         const createsTask = toolName === "bash_run" || (toolName === "task_manage" && command === "create");
         const taskCreationId = createsTask ? `process-${randomUUID()}` : undefined;
         const awaitCancellationReply = createsTask || toolName === "task_input" ||
@@ -81,7 +82,7 @@ export class WorkerToolInvoker {
                 : events.onEvent((name, message) => {
                       if (
                           name === "progress" &&
-                          isRecord(message) &&
+                          Input.isRecord(message) &&
                           message.operationId === operationId &&
                           message.value !== undefined
                       )
@@ -116,6 +117,3 @@ export class WorkerToolInvoker {
     }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}

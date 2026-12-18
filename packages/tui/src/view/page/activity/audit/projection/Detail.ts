@@ -1,13 +1,9 @@
 import {
     resolveToolOutput,
     type JsonValue,
+    Format,
 } from "@portable-devshell/shared";
 
-import {
-    formatJsonSummary,
-    formatJsonValue,
-    parseJsonFallback,
-} from "../../../../presentation/Json.js";
 
 interface AuditLinkedLog {
     callId?: string;
@@ -45,20 +41,20 @@ export function auditInputText(
     input: JsonValue | undefined,
     fallback: string | undefined,
 ): string {
-    return formatJsonValue(input ?? parseJsonFallback(fallback));
+    return Format.json(input ?? Format.parseJsonFallback(fallback));
 }
 
 export function auditInputSummary(
     input: JsonValue | undefined,
     fallback: string | undefined,
 ): string {
-    return formatJsonSummary(input ?? parseJsonFallback(fallback));
+    return Format.jsonSummary(input ?? Format.parseJsonFallback(fallback));
 }
 
 export function auditOutputText(output: JsonValue | undefined): string {
-    return formatJsonValue(output ?? "-");
+    return Format.json(output ?? "-");
 }
 
 export function auditOutputSummary(output: JsonValue | undefined): string {
-    return formatJsonSummary(output ?? "-");
+    return Format.jsonSummary(output ?? "-");
 }

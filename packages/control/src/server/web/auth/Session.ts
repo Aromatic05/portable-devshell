@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname } from "node:path";
@@ -8,8 +8,9 @@ type HttpHost = Pick<ControlHttpLease, "registerRawRoute">;
 import {
     CONTROL_WEB_BASE_PATH,
     type ControlWebAuthConfig,
+    Protocol,
+    Http,
 } from "@portable-devshell/shared";
-import { normalizeBasePath } from "../../../util/Fs.js";
 
 const DEFAULT_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 const DEFAULT_MOBILE_PAIR_TTL_MS = 5 * 60 * 1_000;
@@ -49,7 +50,7 @@ export class ControlWebSessionService {
     constructor(options: ControlWebSessionServiceOptions = {}) {
         this.#auth = options.auth ?? { mode: "none" };
         this.#authFingerprint = computeAuthFingerprint(this.#auth);
-        this.#basePath = normalizeBasePath(
+        this.#basePath = Protocol.normalizeBasePath(
             options.basePath ?? CONTROL_WEB_BASE_PATH,
         );
         this.#maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS;
@@ -102,13 +103,13 @@ export class ControlWebSessionService {
             sessionPath,
             (request, response) => {
                 if (!this.authorize(request)) {
-                    writeJson(response, 200, {
+                    Http.writeJson(response, 200, {
                         auth: this.#auth.mode,
                         authenticated: false,
                     });
                     return;
                 }
-                writeJson(response, 200, {
+                Http.writeJson(response, 200, {
                     auth: this.#auth.mode,
                     authenticated: true,
                 });
@@ -190,12 +191,12 @@ export class ControlWebSessionService {
         if (match === null) {
             return false;
         }
-        return constantTimeEquals(match[1]!, this.#auth.token);
+        return Http.constantTimeEquals(match[1]!, this.#auth.token);
     }
 
     authorizeToken(request: IncomingMessage): string | undefined {
         this.#prune();
-        const token = readCookie(request.headers.cookie, SESSION_COOKIE_NAME);
+        const token = Http.readCookie(request.headers.cookie, SESSION_COOKIE_NAME);
         if (token === undefined) {
             return undefined;
         }
@@ -234,7 +235,7 @@ export class ControlWebSessionService {
     ): Promise<void> {
         if (this.#auth.mode === "none") {
             this.setSessionCookie(response);
-            writeJson(response, 200, { auth: "none", authenticated: true });
+            Http.writeJson(response, 200, { auth: "none", authenticated: true });
             return;
         }
         let body: string;
@@ -259,14 +260,14 @@ export class ControlWebSessionService {
             return;
         }
         this.setSessionCookie(response);
-        writeJson(response, 200, { auth: this.#auth.mode, authenticated: true });
+        Http.writeJson(response, 200, { auth: this.#auth.mode, authenticated: true });
     }
 
     #consumePairCode(candidate: string): boolean {
         this.#prunePairCodes();
         let matchedKey: string | undefined;
         for (const stored of this.#pairCodes.keys()) {
-            if (constantTimeEquals(candidate, stored)) {
+            if (Http.constantTimeEquals(candidate, stored)) {
                 matchedKey = stored;
             }
         }
@@ -286,7 +287,7 @@ export class ControlWebSessionService {
 
     #create(response: ServerResponse): void {
         this.setSessionCookie(response);
-        writeJson(response, 200, { authenticated: true });
+        Http.writeJson(response, 200, { authenticated: true });
     }
 
     #registerSession(): string {
@@ -335,7 +336,7 @@ export class ControlWebSessionService {
     }
 
     #revoke(request: IncomingMessage): void {
-        const token = readCookie(request.headers.cookie, SESSION_COOKIE_NAME);
+        const token = Http.readCookie(request.headers.cookie, SESSION_COOKIE_NAME);
         if (token !== undefined) {
             this.#deleteSession(token);
         }
@@ -469,36 +470,6 @@ function computeAuthFingerprint(auth: ControlWebAuthConfig): string {
     return hash.digest("hex");
 }
 
-function constantTimeEquals(left: string, right: string): boolean {
-    const leftBuffer = Buffer.from(left, "utf8");
-    const rightBuffer = Buffer.from(right, "utf8");
-    if (leftBuffer.length !== rightBuffer.length) {
-        return false;
-    }
-    return timingSafeEqual(leftBuffer, rightBuffer);
-}
-
-function readCookie(
-    header: string | undefined,
-    name: string,
-): string | undefined {
-    if (header === undefined) {
-        return undefined;
-    }
-    for (const segment of header.split(";")) {
-        const separator = segment.indexOf("=");
-        if (separator < 0) {
-            continue;
-        }
-        if (segment.slice(0, separator).trim() !== name) {
-            continue;
-        }
-        const value = segment.slice(separator + 1).trim();
-        return value.length === 0 ? undefined : value;
-    }
-    return undefined;
-}
-
 function writeNoContent(response: ServerResponse): void {
     response.statusCode = 204;
     response.setHeader("Cache-Control", "no-store");
@@ -511,20 +482,7 @@ function writeJsonError(
     message: string,
     extra: Record<string, string> = {},
 ): void {
-    writeJson(response, statusCode, { error: message, ...extra });
-}
-
-function writeJson(
-    response: ServerResponse,
-    statusCode: number,
-    value: Record<string, boolean | string>,
-): void {
-    const body = JSON.stringify(value);
-    response.statusCode = statusCode;
-    response.setHeader("Cache-Control", "no-store");
-    response.setHeader("Content-Type", "application/json; charset=utf-8");
-    response.setHeader("Content-Length", Buffer.byteLength(body));
-    response.end(body);
+    Http.writeJson(response, statusCode, { error: message, ...extra });
 }
 
 function readLimitedBody(

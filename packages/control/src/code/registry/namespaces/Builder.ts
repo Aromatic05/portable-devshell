@@ -1,10 +1,9 @@
-import { controlErrorCodes, createRemoteError, type JsonValue } from "@portable-devshell/shared";
+import { controlErrorCodes, createRemoteError, type JsonValue, Input } from "@portable-devshell/shared";
 import type {
     CodeAudience, CodeExecutionPrincipal, CodeMethodDescriptor, CodeMethodInvocationContext,
     CodeObjectDescriptor, CodeObjectScopeLevel, ControlCodeObjectProviderOptions,
 } from "../../Api.js";
 import type { CodeTargetRouting } from "../../Routing.js";
-import { readRecord, readString } from "../../../util/Input.js";
 
 export interface ControlNamespaceDeps {
     readonly options: ControlCodeObjectProviderOptions;
@@ -100,7 +99,7 @@ export async function invokeNamespaceMethod(
     context: CodeMethodInvocationContext,
     deps: ControlNamespaceDeps,
 ): Promise<JsonValue | undefined> {
-    const record = asRecord(input);
+    const record = Input.record(input, "Arguments", () => new TypeError("Arguments must be a JSON object."));
     const method = namespace.methods.find((entry) => entry.name === methodName);
     if (!method) throw new Error(`Unknown method devshell.${namespace.id}.${methodName}`);
     const operation = `devshell.${namespace.id}.${methodName}`;
@@ -124,11 +123,8 @@ export async function invokeNamespaceMethod(
     return await method.handler(record, context, deps);
 }
 
-export const asRecord = (value: JsonValue): Record<string, JsonValue> =>
-    readRecord<Record<string, JsonValue>>(value, "Arguments", () => new TypeError("Arguments must be a JSON object."));
-
 export const requireString = (input: Record<string, JsonValue>, key: string): string =>
-    readString(input[key], key, undefined, () => new TypeError(`Missing required string field "${key}".`));
+    Input.string(input[key], key, undefined, () => new TypeError(`Missing required string field "${key}".`));
 
 export function requirePort<T>(value: T | undefined, label: string): T {
     if (value === undefined) {

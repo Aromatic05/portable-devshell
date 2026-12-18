@@ -1,3 +1,4 @@
+import { Input } from "../../util/Input.js";
 import type { JsonValue } from "../../types/Json.js";
 
 type ResultRecord = Record<string, JsonValue>;
@@ -13,10 +14,10 @@ export function compactProcessModelOutput(
     source: ResultRecord,
     reserveRecovery = false,
 ): ResultRecord {
-    if (isRecord(source.error)) return source;
+    if (Input.isRecord(source.error)) return source;
 
     const result = { ...source };
-    const descriptor = isRecord(source.task) ? source.task : undefined;
+    const descriptor = Input.isRecord(source.task) ? source.task : undefined;
     const task = typeof source.task === "string" ? source.task
         : typeof descriptor?.id === "string" ? descriptor.id : undefined;
     const running = source.termination === "running" ||
@@ -44,7 +45,7 @@ export function compactProcessModelOutput(
     for (const stream of ["stdout", "stderr"] as const) {
         const truncated = source[stream + "Truncated"] === true;
         const artifact = source[stream + "Artifact"];
-        const artifactPartial = isRecord(artifact) && artifact.artifactTruncated === true ||
+        const artifactPartial = Input.isRecord(artifact) && artifact.artifactTruncated === true ||
             source[stream + "ArtifactTruncated"] === true;
         delete result[stream + "Artifact"];
         delete result[stream + "ArtifactTruncated"];
@@ -64,7 +65,7 @@ export function compactProcessModelOutput(
     // For a running task the id is also its implicit running-state marker.
     // Terminal observations keep a handle only if another observation may be needed.
     const needsTask = reserveRecovery || running || incomplete ||
-        source.detached === true || isRecord(source.waitError) ||
+        source.detached === true || Input.isRecord(source.waitError) ||
         result.humanControl === true || result.alternateScreen === true ||
         (task !== undefined && source.termination === undefined &&
             source.exitCode === undefined && source.termSignal === undefined);
@@ -73,6 +74,3 @@ export function compactProcessModelOutput(
     return result;
 }
 
-function isRecord(value: JsonValue | undefined): value is ResultRecord {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}

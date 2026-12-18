@@ -1,4 +1,5 @@
 import {
+    Errors,
     createRemoteError,
     runtimeErrorCodes,
     type JsonValue,
@@ -96,15 +97,6 @@ export function createErrorFromBody(body: RemoteErrorBody): Error {
 }
 
 export function getErrorCode(error: unknown, fallback: string): string {
-    if (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        typeof error.code === "string"
-    ) {
-        return error.code;
-    }
-
-    return fallback;
+    return Errors.code(error) ?? fallback;
 }
 

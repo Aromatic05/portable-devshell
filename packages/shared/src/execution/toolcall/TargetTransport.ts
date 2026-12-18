@@ -1,3 +1,4 @@
+import { Input } from "../../util/Input.js";
 import { asInstanceName } from "../../types/Instance.js";
 import type { JsonValue } from "../../types/Json.js";
 import {
@@ -231,7 +232,7 @@ export async function receiveToolCallResult(
 ): Promise<JsonValue> {
     let callbackTail = Promise.resolve();
     const offData = stream.onData((message) => {
-        const entry = record(message);
+        const entry = Input.asRecord(message);
         if (entry?.name === "progress") {
             request.onProgress?.((entry.payload ?? null) as JsonValue);
             return;
@@ -298,7 +299,7 @@ async function invokeCallback(
     callback: CallbackMessage,
     onProgress: (progress: JsonValue) => void,
 ): Promise<JsonValue> {
-    const payload = record(callback.payload);
+    const payload = Input.asRecord(callback.payload);
     if (payload === undefined)
         throw new TypeError(`Invalid ToolCall ${callback.kind} callback payload.`);
     switch (callback.kind) {
@@ -411,9 +412,9 @@ export class ToolCallCallbackServer {
     }
 
     #accept(message: unknown): void {
-        const entry = record(message);
+        const entry = Input.asRecord(message);
         if (entry?.name === "abort") {
-            const payload = record(entry.payload);
+            const payload = Input.asRecord(entry.payload);
             this.#controller.abort(new Error(typeof payload?.message === "string" ? payload.message : "ToolCall cancelled."));
             return;
         }
@@ -424,7 +425,7 @@ export class ToolCallCallbackServer {
                 entry.name !== "callback.progress")
         )
             return;
-        const payload = record(entry.payload);
+        const payload = Input.asRecord(entry.payload);
         if (payload === undefined || typeof payload.id !== "number") return;
         const pending = this.#pending.get(payload.id);
         if (pending === undefined) return;
@@ -450,8 +451,8 @@ export class ToolCallCallbackServer {
 }
 
 function readDispatchOpenPayload(value: unknown): DispatchOpenPayload {
-    const input = record(value);
-    const callbacks = record(input?.callbacks);
+    const input = Input.asRecord(value);
+    const callbacks = Input.asRecord(input?.callbacks);
     if (
         input === undefined ||
         typeof input.callId !== "string" ||
@@ -478,7 +479,7 @@ function readDispatchOpenPayload(value: unknown): DispatchOpenPayload {
 }
 
 function readCallbackMessage(value: unknown): CallbackMessage {
-    const input = record(value);
+    const input = Input.asRecord(value);
     if (
         input === undefined ||
         typeof input.id !== "number" ||
@@ -500,8 +501,8 @@ function readCallbackMessage(value: unknown): CallbackMessage {
 }
 
 function readHookValue(value: unknown): ToolCallHookValue {
-    const input = record(value);
-    const context = record(input?.context);
+    const input = Input.asRecord(value);
+    const context = Input.asRecord(input?.context);
     if (
         input === undefined ||
         context === undefined ||
@@ -519,7 +520,7 @@ function readHookValue(value: unknown): ToolCallHookValue {
 }
 
 function readReviewResult(value: unknown): ToolCallReviewResult {
-    const input = record(value);
+    const input = Input.asRecord(value);
     if (
         input === undefined ||
         (input.decision !== "continue" && input.decision !== "reject")
@@ -536,7 +537,7 @@ function waitForTerminal(stream: MessageStream): Promise<unknown> {
 }
 
 function readTerminalResult(value: unknown): JsonValue {
-    const input = record(value);
+    const input = Input.asRecord(value);
     if (input?.ok === true) return (input.result ?? null) as JsonValue;
     if (input?.ok === false) throw readWireFailure(input);
     throw new TypeError("Invalid ToolCall dispatch terminal response.");
@@ -562,7 +563,7 @@ function wireFailure(error: unknown): WireFailure {
 }
 
 function readWireFailure(value: unknown): Error {
-    const input = record(value);
+    const input = Input.asRecord(value);
     if (input === undefined || !isRemoteErrorBody(input.error))
         return new Error("Remote ToolCall callback failed.");
     let error = errorFromBody(input.error);
@@ -596,8 +597,3 @@ function streamFailure(error: StreamError | undefined): Error {
     });
 }
 
-function record(value: unknown): Record<string, unknown> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? (value as Record<string, unknown>)
-        : undefined;
-}

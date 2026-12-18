@@ -10,7 +10,6 @@ test("artifact record store persists and reloads shares in SQLite", async (t) =>
     t.after(() => rm(root, { force: true, recursive: true }));
 
     const store = new ArtifactRecordStore(root);
-    await store.initialize();
     await store.persistShare({
         authorityInstance: "alpha",
         payloadClosed: false,
@@ -24,7 +23,6 @@ test("artifact record store persists and reloads shares in SQLite", async (t) =>
 
     const reopened = new ArtifactRecordStore(root);
     t.after(() => reopened.dispose());
-    await reopened.initialize();
     const shares = await reopened.loadShares();
     assert.deepEqual(shares.map((s) => s.result.shareId), ["s1"]);
 });

@@ -1,23 +1,22 @@
 import {
-    createRemoteError,
-    controlErrorCodes,
+    Errors,
+    Input,
     type AuthExplainRequest,
     type JsonValue,
 } from "@portable-devshell/shared";
-import { isRecord } from "../../util/Input.js";
 
 export function readAuthExplainInput(payload?: JsonValue): AuthExplainRequest {
-    if (!isRecord(payload)) {
-        throw invalid("auth.explain requires { path, method }.");
+    if (!Input.isRecord(payload)) {
+        throw Errors.invalidTarget("auth.explain requires { path, method }.");
     }
     const path = typeof payload.path === "string" ? payload.path.trim() : "";
     const method = typeof payload.method === "string" ? payload.method.trim() : "";
     if (path.length === 0 || method.length === 0) {
-        throw invalid("auth.explain requires non-empty path and method.");
+        throw Errors.invalidTarget("auth.explain requires non-empty path and method.");
     }
     if (payload.as !== undefined) {
         if (typeof payload.as !== "string" || payload.as.trim().length === 0) {
-            throw invalid("auth.explain optional 'as' target must be a non-empty string.");
+            throw Errors.invalidTarget("auth.explain optional 'as' target must be a non-empty string.");
         }
         return { as: payload.as.trim(), method, path };
     }
@@ -26,11 +25,11 @@ export function readAuthExplainInput(payload?: JsonValue): AuthExplainRequest {
 
 export function readMcpApprovalId(payload?: JsonValue): string {
     if (
-        !isRecord(payload) ||
+        !Input.isRecord(payload) ||
         typeof payload.approvalId !== "string" ||
         payload.approvalId.length === 0
     ) {
-        throw invalid("mcp.decideApproval requires approvalId.");
+        throw Errors.invalidTarget("mcp.decideApproval requires approvalId.");
     }
     return payload.approvalId;
 }
@@ -39,18 +38,10 @@ export function readMcpApprovalDecision(
     payload?: JsonValue,
 ): "approve" | "deny" {
     if (
-        !isRecord(payload) ||
+        !Input.isRecord(payload) ||
         (payload.decision !== "approve" && payload.decision !== "deny")
     ) {
-        throw invalid("mcp.decideApproval requires decision approve or deny.");
+        throw Errors.invalidTarget("mcp.decideApproval requires decision approve or deny.");
     }
     return payload.decision;
-}
-
-function invalid(message: string) {
-    return createRemoteError({
-        code: controlErrorCodes.invalidTarget,
-        message,
-        retryable: false,
-    });
 }

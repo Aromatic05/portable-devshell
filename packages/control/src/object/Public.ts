@@ -3,7 +3,7 @@ import type { CreateObjectCoreOptions, ObjectCoreRuntime } from "./Api.js";
 import { ObjectDispatcher } from "./Dispatcher.js";
 import { RevocationLeaseManager } from "./Lease.js";
 import { SpaceProjection } from "./Projection.js";
-import { ObjectRegistry } from "./Registry.js";
+import { ObjectRegistry, type StateNode } from "./Registry.js";
 import type { ObjectDefinition, ObjectMethodDescriptor } from "./Types.js";
 
 export {
@@ -26,6 +26,7 @@ export { ObjectDispatcher, evaluateCapabilityMethodAccess } from "./Dispatcher.j
 export { RevocationLeaseManager } from "./Lease.js";
 export {
     attachObjectChangeStream,
+    attachStreamNode,
     createObjectRouteModule,
     registerControlObjects,
     registerEventStreams,
@@ -48,6 +49,22 @@ export const BUILTIN_CONTEXT_DEFINITION: ObjectDefinition = Object.freeze({
 
 export const resolveConfiguredInstanceObjectId = (instance: Pick<ControlInstanceConfig, "id" | "name">): string =>
     instance.id ?? deriveLegacyInstanceUuid(instance.name);
+
+export function openRegistryState<T>(
+    databasePath: string,
+    objectRegistry: ObjectRegistry | undefined,
+    path: string,
+    definitionId: string,
+    initial: T,
+): { readonly dispose: () => void; readonly registry: ObjectRegistry; readonly state: StateNode<T> } {
+    const owned = objectRegistry === undefined ? new ObjectRegistry(databasePath) : undefined;
+    const registry = objectRegistry ?? owned!;
+    return {
+        dispose: () => owned?.dispose(),
+        registry,
+        state: registry.ensureState<T>(path, definitionId, initial, "sqlite"),
+    };
+}
 
 export function createObjectCore(options: CreateObjectCoreOptions = {}): ObjectCoreRuntime {
     const registry = new ObjectRegistry(options.database, {

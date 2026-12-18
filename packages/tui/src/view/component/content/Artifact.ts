@@ -2,9 +2,9 @@ import {
     isArtifactTransferTerminal,
     type ArtifactShareResult,
     type ArtifactTransferRecord,
+    Format,
 } from "@portable-devshell/shared";
 
-import { formatBytes, formatDuration } from "../../presentation/Format.js";
 
 export interface TuiComponentArtifactActivityDetailLine {
     disabled?: boolean;
@@ -70,7 +70,7 @@ export function buildArtifactActivityView(
                 ? `  downloads=${share.downloadCount ?? 0}/${share.maxDownloads}  remaining=${Math.max(0, share.maxDownloads - (share.downloadCount ?? 0))}`
                 : `  downloads=${share.downloadCount ?? 0}  remaining=unlimited`;
         detailLines.push(
-            `share ${shortId(share.shareId)}  ${share.downloadName}  ${share.state}  expires=${formatDuration(remainingSeconds)}${downloadsPart}  source=${artifactSourceLabel(share.source)}`,
+            `share ${Format.shortId(share.shareId)}  ${share.downloadName}  ${share.state}  expires=${Format.duration(remainingSeconds)}${downloadsPart}  source=${artifactSourceLabel(share.source)}`,
         );
         if (share.state === "active") {
             if (share.expiresAtMs > nowMs && share.url.length > 0 &&
@@ -78,13 +78,13 @@ export function buildArtifactActivityView(
                 (share.maxDownloads === undefined || (share.downloadCount ?? 0) < share.maxDownloads)) {
                 detailLines.push({
                     id: `button:artifact-share-url:${share.shareId}`,
-                    text: `[ Reveal link ${shortId(share.shareId)} ]`,
+                    text: `[ Reveal link ${Format.shortId(share.shareId)} ]`,
                     tone: "accent",
                 });
             }
             detailLines.push({
                 id: `button:artifact-revoke:${share.shareId}`,
-                text: `[ Revoke share ${shortId(share.shareId)} ]`,
+                text: `[ Revoke share ${Format.shortId(share.shareId)} ]`,
                 tone: "warning",
             });
         }
@@ -94,10 +94,10 @@ export function buildArtifactActivityView(
         const total = transfer.totalBytes;
         const progress =
             total === undefined
-                ? formatBytes(transfer.transferredBytes)
-                : `${formatBytes(transfer.transferredBytes)} / ${formatBytes(total)}`;
+                ? Format.bytes(transfer.transferredBytes)
+                : `${Format.bytes(transfer.transferredBytes)} / ${Format.bytes(total)}`;
         detailLines.push(
-            `transfer ${shortId(transfer.transferId)}  source=${artifactSourceLabel(transfer.source)} -> target=${artifactTargetLabel(transfer.target)}  ${transfer.status}  ${progress}`,
+            `transfer ${Format.shortId(transfer.transferId)}  source=${artifactSourceLabel(transfer.source)} -> target=${artifactTargetLabel(transfer.target)}  ${transfer.status}  ${progress}`,
         );
         if (
             !isArtifactTransferTerminal(transfer.status) &&
@@ -105,7 +105,7 @@ export function buildArtifactActivityView(
         ) {
             detailLines.push({
                 id: `button:artifact-cancel:${transfer.transferId}`,
-                text: `[ Cancel transfer ${shortId(transfer.transferId)} ]`,
+                text: `[ Cancel transfer ${Format.shortId(transfer.transferId)} ]`,
                 tone: "warning",
             });
         }
@@ -117,13 +117,9 @@ export function buildArtifactActivityView(
     };
 }
 
-function shortId(value: string): string {
-    return value.length <= 8 ? value : value.slice(0, 8);
-}
-
 function artifactSourceLabel(source: ArtifactShareResult["source"]): string {
     if (source.handle !== undefined) {
-        return `${source.instance} handle=${shortId(source.handle)}`;
+        return `${source.instance} handle=${Format.shortId(source.handle)}`;
     }
     return `${source.instance} workspace=${source.workspace ?? "-"} path=${source.path ?? "-"}`;
 }

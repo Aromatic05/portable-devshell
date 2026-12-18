@@ -176,7 +176,7 @@ function terminal(stream: MessageStream): Promise<unknown> {
     });
 }
 
-function enableRawRelayMode(input: NodeJS.ReadableStream): () => void {
+export function enableRawRelayMode(input: NodeJS.ReadableStream): () => void {
     if (!isRawModeCapable(input) || input.isTTY !== true) {
         return () => undefined;
     }

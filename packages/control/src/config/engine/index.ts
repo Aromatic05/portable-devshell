@@ -6,9 +6,9 @@ import {
     toConfigView,
     type ControlConfig,
     type JsonValue,
+    KeyedMutex,
 } from "@portable-devshell/shared";
 
-import { KeyedMutex } from "../../util/KeyedLock.js";
 import { ControlConfigValidator } from "./Validator.js";
 import { coupledRuntimeChanges } from "./RuntimeChanges.js";
 import { buildApplyResult, type ConfigApplyChange } from "./Result.js";

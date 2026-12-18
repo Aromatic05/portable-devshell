@@ -2,6 +2,7 @@ import {
     CONTROL_WEB_BASE_PATH,
     controlWebBasePath,
     type JsonValue,
+    Input,
 } from "@portable-devshell/shared";
 
 import type { BoxModel } from "../../../layout/Box.js";
@@ -9,8 +10,7 @@ import type { TuiDomainReader } from "../../../app/control/Reader.js";
 import type { TuiAppState } from "../../../state/store/Model.js";
 import { compactSummary, makeBox } from "../Support.js";
 import {
-    asRecord,
-    editorDraft,
+        editorDraft,
     readPath,
 } from "../../../state/editor/Draft.js";
 import {
@@ -548,10 +548,10 @@ function selectedInstanceDraft(
 ): Record<string, JsonValue> {
     const entries = reader.config.view?.instances;
     const entry = Array.isArray(entries)
-        ? entries.find((value) => asRecord(value)?.name === instanceName)
+        ? entries.find((value) => Input.asRecord(value)?.name === instanceName)
         : undefined;
     return (
-        asRecord(entry) ?? {
+        Input.asRecord(entry) ?? {
             mcp: {
                 auth: "none",
                 enabled: true,
@@ -565,7 +565,7 @@ function selectedInstanceDraft(
 
 function globalMcpDraft(reader: TuiDomainReader): Record<string, JsonValue> {
     return (
-        asRecord(reader.config.view?.mcp) ?? {
+        Input.asRecord(reader.config.view?.mcp) ?? {
             enabled: false,
             listenHost: "127.0.0.1",
             listenPort: 0,
@@ -575,7 +575,7 @@ function globalMcpDraft(reader: TuiDomainReader): Record<string, JsonValue> {
 
 function globalWebDraft(reader: TuiDomainReader): Record<string, JsonValue> {
     return (
-        asRecord(reader.config.view?.web) ?? {
+        Input.asRecord(reader.config.view?.web) ?? {
             auth: "none",
             enabled: false,
             listenHost: "127.0.0.1",

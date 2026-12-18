@@ -6,7 +6,10 @@ import {
     type Endpoint,
     type JsonValue,
     type MessageStream,
+    Input,
+    Errors,
 } from "@portable-devshell/shared";
+import { enableRawRelayMode } from "./Runtime.js";
 
 export interface CliCommandTerminalRelay {
     input: NodeJS.ReadableStream;
@@ -63,7 +66,7 @@ async function runCommandStream(
     });
     let relay: InputRelay | undefined;
     const aborted = () =>
-        void stream.cancel({ message: abortError(options.signal!, "CLI command was aborted.").message });
+        void stream.cancel({ message: Errors.abort(options.signal!, "CLI command was aborted.").message });
     options.signal?.addEventListener("abort", aborted, { once: true });
     try {
         while (true) {
@@ -76,7 +79,7 @@ async function runCommandStream(
             if (next.type === "fin") continue;
             const event = next.message as ControlStreamMessage;
             if (event.name === "stdout" || event.name === "stderr") {
-                const payload = record(event.payload);
+                const payload = Input.asRecord(event.payload);
                 if (typeof payload?.chunk !== "string")
                     throw new Error(`Invalid ${event.name} payload.`);
                 (event.name === "stdout"
@@ -86,7 +89,7 @@ async function runCommandStream(
                 continue;
             }
             if (event.name === "terminal") {
-                const payload = record(event.payload);
+                const payload = Input.asRecord(event.payload);
                 if (typeof payload?.raw !== "boolean")
                     throw new Error("Invalid terminal payload.");
                 if (relay === undefined && options.relay !== undefined)
@@ -139,30 +142,8 @@ function attachInput(
     };
 }
 
-function enableRawRelayMode(input: NodeJS.ReadableStream): () => void {
-    if (!isRawModeCapable(input) || input.isTTY !== true) return () => undefined;
-    const previous = input.isRaw;
-    input.setRawMode(true);
-    return () => input.setRawMode(previous === true);
-}
-
-function isRawModeCapable(
-    input: NodeJS.ReadableStream,
-): input is NodeJS.ReadableStream & {
-    isRaw?: boolean;
-    isTTY?: boolean;
-    setRawMode(mode: boolean): void;
-} {
-    return (
-        typeof input === "object" &&
-        input !== null &&
-        "setRawMode" in input &&
-        typeof input.setRawMode === "function"
-    );
-}
-
 function readCommandResult(value: JsonValue | undefined): CliCommandWireResult {
-    const result = record(value);
+    const result = Input.asRecord(value);
     if (result?.kind === "text" && typeof result.text === "string")
         return { kind: "text", text: result.text };
     if (result?.kind === "json" && result.value !== undefined)
@@ -174,14 +155,3 @@ function readCommandResult(value: JsonValue | undefined): CliCommandWireResult {
     throw new Error("Invalid CLI command stream result.");
 }
 
-function record(value: JsonValue | undefined): Record<string, JsonValue> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? value
-        : undefined;
-}
-
-function abortError(signal: AbortSignal, fallbackMessage: string): Error {
-    return signal.reason instanceof Error
-        ? signal.reason
-        : new Error(fallbackMessage);
-}

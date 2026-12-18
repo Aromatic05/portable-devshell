@@ -1,8 +1,8 @@
+import { Format } from "@portable-devshell/shared";
 import { type ReactNode } from "react";
 
 import type { OperationalOverviewSystem } from "@portable-devshell/shared";
 
-import { formatBytes, formatDuration, formatPercent } from "../Presentation.js";
 import { useDomainSnapshot, useWebDomains } from "../../app/domain/Context.js";
 import { webRouteHref } from "../../app/Route.js";
 import {
@@ -11,7 +11,6 @@ import {
     overviewToolCalls,
 } from "../ReadModel.js";
 import { useNow } from "../Clock.js";
-import { formatRelativeTime } from "./activity/audit/tool/Model.js";
 import { ArrowUpRightIcon, ChevronRightIcon } from "../component/Icons.js";
 import { MobilePairCard } from "../component/MobilePairCard.js";
 import { ReverseLinkBadge } from "../component/ReverseLinkBadge.js";
@@ -151,7 +150,7 @@ export function Overview() {
                                                     dateTime={timestamp}
                                                     title={timestamp}
                                                 >
-                                                    {formatRelativeTime(
+                                                    {Format.relativeTime(
                                                         timestamp,
                                                         now,
                                                     )}
@@ -293,7 +292,7 @@ export function SystemResources({
                 <ResourceMetric
                     label="CPU"
                     percent={system?.cpuPercent}
-                    value={formatPercent(system?.cpuPercent)}
+                    value={Format.percent(system?.cpuPercent)}
                     detail={
                         system === undefined
                             ? "Unavailable"
@@ -303,21 +302,21 @@ export function SystemResources({
                 <ResourceMetric
                     label="Memory"
                     percent={system?.memoryPercent}
-                    value={formatPercent(system?.memoryPercent)}
+                    value={Format.percent(system?.memoryPercent)}
                     detail={
                         system === undefined
                             ? "Unavailable"
-                            : `${formatBytes(system.memoryAvailableBytes)} free / ${formatBytes(system.memoryTotalBytes)}`
+                            : `${Format.bytes(system.memoryAvailableBytes)} free / ${Format.bytes(system.memoryTotalBytes)}`
                     }
                 />
                 <ResourceMetric
                     label="Disk"
                     percent={system?.diskPercent}
-                    value={formatPercent(system?.diskPercent)}
+                    value={Format.percent(system?.diskPercent)}
                     detail={
                         system?.diskTotalBytes === undefined
                             ? "Unavailable"
-                            : `${formatBytes(system.diskAvailableBytes)} free / ${formatBytes(system.diskTotalBytes)}`
+                            : `${Format.bytes(system.diskAvailableBytes)} free / ${Format.bytes(system.diskTotalBytes)}`
                     }
                 />
                 <ResourceMetric
@@ -327,7 +326,7 @@ export function SystemResources({
                             ? "Unavailable"
                             : system.load1m.toFixed(2)
                     }
-                    detail={formatDuration(uptimeSeconds)}
+                    detail={Format.duration(uptimeSeconds)}
                 />
             </div>
         </section>

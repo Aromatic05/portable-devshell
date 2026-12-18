@@ -1,5 +1,6 @@
 // Thin typed process transport over the generic endpoint port client.
 
+import { Input } from "../../util/Input.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import { createPortClient } from "../../transport/endpoint/PortClient.js";
 import type { MessageStream } from "../../transport/packet/Stream.js";
@@ -75,7 +76,7 @@ async function startProcess(
     const offData = stream.onData((message) => {
         const envelope = message as EventStreamEnvelope;
         if (envelope.name !== "output") return;
-        const payload = record(envelope.payload);
+        const payload = Input.asRecord(envelope.payload);
         if (typeof payload?.chunk === "string")
             options.onOutput?.(payload.chunk);
     });
@@ -111,14 +112,6 @@ async function startProcess(
         options.signal?.removeEventListener("abort", cancel);
     });
     return { cancel, requestId: stream.id, snapshot };
-}
-
-function record(
-    value: JsonValue | undefined,
-): Record<string, JsonValue> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? value
-        : undefined;
 }
 
 function objectError(error: {

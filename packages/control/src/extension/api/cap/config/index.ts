@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import type {
     ExtensionConfig,
     ExtensionConfigChange,
@@ -22,7 +23,6 @@ import {
     setConfigPathValue,
 } from "../../../../config/Public.js";
 import type { ObjectRegistry, ObjectRegistryChangeEvent } from "../../../../object/Api.js";
-import { isRecord } from "../../../../util/Input.js";
 
 export interface ExtensionConfigControlOptions {
     declaration: ExtensionConfigDeclaration;
@@ -119,8 +119,7 @@ class ExtensionOwnedConfigControl implements ExtensionOwnedConfigRuntime {
         this.#extensionId = options.extensionId;
         const statePath = `/config/extensions/${options.definition.id}`;
         const ensureState = () =>
-            options.objectRegistry.getState<Readonly<Record<string, JsonValue>> | null>(statePath)
-            ?? options.objectRegistry.state<Readonly<Record<string, JsonValue>> | null>(
+            options.objectRegistry.ensureState<Readonly<Record<string, JsonValue>> | null>(
                 statePath,
                 "config.extension",
                 null,
@@ -372,7 +371,7 @@ function publishChange(
 }
 
 function readConfigChangePaths(event: ObjectRegistryChangeEvent): readonly string[] | undefined {
-    if (event.kind !== "config" || !isRecord(event.detail) || !Array.isArray(event.detail.paths)) return undefined;
+    if (event.kind !== "config" || !Input.isRecord(event.detail) || !Array.isArray(event.detail.paths)) return undefined;
     return event.detail.paths.filter((item): item is string => typeof item === "string");
 }
 

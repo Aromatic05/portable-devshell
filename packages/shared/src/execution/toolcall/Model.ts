@@ -3,6 +3,7 @@
 // execution domain keep working. What remains local is execution-specific:
 // session results, instance events, and the ToolDefinition parser.
 
+import { Input } from "../../util/Input.js";
 import type { InstanceEventRecord } from "../../client/Stream.js";
 import type { JsonValue } from "../../types/Json.js";
 import type {
@@ -83,10 +84,6 @@ type ParseSuccess<T> = { data: T; success: true };
 type ParseFailure = { error: Error; success: false };
 type ParseResult<T> = ParseFailure | ParseSuccess<T>;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isToolCapability(value: unknown): value is ToolCapability {
     return (
         value === "read" ||
@@ -120,7 +117,7 @@ function parseRequiredCapabilities(value: unknown): ToolCapability[] {
 
 export const toolSchema = {
     parse(value: unknown): ToolDefinition {
-        if (!isRecord(value))
+        if (!Input.isRecord(value))
             throw new Error("tool definition must be an object");
         if (typeof value.name !== "string" || value.name.length === 0) {
             throw new Error("tool.name must be a non-empty string");
@@ -137,7 +134,7 @@ export const toolSchema = {
                 `tool.group ${value.group} must match namespace ${namespace} from tool.name ${value.name}`,
             );
         }
-        if (!isRecord(value.inputSchema) || !isRecord(value.outputSchema)) {
+        if (!Input.isRecord(value.inputSchema) || !Input.isRecord(value.outputSchema)) {
             throw new Error("tool schemas must be JSON objects");
         }
         return {

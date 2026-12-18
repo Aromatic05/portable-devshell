@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import type { JsonValue } from "@portable-devshell/shared";
 import type {
     McpAppHostModelContext,
@@ -10,11 +11,11 @@ export function mcpAppModelContext(
 ): McpAppHostModelContext {
     const state = {
         background: domain.background.flatMap((value) => {
-            const item = record(value);
+            const item = Input.asRecord(value);
             return item === undefined
                 ? []
                 : [
-                      compact({
+                      Input.compact({
                           detachedAt: item.detachedAt,
                           goalId: item.goalId,
                           kind: item.kind,
@@ -28,11 +29,11 @@ export function mcpAppModelContext(
         goal: domain.goal ?? null,
         instance: snapshot.instance,
         tasks: domain.tasks.flatMap((value) => {
-            const task = record(value);
+            const task = Input.asRecord(value);
             return task === undefined
                 ? []
                 : [
-                      compact({
+                      Input.compact({
                           checkpoint: task.checkpoint,
                           currentItem: task.currentItem,
                           status: task.status,
@@ -53,14 +54,3 @@ export function mcpAppModelContext(
     };
 }
 
-function record(value: unknown): Record<string, unknown> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? (value as Record<string, unknown>)
-        : undefined;
-}
-
-function compact<T extends Record<string, unknown>>(value: T): T {
-    return Object.fromEntries(
-        Object.entries(value).filter(([, entry]) => entry !== undefined),
-    ) as T;
-}

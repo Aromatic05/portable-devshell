@@ -1,3 +1,4 @@
+import { Format } from "@portable-devshell/shared";
 import { Box, Text } from "ink";
 import stringWidth from "string-width";
 
@@ -155,7 +156,7 @@ function OverviewHeader(props: {
 }
 
 function MeterLine(props: { meter: TuiOverviewMeterModel; width: number }) {
-    const barWidth = clamp(Math.floor(props.width * 0.28), 10, 28);
+    const barWidth = Format.clamp(Math.floor(props.width * 0.28), 10, 28);
     const label = pad(props.meter.label, 7);
     const value = padLeft(props.meter.value, 6);
     const detailWidth = Math.max(
@@ -282,8 +283,8 @@ function activityLine(
 
 function meterBar(percent: number | undefined, width: number): string {
     if (percent === undefined) return "·".repeat(width);
-    const filled = clamp(
-        Math.round((width * clamp(percent, 0, 100)) / 100),
+    const filled = Format.clamp(
+        Math.round((width * Format.clamp(percent, 0, 100)) / 100),
         0,
         width,
     );
@@ -363,6 +364,3 @@ function toneColor(tone: TuiOverviewTone): InkColor | undefined {
     }
 }
 
-function clamp(value: number, min: number, max: number): number {
-    return Math.min(Math.max(value, min), max);
-}

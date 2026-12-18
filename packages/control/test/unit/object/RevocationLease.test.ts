@@ -41,7 +41,6 @@ function seedTwo(core: ReturnType<typeof createObjectCore>, ctxId: string) {
 }
 async function setupTransferSvc(t: TestContext, prefix: string, source: WorkerArtifactApi, target: WorkerArtifactApi, opts: Partial<ConstructorParameters<typeof ArtifactTransferService>[0]> = {}) {
     const dir = await createTestTempDirectory(prefix), store = new ArtifactRecordStore(dir);
-    await store.initialize();
     const svc = new ArtifactTransferService({ chunkBytes: 1024, recordEvent: () => undefined, recordStore: store, resolveEndpoint: (n) => (n === "box-a" ? source : n === "box-b" ? target : undefined), terminalHistoryLimit: 16, ...opts });
     await svc.initialize();
     t.after(async () => { await svc.stop(); await rm(dir, { force: true, recursive: true }); });

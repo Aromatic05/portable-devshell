@@ -1,4 +1,4 @@
-import { resolveOwnerControlChannel, type ControlPeerSubject, type ControlPortContext, type DevObjectStatus, type JsonValue, type TreeNodeKind } from "@portable-devshell/shared";
+import { resolveOwnerControlChannel, type ControlPeerSubject, type ControlPortContext, type DevObjectStatus, type JsonValue, type TreeNodeKind, Input } from "@portable-devshell/shared";
 
 export const CONTROL_ROOT_UUID = "00000000-0000-4000-8000-000000000001";
 export const DEVSHELL_CONTEXT_NAMESPACE = "6ba7b814-9dad-11d1-80b4-00c04fd430c8";
@@ -107,7 +107,7 @@ export function intersectBundlePermissions(existing?: BundlePermission, live?: B
             const next = intersectLists(l, r);
             return next === undefined ? undefined : [...next];
         }) : undefined;
-    return compact<BundlePermission>({
+    return Input.compact<BundlePermission>({
         allowCapabilities: intersectLists(existing.allowCapabilities, live.allowCapabilities), allowMethods,
         denyCapabilities: unionLists(existing.denyCapabilities, live.denyCapabilities),
         readOnly: existing.readOnly || live.readOnly || undefined, requireWorkspace: existing.requireWorkspace || live.requireWorkspace || undefined,
@@ -116,20 +116,14 @@ export function intersectBundlePermissions(existing?: BundlePermission, live?: B
 
 export function intersectCapabilityPermissions(existing?: CapabilityPermission, live?: CapabilityPermission): CapabilityPermission | undefined {
     if (existing === undefined || live === undefined) return existing ?? live;
-    return compact<CapabilityPermission>({
+    return Input.compact<CapabilityPermission>({
         allowedMethods: intersectLists(existing.allowedMethods, live.allowedMethods),
         deniedMethods: unionLists(existing.deniedMethods, live.deniedMethods),
         readOnly: existing.readOnly || live.readOnly || undefined,
     });
 }
 
-export function compact<T extends object>(obj: T): T {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(obj)) if (v !== undefined) out[k] = v;
-    return out as T;
-}
-
-export const freezeCompact = <T extends object>(obj: T): T => Object.freeze(compact(obj));
+export const freezeCompact = <T extends object>(obj: T): T => Object.freeze(Input.compact(obj));
 export const own = <V>(rec: Readonly<Record<string, V>> | undefined, key: string): V | undefined => rec && Object.hasOwn(rec, key) ? rec[key] : undefined;
 export const defineOwn = <V>(target: Record<string, V>, key: string, value: V): void => { Object.defineProperty(target, key, { configurable: false, enumerable: true, value, writable: false }); };
 export const isValidSegment = (v: string): boolean => v.length > 0 && v.trim() === v && v !== "." && v !== ".." && !v.includes("/") && !v.includes("\\") && !v.includes("\0");

@@ -1,6 +1,7 @@
+import { Fs } from "@portable-devshell/shared";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, parse } from "node:path";
@@ -576,7 +577,7 @@ function resolveStableControlWorkingDirectory(
     try {
         const controlHomeDir = new ControlPathHomeConstructor(homeDirectory).controlHomeDir;
         mkdirSync(controlHomeDir, { recursive: true });
-        if (isExistingDirectory(controlHomeDir)) return controlHomeDir;
+        if (Fs.isDirectory(controlHomeDir)) return controlHomeDir;
     } catch { /* Fall back to an existing persistent directory below. */ }
     return resolveStableFallbackWorkingDirectory(homeDirectory);
 }
@@ -585,11 +586,7 @@ function resolveStableFallbackWorkingDirectory(homeDirectory?: string): string {
     let userHome: string | undefined;
     try { userHome = homedir() || undefined; } catch { userHome = undefined; }
     const root = parse(process.execPath).root || "/";
-    return [homeDirectory, userHome, root].find((c) => c !== undefined && isExistingDirectory(c)) ?? root;
-}
-
-function isExistingDirectory(path: string): boolean {
-    try { return statSync(path).isDirectory(); } catch { return false; }
+    return [homeDirectory, userHome, root].find((c) => c !== undefined && Fs.isDirectory(c)) ?? root;
 }
 
 function hasCwdDependentNodeLoaderArgs(

@@ -1,9 +1,9 @@
 import {
     createRemoteError,
     controlErrorCodes,
-    type JsonValue,
     type ControlStreamMessage,
     type MessageStream,
+    Input,
 } from "@portable-devshell/shared";
 import type {
     CliCommandInputOptions,
@@ -36,7 +36,7 @@ export class CliCommandStreamIo implements CliCommandIo {
                 retryable: false,
             });
         }
-        const payload = record(event.payload);
+        const payload = Input.asRecord(event.payload);
         if (typeof payload?.data !== "string") {
             throw createRemoteError({
                 code: controlErrorCodes.invalidTarget,
@@ -97,10 +97,3 @@ export class CliCommandStreamIo implements CliCommandIo {
     }
 }
 
-function record(
-    value: JsonValue | undefined,
-): Record<string, JsonValue> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? value
-        : undefined;
-}

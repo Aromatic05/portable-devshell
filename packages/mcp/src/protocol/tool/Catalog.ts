@@ -5,6 +5,7 @@ import {
     toolSupportsRemoteInstance,
     type JsonValue,
     type ToolDefinition,
+    Input,
 } from "@portable-devshell/shared";
 
 import type { McpAuthConfig } from "../../oauth/Config.js";
@@ -179,7 +180,7 @@ export class McpEndpointCatalog {
             this.#bootstrapPresentationResourceUri,
             this.#toolCallPresentationResourceUri,
             this.#toolCallPresentationResourceUriForTool,
-        ) : { ...tool, _meta: withoutAppMetadata(asRecord(tool._meta)) };
+        ) : { ...tool, _meta: withoutAppMetadata(Input.asRecord(tool._meta)) };
         const exposeProvenance =
             !lightweight &&
             (!this.#explicitContextSelector || this.#policy.exposeProvenance);
@@ -233,7 +234,7 @@ export class McpEndpointCatalog {
         const securitySchemes = mcpToolSecuritySchemes(this.#auth);
         const invocationStatus = mcpToolInvocationStatus(exposed._meta);
         const meta = {
-            ...asRecord(adapted._meta),
+            ...Input.asRecord(adapted._meta),
             ...(!appEnabled || invocationStatus === undefined
                 ? {}
                 : {
@@ -308,8 +309,8 @@ function withBootstrapPresentation(
     if (!isModelFacingTool(tool)) return tool;
     // Task input/output polling continues an existing task, not another presentation.
     if (tool.name === "task_input") return tool;
-    const meta = asRecord(tool._meta);
-    const ui = asRecord(meta.ui);
+    const meta = Input.asRecord(tool._meta) ?? {};
+    const ui = Input.asRecord(meta.ui) ?? {};
     // A tool's own MCP App binding always takes precedence.
     if (typeof ui.resourceUri === "string" || typeof meta["openai/outputTemplate"] === "string")
         return tool;
@@ -322,9 +323,9 @@ function withBootstrapPresentation(
     return {
         ...tool,
         _meta: {
-            ...asRecord(tool._meta),
+            ...meta,
             ui: {
-                ...asRecord(asRecord(tool._meta).ui),
+                ...ui,
                 resourceUri,
                 visibility: ["model", "app"],
             },
@@ -344,12 +345,6 @@ function mcpToolSecuritySchemes(auth: McpAuthConfig): JsonValue[] | undefined {
     return undefined;
 }
 
-function asRecord(value: JsonValue | undefined): Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? value
-        : {};
-}
-
 export function withoutAppMetadata<T>(value: Record<string, T> | undefined): Record<string, T> | undefined {
     if (value === undefined) return undefined;
     const metadata = Object.fromEntries(Object.entries(value).filter(([key]) =>
@@ -359,7 +354,7 @@ export function withoutAppMetadata<T>(value: Record<string, T> | undefined): Rec
 }
 
 function isModelFacingTool(tool: ToolDefinition): boolean {
-    const visibility = asRecord(asRecord(tool._meta).ui).visibility;
+    const visibility = Input.asRecord(Input.asRecord(tool._meta)?.ui)?.visibility;
     return (
         !Array.isArray(visibility) ||
         visibility.some((entry) => entry === "model")

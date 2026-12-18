@@ -1,4 +1,4 @@
-import { access } from "node:fs/promises";
+import { CliArgs } from "../Args.js";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -8,6 +8,7 @@ import {
     OFFICIAL_EXTENSION_CATALOG,
     type ExtensionRuntimeRecord,
     type OfficialExtensionCatalogEntry,
+    Fs,
 } from "@portable-devshell/shared";
 
 import { CliRenderError } from "../../app/Failure.js";
@@ -63,7 +64,7 @@ export function parseExtensionCommand(
 ): CliParsedCommand {
     if (argv.length === 0) return { kind: "extension.help" };
     if (argv[0] === "help" || argv[0] === "--help" || argv[0] === "-h")
-        return expectNoExtra(argv, { kind: "extension.help" });
+        return CliArgs.expectNoExtra(argv, { kind: "extension.help" });
     const subcommand = argv[0];
     const rest = argv.slice(1);
     switch (subcommand) {
@@ -138,7 +139,7 @@ export function parseExtensionCommand(
                 ...(parsed.values["prepare-runtime"] === true
                     ? { prepareRuntime: true }
                     : {}),
-                source: required(
+                source: CliArgs.required(
                     parsed.positionals[0],
                     `extension ${subcommand} source is required`,
                 ),
@@ -528,7 +529,7 @@ async function performExtensionInstall(
         runtimeInstall = result.runtimeInstall;
     } else {
         const localCandidate = resolve(input.source);
-        const existsLocally = await pathExists(localCandidate);
+        const existsLocally = await Fs.exists(localCandidate);
         if (!existsLocally && !looksLikeFilesystemPath(input.source)) {
             const names = OFFICIAL_EXTENSION_CATALOG.map((entry) => entry.id).join(
                 ", ",
@@ -855,38 +856,15 @@ async function withTtySpinner<T>(
 }
 
 function cliCommandId(value: string | undefined): string {
-    const id = required(value, "CLI command id is required");
+    const id = CliArgs.required(value, "CLI command id is required");
     if (/^[a-z][a-z0-9-]*$/u.test(id)) return id;
     throw CliRenderError.usage("CLI command id must match [a-z][a-z0-9-]*");
 }
 
 function extensionId(value: string | undefined): string {
-    const id = required(value, "extension id is required");
+    const id = CliArgs.required(value, "extension id is required");
     if (/^[a-z][a-z0-9-]*$/u.test(id)) return id;
     throw CliRenderError.usage("extension id must match [a-z][a-z0-9-]*");
-}
-
-function required(value: string | undefined, message: string): string {
-    if (value) return value;
-    throw CliRenderError.usage(message);
-}
-
-function expectNoExtra<T extends CliParsedCommand>(
-    argv: readonly string[],
-    value: T,
-): T {
-    if (argv.length !== 1)
-        throw CliRenderError.usage(`Unexpected arguments for ${argv[0]}`);
-    return value;
-}
-
-async function pathExists(target: string): Promise<boolean> {
-    try {
-        await access(target);
-        return true;
-    } catch {
-        return false;
-    }
 }
 
 export async function resolveExtensionInstallSource(
@@ -895,16 +873,16 @@ export async function resolveExtensionInstallSource(
     const resolved = resolve(rawSource);
     const nestedExtension = join(resolved, "extension");
     const nestedRuntime = join(resolved, "runtime");
-    if (await pathExists(join(nestedExtension, "devshell-extension.json"))) {
-        const hasRuntime = await pathExists(join(nestedRuntime, "runtime.json"));
+    if (await Fs.exists(join(nestedExtension, "devshell-extension.json"))) {
+        const hasRuntime = await Fs.exists(join(nestedRuntime, "runtime.json"));
         return {
             extensionSource: nestedExtension,
             ...(hasRuntime ? { runtimeDirectory: nestedRuntime } : {}),
         };
     }
-    if (await pathExists(join(resolved, "devshell-extension.json"))) {
+    if (await Fs.exists(join(resolved, "devshell-extension.json"))) {
         const siblingRuntime = join(dirname(resolved), "runtime");
-        const hasSiblingRuntime = await pathExists(
+        const hasSiblingRuntime = await Fs.exists(
             join(siblingRuntime, "runtime.json"),
         );
         return {

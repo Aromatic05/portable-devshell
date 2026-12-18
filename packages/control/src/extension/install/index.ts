@@ -20,6 +20,8 @@ import {
     controlErrorCodes,
     type ExtensionRemoveResult,
     type ExtensionRuntimeRecord,
+    Errors,
+    Fs,
 } from "@portable-devshell/shared";
 
 import {
@@ -32,7 +34,6 @@ import {
 } from "./Policy.js";
 import type { ExtensionPathLayout } from "../state/Layout.js";
 import type { ExtensionRegistrySnapshot } from "../state/Model.js";
-import { assertPlainDirectory as checkPlainDirectory, isMissing } from "../../util/Fs.js";
 
 export const BUILTIN_EXTENSION_IDS = new Set([
     "access",
@@ -118,7 +119,7 @@ export class ExtensionInstallService {
             );
         }
         await mkdir(this.#paths.codeRoot, { mode: 0o700, recursive: true });
-        await checkPlainDirectory(
+        await Fs.assertPlainDirectory(
             this.#paths.codeRoot,
             "Extension code root",
             extensionInstallError,
@@ -202,7 +203,7 @@ export class ExtensionInstallService {
                 generation,
             );
             await mkdir(extensionDirectory, { mode: 0o700, recursive: true });
-            await checkPlainDirectory(
+            await Fs.assertPlainDirectory(
                 extensionDirectory,
                 `Extension directory for ${manifest.id}`,
                 extensionInstallError,
@@ -210,7 +211,7 @@ export class ExtensionInstallService {
 
             const existing = await lstat(installedDirectory).catch(
                 (error: unknown) => {
-                    if (isMissing(error)) return undefined;
+                    if (Errors.isEnoent(error)) return undefined;
                     throw error;
                 },
             );

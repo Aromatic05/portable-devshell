@@ -1,5 +1,5 @@
-import { bindObjectPath } from "../../client/Object.js";
-import { type EventStreamPort, EventStreamReader, readStreamGapPayload } from "../../client/Stream.js";
+import { createObjectTransport, openObjectEventStream } from "../../client/Object.js";
+import type { EventStreamPort } from "../../client/Stream.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import type { JsonValue } from "../../types/Json.js";
 import type {
@@ -20,23 +20,18 @@ export interface ArtifactTransport {
     viewImage(defaultInstance: string, input: ArtifactViewImageInput): Promise<ArtifactViewImageResult>;
 }
 
-export function createArtifactTransport(endpoint: Endpoint): ArtifactTransport {
-    const obj = bindObjectPath(endpoint, "/artifacts");
-    return {
-        cancelTransfer: (transferId, signal) => obj.invoke("cancelTransfer", { transferId }, { signal }),
-        createShare: (defaultInstance, input, signal) => obj.invoke("createShare", { ...input, defaultInstance }, { signal }),
-        getTransfer: (transferId) => obj.invoke("getTransfer", { transferId }),
-        readImage: (imageRef) => obj.invoke("readImage", { imageRef }),
-        revokeShare: (shareId, signal) => obj.invoke("revokeShare", { shareId }, { signal }),
-        snapshot: () => obj.invoke("snapshot"),
-        startTransfer: (defaultInstance, input, signal) => obj.invoke("startTransfer", { ...input, defaultInstance }, { signal }),
-        subscribe: async (fromSeq) => new EventStreamReader<ArtifactEvent>(
-            await obj.subscribe({ fromSeq }),
-            { decodeEvent: readArtifactEvent, readGap: readStreamGapPayload },
-        ),
-        viewImage: (defaultInstance, input) => obj.invoke("viewImage", { ...input, defaultInstance }),
-    };
-}
+export const createArtifactTransport = (endpoint: Endpoint): ArtifactTransport =>
+    createObjectTransport<ArtifactTransport>(
+        endpoint,
+        "/artifacts",
+        { cancelTransfer: "transferId", getTransfer: "transferId", readImage: "imageRef", revokeShare: "shareId", snapshot: "none" },
+        (obj) => ({
+            createShare: (defaultInstance, input, signal) => obj.invoke("createShare", { ...input, defaultInstance }, { signal }),
+            startTransfer: (defaultInstance, input, signal) => obj.invoke("startTransfer", { ...input, defaultInstance }, { signal }),
+            subscribe: (fromSeq) => openObjectEventStream(obj, { fromSeq }, readArtifactEvent),
+            viewImage: (defaultInstance, input) => obj.invoke("viewImage", { ...input, defaultInstance }),
+        }),
+    );
 
 function readArtifactEvent(value: JsonValue | undefined): ArtifactEvent {
     const event = typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;

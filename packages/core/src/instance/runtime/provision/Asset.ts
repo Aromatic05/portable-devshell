@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { accessSync, constants, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import {
     chmod,
     mkdir,
@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import {
     createRemoteError,
     runtimeErrorCodes,
+    Fs,
 } from "@portable-devshell/shared";
 import { resolveWorkerDevshellHomeDirectory } from "./Home.js";
 
@@ -77,7 +78,7 @@ export class WorkerAssetResolver {
         for (const candidate of this.#candidatePaths(target, environment)) {
             searchedPaths.push(candidate.binaryPath);
 
-            if (!isReadableFile(candidate.binaryPath)) {
+            if (!Fs.isReadableFile(candidate.binaryPath)) {
                 continue;
             }
 
@@ -472,7 +473,7 @@ export class WorkerAssetResolver {
         let probeDir = this.#moduleDir;
         for (let depth = 0; depth < 12; depth += 1) {
             const packageJsonPath = resolve(probeDir, "package.json");
-            if (isReadableFile(packageJsonPath)) {
+            if (Fs.isReadableFile(packageJsonPath)) {
                 const raw = readJsonField(packageJsonPath, "name");
                 if (raw === "portable-devshell") {
                     const version = readJsonField(packageJsonPath, "version");
@@ -486,7 +487,7 @@ export class WorkerAssetResolver {
                 probeDir,
                 "portable-devshell-install.json",
             );
-            if (isReadableFile(installManifestPath)) {
+            if (Fs.isReadableFile(installManifestPath)) {
                 const version = readJsonField(installManifestPath, "version");
                 if (typeof version === "string" && version.length > 0) {
                     return `v${version}`;
@@ -506,7 +507,7 @@ export class WorkerAssetResolver {
                 probeDir,
                 "portable-devshell-install.json",
             );
-            if (isReadableFile(installManifestPath)) {
+            if (Fs.isReadableFile(installManifestPath)) {
                 return readJsonField(installManifestPath, field);
             }
             probeDir = resolve(probeDir, "..");
@@ -550,17 +551,8 @@ function findPortableDevshellProjectRoots(start: string): string[] {
     return roots;
 }
 
-function isReadableFile(path: string): boolean {
-    try {
-        accessSync(path, constants.R_OK);
-        return true;
-    } catch {
-        return false;
-    }
-}
-
 function readableFileMtimeMs(path: string): number {
-    if (!isReadableFile(path)) return Number.NEGATIVE_INFINITY;
+    if (!Fs.isReadableFile(path)) return Number.NEGATIVE_INFINITY;
     try {
         return statSync(path).mtimeMs;
     } catch {

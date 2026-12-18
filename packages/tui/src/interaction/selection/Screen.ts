@@ -1,3 +1,4 @@
+import { Format } from "@portable-devshell/shared";
 import type { WriteStream } from "node:tty";
 
 import headless from "@xterm/headless";
@@ -191,9 +192,9 @@ export class TuiScreenTextSelection implements TuiTextSelectionRenderSource {
         const min = this.#columnBounds?.start ?? 0;
         const max = (this.#columnBounds?.end ?? this.#columns) - 1;
         return {
-            column: clamp(Math.floor(x) - 1, min, Math.max(min, max)),
+            column: Format.clamp(Math.floor(x) - 1, min, Math.max(min, max)),
             line:
-                buffer.viewportY + clamp(Math.floor(y) - 1, 0, this.#rows - 1),
+                buffer.viewportY + Format.clamp(Math.floor(y) - 1, 0, this.#rows - 1),
         };
     }
 }
@@ -281,10 +282,6 @@ function orderedSelection(
     return [right, left];
 }
 
-function clamp(value: number, min: number, max: number): number {
-    return Math.min(Math.max(value, min), max);
-}
-
 function clampDimension(value: number): number {
     return Math.max(1, Math.floor(value));
 }
@@ -296,7 +293,7 @@ function clampBounds(
     if (bounds === undefined) {
         return undefined;
     }
-    const start = clamp(bounds.start, 0, Math.max(0, columns - 1));
-    const end = clamp(bounds.end, start + 1, columns);
+    const start = Format.clamp(bounds.start, 0, Math.max(0, columns - 1));
+    const end = Format.clamp(bounds.end, start + 1, columns);
     return { end, start };
 }

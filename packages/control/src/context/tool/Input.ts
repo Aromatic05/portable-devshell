@@ -2,15 +2,15 @@ import {
     createRemoteError,
     controlErrorCodes,
     type JsonValue,
+    Input,
 } from "@portable-devshell/shared";
-import { isRecord, readString } from "../../util/Input.js";
 
 export function readEnvironmentInfoInput(
     input: JsonValue,
     allowContextId: boolean,
 ): { ctxId?: string; workspace: string } {
     if (
-        !isRecord(input) ||
+        !Input.isRecord(input) ||
         Object.keys(input).some(
             (key) =>
                 key !== "workspace" && (!allowContextId || key !== "ctxId"),
@@ -37,7 +37,7 @@ export function readRemoteEnvironmentInput(
     allowContextId: boolean,
 ): { command: string; ctxId?: string; handle?: string; workspace?: string } {
     if (
-        !isRecord(input) ||
+        !Input.isRecord(input) ||
         Object.keys(input).some(
             (key) =>
                 key !== "command" &&
@@ -78,7 +78,7 @@ function optionalString(
     field: string,
 ): string | undefined {
     if (value === undefined || value === null) return undefined;
-    return readString(value, field, { trim: true }, invalidArguments);
+    return Input.string(value, field, { trim: true }, invalidArguments);
 }
 
 function invalidArguments(message: string) {

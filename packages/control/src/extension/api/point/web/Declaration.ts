@@ -1,5 +1,5 @@
 import { lstat } from "node:fs/promises";
-import { isAbsolute, relative, resolve } from "node:path";
+import { Fs } from "@portable-devshell/shared";
 
 import {
     applications,
@@ -40,10 +40,11 @@ export const webApplicationsExtensionPointDefinition: ExtensionPointDefinition =
         ) {
             const source = (binding as WebApplicationBinding).source;
             if (source.kind !== "files") return;
-            const directory = resolveContainedPath(
+            const directory = Fs.resolveContained(
                 context.codeDirectory,
                 source.directory,
                 "Web application directory",
+                "the Extension code directory",
             );
             const info = await lstat(directory).catch(() => undefined);
             if (
@@ -101,20 +102,4 @@ function parseWebDeclaration(
         );
     }
     return Object.freeze({ id: value.id, title: record.title });
-}
-
-function resolveContainedPath(
-    root: string,
-    child: string,
-    label: string,
-): string {
-    if (isAbsolute(child))
-        throw new TypeError(
-            `${label} must be relative to the Extension code directory.`,
-        );
-    const resolved = resolve(root, child);
-    const rel = relative(root, resolved);
-    if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)))
-        return resolved;
-    throw new TypeError(`${label} escapes the Extension code directory.`);
 }

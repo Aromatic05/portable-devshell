@@ -1,4 +1,14 @@
-import { EventSubscription, readStreamGap, type EventStreamPort, type SubscriptionStatus } from "./Stream.js";
+import { Errors } from "../util/Errors.js";
+import {
+    EventSubscription,
+    InstanceEventSubscription,
+    readStreamGap,
+    type EventStreamPort,
+    type InstanceEventRecord,
+    type InstanceEventStreamPort,
+    type InstanceEventSubscriptionStatus,
+    type SubscriptionStatus,
+} from "./Stream.js";
 
 export interface Revisioned { readonly revision: number; }
 export interface SnapshotProjectionState {
@@ -247,9 +257,6 @@ export class SnapshotProjection<
     }
 }
 
-export const toViewModelError = (error: unknown): Error =>
-    error instanceof Error ? error : new Error(String(error));
-
 export class ObservableState<State extends object> {
     readonly #initial: () => State;
     readonly #listeners = new Set<() => void>();
@@ -344,5 +351,179 @@ export class PollingProjection<State extends object> {
         this.#activeRead = undefined;
         this.#refresh = undefined;
         this.#store.reset();
+    }
+}
+
+export interface InstanceProjectionItem {
+    lastSeq: number;
+    status: InstanceEventSubscriptionStatus;
+}
+
+export interface InstanceProjectionState<Item extends InstanceProjectionItem> {
+    failures?: Record<string, Error>;
+    instances: Record<string, Item>;
+}
+
+export class InstanceEventProjection<
+    State extends InstanceProjectionState<Item>,
+    Item extends InstanceProjectionItem,
+    Event extends InstanceEventRecord<string>,
+> {
+    readonly #createInitial: () => State;
+    readonly #createItem: () => Item;
+    readonly #listeners = new Set<() => void>();
+    readonly #refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    readonly #retryBaseMs?: number;
+    readonly #retryMaxMs?: number;
+    readonly #subscriptions = new Map<string, InstanceEventSubscription<Event>>();
+    readonly #versions = new Map<string, number>();
+    readonly wanted = new Set<string>();
+    #epoch = 0;
+    #published: State;
+    #state: State;
+    #versionSerial = 0;
+
+    constructor(
+        createInitial: () => State,
+        createItem: () => Item,
+        options: { retryBaseMs?: number; retryMaxMs?: number } = {},
+    ) {
+        this.#createInitial = createInitial;
+        this.#createItem = createItem;
+        this.#retryBaseMs = options.retryBaseMs;
+        this.#retryMaxMs = options.retryMaxMs;
+        this.#state = createInitial();
+        this.#published = this.#state;
+    }
+
+    get draft(): State { return this.#state; }
+    get epoch(): number { return this.#epoch; }
+    get state(): Readonly<State> { return this.#published; }
+
+    subscribe(listener: () => void): () => void {
+        this.#listeners.add(listener);
+        return () => { this.#listeners.delete(listener); };
+    }
+
+    current(epoch: number): boolean { return this.#epoch === epoch; }
+    hasSubscription(instance: string): boolean { return this.#subscriptions.has(instance); }
+    nextVersion(key: string): number {
+        const version = ++this.#versionSerial;
+        this.#versions.set(key, version);
+        return version;
+    }
+    deleteVersion(key: string): void { this.#versions.delete(key); }
+    valid(key: string, version: number, epoch: number): boolean {
+        return this.#epoch === epoch && this.#versions.get(key) === version;
+    }
+
+    updateInstance(instance: string, update: (item: Item) => Item): void {
+        this.#state.instances = {
+            ...this.#state.instances,
+            [instance]: update(this.#state.instances[instance] ?? this.#createItem()),
+        };
+    }
+
+    deleteInstance(instance: string): boolean {
+        if (!(instance in this.#state.instances)) return false;
+        const instances = { ...this.#state.instances };
+        delete instances[instance];
+        this.#state.instances = instances;
+        return true;
+    }
+
+    setFailure(key: string, error: unknown): void {
+        this.#state.failures = { ...this.#state.failures, [key]: Errors.toError(error) };
+    }
+
+    clearFailure(key: string): void {
+        if (this.#state.failures?.[key] === undefined) return;
+        const failures = { ...this.#state.failures };
+        delete failures[key];
+        this.#state.failures = failures;
+    }
+
+    emit(): void {
+        this.#published = this.#state;
+        this.#state = {
+            ...this.#published,
+            ...(this.#published.failures === undefined ? {} : { failures: { ...this.#published.failures } }),
+            instances: { ...this.#published.instances },
+        };
+        for (const listener of this.#listeners) listener();
+    }
+
+    ensureSubscription(
+        instance: string,
+        fromSeq: number,
+        handlers: {
+            onEvent: (event: Event) => void;
+            onGap: (epoch: number, isCurrent: () => boolean) => Promise<number | undefined> | undefined;
+            open: (cursor: number) => Promise<InstanceEventStreamPort<Event>>;
+        },
+    ): void {
+        if (this.#subscriptions.has(instance)) return;
+        const epoch = this.#epoch;
+        const isCurrent = () => this.current(epoch) && this.#subscriptions.get(instance) === subscription;
+        const subscription: InstanceEventSubscription<Event> = new InstanceEventSubscription<Event>(fromSeq, {
+            onEvent: (event) => {
+                if (isCurrent()) handlers.onEvent(event);
+            },
+            onGap: () => isCurrent()
+                ? handlers.onGap(epoch, isCurrent)?.then((next) => (isCurrent() ? next : undefined))
+                : undefined,
+            onStatusChange: (status) => {
+                if (!isCurrent()) return;
+                this.updateInstance(instance, (item) => ({ ...item, status }));
+                this.emit();
+            },
+            open: handlers.open,
+            ...(this.#retryBaseMs === undefined ? {} : { retryBaseMs: this.#retryBaseMs }),
+            ...(this.#retryMaxMs === undefined ? {} : { retryMaxMs: this.#retryMaxMs }),
+        });
+        this.#subscriptions.set(instance, subscription);
+        subscription.start();
+    }
+
+    scheduleRefresh(instance: string, epoch: number, delayMs: number, run: () => Promise<unknown>): void {
+        if (this.#refreshTimers.has(instance)) return;
+        this.#refreshTimers.set(instance, setTimeout(() => {
+            this.#refreshTimers.delete(instance);
+            if (this.current(epoch)) void run();
+        }, delayMs));
+    }
+
+    stop(instance?: string): void {
+        if (instance === undefined) {
+            this.wanted.clear();
+            for (const timer of this.#refreshTimers.values()) clearTimeout(timer);
+            this.#refreshTimers.clear();
+            for (const sub of this.#subscriptions.values()) sub.stop();
+            this.#subscriptions.clear();
+            return;
+        }
+        this.wanted.delete(instance);
+        const timer = this.#refreshTimers.get(instance);
+        if (timer !== undefined) { clearTimeout(timer); this.#refreshTimers.delete(instance); }
+        this.#subscriptions.get(instance)?.stop();
+        this.#subscriptions.delete(instance);
+    }
+
+    orphanInstances(retained: ReadonlySet<string>): string[] {
+        return [...new Set([...this.#subscriptions.keys(), ...Object.keys(this.#state.instances)])]
+            .filter((name) => !retained.has(name));
+    }
+
+    reset(clearListeners = false): void {
+        this.#epoch += 1;
+        this.stop();
+        this.#versions.clear();
+        this.#state = this.#createInitial();
+        if (clearListeners) {
+            this.#listeners.clear();
+            this.#published = this.#state;
+        } else {
+            this.emit();
+        }
     }
 }

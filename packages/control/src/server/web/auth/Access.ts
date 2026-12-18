@@ -1,7 +1,7 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 
-import { CONTROL_REMOTE_BEARER_SUBPROTOCOL_PREFIX } from "@portable-devshell/shared";
+import { CONTROL_REMOTE_BEARER_SUBPROTOCOL_PREFIX, Http } from "@portable-devshell/shared";
 
 import type { ControlWebSessionService } from "./Session.js";
 
@@ -70,7 +70,7 @@ export class ControlWebSocketAccessService implements ControlWebSocketAccessAuth
         }
         if (token === undefined) return undefined;
         if (auth.mode === "token") {
-            return constantTimeEquals(token, auth.token)
+            return Http.constantTimeEquals(token, auth.token)
                 ? { authMethod: "token", key: nativeKey(token), kind: "native" }
                 : undefined;
         }
@@ -172,9 +172,3 @@ function readBearerToken(request: IncomingMessage): string | undefined {
     }
 }
 
-function constantTimeEquals(left: string, right: string): boolean {
-    const leftBuffer = Buffer.from(left, "utf8");
-    const rightBuffer = Buffer.from(right, "utf8");
-    if (leftBuffer.length !== rightBuffer.length) return false;
-    return timingSafeEqual(leftBuffer, rightBuffer);
-}

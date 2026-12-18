@@ -1,23 +1,28 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { ControlPathHome, controlErrorCodes, createRemoteError, type ReverseMigrationDirective } from "@portable-devshell/shared";
-import type { StateNode } from "../../../object/Api.js";
-import { ObjectRegistry } from "../../../object/Public.js";
+import type { ObjectRegistry, StateNode } from "../../../object/Api.js";
+import { openRegistryState } from "../../../object/Public.js";
 
 const STATE_PATH = "/network/reverse/migration";
 
 export class ReverseMigrationStore {
-    readonly #ownedRegistry?: ObjectRegistry;
+    readonly #dispose: () => void;
     readonly #state: StateNode<ReverseMigrationDirective | null>;
 
     constructor(homeDirectory?: string, objectRegistry?: ObjectRegistry) {
-        const paths = new ControlPathHome(homeDirectory);
-        const registry = objectRegistry ?? (this.#ownedRegistry = new ObjectRegistry(join(paths.controlHomeDir, "control.sqlite3")));
-        this.#state = registry.getState<ReverseMigrationDirective | null>(STATE_PATH)
-            ?? registry.state<ReverseMigrationDirective | null>(STATE_PATH, "network.reverse.migration", null, "sqlite");
+        const opened = openRegistryState<ReverseMigrationDirective | null>(
+            join(new ControlPathHome(homeDirectory).controlHomeDir, "control.sqlite3"),
+            objectRegistry,
+            STATE_PATH,
+            "network.reverse.migration",
+            null,
+        );
+        this.#dispose = opened.dispose;
+        this.#state = opened.state;
     }
 
-    dispose(): void { this.#ownedRegistry?.dispose(); }
+    dispose(): void { this.#dispose(); }
 
     async getDirective(): Promise<ReverseMigrationDirective | null> { return this.#state.get(); }
 

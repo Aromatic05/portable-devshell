@@ -21,14 +21,14 @@ import {
     type WorkspaceEnvValidationIssue,
     type WorkspaceEnvValidationResult,
 } from "@portable-devshell/shared";
-import type { StateNode } from "../../object/Api.js";
-import { ObjectRegistry } from "../../object/Public.js";
+import type { ObjectRegistry, StateNode } from "../../object/Api.js";
+import { openRegistryState } from "../../object/Public.js";
 
 const WORKSPACE_ENVS_PATH = "/instances/workspace-envs";
 
 export class WorkspaceEnvStore {
+    readonly #dispose: () => void;
     readonly #isLocalInstance: (instance: string) => boolean;
-    readonly #ownedRegistry?: ObjectRegistry;
     readonly #state: StateNode<Record<string, WorkspaceEnvDocument>>;
 
     constructor(
@@ -36,19 +36,19 @@ export class WorkspaceEnvStore {
         isLocalInstance: (instance: string) => boolean,
         objectRegistry?: ObjectRegistry,
     ) {
-        const paths = new ControlPathHome(homeDirectory);
         this.#isLocalInstance = isLocalInstance;
-        const registry = objectRegistry ?? (this.#ownedRegistry = new ObjectRegistry(join(paths.controlHomeDir, "control.sqlite3")));
-        this.#state = registry.getState<Record<string, WorkspaceEnvDocument>>(WORKSPACE_ENVS_PATH)
-            ?? registry.state<Record<string, WorkspaceEnvDocument>>(
-                WORKSPACE_ENVS_PATH,
-                "instances.workspaceEnvs",
-                {},
-                "sqlite",
-            );
+        const opened = openRegistryState<Record<string, WorkspaceEnvDocument>>(
+            join(new ControlPathHome(homeDirectory).controlHomeDir, "control.sqlite3"),
+            objectRegistry,
+            WORKSPACE_ENVS_PATH,
+            "instances.workspaceEnvs",
+            {},
+        );
+        this.#dispose = opened.dispose;
+        this.#state = opened.state;
     }
 
-    dispose(): void { this.#ownedRegistry?.dispose(); }
+    dispose(): void { this.#dispose(); }
 
     #toRecord(key: string, document: WorkspaceEnvDocument): WorkspaceEnvRecord {
         return { ...document, filePath: `${WORKSPACE_ENVS_PATH}/${key}`, key };

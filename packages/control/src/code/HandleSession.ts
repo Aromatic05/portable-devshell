@@ -1,9 +1,9 @@
+import { Input } from "@portable-devshell/shared";
 import type { JsonValue } from "@portable-devshell/shared";
 import type {
     CodeExecutionPrincipal, CodeMethodInvocationContext, CodeObjectDescriptor, CodeObjectProvider,
 } from "./Api.js";
 import { validateMethodInput } from "./schema/Validate.js";
-import { isRecord } from "../util/Input.js";
 
 interface OpenedHandleEntry {
     readonly descriptor: CodeObjectDescriptor;
@@ -30,14 +30,8 @@ export interface HandleSessionOptions {
     readonly workingDirectory?: string;
 }
 
-const compact = (obj: Record<string, unknown>): Record<string, unknown> => {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(obj)) if (v !== undefined) out[k] = v;
-    return out;
-};
-
 const hasStringWorkspace = (v: unknown): boolean =>
-    isRecord(v) && typeof v.workspace === "string";
+    Input.isRecord(v) && typeof v.workspace === "string";
 
 export class HandleSession {
     readonly #options: HandleSessionOptions;
@@ -54,7 +48,7 @@ export class HandleSession {
         readonly workspace?: string;
     }): CodeMethodInvocationContext {
         const { deadlineMs, parentCallId, principal, remoteAccess, resolveModelInstanceTarget, workingDirectory } = this.#options;
-        return Object.freeze(compact({
+        return Object.freeze(Input.compact({
             allowedExtensions: principal.allowedExtensions === undefined ? undefined : [...principal.allowedExtensions],
             audience: principal.audience,
             autoRemote: principal.autoRemote === true ? true : undefined,
@@ -97,7 +91,7 @@ export class HandleSession {
         this.#openedHandles.push({
             descriptor: options.descriptor,
             handleId,
-            ...compact({ instance: options.instance, workspace: options.workspace }),
+            ...Input.compact({ instance: options.instance, workspace: options.workspace }),
             objectId: options.objectId,
             pending: new Set(),
             provider: options.provider,
@@ -119,7 +113,7 @@ export class HandleSession {
         const entry = this.#requireHandle(options.objectId, options.handleId);
         const live = this.#options.revalidateHandle === undefined
             ? entry.descriptor
-            : await this.#options.revalidateHandle({ ...compact({ instance: entry.instance }), objectId: entry.objectId });
+            : await this.#options.revalidateHandle({ ...Input.compact({ instance: entry.instance }), objectId: entry.objectId });
         if (entry.provider.invokeHandle === undefined) {
             throw new TypeError(`devshell.${options.objectId} does not support handle methods.`);
         }
@@ -134,7 +128,7 @@ export class HandleSession {
                 throw new TypeError(`Handle method devshell.${options.objectId}(...).${options.method} requires an active workspace.`);
             }
         }
-        const ctx = this.buildInvocationContext({ ...compact({ instance: entry.instance, workspace: entry.workspace }), signal: options.signal });
+        const ctx = this.buildInvocationContext({ ...Input.compact({ instance: entry.instance, workspace: entry.workspace }), signal: options.signal });
         options.signal.throwIfAborted();
         const pending = entry.provider.invokeHandle(options.objectId, options.handleId, options.method, options.input, ctx);
         entry.pending.add(pending);

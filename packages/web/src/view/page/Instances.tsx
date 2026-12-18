@@ -7,9 +7,8 @@ import type {
     InstanceListEntry,
     OperationalOverviewWorker,
 } from "@portable-devshell/shared";
-import { isArtifactTransferTerminal } from "@portable-devshell/shared";
+import { isArtifactTransferTerminal, Format } from "@portable-devshell/shared";
 
-import { formatBytes, formatDuration } from "../Presentation.js";
 import { ConfirmationDialog } from "../component/Confirm.js";
 import { ChevronRightIcon, PageIcon } from "../component/Icons.js";
 import type { WebStore } from "../../state/Store.js";
@@ -353,8 +352,8 @@ export function Instances({
                     }
                     description={
                         artifactConfirmation.kind === "share"
-                            ? `Revoke artifact share ${shortId(artifactConfirmation.id)}? Existing download links will stop working.`
-                            : `Cancel artifact transfer ${shortId(artifactConfirmation.id)}?`
+                            ? `Revoke artifact share ${Format.shortId(artifactConfirmation.id)}? Existing download links will stop working.`
+                            : `Cancel artifact transfer ${Format.shortId(artifactConfirmation.id)}?`
                     }
                     disabled={!interactive}
                     error={artifactFailure}
@@ -1016,13 +1015,13 @@ function ArtifactActivity({
                             >
                                 <div>
                                     <strong>
-                                        Share {shortId(share.shareId)} ·{" "}
+                                        Share {Format.shortId(share.shareId)} ·{" "}
                                         {share.downloadName}
                                     </strong>
                                     <span>
                                         {share.state} ·{" "}
-                                        {formatBytes(share.bytes)} · expires{" "}
-                                        {formatDuration(remainingSeconds)}
+                                        {Format.bytes(share.bytes)} · expires{" "}
+                                        {Format.duration(remainingSeconds)}
                                         {downloadSummary}
                                     </span>
                                     <span>
@@ -1151,8 +1150,8 @@ function ArtifactActivity({
                     {visibleTransfers.map((transfer) => {
                         const progress =
                             transfer.totalBytes === undefined
-                                ? formatBytes(transfer.transferredBytes)
-                                : `${formatBytes(transfer.transferredBytes)} / ${formatBytes(transfer.totalBytes)}`;
+                                ? Format.bytes(transfer.transferredBytes)
+                                : `${Format.bytes(transfer.transferredBytes)} / ${Format.bytes(transfer.totalBytes)}`;
                         const cancellable =
                             !isArtifactTransferTerminal(transfer.status) &&
                             transfer.status !== "cancelling";
@@ -1163,7 +1162,7 @@ function ArtifactActivity({
                             >
                                 <div>
                                     <strong>
-                                        Transfer {shortId(transfer.transferId)}{" "}
+                                        Transfer {Format.shortId(transfer.transferId)}{" "}
                                         · {transfer.status}
                                     </strong>
                                     <span>{progress}</span>
@@ -1208,16 +1207,12 @@ function ArtifactActivity({
 
 function artifactSourceLabel(source: ArtifactShareResult["source"]): string {
     if (source.handle !== undefined)
-        return `${source.instance} · handle=${shortId(source.handle)}`;
+        return `${source.instance} · handle=${Format.shortId(source.handle)}`;
     return `${source.instance} · workspace=${source.workspace ?? "-"} · path=${source.path ?? "-"}`;
 }
 
 function artifactTargetLabel(target: ArtifactTransferRecord["target"]): string {
     return `${target.instance} · workspace=${target.workspace ?? "-"} · path=${target.path}`;
-}
-
-function shortId(value: string): string {
-    return value.length <= 8 ? value : value.slice(0, 8);
 }
 
 function confirmationOperation(

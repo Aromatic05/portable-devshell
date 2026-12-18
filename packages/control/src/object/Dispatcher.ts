@@ -1,8 +1,8 @@
-import { isRemoteInstanceAllowed, type ControlPortContext, type JsonValue, type TreeObjectHeader } from "@portable-devshell/shared";
+import { isRemoteInstanceAllowed, type ControlPortContext, type JsonValue, type TreeObjectHeader, Input } from "@portable-devshell/shared";
 import type { ProjectedCapabilityMount, ProjectedControlMount, ProjectedInstanceMount, ProjectedSpaceView, SpaceProjection } from "./Projection.js";
 import type { ObjectRegistry } from "./Registry.js";
 import {
-    ObjectError, compact, containsExtensionActor, freezeCompact, intersectBundlePermissions, intersectCapabilityPermissions, own, spaceKeyOf,
+    ObjectError, containsExtensionActor, freezeCompact, intersectBundlePermissions, intersectCapabilityPermissions, own, spaceKeyOf,
     type Actor, type AuthDecision, type AuthDecisionLayer, type BundlePermission, type CapabilityPermission, type ContextObjectRecord,
     type DelegationCeiling, type InstanceObjectRecord, type ObjectAuthAuditEvent, type ObjectErrorCode,
     type ObjectHandle, type ObjectMethodDescriptor, type ObjectMethodHandler, type Principal, type VisibleMethodEntry, type VisibleObjectEntry,
@@ -33,7 +33,7 @@ type ResolveResult = { readonly handle: ObjectHandle; readonly ok: true } | { re
 const ok = (handle: ObjectHandle): ResolveResult => ({ handle, ok: true });
 const fail = (decision: AuthDecision): ResolveResult => ({ decision, ok: false });
 const notFound = (layer: AuthDecisionLayer, reason: string, extra: DecisionExtra = {}, code: ObjectErrorCode = "object.notFound"): AuthDecision =>
-    compact<AuthDecision>({ allowed: false, code, layer, reason, ...extra });
+    Input.compact<AuthDecision>({ allowed: false, code, layer, reason, ...extra });
 
 export class ObjectDispatcher {
     readonly #registry: ObjectRegistry;
@@ -106,7 +106,7 @@ export class ObjectDispatcher {
         }
         if (principal.audience === "model" && methods.length === 0) return undefined;
         const exposedDef = principal.audience === "model" ? Object.freeze({ ...definition, methods: Object.freeze(allowedDescriptors) }) : definition;
-        return compact<VisibleObjectEntry>({ definition: exposedDef, disabledMaintenanceFacet: handle.disabledMaintenanceFacet || undefined, handle, methods });
+        return Input.compact<VisibleObjectEntry>({ definition: exposedDef, disabledMaintenanceFacet: handle.disabledMaintenanceFacet || undefined, handle, methods });
     }
 
     visibleObjects(principal: Principal): readonly VisibleObjectEntry[] {
@@ -153,8 +153,7 @@ export class ObjectDispatcher {
         if (!view.contextActive) return [];
         const results: ObjectHandle[] = [];
         for (const m of view.controlObjects.values()) {
-            const canonical = m.object.path ?? `/control/${m.object.objectId}`;
-            results.push(mkControlHandle(view, m, canonical, canonical));
+            results.push(mkControlHandle(view, m, m.object.objectId, m.object.objectId));
         }
         if (this.#registry.getDefinition("context") !== undefined) {
             if (principal.effectiveSpace.kind === "root") {
@@ -207,8 +206,7 @@ export class ObjectDispatcher {
                     ? this.#deny(principal, "space", `Control path "${rawPath}" is not mounted in this space.`, { path: rawPath })
                     : notFound("path", `Control object "${parsed.objectId}" was not found.`, { path: rawPath }));
             }
-            const canonical = mount.object.path ?? `/control/${mount.object.objectId}`;
-            return ok(mkControlHandle(view, mount, canonical, rawPath));
+            return ok(mkControlHandle(view, mount, mount.object.objectId, rawPath));
         }
         if (parsed.kind === "contexts") {
             if (principal.effectiveSpace.kind !== "root") return fail(this.#deny(principal, "space", `Context administration path "${rawPath}" is only mounted in the owner root space.`, { path: rawPath }));
@@ -236,8 +234,7 @@ export class ObjectDispatcher {
             const live = mount?.object;
             if (!mount || !live || live.kind !== "control" || live.uuid !== handle.uuid || (live.status !== "active" && live.status !== "error")) return stale(`Control object "${handle.objectId}" is no longer available.`);
             if (handle.controlRefId !== undefined && mount.controlRefId !== handle.controlRefId) return stale(`Explicit control mount for handle "${displayPath}" was revoked or replaced.`);
-            const canonical = live.path ?? `/control/${live.objectId}`;
-            return ok(mkControlHandle(view, mount, canonical, displayPath, intersectCapabilityPermissions(handle.capabilityPermission, mount.permission)));
+            return ok(mkControlHandle(view, mount, live.objectId, displayPath, intersectCapabilityPermissions(handle.capabilityPermission, mount.permission)));
         }
         if (handle.kind === "context") {
             if (principal.effectiveSpace.kind === "root") {
@@ -321,7 +318,7 @@ export class ObjectDispatcher {
     }
 
     #validatePrincipal(principal: Principal, path?: string, targetUuid?: string, method?: string): AuthDecision | undefined {
-        const extra = compact<DecisionExtra>({ method, path, targetUuid });
+        const extra = Input.compact<DecisionExtra>({ method, path, targetUuid });
         if (principal.effectiveSpace.kind === "root" && !hasOwnerRootAuthority(principal.actor)) return this.#deny(principal, "space", `Actor "${principal.actor.kind}" cannot access root namespace.`, extra);
         if (principal.effectiveSpace.kind === "context") {
             const actorEntry = extractActorEntryInstanceId(principal.actor);
@@ -376,14 +373,14 @@ export class ObjectDispatcher {
     }
 
     #deny(principal: Principal, layer: AuthDecisionLayer, reason: string, extra: DecisionExtra = {}): AuthDecision {
-        return compact<AuthDecision>({ allowed: false, code: principal.audience === "model" ? "object.notFound" : "object.permissionDenied", layer, reason, ...extra });
+        return Input.compact<AuthDecision>({ allowed: false, code: principal.audience === "model" ? "object.notFound" : "object.permissionDenied", layer, reason, ...extra });
     }
 
     #toObjectError(principal: Principal, decision: AuthDecision, fallbackPath: string): ObjectError {
         const code = decision.code ?? "object.notFound";
         const path = decision.path ?? fallbackPath;
         if (principal.audience === "model" && code === "object.notFound") return new ObjectError({ code, details: { path }, layer: "path", message: `Resource "${path}" was not found.` });
-        return new ObjectError({ code, details: compact({ layer: decision.layer, method: decision.method, path, targetUuid: decision.targetUuid }) as Record<string, JsonValue>, layer: decision.layer, message: decision.reason });
+        return new ObjectError({ code, details: Input.compact({ layer: decision.layer, method: decision.method, path, targetUuid: decision.targetUuid }) as Record<string, JsonValue>, layer: decision.layer, message: decision.reason });
     }
 }
 
@@ -450,7 +447,7 @@ function parseObjectPath(rawPath: string): ParsedObjectPath | undefined {
     const segments = (rawPath.length > 1 && rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath).slice(1).split("/");
     if (segments.length === 0 || segments.some((s) => s.length === 0 || s === "." || s === "..")) return undefined;
     const [head, second, third] = segments;
-    if (head === "control" && segments.length === 2) return { kind: "control", objectId: second! };
+    if (head === "control" && segments.length === 2) return { kind: "control", objectId: `/control/${second!}` };
     if (head === "contexts" && segments.length <= 2) return second ? { ctxId: second, kind: "contexts" } : { kind: "contexts" };
     if (head === "context" && segments.length === 1) return { kind: "context" };
     if ((head === "instances" || head === "config" || head === "extensions" || head === "artifacts") && segments.length === 1) return { kind: "control", objectId: `/${head}` };

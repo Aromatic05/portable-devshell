@@ -1,5 +1,7 @@
 // One Control session per Endpoint. Every physical link must negotiate before
 // the Endpoint releases any waiting RPC or stream, including implicit reconnects.
+import { Errors } from "../util/Errors.js";
+import { Protocol } from "../util/Protocol.js";
 import { Endpoint, type EndpointOptions, type Connection } from "../transport/endpoint/Endpoint.js";
 import { Rpc } from "../transport/packet/Rpc.js";
 import { CONTROL_HOST } from "./Control.js";
@@ -13,8 +15,6 @@ import {
 } from "../control/server/Model.js";
 import { createServerTransport, type ServerTransport } from "../control/server/Transport.js";
 
-const protocolVersionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
-
 export type ServerSessionStatus = "connecting" | "online" | "offline";
 
 export interface ServerSessionSnapshot {
@@ -23,12 +23,6 @@ export interface ServerSessionSnapshot {
     readonly protocolVersion?: string;
     readonly server?: ControlServerStatus;
     readonly status: ServerSessionStatus;
-}
-
-interface ParsedProtocolVersion {
-    readonly major: number;
-    readonly minor: number;
-    readonly patch: number;
 }
 
 export class ServerSession {
@@ -70,7 +64,7 @@ export class ServerSession {
         try {
             await this.endpoint.connect(CONTROL_HOST, "server");
         } catch (error) {
-            this.#offline(toError(error));
+            this.#offline(Errors.toError(error));
             throw error;
         }
     }
@@ -125,7 +119,7 @@ export class ServerSession {
                 status: "online",
             });
         } catch (error) {
-            this.#offline(toError(error));
+            this.#offline(Errors.toError(error));
             throw error;
         } finally {
             rpc.close();
@@ -169,38 +163,14 @@ function protocolVersionError(version: string): Error {
 }
 
 function isProtocolVersionSupported(version: string): boolean {
-    const parsed = parseProtocolVersion(version);
-    const min = parseProtocolVersion(CONTROL_PROTOCOL_RANGE.min);
-    const max = parseProtocolVersion(CONTROL_PROTOCOL_RANGE.max);
+    const parsed = Protocol.parseVersion(version);
+    const min = Protocol.parseVersion(CONTROL_PROTOCOL_RANGE.min);
+    const max = Protocol.parseVersion(CONTROL_PROTOCOL_RANGE.max);
     if (parsed === undefined || min === undefined || max === undefined)
         return false;
     return (
-        compareProtocolVersion(parsed, min) >= 0 &&
-        compareProtocolVersion(parsed, max) <= 0
+        Protocol.compareVersion(parsed, min) >= 0 &&
+        Protocol.compareVersion(parsed, max) <= 0
     );
 }
 
-function parseProtocolVersion(
-    value: string,
-): ParsedProtocolVersion | undefined {
-    const match = protocolVersionPattern.exec(value);
-    if (match === null) return undefined;
-    const major = Number(match[1]);
-    const minor = Number(match[2]);
-    const patch = Number(match[3]);
-    if (![major, minor, patch].every(Number.isSafeInteger)) return undefined;
-    return { major, minor, patch };
-}
-
-function compareProtocolVersion(
-    left: ParsedProtocolVersion,
-    right: ParsedProtocolVersion,
-): number {
-    if (left.major !== right.major) return left.major - right.major;
-    if (left.minor !== right.minor) return left.minor - right.minor;
-    return left.patch - right.patch;
-}
-
-function toError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
-}

@@ -1,3 +1,4 @@
+import { Input } from "../../../util/Input.js";
 import type { JsonValue } from "../../../types/Json.js";
 import { compactProcessModelOutput } from "../../process/ModelOutput.js";
 import { clipRawFileRead } from "./RawFileRead.js";
@@ -19,8 +20,7 @@ import {
 } from "./ResultBudget.js";
 import {
     MAX_SEMANTIC_CONTENT_CHARACTERS,
-    isRecord,
-    normalizeRemoteHandleInstance,
+        normalizeRemoteHandleInstance,
     stripDevshellPrefix,
     summarizeFileEditOperations,
     type AgentModelToolResultProjectionOptions,
@@ -53,9 +53,9 @@ export function projectAgentModelToolResult(
     const { maxCharacters, semanticBudget } = resolveResultBudget(options);
     const projectionName = stripDevshellPrefix(toolName);
     const advice = renderModelToolAdvice(projectionName, value);
-    const rendered = projectionName === "file_read" && isRecord(value) && !isRecord(value.error)
+    const rendered = projectionName === "file_read" && Input.isRecord(value) && !Input.isRecord(value.error)
         ? renderFileReadModelToolResult(value, semanticBudget, maxCharacters - advice.length)
-        : projectionName === "task_manage" && isRecord(value) && !isRecord(value.error)
+        : projectionName === "task_manage" && Input.isRecord(value) && !Input.isRecord(value.error)
           ? renderTaskManageModelToolResult(value, Math.max(0, maxCharacters - advice.length), options)
           : renderAgentModelToolResult(projectionName, value, semanticBudget, options);
     return frameModelToolResult(
@@ -74,10 +74,10 @@ function renderAgentModelToolResult(
     semanticBudget: number,
     options: AgentModelToolResultProjectionOptions,
 ): string {
-    if (!isRecord(value)) return renderToolResult(value);
+    if (!Input.isRecord(value)) return renderToolResult(value);
     // Structured tool failures need their own path: a success projector such
     // as bash_run or task_input otherwise renders this error as empty output.
-    if (isRecord(value.error)) {
+    if (Input.isRecord(value.error)) {
         return `error=${renderToolResult(projectErrorForTaskHandles(value.error, options))}`;
     }
     return (
@@ -97,7 +97,7 @@ function renderFileEditModelToolResult(
     if (!Array.isArray(operations)) return renderToolResult(value);
     const errorDetailsBudget = Math.min(1_000, Math.max(128, semanticBudget));
     const rendered = operations.map((operation) => {
-        if (!isRecord(operation)) return renderToolResult(operation);
+        if (!Input.isRecord(operation)) return renderToolResult(operation);
         const action =
             typeof operation.action === "string" ? operation.action : "edit";
         const path =
@@ -119,7 +119,7 @@ function renderFileEditModelToolResult(
         const summary = [action, path, status, added, removed, movedFrom]
             .filter(Boolean)
             .join(" ");
-        const errorRecord = isRecord(operation.error)
+        const errorRecord = Input.isRecord(operation.error)
             ? operation.error
             : undefined;
         const error =
@@ -159,13 +159,13 @@ function renderFileEditModelToolResult(
     // Put failures before routine details so the final head/tail limit cannot
     // hide the failed item in the middle of a large, stopped batch.
     const failures = operations.flatMap((operation, index) =>
-        isRecord(operation) && operation.status === "failed"
+        Input.isRecord(operation) && operation.status === "failed"
             ? [rendered[index]!]
             : [],
     );
     const remaining = rendered.filter((_, index) => {
         const operation = operations[index]!;
-        return !isRecord(operation) || operation.status !== "failed";
+        return !Input.isRecord(operation) || operation.status !== "failed";
     });
     return [summary, ...failures, ...remaining].join("\n");
 }
@@ -267,7 +267,7 @@ function renderBashModelToolResult(
         const entry = field(key, projected[key]);
         if (entry !== undefined) lines.push(entry);
     }
-    if (isRecord(projected.waitError)) {
+    if (Input.isRecord(projected.waitError)) {
         lines.push("waitError=" + JSON.stringify(projected.waitError));
     }
     if (typeof projected.stdoutPath === "string") {
@@ -338,7 +338,7 @@ function renderTaskManageModelToolResult(
         );
         if (Array.isArray(value.tasks)) {
             projected.tasks = value.tasks.map((entry) => {
-                if (!isRecord(entry) || typeof entry.id !== "string") return entry;
+                if (!Input.isRecord(entry) || typeof entry.id !== "string") return entry;
                 const registered = registerTaskHandleDisplay(
                     entry.id,
                     undefined,
@@ -348,7 +348,7 @@ function renderTaskManageModelToolResult(
                 return { ...entry, id: registered.handleId ?? entry.id };
             });
         }
-        if (isRecord(value.task) && typeof value.task.id === "string") {
+        if (Input.isRecord(value.task) && typeof value.task.id === "string") {
             const rawCursor =
                 typeof value.cursor === "string" ? value.cursor : undefined;
             const registered = registerTaskHandleDisplay(
@@ -384,7 +384,7 @@ function renderTaskManageModelToolResult(
 
     const originalCount = projected.tasks.length;
     const tasks: Record<string, JsonValue>[] = projected.tasks
-        .filter(isRecord)
+        .filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry))
         .map((entry) => ({
             ...entry,
             ...(typeof entry.command === "string"
@@ -422,14 +422,14 @@ function renderFileReadModelToolResult(
     maxCharacters: number,
 ): string {
     const files = Array.isArray(value.files)
-        ? value.files.filter(isRecord)
+        ? value.files.filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry))
         : undefined;
     if (files === undefined) return renderToolResult(value);
     if (files.length === 0) return "No files returned.";
     if (maxCharacters <= 0) return "";
     const contentLengths = files.map((file) => {
-        if (isRecord(file.error)) return 0;
-        if (file.view === "metadata" && isRecord(file.metadata)) return 0;
+        if (Input.isRecord(file.error)) return 0;
+        if (file.view === "metadata" && Input.isRecord(file.metadata)) return 0;
         return typeof file.content === "string" ? file.content.length : 0;
     });
     let budget = Math.min(semanticBudget, maxCharacters);
@@ -462,7 +462,7 @@ function renderFileReadSections(
         .map((file, index) => {
             const path =
                 typeof file.path === "string" ? file.path : "<unknown>";
-            const error = isRecord(file.error) ? file.error : undefined;
+            const error = Input.isRecord(file.error) ? file.error : undefined;
             if (error !== undefined) {
                 const code =
                     typeof error.code === "string"
@@ -485,13 +485,13 @@ function renderFileReadSections(
                 field("pageCount", file.pageCount),
                 field("hasTextLayer", file.hasTextLayer),
             ]);
-            if (view === "metadata" && isRecord(file.metadata)) {
+            if (view === "metadata" && Input.isRecord(file.metadata)) {
                 return `${header}\nmetadata=${renderCompactRecord(file.metadata)}`;
             }
             const imageLines: string[] = [];
             if (Array.isArray(file.images)) {
                 for (const entry of file.images) {
-                    if (!isRecord(entry)) continue;
+                    if (!Input.isRecord(entry)) continue;
                     imageOrdinal += 1;
                     const width =
                         typeof entry.width === "number" ? entry.width : undefined;
@@ -575,7 +575,7 @@ function renderFileGlobModelToolResult(
     semanticBudget = MAX_SEMANTIC_CONTENT_CHARACTERS,
 ): string {
     const entries = Array.isArray(value.entries)
-        ? value.entries.filter(isRecord)
+        ? value.entries.filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry))
         : undefined;
     if (entries === undefined) return renderToolResult(value);
     const rendered = entries
@@ -618,7 +618,7 @@ function renderFileGrepModelToolResult(
     semanticBudget = MAX_SEMANTIC_CONTENT_CHARACTERS,
 ): string {
     const files = Array.isArray(value.files)
-        ? value.files.filter(isRecord)
+        ? value.files.filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry))
         : undefined;
     if (files === undefined) return renderToolResult(value);
     if (files.length === 0) {
@@ -745,7 +745,7 @@ function renderCodeEvalModelToolResult(
     }
 
     if (value.mode === "eval") {
-        const meta = isRecord(value.meta) ? value.meta : undefined;
+        const meta = Input.isRecord(value.meta) ? value.meta : undefined;
         const header = compactFields([
             field("durationMs", meta?.durationMs),
             field("toolCalls", meta?.toolCalls),
@@ -755,7 +755,7 @@ function renderCodeEvalModelToolResult(
 
         const logLines = Array.isArray(value.logs)
             ? value.logs
-                  .filter(isRecord)
+                  .filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry))
                   .map((entry) => {
                       const level =
                           typeof entry.level === "string" ? entry.level : "log";

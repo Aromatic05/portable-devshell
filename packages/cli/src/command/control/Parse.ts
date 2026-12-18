@@ -1,3 +1,4 @@
+import { CliArgs } from "../Args.js";
 import { CliRenderError } from "../../app/Failure.js";
 import type { CliParsedCommand } from "../Parse.js";
 import { renderCliTopicUsage } from "../Usage.js";
@@ -7,9 +8,9 @@ export function parseConfigCommand(argv: readonly string[]): CliParsedCommand {
         case "help":
         case "--help":
         case "-h":
-            return expectNoExtra(argv, { kind: "help", topic: "config" });
+            return CliArgs.expectNoExtra(argv, { kind: "help", topic: "config" });
         case "get":
-            return expectNoExtra(argv, { kind: "config.get" });
+            return CliArgs.expectNoExtra(argv, { kind: "config.get" });
         case "validate":
             return {
                 draftSource: singleJsonSource(
@@ -57,7 +58,7 @@ function parsePatch(
             }
             return {
                 input: {
-                    instance: required(argv[1], "instance name is required"),
+                    instance: CliArgs.required(argv[1], "instance name is required"),
                     kind: "instance",
                     source: JSON.stringify(parseKeyValueAssignments(argv.slice(2))),
                 },
@@ -70,9 +71,9 @@ function parsePatch(
             );
         return {
             input: {
-                instance: required(argv[1], "instance name is required"),
+                instance: CliArgs.required(argv[1], "instance name is required"),
                 kind: "instance",
-                source: required(argv[2], "JSON patch source is required"),
+                source: CliArgs.required(argv[2], "JSON patch source is required"),
             },
             kind: "config.update",
         };
@@ -98,7 +99,7 @@ function parsePatch(
     return {
         input: {
             kind: target,
-            source: required(argv[1], "JSON patch source is required"),
+            source: CliArgs.required(argv[1], "JSON patch source is required"),
         },
         kind: "config.update",
     };
@@ -170,17 +171,5 @@ function parseScalarValue(raw: string): unknown {
 
 function singleJsonSource(argv: readonly string[], message: string): string {
     if (argv.length !== 2) throw CliRenderError.usage(message);
-    return required(argv[1], "JSON source is required");
-}
-function required(value: string | undefined, message: string): string {
-    if (value) return value;
-    throw CliRenderError.usage(message);
-}
-function expectNoExtra<T extends CliParsedCommand>(
-    argv: readonly string[],
-    value: T,
-): T {
-    if (argv.length !== 1)
-        throw CliRenderError.usage(`Unexpected arguments for ${argv[0]}`);
-    return value;
+    return CliArgs.required(argv[1], "JSON source is required");
 }

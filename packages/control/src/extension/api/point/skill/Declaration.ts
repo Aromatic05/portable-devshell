@@ -1,5 +1,6 @@
 import { lstat } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { Fs } from "@portable-devshell/shared";
 
 import type {
     ExtensionJsonValue,
@@ -35,10 +36,11 @@ export const skillEntriesExtensionPointDefinition: ExtensionPointDefinition =
             binding: unknown,
             context: ExtensionPointValidationContext,
         ) {
-            const directory = resolveContainedPath(
+            const directory = Fs.resolveContained(
                 context.codeDirectory,
                 (binding as SkillEntryBinding).directory,
                 "Skill directory",
+                "the Extension code directory",
             );
             const info = await lstat(directory).catch(() => undefined);
             if (
@@ -114,21 +116,4 @@ function parseSkillEntryDeclaration(
             ? {}
             : { requiresRemoteAcl: record.requiresRemoteAcl }),
     });
-}
-
-export function resolveContainedPath(
-    root: string,
-    child: string,
-    label: string,
-): string {
-    if (isAbsolute(child)) {
-        throw new TypeError(
-            `${label} must be relative to the Extension code directory.`,
-        );
-    }
-    const resolved = resolve(root, child);
-    const rel = relative(root, resolved);
-    if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)))
-        return resolved;
-    throw new TypeError(`${label} escapes the Extension code directory.`);
 }

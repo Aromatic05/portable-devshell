@@ -1,3 +1,4 @@
+import { Errors } from "@portable-devshell/shared";
 import { PassThrough } from "node:stream";
 import type { ReadStream, WriteStream } from "node:tty";
 
@@ -341,7 +342,7 @@ export class TuiRuntime {
             onError: ({ route }, error) => {
                 this.store.setScreenStatus(
                     route.page,
-                    `Route load failed: ${readErrorMessage(error)}`,
+                    `Route load failed: ${Errors.message(error)}`,
                 );
             },
             store: this.store,
@@ -1255,10 +1256,6 @@ function sameTuiHitTarget(
         case "scrollViewport":
             return right.kind === "scrollViewport";
     }
-}
-
-function readErrorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
 }
 
 function createInkStdin(stdin: ReadStream): ReadStream {

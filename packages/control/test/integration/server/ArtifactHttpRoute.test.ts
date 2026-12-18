@@ -235,14 +235,17 @@ async function readArtifactEvents(
     fromSeq: number,
 ): Promise<Array<{ type?: string }>> {
     const messages: Array<{ name?: string; payload?: JsonValue }> = [];
+    const closeListeners: Array<() => void> = [];
     let closed = false;
     const stream = {
         async send(message?: { name?: string; payload?: JsonValue }) {
             messages.push(message ?? {});
             closed = true;
+            for (const listener of closeListeners.splice(0)) queueMicrotask(listener);
         },
         onClose(listener: () => void) {
             if (closed) queueMicrotask(listener);
+            else closeListeners.push(listener);
             return () => undefined;
         },
         onCancel() {

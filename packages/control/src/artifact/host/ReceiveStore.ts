@@ -14,16 +14,12 @@ import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 import {
-    createRemoteError,
     type ArtifactPayloadDescriptor,
+    Errors,
+    Fs,
 } from "@portable-devshell/shared";
 
 import { extractArtifactDirectoryArchive } from "../Archive.js";
-import {
-    atomicWriteJson,
-    isMissing as isNotFound,
-    syncDirectory,
-} from "../../util/Fs.js";
 import { artifactHashFile } from "./Hash.js";
 
 const RECORD_VERSION = 1;
@@ -102,25 +98,25 @@ export class ArtifactHostReceiveStore {
         const targetPath = join(this.#downloadDirectory, targetName);
         const targetMetadata = await lstat(targetPath).catch(
             (error: unknown) => {
-                if (isNotFound(error)) return undefined;
+                if (Errors.isEnoent(error)) return undefined;
                 throw error;
             },
         );
         if (targetMetadata?.isSymbolicLink()) {
-            throw artifactError(
+            throw Errors.remote(
                 "artifact.directoryUnsafe",
                 "Host Download target must not be a symbolic link.",
             );
         }
         if (targetMetadata !== undefined && !input.overwrite) {
-            throw artifactError(
+            throw Errors.remote(
                 "artifact.targetExists",
                 "Host Download target already exists.",
             );
         }
 
         if (this.#activeReceives.size >= this.#maxActiveReceives) {
-            throw artifactError(
+            throw Errors.remote(
                 "artifact.quotaExceeded",
                 "Host receive count limit exceeded.",
             );
@@ -167,13 +163,13 @@ export class ArtifactHostReceiveStore {
         validateId(input.receiveId);
         const stored = await this.#load(input.receiveId);
         if (stored.phase !== "receiving") {
-            throw artifactError(
+            throw Errors.remote(
                 "artifact.receiveStateConflict",
                 "Host receive is not accepting payload chunks.",
             );
         }
         if (input.offsetBytes !== stored.receivedBytes) {
-            throw artifactError(
+            throw Errors.remote(
                 "artifact.receiveOffsetMismatch",
                 `Expected offset ${stored.receivedBytes}, received ${input.offsetBytes}.`,
             );
@@ -183,7 +179,7 @@ export class ArtifactHostReceiveStore {
             stored.receivedBytes + bytes.length >
             stored.descriptor.payloadBytes
         ) {
-            throw artifactError(
+            throw Errors.remote(
                 "artifact.payloadInvalid",
                 "Host receive exceeds the declared payload size.",
             );
@@ -199,7 +195,7 @@ export class ArtifactHostReceiveStore {
                     input.offsetBytes + written,
                 );
                 if (result.bytesWritten <= 0) {
-                    throw artifactError(
+                    throw Errors.remote(
                         "artifact.receiveFailed",
                         "Host receive stopped making progress.",
                     );
@@ -225,13 +221,13 @@ export class ArtifactHostReceiveStore {
         validateId(receiveId);
         const stored = await this.#load(receiveId);
         if (stored.phase !== "receiving") {
-            throw artifactError(
+            throw Errors.remote(
                 "artifact.receiveStateConflict",
                 "Host receive cannot be finished from its current state.",
             );
         }
         if (stored.receivedBytes !== stored.descriptor.payloadBytes) {
-            throw artifactError(
+            throw Errors.remote(
                 "artifact.payloadInvalid",
                 `Received ${stored.receivedBytes} bytes but expected ${stored.descriptor.payloadBytes}.`,
             );
@@ -243,7 +239,7 @@ export class ArtifactHostReceiveStore {
             payload.bytes !== stored.descriptor.payloadBytes ||
             payload.blake3 !== stored.descriptor.payloadBlake3
         ) {
-            throw artifactError(
+            throw Errors.remote(
                 "artifact.payloadInvalid",
                 "Host receive payload checksum does not match the descriptor.",
             );
@@ -272,7 +268,7 @@ export class ArtifactHostReceiveStore {
                 manifest.manifestBlake3 !== stored.descriptor.manifestBlake3
             ) {
                 await rm(stagedPath, { force: true, recursive: true });
-                throw artifactError(
+                throw Errors.remote(
                     "artifact.payloadInvalid",
                     "Restored host directory manifest does not match the descriptor.",
                 );
@@ -308,18 +304,18 @@ export class ArtifactHostReceiveStore {
     async #commit(stored: StoredReceive, sourcePath: string): Promise<void> {
         const targetMetadata = await lstat(stored.targetPath).catch(
             (error: unknown) => {
-                if (isNotFound(error)) return undefined;
+                if (Errors.isEnoent(error)) return undefined;
                 throw error;
             },
         );
         if (targetMetadata?.isSymbolicLink()) {
-            throw artifactError(
+            throw Errors.remote(
                 "artifact.directoryUnsafe",
                 "Host Download target must not be a symbolic link.",
             );
         }
         if (targetMetadata !== undefined && !stored.overwrite) {
-            throw artifactError(
+            throw Errors.remote(
                 "artifact.targetExists",
                 "Host Download target already exists.",
             );
@@ -334,8 +330,8 @@ export class ArtifactHostReceiveStore {
             await this.#persist(stored);
             await rename(stored.targetPath, backupPath);
             await Promise.all([
-                syncDirectory(this.#downloadDirectory),
-                syncDirectory(this.#temporaryDirectory),
+                Fs.syncDirectory(this.#downloadDirectory),
+                Fs.syncDirectory(this.#temporaryDirectory),
             ]);
             try {
                 await rename(sourcePath, stored.targetPath);
@@ -348,8 +344,8 @@ export class ArtifactHostReceiveStore {
             await rm(backupPath, { force: true, recursive: true });
             stored.backupPath = undefined;
             await Promise.all([
-                syncDirectory(this.#downloadDirectory),
-                syncDirectory(this.#temporaryDirectory),
+                Fs.syncDirectory(this.#downloadDirectory),
+                Fs.syncDirectory(this.#temporaryDirectory),
             ]);
             return;
         }
@@ -357,7 +353,7 @@ export class ArtifactHostReceiveStore {
             await link(sourcePath, stored.targetPath).catch(
                 (error: unknown) => {
                     if (isAlreadyExists(error)) {
-                        throw artifactError(
+                        throw Errors.remote(
                             "artifact.targetExists",
                             "Host Download target already exists.",
                         );
@@ -369,8 +365,8 @@ export class ArtifactHostReceiveStore {
             await rename(sourcePath, stored.targetPath);
         }
         await Promise.all([
-            syncDirectory(this.#downloadDirectory),
-            syncDirectory(this.#temporaryDirectory),
+            Fs.syncDirectory(this.#downloadDirectory),
+            Fs.syncDirectory(this.#temporaryDirectory),
         ]);
     }
 
@@ -394,7 +390,7 @@ export class ArtifactHostReceiveStore {
     async #load(receiveId: string): Promise<StoredReceive> {
         const stored = await this.#loadIfPresent(receiveId);
         if (stored !== undefined) return stored;
-        throw artifactError(
+        throw Errors.remote(
             "artifact.receiveNotFound",
             "Host receive is unavailable.",
         );
@@ -412,11 +408,11 @@ export class ArtifactHostReceiveStore {
                 value = undefined;
             }
         } catch (error: unknown) {
-            if (isNotFound(error)) return undefined;
+            if (Errors.isEnoent(error)) return undefined;
             throw error;
         }
         if (!isStoredReceive(value, receiveId)) {
-            throw artifactError(
+            throw Errors.remote(
                 "artifact.receiveNotFound",
                 "Host receive metadata is invalid.",
             );
@@ -425,7 +421,7 @@ export class ArtifactHostReceiveStore {
     }
 
     async #persist(stored: StoredReceive): Promise<void> {
-        await atomicWriteJson(this.#metadataPath(stored.receiveId), stored);
+        await Fs.atomicWriteJson(this.#metadataPath(stored.receiveId), stored);
     }
 
     #metadataPath(receiveId: string): string {
@@ -448,7 +444,7 @@ function resolveTargetName(
             ? descriptor.name.slice(0, -8)
             : descriptor.name;
     if (!isSafeBasename(fallback)) {
-        throw artifactError(
+        throw Errors.remote(
             "artifact.invalidTarget",
             "Host target has no safe file name.",
         );
@@ -475,7 +471,7 @@ function validateDescriptor(descriptor: ArtifactPayloadDescriptor): void {
         descriptor.payloadBytes < 0 ||
         !/^[0-9a-f]{64}$/u.test(descriptor.payloadBlake3)
     ) {
-        throw artifactError(
+        throw Errors.remote(
             "artifact.payloadInvalid",
             "Artifact payload descriptor is invalid.",
         );
@@ -489,7 +485,7 @@ function validateDescriptor(descriptor: ArtifactPayloadDescriptor): void {
             typeof descriptor.manifestBlake3 !== "string" ||
             !/^[0-9a-f]{64}$/u.test(descriptor.manifestBlake3))
     ) {
-        throw artifactError(
+        throw Errors.remote(
             "artifact.payloadInvalid",
             "Directory payload descriptor is incomplete.",
         );
@@ -502,7 +498,7 @@ function validateId(value: string): void {
             value,
         )
     ) {
-        throw artifactError(
+        throw Errors.remote(
             "artifact.invalidReceiveId",
             "receiveId is invalid.",
         );
@@ -528,10 +524,6 @@ function isStoredReceive(
     );
 }
 
-function artifactError(code: string, message: string) {
-    return createRemoteError({ code, message, retryable: false });
-}
-
 function isAlreadyExists(error: unknown): error is NodeJS.ErrnoException {
     return (error as NodeJS.ErrnoException | undefined)?.code === "EEXIST";
 }
@@ -541,7 +533,7 @@ async function pathExists(path: string): Promise<boolean> {
         await lstat(path);
         return true;
     } catch (error: unknown) {
-        if (isNotFound(error)) return false;
+        if (Errors.isEnoent(error)) return false;
         throw error;
     }
 }

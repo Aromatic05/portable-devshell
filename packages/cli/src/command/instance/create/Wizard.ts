@@ -1,3 +1,4 @@
+import { Format } from "@portable-devshell/shared";
 import { createInterface } from "node:readline/promises";
 
 import type {
@@ -189,7 +190,7 @@ export class CliWizardInstanceCreate {
                           );
                 const command = /^ssh(?:\s|$)/u.test(host)
                     ? host
-                    : `ssh ${quoteArgument(host)}`;
+                    : `ssh ${Format.quoteArg(host)}`;
                 return { ssh: { command } };
             }
             case "docker":
@@ -339,6 +340,3 @@ export class CliWizardInstanceCreate {
     }
 }
 
-function quoteArgument(value: string): string {
-    return `'${value.replaceAll("'", `'\\''`)}'`;
-}

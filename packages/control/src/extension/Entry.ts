@@ -1,11 +1,11 @@
+import { Input } from "@portable-devshell/shared";
 import type { ExtensionModule } from "@portable-devshell/extension";
-import { isRecord } from "../util/Input.js";
 
 export function readExtensionModule(
     value: unknown,
     id: string,
 ): ExtensionModule {
-    if (!isRecord(value) || typeof value.activate !== "function") {
+    if (!Input.isRecord(value) || typeof value.activate !== "function") {
         throw new TypeError(
             `Extension ${id} entry must export an activate(context) function.`,
         );

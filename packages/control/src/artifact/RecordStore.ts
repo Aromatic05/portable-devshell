@@ -6,8 +6,8 @@ import {
     type ArtifactTransferStartInput,
     type JsonValue,
 } from "@portable-devshell/shared";
-import type { StateNode } from "../object/Api.js";
-import { ObjectRegistry } from "../object/Public.js";
+import type { ObjectRegistry, StateNode } from "../object/Api.js";
+import { openRegistryState } from "../object/Public.js";
 
 export const ARTIFACT_RECORD_VERSION = 1;
 
@@ -132,16 +132,8 @@ export async function compactTerminalRecords<T>(
     }
 }
 
-export async function enqueueKeyed<T>(queues: Map<string, Promise<unknown>>, key: string, operation: () => Promise<T>): Promise<T> {
-    const current = (queues.get(key) ?? Promise.resolve()).catch(() => undefined).then(operation);
-    queues.set(key, current);
-    try { return await current; } finally { if (queues.get(key) === current) queues.delete(key); }
-}
-
 export const artifactRemoteError = (code: string, message: string, details?: Record<string, JsonValue>, retryable = false) =>
     createRemoteError({ code, message, retryable, ...(details !== undefined ? { details } : {}) });
-
-export const toJsonValue = (value: unknown): JsonValue => JSON.parse(JSON.stringify(value)) as JsonValue;
 
 interface StoredArtifactState {
     shares: Record<string, StoredArtifactShare>;
@@ -151,17 +143,22 @@ interface StoredArtifactState {
 const ARTIFACT_STATE_PATH = "/artifacts/state";
 
 export class ArtifactRecordStore {
-    readonly #ownedRegistry?: ObjectRegistry;
+    readonly #dispose: () => void;
     readonly #state: StateNode<StoredArtifactState>;
 
     constructor(storageDir: string, objectRegistry?: ObjectRegistry) {
-        const registry = objectRegistry ?? (this.#ownedRegistry = new ObjectRegistry(join(storageDir, "control.sqlite3")));
-        this.#state = registry.getState<StoredArtifactState>(ARTIFACT_STATE_PATH)
-            ?? registry.state<StoredArtifactState>(ARTIFACT_STATE_PATH, "artifacts.state", { shares: {}, transfers: {} }, "sqlite");
+        const opened = openRegistryState<StoredArtifactState>(
+            join(storageDir, "control.sqlite3"),
+            objectRegistry,
+            ARTIFACT_STATE_PATH,
+            "artifacts.state",
+            { shares: {}, transfers: {} },
+        );
+        this.#dispose = opened.dispose;
+        this.#state = opened.state;
     }
 
-    dispose(): void { this.#ownedRegistry?.dispose(); }
-    async initialize(): Promise<void> {}
+    dispose(): void { this.#dispose(); }
     async loadShares(): Promise<StoredArtifactShare[]> { return Object.values(this.#state.get().shares); }
     async loadTransfers(): Promise<StoredArtifactTransfer[]> { return Object.values(this.#state.get().transfers); }
     async persistShare(share: StoredArtifactShare): Promise<void> {

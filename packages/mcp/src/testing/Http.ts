@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import {
     createServer,
     type IncomingMessage,
@@ -42,10 +43,6 @@ const MCP_REQUEST_TIMEOUT_MS = 30_000;
 const MCP_KEEP_ALIVE_TIMEOUT_MS = 5_000;
 const MCP_SHUTDOWN_GRACE_MS = 10_000;
 const MCP_FORCE_CLOSE_WAIT_MS = 1_000;
-
-function isRecord(value: unknown): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 export class HttpHost {
     readonly #app = express();
@@ -632,7 +629,7 @@ export class HttpHost {
                 "Request body must contain valid JSON.",
             );
         }
-        return isRecord(value) ? value : {};
+        return Input.asRecord<Record<string, JsonValue>>(value) ?? {};
     }
 
     #oauthProtectedResourceMetadataPath(resourceServerUrl: URL): string {

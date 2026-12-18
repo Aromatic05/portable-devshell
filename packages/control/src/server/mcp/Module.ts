@@ -20,6 +20,7 @@ import type { ObjectRegistry } from "../../object/Api.js";
 import {
     type ToolCallProvenanceApi,
     createToolCallIngressTransport,
+    Http,
 } from "@portable-devshell/shared";
 import type { InstanceRegistry } from "../../instance/Api.js";
 import { McpEndpointFactory } from "./Endpoint.js";
@@ -139,7 +140,7 @@ export class McpControlModule {
         const previous = this.#host;
         const sameEndpointAsPrevious =
             previous !== undefined &&
-            sameEndpoint(previousConfig.mcp, config.mcp);
+            Http.sameEndpoint(previousConfig.mcp, config.mcp);
         try {
             if (sameEndpointAsPrevious) await this.stopHost(previous);
             if (next !== undefined) await this.#startHost(next);
@@ -289,12 +290,3 @@ export class McpControlModule {
     }
 }
 
-function sameEndpoint(
-    left: { listenHost: string; listenPort: number },
-    right: { listenHost: string; listenPort: number },
-): boolean {
-    return (
-        left.listenHost === right.listenHost &&
-        left.listenPort === right.listenPort
-    );
-}

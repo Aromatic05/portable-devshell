@@ -1,8 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { ControlPathHome, controlErrorCodes, createRemoteError, runtimeErrorCodes, type ReverseInviteCreateInput, type ReverseInviteRecord } from "@portable-devshell/shared";
-import type { StateNode } from "../../../object/Api.js";
-import { ObjectRegistry } from "../../../object/Public.js";
+import type { ObjectRegistry, StateNode } from "../../../object/Api.js";
+import { openRegistryState } from "../../../object/Public.js";
 import { hashSecret, safeHashEquals } from "../credential/Record.js";
 
 const DEFAULT_INVITE_TTL_SECONDS = 24 * 60 * 60;
@@ -33,17 +33,22 @@ interface StoredInviteRecord extends ReverseInviteRecord {
 export interface CreatedReverseInvite { invite: ReverseInviteRecord; inviteCode: string; }
 
 export class ReverseInviteStore {
-    readonly #ownedRegistry?: ObjectRegistry;
+    readonly #dispose: () => void;
     readonly #state: StateNode<Record<string, StoredInviteRecord>>;
 
     constructor(homeDirectory?: string, objectRegistry?: ObjectRegistry) {
-        const paths = new ControlPathHome(homeDirectory);
-        const registry = objectRegistry ?? (this.#ownedRegistry = new ObjectRegistry(join(paths.controlHomeDir, "control.sqlite3")));
-        this.#state = registry.getState<Record<string, StoredInviteRecord>>(STATE_PATH)
-            ?? registry.state<Record<string, StoredInviteRecord>>(STATE_PATH, "network.reverse.invites", {}, "sqlite");
+        const opened = openRegistryState<Record<string, StoredInviteRecord>>(
+            join(new ControlPathHome(homeDirectory).controlHomeDir, "control.sqlite3"),
+            objectRegistry,
+            STATE_PATH,
+            "network.reverse.invites",
+            {},
+        );
+        this.#dispose = opened.dispose;
+        this.#state = opened.state;
     }
 
-    dispose(): void { this.#ownedRegistry?.dispose(); }
+    dispose(): void { this.#dispose(); }
 
     async createInvite(input: ReverseInviteCreateInput = {}): Promise<CreatedReverseInvite> {
         const ttlSeconds = normalizeTtlSeconds(input.ttlSeconds);

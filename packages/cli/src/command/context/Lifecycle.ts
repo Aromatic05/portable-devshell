@@ -1,3 +1,4 @@
+import { CliArgs } from "../Args.js";
 import { CliRenderError } from "../../app/Failure.js";
 import type { CliParsedCommand } from "../Parse.js";
 import { renderCliTopicUsage } from "../Usage.js";
@@ -8,12 +9,12 @@ export function parseContextCommand(argv: readonly string[]): CliParsedCommand {
         case "help":
         case "--help":
         case "-h":
-            return expectNoExtra(argv, { kind: "help", topic: "context" });
+            return CliArgs.expectNoExtra(argv, { kind: "help", topic: "context" });
         case "messages":
         case "send":
             return parseContextMessageCommand(argv);
         case "list":
-            return expectNoExtra(argv, { kind: "context.list" });
+            return CliArgs.expectNoExtra(argv, { kind: "context.list" });
         case "disable":
         case "renew":
             if (argv.length !== 2)
@@ -21,7 +22,7 @@ export function parseContextCommand(argv: readonly string[]): CliParsedCommand {
                     `context ${argv[0]} requires <ctxId>`,
                 );
             return {
-                ctxId: required(argv[1], "ctxId is required"),
+                ctxId: CliArgs.required(argv[1], "ctxId is required"),
                 kind:
                     argv[0] === "disable" ? "context.disable" : "context.renew",
             };
@@ -31,19 +32,6 @@ export function parseContextCommand(argv: readonly string[]): CliParsedCommand {
             );
     }
 }
-function required(value: string | undefined, message: string): string {
-    if (value) return value;
-    throw CliRenderError.usage(message);
-}
-function expectNoExtra<T extends CliParsedCommand>(
-    argv: readonly string[],
-    value: T,
-): T {
-    if (argv.length !== 1)
-        throw CliRenderError.usage(`Unexpected arguments for ${argv[0]}`);
-    return value;
-}
-
 import type { CliDispatchContext } from "../Dispatch.js";
 export async function executeContextLifecycle(
     command: CliParsedCommand,

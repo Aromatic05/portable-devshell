@@ -1,7 +1,6 @@
 import {
     CONTROL_PROTOCOL_VERSION,
     Endpoint,
-    bindObjectPath,
     connectControlChannel,
     createApprovalTransport,
     createCliCommandTransport,
@@ -15,6 +14,7 @@ import {
     createMessageTransport,
     createOverviewTransport,
     createConnectionTransport,
+    createPeerTransport,
     createProcessTransport,
     createServerTransport,
     createTerminalTransport,
@@ -31,6 +31,7 @@ import {
     type MessageTransport,
     type OverviewTransport,
     type ConnectionTransport,
+    type PeerTransport,
     type ProcessTransport,
     type ServerTransport,
     type TerminalTransport,
@@ -63,18 +64,7 @@ export interface CliClients {
     instance: InstanceTransport;
     mcp: AuthTransport;
     overview: OverviewTransport;
-    peer?: {
-        discover(targetHost: string): Promise<unknown>;
-        list(): Promise<unknown>;
-        connect(input: {
-            readonly initiatorHost: string;
-            readonly targetHost: string;
-            readonly allowedPorts: readonly string[];
-            readonly stunServers?: readonly string[];
-        }): Promise<unknown>;
-        revoke(input: { readonly grantId?: string; readonly host?: string; readonly reason?: string }): Promise<unknown>;
-        grants(host?: string): Promise<unknown>;
-    };
+    peer?: PeerTransport;
     reverse: ConnectionTransport;
     runtime(instance: string): CliClientRuntime;
     server: ServerTransport;
@@ -88,7 +78,6 @@ export function createCliClients(options: CliClientOptions = {}): CliClients {
     const endpoint = new Endpoint({
         connectChannel: (signal) => connectControlChannel(options, signal),
     });
-    const peerPort = bindObjectPath(endpoint, "/network/peers");
     return {
         approval: (instance) => createApprovalTransport(endpoint, instance),
         cli: createCliCommandAdapter(
@@ -104,14 +93,7 @@ export function createCliClients(options: CliClientOptions = {}): CliClients {
         instance: createInstanceTransport(endpoint),
         mcp: createAuthTransport(endpoint),
         overview: createOverviewTransport(endpoint),
-        peer: {
-            discover: (targetHost) => peerPort.invoke("discover", { targetHost }),
-            list: () => peerPort.invoke("list", {}),
-            connect: (input) => peerPort.invoke("connect", input),
-            revoke: (input) => peerPort.invoke("revoke", input),
-            grants: (host) =>
-                peerPort.invoke("grants", host === undefined ? {} : { host }),
-        },
+        peer: createPeerTransport(endpoint),
         reverse: createConnectionTransport(endpoint),
         runtime: (instance) => {
             const runtime: ProcessTransport = createProcessTransport(

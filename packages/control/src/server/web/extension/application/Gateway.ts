@@ -1,3 +1,4 @@
+import { Errors, Protocol } from "@portable-devshell/shared";
 import { createReadStream } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import {
@@ -17,7 +18,6 @@ import type { WebApplicationBinding } from "@portable-devshell/extension/web";
 
 import type { ExtensionRuntime } from "../../../../extension/Api.js";
 import type { ControlWebSessionService } from "../../auth/Session.js";
-import { isMissing, normalizeBasePath } from "../../../../util/Fs.js";
 
 export interface ExtensionWebGatewayOptions {
     basePath: string;
@@ -45,7 +45,7 @@ export class ExtensionWebGateway {
     readonly #loginPath: string;
 
     constructor(options: ExtensionWebGatewayOptions) {
-        this.#basePath = normalizeBasePath(options.basePath, {
+        this.#basePath = Protocol.normalizeBasePath(options.basePath, {
             allowRoot: true,
             label: "Extension Web base path",
             trim: true,
@@ -362,12 +362,12 @@ async function serveStatic(
         relativePath.length === 0 ? "index.html" : relativePath,
     );
     let metadata = await lstat(candidate).catch((error: unknown) =>
-        isMissing(error) ? undefined : Promise.reject(error),
+        Errors.isEnoent(error) ? undefined : Promise.reject(error),
     );
     if (metadata?.isDirectory()) {
         candidate = resolve(candidate, "index.html");
         metadata = await lstat(candidate).catch((error: unknown) =>
-            isMissing(error) ? undefined : Promise.reject(error),
+            Errors.isEnoent(error) ? undefined : Promise.reject(error),
         );
     }
     if (metadata === undefined || !metadata.isFile()) {

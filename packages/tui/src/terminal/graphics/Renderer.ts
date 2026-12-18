@@ -1,3 +1,4 @@
+import { Format } from "@portable-devshell/shared";
 import type { TuiTerminalGraphicProtocol } from "../emulation/Model.js";
 
 export type TuiTerminalGraphicsMode =
@@ -73,10 +74,10 @@ export function renderTerminalGraphicsFrame(options: {
     for (const graphic of supported) {
         const x =
             options.region.x +
-            clamp(graphic.x, 0, Math.max(0, options.region.width - 1));
+            Format.clamp(graphic.x, 0, Math.max(0, options.region.width - 1));
         const y =
             options.region.y +
-            clamp(graphic.y, 0, Math.max(0, options.region.height - 1));
+            Format.clamp(graphic.y, 0, Math.max(0, options.region.height - 1));
         output += `${ESCAPE}[${y};${x}H${graphic.sequence}`;
     }
     output += `${ESCAPE}8`;
@@ -101,6 +102,3 @@ function readGraphicsMode(value: string | undefined): TuiTerminalGraphicsMode {
     }
 }
 
-function clamp(value: number, minimum: number, maximum: number): number {
-    return Math.min(Math.max(Math.floor(value), minimum), maximum);
-}

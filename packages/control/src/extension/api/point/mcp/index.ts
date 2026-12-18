@@ -1,7 +1,7 @@
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import { compileCapabilityToMcpTools, objects as capabilityObjects, projectCapabilityObjectToMcp, type CanonicalCapabilityObjectDescriptor } from "@portable-devshell/extension/capability";
 import type { McpToolDeclaration, McpToolInvocationContext, McpToolResult } from "@portable-devshell/extension/mcp";
-import { presentToolCallResult, type JsonValue, type ToolCallPresentation, type ToolDefinition } from "@portable-devshell/shared";
+import { presentToolCallResult, type JsonValue, type ToolCallPresentation, type ToolDefinition, Input } from "@portable-devshell/shared";
 import type { ExtensionHost } from "../../../host/index.js";
 import type { ToolCallRegistry } from "../../../../toolcall/Api.js";
 import { createLazyCapabilityBinding, isCanonicalCapabilityRegistration, type InstanceExtensionEnableCheck, type InstanceIdResolver } from "../capability/Guard.js";
@@ -103,8 +103,8 @@ export class McpExtensionService {
 }
 
 function toolDefinition(extensionId: string, d: McpToolDeclaration): ToolDefinition {
-    const annotations = compact({ destructiveHint: d.destructiveHint, idempotentHint: d.idempotentHint, openWorldHint: d.openWorldHint, readOnlyHint: d.readOnlyHint });
-    const mcp = compact({
+    const annotations = Input.compact({ destructiveHint: d.destructiveHint, idempotentHint: d.idempotentHint, openWorldHint: d.openWorldHint, readOnlyHint: d.readOnlyHint });
+    const mcp = Input.compact({
         activity: d.activity,
         annotations: Object.keys(annotations).length === 0 ? undefined : annotations,
         extensionTool: true, invoked: d.invoked, invoking: d.invoking, preserveInputDescriptions: true, title: d.title,
@@ -156,5 +156,3 @@ function toolPresentation(result: McpToolResult): ToolCallPresentation | undefin
     };
 }
 
-const compact = (value: Record<string, ExtensionJsonValue | undefined>): Record<string, ExtensionJsonValue> =>
-    Object.fromEntries(Object.entries(value).filter((entry): entry is [string, ExtensionJsonValue] => entry[1] !== undefined));

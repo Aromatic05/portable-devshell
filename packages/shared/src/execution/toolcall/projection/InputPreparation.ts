@@ -1,3 +1,4 @@
+import { Input } from "../../../util/Input.js";
 import type { JsonValue } from "../../../types/Json.js";
 import {
     AGENT_TOOL_SPECS,
@@ -74,22 +75,9 @@ export function prepareAgentModelToolInput(
 }
 
 function asJsonValue(value: unknown): JsonValue {
-    if (!isJsonValue(value)) {
+    if (!Input.isJsonValue(value)) {
         throw new TypeError("Agent tool arguments are not JSON serializable.");
     }
     return value;
 }
 
-function isJsonValue(value: unknown): value is JsonValue {
-    if (
-        value === null ||
-        typeof value === "string" ||
-        typeof value === "boolean"
-    ) {
-        return true;
-    }
-    if (typeof value === "number") return Number.isFinite(value);
-    if (Array.isArray(value)) return value.every(isJsonValue);
-    if (typeof value !== "object") return false;
-    return Object.values(value as Record<string, unknown>).every(isJsonValue);
-}

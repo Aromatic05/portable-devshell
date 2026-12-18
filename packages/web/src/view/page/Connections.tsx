@@ -1,6 +1,6 @@
 import { ObjectField } from "../component/ObjectField.js";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { generateOAuth2ApprovalToken } from "@portable-devshell/shared";
+import { generateOAuth2ApprovalToken, Input, Format } from "@portable-devshell/shared";
 import type {
     ConfigDraft,
     ConfigInstancePatch,
@@ -24,10 +24,9 @@ import {
     ReverseLinkBadge,
 } from "../component/ReverseLinkBadge.js";
 import { useNow } from "../Clock.js";
-import { formatDuration } from "../Presentation.js";
 import {
     normalizeMcpModelOutput,
-    asRecord, configInstances,
+    configInstances,
     stripViewOnlyInstanceFields,
     updateMcpModelOutput,
 } from "./ConfigDraft.js";
@@ -63,15 +62,20 @@ export function Connections({
             : undefined;
     const missingInstance =
         instance !== undefined && selectedName === undefined;
-    const selectedSecurity = asRecord(instances.find((entry) => entry.name === selectedName)?.security);
+    const selectedSecurity = Input.asRecord(instances.find((entry) => entry.name === selectedName)?.security);
     const statelessBlocked = (selectedSecurity?.effectiveMode ?? selectedSecurity?.mode) === "workspace";
     const base = useMemo(
         () => connectionDrafts(configView, selectedName),
         [configView, selectedName],
     );
     const baseText = JSON.stringify(base);
-    const [editor, setEditor] = useState({ baseline: baseText, drafts: base });
-    const drafts = editor.drafts;
+    const formatBaseUrls = (urls?: readonly string[] | null) => (Array.isArray(urls) ? urls.join(", ") : "");
+    const [editor, setEditor] = useState(() => ({
+        additionalBaseUrlsText: formatBaseUrls(base.mcp.additionalBaseUrls),
+        baseline: baseText,
+        drafts: base,
+    }));
+    const { additionalBaseUrlsText, drafts } = editor;
     function setDrafts(value: ConnectionDrafts | ((current: ConnectionDrafts) => ConnectionDrafts)): void {
         setEditor((current) => ({ ...current, drafts: typeof value === "function" ? value(current.drafts) : value }));
     }
@@ -107,35 +111,19 @@ export function Connections({
     const [restartingControl, setRestartingControl] = useState(false);
     const [globalMcpOpen, setGlobalMcpOpen] = useState(selectedName === undefined);
     const [globalWebOpen, setGlobalWebOpen] = useState(selectedName === undefined);
-    const [additionalBaseUrlsText, setAdditionalBaseUrlsText] = useState(() =>
-        Array.isArray(base.mcp.additionalBaseUrls)
-            ? base.mcp.additionalBaseUrls.join(", ")
-            : "",
-    );
 
     useEffect(() => {
-        setEditor({ baseline: baseText, drafts: base });
-        setAdditionalBaseUrlsText(
-            Array.isArray(base.mcp.additionalBaseUrls)
-                ? base.mcp.additionalBaseUrls.join(", ")
-                : "",
-        );
+        setEditor({ additionalBaseUrlsText: formatBaseUrls(base.mcp.additionalBaseUrls), baseline: baseText, drafts: base });
         setFeedback(undefined);
         setEnrollment(undefined);
         setCopyFeedback(undefined);
     }, [selectedName]);
     useEffect(() => {
-        setEditor((current) => {
-            if (JSON.stringify(current.drafts) !== current.baseline) {
-                return current;
-            }
-            setAdditionalBaseUrlsText(
-                Array.isArray(base.mcp.additionalBaseUrls)
-                    ? base.mcp.additionalBaseUrls.join(", ")
-                    : "",
-            );
-            return { baseline: baseText, drafts: base };
-        });
+        setEditor((current) =>
+            JSON.stringify(current.drafts) !== current.baseline
+                ? current
+                : { additionalBaseUrlsText: formatBaseUrls(base.mcp.additionalBaseUrls), baseline: baseText, drafts: base },
+        );
     }, [baseText]);
 
     const selectedEntry = instances.find(
@@ -286,7 +274,7 @@ export function Connections({
             }
             const savedView = domains.config.state.view;
             const savedDrafts = connectionDrafts(savedView, selectedName);
-            setEditor({ baseline: JSON.stringify(savedDrafts), drafts: savedDrafts });
+            setEditor({ additionalBaseUrlsText: formatBaseUrls(savedDrafts.mcp.additionalBaseUrls), baseline: JSON.stringify(savedDrafts), drafts: savedDrafts });
             setFeedback({
                 kind: "success",
                 text:
@@ -436,23 +424,16 @@ export function Connections({
                             <input
                                 onChange={(event) => {
                                     const raw = event.target.value;
-                                    setAdditionalBaseUrlsText(raw);
                                     const urls = parseBaseUrlList(raw);
-                                    setDrafts((current) => {
-                                        const {
-                                            additionalBaseUrls: _prev,
-                                            ...rest
-                                        } = current.mcp;
+                                    setEditor((current) => {
+                                        const { additionalBaseUrls: _prev, ...rest } = current.drafts.mcp;
                                         return {
                                             ...current,
-                                            mcp:
-                                                urls === undefined
-                                                    ? rest
-                                                    : {
-                                                          ...rest,
-                                                          additionalBaseUrls:
-                                                              urls,
-                                                      },
+                                            additionalBaseUrlsText: raw,
+                                            drafts: {
+                                                ...current.drafts,
+                                                mcp: urls === undefined ? rest : { ...rest, additionalBaseUrls: urls },
+                                            },
                                         };
                                     });
                                 }}
@@ -526,7 +507,7 @@ export function Connections({
                 <div className="actions">
                     <button
                         disabled={!interactive || !dirty}
-                        onClick={() => { setEditor({ baseline: baseText, drafts: base }); setFeedback(undefined); }}
+                        onClick={() => { setEditor({ additionalBaseUrlsText: formatBaseUrls(base.mcp.additionalBaseUrls), baseline: baseText, drafts: base }); setFeedback(undefined); }}
                         type="button"
                     >
                         Cancel
@@ -641,7 +622,7 @@ export function Connections({
                             Code generated. Run the enrollment command on the remote worker.
                             {expiresIn === undefined ? null : expiresIn === 0
                                 ? " This code has expired; generate a new one to enroll."
-                                : ` Expires in ${formatDuration(expiresIn)}.`}
+                                : ` Expires in ${Format.duration(expiresIn)}.`}
                         </p>
                     )}
                     {copyFeedback === undefined ? null : <p role="status">{copyFeedback}</p>}
@@ -920,7 +901,7 @@ function connectionDrafts(
     const entry = configInstances(configView).find(
         (candidate) => candidate.name === instance,
     );
-    const mcp = asRecord(entry?.mcp);
+    const mcp = Input.asRecord(entry?.mcp);
     return {
         instanceMcp: {
             auth: authMode(mcp?.auth),
@@ -958,8 +939,8 @@ function globalOAuthApproval(configView: ConfigView | undefined): {
     mode: "token" | "tui";
     tokenConfigured: boolean;
 } {
-    const mcp = asRecord(configView?.mcp);
-    const oauth2 = asRecord(mcp?.oauth2);
+    const mcp = Input.asRecord(configView?.mcp);
+    const oauth2 = Input.asRecord(mcp?.oauth2);
     const mode = oauth2?.approval === "token" ? "token" : "tui";
     return {
         mode,
@@ -968,7 +949,7 @@ function globalOAuthApproval(configView: ConfigView | undefined): {
 }
 
 function configMcpPatch(value: unknown): ConfigMcpPatch {
-    const record = asRecord(value);
+    const record = Input.asRecord(value);
     const modelOutput = normalizeMcpModelOutput(record?.modelOutput);
     const additionalBaseUrls = Array.isArray(record?.additionalBaseUrls)
         ? record.additionalBaseUrls.filter(
@@ -1008,7 +989,7 @@ function parseBaseUrlList(value: string): string[] | undefined {
 }
 
 function configWebPatch(value: unknown): ConfigWebPatch {
-    const record = asRecord(value);
+    const record = Input.asRecord(value);
     return {
         auth: authMode(record?.auth),
         enabled: record?.enabled !== false,
@@ -1039,7 +1020,7 @@ function fullValidationDraft(
     });
     const { modelOutput, ...mcpRest } = drafts.mcp;
     return {
-        control: asRecord(configView?.control) as ConfigDraft["control"],
+        control: Input.asRecord(configView?.control) as ConfigDraft["control"],
         instances,
         mcp: {
             ...mcpRest,
@@ -1062,7 +1043,7 @@ function oauthDraft(value: unknown):
           resourceName: string;
       }
     | undefined {
-    const record = asRecord(value);
+    const record = Input.asRecord(value);
     if (record === undefined) return undefined;
     return {
         ...(typeof record.documentationUrl === "string"

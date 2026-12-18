@@ -1,13 +1,12 @@
 import type { McpOAuthApprovalService } from "@portable-devshell/mcp";
 import {
-    controlErrorCodes, createRemoteError, requirePort,
-    type AuthExplainResult, type ControlPortContext, type JsonValue,
+    ControlObject, Errors, controlErrorCodes, requirePort,
+    type AuthExplainResult, type ControlObjectSpec, type ControlPortContext, type JsonValue,
 } from "@portable-devshell/shared";
 
 import type { ContextApi } from "../../context/Api.js";
 import type { AuthDecision, AuthDecisionLayer, EffectiveSpace, ObjectCoreRuntime, Principal, ProjectedSpaceView } from "../../object/Api.js";
 import { ObjectError, downgradeOwnerPrincipal, ownerPrincipalFromControlSubject, statelessContextIdForInstance } from "../../object/Public.js";
-import { defineControlObject, ownerRead, ownerWrite, type ControlObjectSpec } from "../../util/ControlObject.js";
 import { readAuthExplainInput, readMcpApprovalDecision, readMcpApprovalId } from "./Input.js";
 
 export interface ResolvedDowngradeSpace { readonly ctxId: string; readonly entryInstanceId: string; readonly entryInstanceName: string; readonly space: Extract<EffectiveSpace, { kind: "context" }>; readonly stateless: boolean; }
@@ -17,14 +16,14 @@ export interface AuthControlObjectOptions { approvals(): McpOAuthApprovalService
 
 export function createAuthControlObject(options: AuthControlObjectOptions): ControlObjectSpec {
     const approvals = () => requirePort(options.approvals(), "MCP OAuth approvals are not available.");
-    return defineControlObject({
-        objectId: "auth",
+    return ControlObject.define({
+        objectId: "/control/auth",
         methods: {
-            decideApproval: ownerWrite(async (input, ctx) =>
+            decideApproval: ControlObject.ownerWrite(async (input, ctx) =>
                 (await approvals().decide(readMcpApprovalId(input), readMcpApprovalDecision(input), ctx.portContext?.peer ?? "cli")) as never),
-            explain: ownerRead((input, ctx) => {
+            explain: ControlObject.ownerRead((input, ctx) => {
                 const owner = ownerPrincipalFromControlSubject(ctx.portContext?.subject);
-                if (!owner) throw fail(controlErrorCodes.ownerAccessDenied, "auth.explain requires Owner authority.");
+                if (!owner) throw Errors.remote(controlErrorCodes.ownerAccessDenied, "auth.explain requires Owner authority.");
                 const core = requirePort(options.objectCore, "Object authorization core is not available.");
                 const parsed = readAuthExplainInput(input);
                 const principal = !parsed.as || parsed.as === "root" ? owner : downgradeOwnerPrincipal(owner, resolveDowngradeSpace(parsed.as, {
@@ -40,15 +39,15 @@ export function createAuthControlObject(options: AuthControlObjectOptions): Cont
                 };
                 return res as unknown as JsonValue;
             }),
-            listApprovals: ownerRead(async () => (await approvals().list()) as never),
-            status: ownerRead(() => options.status()),
+            listApprovals: ControlObject.ownerRead(async () => (await approvals().list()) as never),
+            status: ControlObject.ownerRead(() => options.status()),
         },
     });
 }
 
 export function resolveDowngradeSpace(asSpace: string, options: ResolveDowngradeSpaceOptions): ResolvedDowngradeSpace {
     const spec = asSpace.trim();
-    if (!spec || spec === "root") throw fail(controlErrorCodes.invalidTarget, `Invalid downgrade space selector "${asSpace}".`);
+    if (!spec || spec === "root") throw Errors.invalidTarget(`Invalid downgrade space selector "${asSpace}".`);
     const core = options.objectCore;
     const mk = (ctxId: string, entryInstanceId: string, entryInstanceName: string, stateless: boolean): ResolvedDowngradeSpace => ({
         ctxId, entryInstanceId, entryInstanceName, stateless,
@@ -56,25 +55,25 @@ export function resolveDowngradeSpace(asSpace: string, options: ResolveDowngrade
     });
     if (spec.startsWith("instance:") || spec.startsWith("stateless:")) {
         const key = spec.slice(spec.indexOf(":") + 1).trim();
-        if (!key) throw fail(controlErrorCodes.invalidTarget, `Invalid instance space selector "${spec}".`);
+        if (!key) throw Errors.invalidTarget(`Invalid instance space selector "${spec}".`);
         const inst = core.registry.getInstanceByName(key) ?? core.registry.getInstanceById(key);
-        if (!inst) throw fail(controlErrorCodes.instanceNotFound, `Instance "${key}" was not found.`);
+        if (!inst) throw Errors.remote(controlErrorCodes.instanceNotFound, `Instance "${key}" was not found.`);
         return mk(statelessContextIdForInstance(inst.id), inst.id, inst.name, true);
     }
     const ctxId = (spec.startsWith("ctx:") ? spec.slice(4) : spec).trim();
-    if (!ctxId) throw fail(controlErrorCodes.invalidTarget, `Invalid context space selector "${spec}".`);
+    if (!ctxId) throw Errors.invalidTarget(`Invalid context space selector "${spec}".`);
     options.contexts?.registry.syncObjectRegistry?.();
     const ctx = core.registry.getContext(ctxId);
     if (ctx) {
-        if (ctx.status !== "active") throw fail(controlErrorCodes.invalidTarget, `Context "${ctxId}" is ${ctx.status} and cannot be entered.`);
+        if (ctx.status !== "active") throw Errors.invalidTarget(`Context "${ctxId}" is ${ctx.status} and cannot be entered.`);
         const entry = core.registry.getInstanceById(ctx.entryInstanceId);
-        if (!entry) throw fail(controlErrorCodes.instanceNotFound, `Entry instance for context "${ctxId}" was not found.`);
+        if (!entry) throw Errors.remote(controlErrorCodes.instanceNotFound, `Entry instance for context "${ctxId}" was not found.`);
         return mk(ctx.ctxId, ctx.entryInstanceId, entry.name, ctx.stateless);
     }
     const entryName = options.contexts?.registry.getEntryInstance?.(ctxId) ?? options.resolveContextEntryInstance?.(ctxId);
     const entry = entryName ? core.registry.getInstanceByName(entryName) : undefined;
     if (entry) return mk(ctxId, entry.id, entry.name, false);
-    throw fail(controlErrorCodes.invalidTarget, `Context "${ctxId}" was not found.`);
+    throw Errors.invalidTarget(`Context "${ctxId}" was not found.`);
 }
 
 export function resolveDowngradedOwnerSpace(
@@ -88,7 +87,7 @@ export function resolveDowngradedOwnerSpace(
         options.objectCore?.dispatcher.recordAudit(fallbackAuditPrincipal(context), auditPath, method, {
             allowed: false, code: "object.permissionDenied", layer: "space", method, path: auditPath, reason,
         });
-        throw fail(controlErrorCodes.ownerAccessDenied, reason);
+        throw Errors.remote(controlErrorCodes.ownerAccessDenied, reason);
     }
     const core = requirePort(options.objectCore, "Object authorization core is not available.");
     let resolved: ResolvedDowngradeSpace;
@@ -100,7 +99,7 @@ export function resolveDowngradedOwnerSpace(
         const reason = `Context space "${asSpace}" is inactive or unavailable.`;
         const entryPath = `/instances/${resolved.entryInstanceName}/${auditPath.replace(/^\/control\//u, "")}`;
         core.dispatcher.recordAudit(principal, entryPath, method, { allowed: false, code: "object.notFound", layer: "space", method, path: entryPath, reason });
-        throw fail(denyCode, reason);
+        throw Errors.remote(denyCode, reason);
     }
     return { core, principal, resolved, view };
 }
@@ -119,8 +118,8 @@ const DENY_CODES = new Set<string>([
 export function classifyAuditDenyError(error: unknown, path: string, method: string, targetUuid?: string): AuthDecision | undefined {
     const extra = targetUuid === undefined ? {} : { targetUuid };
     if (error instanceof ObjectError) return { allowed: false, code: error.code, layer: error.layer, method, path, reason: error.message, ...extra };
-    const code = typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
-    const msg = error instanceof Error ? error.message : String(error);
+    const code = Errors.code(error);
+    const msg = Errors.message(error);
     if ((code !== undefined && (DENY_CODES.has(code) || /(?:access|permission)denied|forbidden|unauthorized/iu.test(code))) || DENY_MSG_RE.test(msg)) {
         const layer: AuthDecisionLayer = /masked/iu.test(msg) ? "mask"
             : /security\.remote|not accessible|cannot exceed/iu.test(msg) ? "remote-acl"
@@ -145,24 +144,7 @@ export function recordErrorAudit(objectCore: ObjectCoreRuntime | undefined, prin
 
 export const requireCli = (ctx: ControlPortContext, code: string, msg: string, audit?: { readonly method: string; readonly objectCore?: ObjectCoreRuntime | undefined; readonly path: string }): void => {
     if (ctx.peer === "cli") return;
-    const error = fail(code, msg);
+    const error = Errors.remote(code, msg);
     if (audit?.objectCore !== undefined) recordErrorAudit(audit.objectCore, ownerPrincipalFromControlSubject(ctx.subject) ?? fallbackAuditPrincipal(ctx), audit.path, audit.method, error);
     throw error;
 };
-export const readRecord = (p: JsonValue | undefined, op: string, code: string): Record<string, JsonValue> => {
-    if (typeof p === "object" && p !== null && !Array.isArray(p)) return p;
-    throw fail(code, `${op} requires an object payload.`);
-};
-export const assertOnlyKeys = (rec: Record<string, JsonValue>, keys: readonly string[], op: string, code: string): void => {
-    const extra = Object.keys(rec).find((k) => !keys.includes(k));
-    if (extra !== undefined) throw fail(code, `${op} contains unknown field ${extra}.`);
-};
-export const readOptionalString = (v: JsonValue | undefined, label: string, code: string, nonEmpty = false): string | undefined => {
-    if (v === undefined) return undefined;
-    if (typeof v !== "string") throw fail(code, `${label} must be a string.`);
-    if (!nonEmpty) return v;
-    const t = v.trim();
-    if (!t) throw fail(code, `${label} must be a non-empty string.`);
-    return t;
-};
-const fail = (code: string, message: string) => createRemoteError({ code, message, retryable: false });

@@ -96,14 +96,12 @@ export class InstanceCleanupDebt {
     }
 
     #debtState(): StateNode<Record<string, InstanceCleanupDebtRecord>> {
-        return (this.#debtNode ??=
-            this.#objectRegistry.getState<Record<string, InstanceCleanupDebtRecord>>(CLEANUP_DEBT_PATH)
-            ?? this.#objectRegistry.state<Record<string, InstanceCleanupDebtRecord>>(
-                CLEANUP_DEBT_PATH,
-                "instances.cleanupDebt",
-                {},
-                "sqlite",
-            ));
+        return (this.#debtNode ??= this.#objectRegistry.ensureState<Record<string, InstanceCleanupDebtRecord>>(
+            CLEANUP_DEBT_PATH,
+            "instances.cleanupDebt",
+            {},
+            "sqlite",
+        ));
     }
 
     #hasStoredDebt(): boolean {

@@ -1,8 +1,8 @@
 import {
     createRemoteError,
     controlErrorCodes,
-    type JsonValue,
     type ControlStreamMessage,
+    Input,
 } from "@portable-devshell/shared";
 import type { WorkerCommandInteractiveSession } from "../../Api.js";
 
@@ -32,7 +32,7 @@ export class ProcessInteractiveSession implements WorkerCommandInteractiveSessio
             });
         }
         if (
-            !isRecord(event.payload) ||
+            !Input.isRecord(event.payload) ||
             typeof event.payload.data !== "string"
         ) {
             throw createRemoteError({
@@ -87,8 +87,3 @@ export class ProcessInteractiveSession implements WorkerCommandInteractiveSessio
     }
 }
 
-function isRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}

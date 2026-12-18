@@ -1,6 +1,6 @@
+import { Input } from "@portable-devshell/shared";
 import type { JsonValue } from "@portable-devshell/shared";
 import { Check, type XSchema } from "typebox/schema";
-import { isRecord as isJsonRecord } from "../../util/Input.js";
 
 export type ConfigDomainOwner =
     | { readonly kind: "core" }
@@ -194,13 +194,13 @@ export function normalizeConfigDomainDefinition(
     if (definition.schema !== undefined) {
         if (
             typeof definition.schema !== "boolean" &&
-            !isJsonRecord(definition.schema)
+            !Input.isRecord(definition.schema)
         ) {
             throw new TypeError(
                 `Config domain ${definition.id} schema must be a JSON Schema object or boolean.`,
             );
         }
-        if (!isJsonRecord(definition.defaultValue)) {
+        if (!Input.isRecord(definition.defaultValue)) {
             throw new TypeError(
                 `Config domain ${definition.id} defaultValue must be a JSON object.`,
             );
@@ -266,7 +266,7 @@ export function assertConfigDomainValue(
             `Config domain ${definition.id} does not declare a schema.`,
         );
     }
-    if (!isJsonRecord(value)) {
+    if (!Input.isRecord(value)) {
         throw new TypeError(
             `Config domain ${definition.id} value must be a JSON object.`,
         );

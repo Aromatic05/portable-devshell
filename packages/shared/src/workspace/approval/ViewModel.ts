@@ -1,4 +1,5 @@
-import { ObservableState, toViewModelError } from "../../client/Snapshot.js";
+import { Errors } from "../../util/Errors.js";
+import { ObservableState} from "../../client/Snapshot.js";
 import { InstanceEventSubscription, type InstanceEventSubscriptionStatus } from "../../client/Stream.js";
 import type { ApprovalDecisionOptions, ApprovalDecisionValue, ApprovalEvent, ApprovalListResult, ApprovalRequest } from "./Model.js";
 import type { ApprovalTransport } from "./Transport.js";
@@ -52,7 +53,7 @@ export class ApprovalViewModel {
         try {
             return await this.#transport.decide(approvalId, decision, options, signal);
         } catch (error) {
-            if (generation === this.#generation) this.#store.patch({ failure: toViewModelError(error) });
+            if (generation === this.#generation) this.#store.patch({ failure: Errors.toError(error) });
             throw error;
         } finally {
             if (generation === this.#generation) {

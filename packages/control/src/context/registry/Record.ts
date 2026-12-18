@@ -1,11 +1,11 @@
 import {
     contextErrorCodes, createRemoteError, type ContextEnvironment, type ContextEnvironmentCleanup,
     type ContextExternalBinding, type ContextRecord,
+    Input,
 } from "@portable-devshell/shared";
 import {
     parseContextEnvironments, type ContextRemoteInstanceHandle, type ContextStoredRecord,
 } from "../Model.js";
-import { isRecord as isObject } from "../../util/Input.js";
 
 const contextError = (code: string, message: string, details?: Record<string, string>) =>
     createRemoteError({ code, ...(details === undefined ? {} : { details }), message, retryable: false });
@@ -43,26 +43,14 @@ export function cloneRecordForRead(record: ContextStoredRecord, now: number): Co
         : cloned;
 }
 
-export const cloneStoredRecord = (record: ContextStoredRecord): ContextStoredRecord => structuredClone(record);
 export const contextEnvironment = (record: ContextRecord, instance: string): ContextEnvironment | undefined =>
     record.environments.find((env) => env.instance === instance);
 export const contextEntryInstance = (
     record: Pick<ContextStoredRecord, "entryInstance" | "environments">,
 ): string | undefined => record.entryInstance ?? record.environments[0]?.instance;
-export const cloneContextMap = (
-    contexts: ReadonlyMap<string, ContextStoredRecord>,
-): Map<string, ContextStoredRecord> => structuredClone(new Map(contexts));
-
-export function restoreContextMap(
-    contexts: Map<string, ContextStoredRecord>,
-    previous: ReadonlyMap<string, ContextStoredRecord>,
-): void {
-    contexts.clear();
-    for (const [ctxId, record] of cloneContextMap(previous)) contexts.set(ctxId, record);
-}
 
 export function parseRecord(value: unknown): ContextStoredRecord | undefined {
-    if (!isObject(value)) return undefined;
+    if (!Input.isRecord(value)) return undefined;
     const raw = value;
     const parsedBindings = parseList(raw.externalBindings, parseExternalBinding);
     const remoteInstanceHandles = parseList(raw.remoteInstanceHandles, parseRemoteInstanceHandle);
@@ -109,7 +97,7 @@ export function parseRecord(value: unknown): ContextStoredRecord | undefined {
 }
 
 export function parseRemoteInstanceHandle(value: unknown): ContextRemoteInstanceHandle | undefined {
-    if (!isObject(value)) return undefined;
+    if (!Input.isRecord(value)) return undefined;
     const { handle, instance } = value;
     return typeof handle === "string" && handle.startsWith("ih-") && handle.length > 3 && isNonEmptyString(instance)
         ? { handle, instance }
@@ -117,7 +105,7 @@ export function parseRemoteInstanceHandle(value: unknown): ContextRemoteInstance
 }
 
 export function parseEnvironmentCleanup(value: unknown): ContextEnvironmentCleanup | undefined {
-    if (!isObject(value) || !isNonEmptyString(value.instance)) return undefined;
+    if (!Input.isRecord(value) || !isNonEmptyString(value.instance)) return undefined;
     const deferral = value.deferWhileActive === true ? { deferWhileActive: true as const } : {};
     if (value.kind === "instance_reference") return { ...deferral, instance: value.instance, kind: "instance_reference" };
     if (value.kind === "alerts" && isNonEmptyString(value.workspace))
@@ -138,7 +126,7 @@ export function appendEnvironmentCleanup(record: ContextStoredRecord, cleanup: C
 export const parseExternalBinding = (value: unknown): ContextExternalBinding | undefined =>
     isExternalBinding(value) ? { ...value } : undefined;
 export const isExternalBinding = (value: unknown): value is ContextExternalBinding =>
-    isObject(value) && isNonEmptyString(value.kind) && isNonEmptyString(value.value);
+    Input.isRecord(value) && isNonEmptyString(value.kind) && isNonEmptyString(value.value);
 export const sameExternalBinding = (left: ContextExternalBinding, right: ContextExternalBinding): boolean =>
     left.kind === right.kind && left.value === right.value;
 
@@ -158,14 +146,6 @@ export function bindExternalRecord(
 
 export function uniqueExternalBindings(bindings: ContextExternalBinding[]): ContextExternalBinding[] {
     return [...new Map(bindings.map((b) => [`${b.kind}\0${b.value}`, b])).values()];
-}
-
-export interface ContextStatePort {
-    readonly records: Map<string, ContextStoredRecord>;
-    assertInitialized(): void;
-    run<Result>(operation: () => Promise<Result>): Promise<Result>;
-    runRead?<Result>(operation: () => Promise<Result>): Promise<Result>;
-    mutate(operation: () => void): Promise<void>;
 }
 
 const isNonEmptyString = (value: unknown): value is string => typeof value === "string" && value.length > 0;

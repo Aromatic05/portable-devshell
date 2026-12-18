@@ -470,19 +470,6 @@ function createRouteHosts(calls: {
                     ],
                 },
                 {
-                    name: "artifact",
-                    operations: [
-                        {
-                            name: "snapshot",
-                            handle: () => ({
-                                lastSeq: 0,
-                                shares: [],
-                                transfers: [],
-                            }),
-                        },
-                    ],
-                },
-                {
                     name: "mcp",
                     operations: [
                         { name: "status", handle: () => ({ running: false }) },
@@ -540,6 +527,13 @@ function createRouteHosts(calls: {
                                             webApplications: [],
                                             webPages: [],
                                             webSupported: true,
+                                        };
+                                        break;
+                                    case "/artifacts:snapshot":
+                                        value = {
+                                            lastSeq: 0,
+                                            shares: [],
+                                            transfers: [],
                                         };
                                         break;
                                     case "/control/overview:get":

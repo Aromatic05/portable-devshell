@@ -1,4 +1,5 @@
-import { SnapshotProjection } from "../../client/Snapshot.js";
+import { Errors } from "../../util/Errors.js";
+import { SnapshotProjection} from "../../client/Snapshot.js";
 import type { OfficialExtensionId } from "./Catalog.js";
 import type {
     ExtensionCatalogInstallResult, ExtensionChangeEvent, ExtensionPublicRuntimeRecord,
@@ -121,7 +122,7 @@ export class ExtensionViewModel {
             return result;
         } catch (error) {
             if (epoch === this.#projection.epoch) {
-                this.#projection.patch({ extensionsFailure: toError(error) });
+                this.#projection.patch({ extensionsFailure: Errors.toError(error) });
             }
             throw error;
         }
@@ -147,7 +148,7 @@ export class ExtensionViewModel {
             return snapshot;
         } catch (error) {
             if (epoch === this.#projection.epoch && this.#versions.get(key) === version) {
-                this.#projection.patch({ [failureKey]: toError(error) });
+                this.#projection.patch({ [failureKey]: Errors.toError(error) });
             }
             throw error;
         }
@@ -194,4 +195,3 @@ const pruneSnapshots = <S>(snapshots: ReadonlyMap<string, S>, pages: readonly { 
     for (const [id, snapshot] of snapshots) if (ids.has(id)) pruned.set(id, snapshot);
     return pruned;
 };
-const toError = (error: unknown): Error => (error instanceof Error ? error : new Error(String(error)));

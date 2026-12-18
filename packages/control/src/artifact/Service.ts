@@ -19,7 +19,7 @@ import type {
     WorkerArtifactApi,
 } from "@portable-devshell/shared";
 import type { StreamEvent, StreamNode } from "../object/Api.js";
-import { ObjectRegistry } from "../object/Public.js";
+import { attachStreamNode, ObjectRegistry } from "../object/Public.js";
 import { ArtifactRecordStore } from "./RecordStore.js";
 import { ArtifactImageService } from "./Image.js";
 import {
@@ -37,12 +37,11 @@ export class ArtifactService implements ArtifactApi {
     readonly #recordStore: ArtifactRecordStore;
     readonly #resolveEndpoint: ArtifactServiceOptions["resolveEndpoint"];
     readonly #shareService: ArtifactShareService;
-    readonly #streamWakers = new Set<() => void>();
     readonly #transferService: ArtifactTransferService;
     #eventStream?: StreamNode;
+    #streamAbort?: AbortController;
     #initialized = false;
     #cleanupPending = false;
-    #streamClosed = false;
 
     constructor(options: ArtifactServiceOptions) {
         this.#resolveEndpoint = options.resolveEndpoint;
@@ -104,7 +103,7 @@ export class ArtifactService implements ArtifactApi {
 
         if (this.#cleanupPending) await this.stop();
         this.#cleanupPending = true;
-        this.#streamClosed = false;
+        this.#streamAbort = new AbortController();
         this.#objectRegistry.removeControlObject("/artifacts/events");
         this.#eventStream = this.#objectRegistry.stream(
             "/artifacts/events",
@@ -115,7 +114,6 @@ export class ArtifactService implements ArtifactApi {
 
         try {
             await this.#imageService.initialize();
-            await this.#recordStore.initialize();
             await this.#shareService.initialize();
             await this.#transferService.initialize();
             this.#initialized = true;
@@ -143,9 +141,8 @@ export class ArtifactService implements ArtifactApi {
 
         this.#initialized = false;
         this.#cleanupPending = true;
-        this.#streamClosed = true;
-        for (const wake of [...this.#streamWakers]) wake();
-        this.#streamWakers.clear();
+        this.#streamAbort?.abort();
+        this.#streamAbort = undefined;
         this.#objectRegistry.removeControlObject("/artifacts/events");
         this.#eventStream = undefined;
         await this.#shareService.stop();
@@ -329,72 +326,21 @@ export class ArtifactService implements ArtifactApi {
         if (!this.#initialized || this.#eventStream === undefined) {
             throw new Error("ArtifactService is not initialized.");
         }
-        const eventStream = this.#eventStream;
-        let cursor = Math.max(1, fromSeq);
-        const initial = eventStream.read({ fromSeq: cursor, limit: 1000 });
-        if (initial.gap) {
-            await stream.send({
-                name: "gap",
-                payload: { latestSeq: initial.headSeq, oldestAvailableSeq: initial.oldestSeq, requestedFromSeq: cursor },
-                seq: initial.headSeq,
-            });
-            cursor = initial.oldestSeq;
-        } else {
-            await stream.send({
-                name: "seed",
-                payload: { events: initial.events.map(toArtifactEvent) as unknown as JsonValue, lastSeq: initial.headSeq },
-            });
-            cursor = initial.headSeq + 1;
-        }
-
-        let closed = false;
-        let wake: (() => void) | undefined;
-        const notify = () => wake?.();
-        const unsubscribe = eventStream.subscribe(notify);
-        this.#streamWakers.add(notify);
-        const onClose = () => { closed = true; wake?.(); };
-        stream.onClose(onClose);
-        stream.onCancel(onClose);
-        const onAbort = () => { closed = true; wake?.(); };
-        signal?.addEventListener("abort", onAbort, { once: true });
-
-        try {
-            while (!closed && !this.#streamClosed) {
-                const page = eventStream.read({ fromSeq: cursor, limit: 1000 });
-                if (page.gap) {
-                    await stream.send({
-                        name: "gap",
-                        payload: { latestSeq: page.headSeq, oldestAvailableSeq: page.oldestSeq, requestedFromSeq: cursor },
-                        seq: page.headSeq,
-                    });
-                    cursor = page.oldestSeq;
-                    continue;
-                }
-                if (page.events.length > 0) {
-                    for (const entry of page.events) {
-                        await stream.send({ name: "event", payload: toArtifactEvent(entry) as unknown as JsonValue, seq: entry.seq });
-                        cursor = entry.seq + 1;
-                        if (closed) break;
-                    }
-                    continue;
-                }
-                await new Promise<void>((resolve) => {
-                    wake = resolve;
-                    if (closed || this.#streamClosed || eventStream.headSeq >= cursor) {
-                        wake = undefined;
-                        resolve();
-                    }
-                });
-                wake = undefined;
-            }
-        } catch {
-            // The client closed the stream or a send failed; stop serving it.
-        } finally {
-            this.#streamWakers.delete(notify);
-            unsubscribe();
-            signal?.removeEventListener("abort", onAbort);
-            void stream.close().catch((error: unknown) => console.warn(error));
-        }
+        const combined = signal && this.#streamAbort
+            ? AbortSignal.any([signal, this.#streamAbort.signal])
+            : (signal ?? this.#streamAbort?.signal);
+        await attachStreamNode(stream, this.#eventStream, {
+            formatEvent: (entry) => ({ payload: toArtifactEvent(entry) as unknown as JsonValue, seq: entry.seq }),
+            formatGap: (page, requestedFromSeq) => ({
+                payload: { latestSeq: page.headSeq, oldestAvailableSeq: page.oldestSeq, requestedFromSeq },
+                seq: page.headSeq,
+            }),
+            formatSeed: (page) => ({ events: page.events.map(toArtifactEvent), lastSeq: page.headSeq }) as unknown as JsonValue,
+            fromSeq: Math.max(1, fromSeq),
+            limit: 1000,
+            perEventAfterSeed: true,
+            signal: combined,
+        });
     }
 
     async cancelTransfer(transferId: string): Promise<ArtifactTransferResult> {
@@ -406,7 +352,7 @@ export class ArtifactService implements ArtifactApi {
     }
 
     #recordEvent(instance: string, type: ArtifactEventType, data?: JsonValue): void {
-        if (this.#eventStream === undefined || this.#streamClosed) return;
+        if (this.#eventStream === undefined || this.#streamAbort?.signal.aborted) return;
         const seq = this.#eventStream.append(type, "info", { instance, ...(data === undefined ? {} : { data }) });
         if (seq > this.#eventHistoryLimit) this.#objectRegistry.sweep();
     }

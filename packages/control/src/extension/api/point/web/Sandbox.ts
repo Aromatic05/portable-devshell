@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import {
     applications,
@@ -74,14 +75,14 @@ export const webPagesSandboxCodec: ExtensionSandboxPointCodec = Object.freeze({
         context: ExtensionPointSandboxInvocationContext,
     ): Promise<unknown> {
         validateWebPageBinding(binding, context);
-        const value = readRecord(input, "Web page invocation");
+        const value = Input.record(input, "Web page invocation");
         const request = readWebPageRequest(value.request);
-        const invocation = readRecord(
+        const invocation = Input.record(
             value.context,
             "Web page invocation context",
         );
         return await binding(request, {
-            requestId: readString(invocation.requestId, "requestId"),
+            requestId: Input.string(invocation.requestId, "requestId"),
             signal,
         });
     },
@@ -92,7 +93,7 @@ export function createWebApplicationSandboxBinding(
     context: ExtensionPointValidationContext,
     bridge: ExtensionPointSandboxBridge,
 ): WebApplicationBinding {
-    const value = readRecord(
+    const value = Input.record(
         descriptor,
         `Extension ${context.extensionId} web.applications/${context.id} sandbox descriptor`,
     );
@@ -156,7 +157,7 @@ export function createWebPageSandboxBinding(
     context: ExtensionPointValidationContext,
     bridge: ExtensionPointSandboxBridge,
 ): WebPageBinding {
-    const value = readRecord(
+    const value = Input.record(
         descriptor,
         `Extension ${context.extensionId} web.pages/${context.id} sandbox descriptor`,
     );
@@ -208,7 +209,7 @@ function validateWebApplicationSourceBinding(
     value: unknown,
     context: ExtensionPointValidationContext,
 ): asserts value is WebApplicationBinding {
-    if (!isRecord(value) || !isRecord(value.source)) {
+    if (!Input.isRecord(value) || !Input.isRecord(value.source)) {
         throw new TypeError(
             `Extension ${context.extensionId} web.applications/${context.id} binding must provide source.`,
         );
@@ -259,7 +260,7 @@ function validateWebApplicationSourceBinding(
 function readWebPageRequest(
     value: ExtensionJsonValue | undefined,
 ): WebPageRequest {
-    const record = readRecord(value, "Web page request");
+    const record = Input.record(value, "Web page request");
     if (
         record.kind === "read" &&
         Object.keys(record).every((key) => key === "kind")
@@ -272,34 +273,13 @@ function readWebPageRequest(
                 "Web page action request contains unknown fields.",
             );
         return {
-            actionId: readString(record.actionId, "actionId"),
+            actionId: Input.string(record.actionId, "actionId"),
             kind: "action",
             ...(record.rowId === undefined
                 ? {}
-                : { rowId: readString(record.rowId, "rowId") }),
+                : { rowId: Input.string(record.rowId, "rowId") }),
         };
     }
     throw new TypeError("Web page request kind is invalid.");
 }
 
-function readString(
-    value: ExtensionJsonValue | undefined,
-    label: string,
-): string {
-    if (typeof value === "string" && value.length > 0) return value;
-    throw new TypeError(`${label} must be a non-empty string.`);
-}
-
-function readRecord(
-    value: unknown,
-    label: string,
-): Record<string, ExtensionJsonValue> {
-    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
-        return value as Record<string, ExtensionJsonValue>;
-    }
-    throw new TypeError(`${label} must be an object.`);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}

@@ -1,10 +1,10 @@
+import { Input } from "../../../util/Input.js";
 import type { JsonValue } from "../../../types/Json.js";
 import { compactProcessModelOutput } from "../../process/ModelOutput.js";
 import {
     AGENT_TOOL_SPECS,
     MAX_MODEL_TOOL_RESULT_CHARACTERS,
-    isRecord,
-    normalizeRemoteHandleInstance,
+        normalizeRemoteHandleInstance,
     type AgentModelToolResultProjectionOptions,
 } from "./ToolSpecs.js";
 
@@ -41,7 +41,7 @@ export function renderModelToolAdvice(
     value: JsonValue,
 ): string {
     const comments =
-        isRecord(value) &&
+        Input.isRecord(value) &&
         AGENT_TOOL_SPECS.has(projectionName) &&
         Array.isArray(value.comment)
             ? value.comment.filter(
@@ -63,7 +63,7 @@ export function frameModelToolResult(
     // Preserve instructions before clipping routine output, but reserve the
     // task recovery metadata even when instructions exhaust the result budget.
     // Once a glob page has a cursor, its paths cannot be recovered by advancing it.
-    if (projectionName === "file_glob" && isRecord(value) && typeof value.nextCursor === "string") {
+    if (projectionName === "file_glob" && Input.isRecord(value) && typeof value.nextCursor === "string") {
         return `${advice}${rendered}`;
     }
     const task =
@@ -116,7 +116,7 @@ export function projectErrorForTaskHandles(
     error: Record<string, JsonValue>,
     options: AgentModelToolResultProjectionOptions,
 ): Record<string, JsonValue> {
-    if (options.taskHandles === undefined || !isRecord(error.details)) {
+    if (options.taskHandles === undefined || !Input.isRecord(error.details)) {
         return error;
     }
     const details = error.details;
@@ -150,12 +150,12 @@ export function retainedProcessRecovery(
         (toolName !== "bash_run" &&
             toolName !== "task_input" &&
             toolName !== "task_manage") ||
-        !isRecord(value)
+        !Input.isRecord(value)
     ) {
         return "";
     }
     const details =
-        isRecord(value.error) && isRecord(value.error.details)
+        Input.isRecord(value.error) && Input.isRecord(value.error.details)
             ? value.error.details
             : undefined;
     if (typeof details?.taskId === "string") {
@@ -229,7 +229,7 @@ export function retainedProcessRecovery(
                 .join("\n") + "\n"
         );
     }
-    const task = isRecord(value.task) ? value.task : undefined;
+    const task = Input.isRecord(value.task) ? value.task : undefined;
     const id = task?.id ?? value.taskId;
     if (typeof id !== "string") return "";
     const rawCursor =

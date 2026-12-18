@@ -19,6 +19,9 @@ import {
     type ReverseUpstreamBatch,
     ReverseSseChannel,
     runtimeErrorCodes,
+    Errors,
+    Http,
+    Input,
 } from "@portable-devshell/shared";
 import {
     ReverseConnections,
@@ -28,7 +31,6 @@ import { WebSocketServer, type WebSocket } from "ws";
 
 import type { ReverseCredentials } from "../../instance/Api.js";
 import type { ReverseHttpHost } from "./Api.js";
-import { isRecord, readString } from "../../util/Input.js";
 
 const ENROLL_SUFFIX = "/reverse/v1/enroll";
 const ENROLL_COMMIT_SUFFIX = "/reverse/v1/enroll-commit";
@@ -306,7 +308,7 @@ export class ReverseIngress {
         try {
             const rawBody = await readJsonBody(request);
             const body = asEnrollmentRequest(rawBody);
-            const twoPhase = isRecord(rawBody) && rawBody.twoPhase === true;
+            const twoPhase = Input.isRecord(rawBody) && rawBody.twoPhase === true;
             const credential =
                 body.inviteCode !== undefined
                     ? await this.#credentials.enrollWithInvite({
@@ -339,7 +341,7 @@ export class ReverseIngress {
         try {
             const body = await readJsonBody(request);
             if (
-                !isRecord(body) ||
+                !Input.isRecord(body) ||
                 typeof body.commitToken !== "string" ||
                 body.commitToken.length === 0
             ) {
@@ -365,7 +367,7 @@ export class ReverseIngress {
         try {
             const body = await readJsonBody(request);
             if (
-                !isRecord(body) ||
+                !Input.isRecord(body) ||
                 typeof body.commitToken !== "string" ||
                 body.commitToken.length === 0
             ) {
@@ -711,7 +713,7 @@ export class ReverseIngress {
             const authentication = await this.#authenticateRequest(request);
             const body = await readJsonBody(request);
             if (
-                !isRecord(body) ||
+                !Input.isRecord(body) ||
                 typeof body.migrationId !== "string" ||
                 body.migrationId.length === 0 ||
                 typeof body.ok !== "boolean"
@@ -743,7 +745,7 @@ export class ReverseIngress {
             const authentication = await this.#authenticateRequest(request);
             const body = await readJsonBody(request);
             if (
-                !isRecord(body) ||
+                !Input.isRecord(body) ||
                 typeof body.migrationId !== "string" ||
                 body.migrationId.length === 0
             ) {
@@ -790,7 +792,7 @@ export class ReverseIngress {
     }
 }
 function asEnrollmentRequest(value: JsonValue): ReverseEnrollmentRequest {
-    if (!isRecord(value)) {
+    if (!Input.isRecord(value)) {
         throw new Error("Enrollment body must be an object.");
     }
     const deviceCode =
@@ -805,20 +807,20 @@ function asEnrollmentRequest(value: JsonValue): ReverseEnrollmentRequest {
         throw new Error("Enrollment requires deviceCode or inviteCode.");
     }
     return {
-        arch: readString(value.arch, "arch"),
+        arch: Input.string(value.arch, "arch"),
         ...(typeof value.attemptId === "string" ? { attemptId: value.attemptId } : {}),
         ...(deviceCode === undefined ? {} : { deviceCode }),
         ...(typeof value.hostname === "string" ? { hostname: value.hostname } : {}),
         ...(typeof value.instance === "string" ? { instance: value.instance } : {}),
         ...(inviteCode === undefined ? {} : { inviteCode }),
-        os: readString(value.os, "os"),
-        workerVersion: readString(value.workerVersion, "workerVersion"),
+        os: Input.string(value.os, "os"),
+        workerVersion: Input.string(value.workerVersion, "workerVersion"),
     };
 }
 
 function asUpstreamBatch(value: JsonValue): ReverseUpstreamBatch {
     if (
-        !isRecord(value) ||
+        !Input.isRecord(value) ||
         !Number.isSafeInteger(value.generation) ||
         !Array.isArray(value.frames)
     ) {
@@ -828,7 +830,7 @@ function asUpstreamBatch(value: JsonValue): ReverseUpstreamBatch {
         generation: value.generation as number,
         frames: value.frames.map((frame) => {
             if (
-                !isRecord(frame) ||
+                !Input.isRecord(frame) ||
                 !Number.isSafeInteger(frame.seq) ||
                 typeof frame.frame !== "string"
             ) {
@@ -842,18 +844,8 @@ function asUpstreamBatch(value: JsonValue): ReverseUpstreamBatch {
     };
 }
 
-async function readJsonBody(request: IncomingMessage): Promise<JsonValue> {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of request) {
-        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        size += buffer.byteLength;
-        if (size > MAX_JSON_BODY_BYTES) {
-            throw new Error("Request body is too large.");
-        }
-        chunks.push(buffer);
-    }
-    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as JsonValue;
+function readJsonBody(request: IncomingMessage): Promise<JsonValue> {
+    return Http.readJsonBody(request, MAX_JSON_BODY_BYTES);
 }
 
 function readRequiredHeader(request: IncomingMessage, name: string): string {
@@ -875,15 +867,11 @@ function readEndpointScope(
 }
 
 function readBearerToken(authorization: string | undefined): string {
-    const match = /^Bearer\s+(.+)$/iu.exec(authorization ?? "");
-    if (match?.[1] === undefined) {
-        throw createRemoteError({
-            code: runtimeErrorCodes.reverseDeviceTokenInvalid,
-            message: "Bearer device token is required.",
-            retryable: false,
-        });
+    const token = Http.readBearerToken(authorization);
+    if (token === undefined) {
+        throw Errors.remote(runtimeErrorCodes.reverseDeviceTokenInvalid, "Bearer device token is required.");
     }
-    return match[1];
+    return token;
 }
 
 function parseGeneration(value: string): number {
@@ -968,12 +956,7 @@ function writeUpgradeError(socket: Duplex, error: unknown): void {
 }
 
 function readErrorCode(error: unknown): string {
-    return typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        typeof error.code === "string"
-        ? error.code
-        : runtimeErrorCodes.reverseFrameInvalid;
+    return Errors.code(error) ?? runtimeErrorCodes.reverseFrameInvalid;
 }
 
 function parseDirectProbeDiagnostic(

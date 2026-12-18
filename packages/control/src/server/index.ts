@@ -1,7 +1,5 @@
 import {
     PEER_CONTROL_PORT,
-    isInstanceExtensionEnabled,
-    resolveEffectiveInstanceId,
     isSecurePacket,
     Rpc,
     controlErrorCodes,
@@ -12,34 +10,25 @@ import {
 } from "@portable-devshell/shared";
 import type { Instance } from "@portable-devshell/core";
 
+import type { ControlState } from "../State.js";
 import type { ArtifactRuntime } from "../artifact/Api.js";
-import type { CodeRuntime } from "../code/Api.js";
 import type {
-    ConfigRuntimeChangeSet,
+    ConfigDomainSchemaProvider,
     ConfigEditorPort,
+    ConfigRuntimeChangeSet,
 } from "../config/Api.js";
-import type { ContextRuntime } from "../context/Api.js";
-import type { DebugRuntime } from "../debug/Api.js";
-import type { SecretServiceApi } from "../secret/Api.js";
-import type {
-    DowngradedCliCommandExecutor,
-    ExtensionRuntime,
-} from "../extension/Api.js";
 import {
     CliExtensionCommandService,
     ControlExtensionRouteService,
     TuiExtensionPageService,
 } from "../extension/Public.js";
 import type {
-    InstanceRegistry,
     InstanceCreateCoordinator,
     InstanceEditorCoordinator,
+    InstanceRegistry,
     ReverseCredentials,
-    WorkspaceEnvStore,
 } from "../instance/Api.js";
-import { isEntryInstanceAllowedTarget } from "../instance/Public.js";
-import type { ConfigDomainSchemaProvider } from "../config/Api.js";
-import type { ObjectCoreRuntime } from "../object/Api.js";
+import { createInstanceAccessors, isEntryInstanceAllowedTarget } from "../instance/Public.js";
 import { createOperationalOverviewRuntime } from "../overview/index.js";
 import { OperationalOverviewInstanceCollector } from "../overview/Public.js";
 import { ControlRouteRegistry } from "./Route.js";
@@ -63,29 +52,17 @@ import { WebExtensionPageService } from "./web/extension/page/Service.js";
 import { ControlServerConfig } from "./Config.js";
 
 export interface ControlServerOptions {
-    artifact: ArtifactRuntime;
-    code?: CodeRuntime;
     config: () => ControlConfig;
     configEditor: ConfigEditorPort;
     configRegistry?: ConfigDomainSchemaProvider;
-    contexts: ContextRuntime;
-    debug: DebugRuntime;
-    secret?: SecretServiceApi;
     extensionSandbox?: boolean;
-    extensions: ExtensionRuntime;
+    http: ControlHttpServer;
     instanceCreate: InstanceCreateCoordinator;
     instanceEditor: InstanceEditorCoordinator;
-    instanceEnvStore?: WorkspaceEnvStore;
     instanceLoadFailures?: () => readonly ControlInstanceLoadFailure[];
     instances: InstanceRegistry;
-    onConnectionDetached(connectionId: string): void;
-    http: ControlHttpServer;
-    internalControl: {
-        endpoint: Endpoint;
-    };
     mcp: McpControlModule;
-    modelCommands?: DowngradedCliCommandExecutor;
-    objectCore?: ObjectCoreRuntime;
+    onConnectionDetached(connectionId: string): void;
     restart: () => Promise<void>;
     reverse: {
         credentials?: ReverseCredentials;
@@ -94,6 +71,7 @@ export interface ControlServerOptions {
     };
     shutdown: () => Promise<void>;
     socketPath: string;
+    state: ControlState;
     web: ControlWebRuntime;
 }
 
@@ -126,9 +104,10 @@ export class ControlServer {
     readonly #startupFailures = new Set<string>();
 
     constructor(options: ControlServerOptions) {
-        this.#artifact = options.artifact;
+        const { state } = options;
+        this.#artifact = state.artifact;
         this.#readConfig = options.config;
-        this.#internalControlEndpoint = options.internalControl.endpoint;
+        this.#internalControlEndpoint = state.internalEndpoint;
         this.#mcp = options.mcp;
         this.#http = options.http;
         this.#reverseCredentials = options.reverse.credentials;
@@ -200,9 +179,9 @@ export class ControlServer {
                 this.#peerWorkerCleanups.delete(workerHost);
             }),
         );
-        if (options.objectCore !== undefined) {
+        if (state.objectCore !== undefined) {
             this.#unregisterPeerWorkers.push(
-                options.objectCore.registry.onChange((event) => {
+                state.objectCore.registry.onChange((event) => {
                     if (event.kind !== "instance") return;
                     void this.#peer
                         .revalidatePolicies("Instance configuration changed.")
@@ -211,50 +190,24 @@ export class ControlServer {
             );
         }
 
-        this.#extensionRoutes = new ControlExtensionRouteService(options.extensions);
-        const tuiPages = new TuiExtensionPageService(options.extensions);
-        const webApplications = new WebApplicationCatalog(options.extensions);
-        const webPages = new WebExtensionPageService(options.extensions);
+        this.#extensionRoutes = new ControlExtensionRouteService(state.extensions);
+        const tuiPages = new TuiExtensionPageService(state.extensions);
+        const webApplications = new WebApplicationCatalog(state.extensions);
+        const webPages = new WebExtensionPageService(state.extensions);
+        const { isExtensionEnabled, resolveInstanceId } = createInstanceAccessors(options.instances, options.config);
         this.#routes = new ControlRouteRegistry({
-            artifact: options.artifact.service,
-            ...(options.code === undefined ? {} : { code: options.code }),
-            cliCommands: new CliExtensionCommandService(options.extensions, {
-                ...(options.config === undefined
-                    ? {}
-                    : {
-                          isExtensionEnabled: (instanceName, extensionId) => {
-                              const found = options
-                                  .config!()
-                                  .instances.find(
-                                      (item) => item.name === instanceName,
-                                  );
-                              return found === undefined
-                                  ? true
-                                  : isInstanceExtensionEnabled(
-                                        found.extensions,
-                                        extensionId,
-                                    );
-                          },
-                      }),
-                resolveInstanceId: (instanceName) => {
-                    const runtime = options.instances.get(instanceName);
-                    if (runtime?.config?.id !== undefined) {
-                        return runtime.config.id;
-                    }
-                    const found = options
-                        .config?.()
-                        .instances.find((item) => item.name === instanceName);
-                    return found === undefined
-                        ? undefined
-                        : resolveEffectiveInstanceId(found);
-                },
+            artifact: state.artifact.service,
+            ...(state.code === undefined ? {} : { code: state.code }),
+            cliCommands: new CliExtensionCommandService(state.extensions, {
+                ...(isExtensionEnabled === undefined ? {} : { isExtensionEnabled }),
+                resolveInstanceId,
                 surface: "native",
-                ...(options.secret === undefined ? {} : { secretService: options.secret }),
+                secretService: state.secretService,
             }),
             config: options.configEditor,
             ...(options.configRegistry === undefined ? {} : { configRegistry: options.configRegistry }),
-            contexts: options.contexts.api,
-            contextAdmin: options.contexts.api,
+            contexts: state.contexts.api,
+            contextAdmin: state.contexts.api,
             ...(options.config === undefined
                 ? {}
                 : {
@@ -266,7 +219,7 @@ export class ControlServer {
             createMobilePair: () =>
                 options.web.createMobilePair(this.#readConfig()) as unknown as import("@portable-devshell/shared").JsonValue,
             activeExtensions: async () =>
-                (await options.extensions.control.list())
+                (await state.extensions.control.list())
                     .filter((entry) => entry.state === "active")
                     .map((entry) => entry.id),
             controlDegradedServices: async () => {
@@ -275,10 +228,8 @@ export class ControlServer {
                 if (mcp !== null && typeof mcp === "object" && !Array.isArray(mcp) &&
                     mcp.running === true && mcp.appReady === false)
                     issues.push("mcpapp");
-                // Comment is a required builtin but not a prerequisite for
-                // the Control IPC and other independent services to run.
                 try {
-                    const extensions = await options.extensions.control.list();
+                    const extensions = await state.extensions.control.list();
                     const comment = extensions.find((entry) => entry.id === "comment");
                     if (comment?.state !== "active" || !comment.enabled)
                         issues.push("extension:comment");
@@ -287,12 +238,12 @@ export class ControlServer {
                 }
                 return issues;
             },
-            debug: options.debug,
-            ...(options.secret === undefined ? {} : { secret: options.secret }),
-            extension: options.extensions.control,
+            debug: state.debug,
+            secret: state.secretService,
+            extension: state.extensions.control,
             extensionState: {
-                objectRegistry: options.extensions.objectRegistry,
-                snapshot: () => options.extensions.snapshot(() => ({
+                objectRegistry: state.extensions.objectRegistry,
+                snapshot: () => state.extensions.snapshot(() => ({
                     tuiPages: [...tuiPages.list()],
                     tuiSupported: true,
                     webApplications: [...webApplications.list()],
@@ -303,30 +254,30 @@ export class ControlServer {
             extensionRoutes: this.#extensionRoutes,
             instanceCreate: options.instanceCreate,
             instanceEditor: options.instanceEditor,
-            ...(options.instanceEnvStore === undefined
+            ...(state.instanceEnvStore === undefined
                 ? {}
-                : { instanceEnvStore: options.instanceEnvStore }),
+                : { instanceEnvStore: state.instanceEnvStore }),
             ...(options.instanceLoadFailures === undefined
                 ? {}
                 : { instanceLoadFailures: options.instanceLoadFailures }),
             instances: options.instances,
             toolCallProvenance: options.mcp.toolProvenance,
-            controlIngressHost: options.internalControl.endpoint.host,
+            controlIngressHost: state.internalEndpoint.host,
             mcpStatus: () => options.mcp.status(),
-            ...(options.modelCommands === undefined ? {} : { modelCommands: options.modelCommands }),
+            modelCommands: state.modelCommands,
             oauthApprovals: () => options.mcp.oauthApprovals,
-            ...(options.objectCore === undefined ? {} : { objectCore: options.objectCore }),
+            ...(state.objectCore === undefined ? {} : { objectCore: state.objectCore }),
             overview: createOperationalOverviewRuntime({
                 instanceCollector: new OperationalOverviewInstanceCollector({
                     activityLimit: 20,
-                    endpoint: options.internalControl.endpoint,
+                    endpoint: state.internalEndpoint,
                 }),
                 instances: options.instances,
                 oauthApprovals: () => options.mcp.oauthApprovals,
             }),
             peer: this.#peer,
             resolveContextEntryInstance: (ctxId) =>
-                options.contexts.api.registry.getEntryInstance?.(ctxId),
+                state.contexts.api.registry.getEntryInstance?.(ctxId),
             restart: options.restart,
             reverse: this.#reverseCredentials,
             reverseDirectHost: this.#reverseDirectHost,

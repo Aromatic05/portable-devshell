@@ -1,3 +1,4 @@
+import { Errors } from "../../../util/Errors.js";
 import { createConnection, type Socket } from "node:net";
 import type { Channel } from "./Channel.js";
 
@@ -20,7 +21,7 @@ export class LocalChannel implements Channel {
         options: LocalChannelOptions = {},
     ): Promise<LocalChannel> {
         if (options.signal?.aborted === true) {
-            throw abortError(options.signal);
+            throw Errors.abort(options.signal, "Socket channel connection was aborted.");
         }
         const socket =
             options.socketFactory?.(socketPath) ?? createConnection(socketPath);
@@ -40,7 +41,7 @@ export class LocalChannel implements Channel {
                 } catch {
                     // The aborted connection attempt is already rejected.
                 }
-                reject(abortError(options.signal!));
+                reject(Errors.abort(options.signal!, "Socket channel connection was aborted."));
             };
             const onConnect = () => {
                 if (settled) return;
@@ -184,8 +185,3 @@ export class LocalChannel implements Channel {
     }
 }
 
-function abortError(signal: AbortSignal): Error {
-    return signal.reason instanceof Error
-        ? signal.reason
-        : new Error("Socket channel connection was aborted.");
-}

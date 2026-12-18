@@ -1,3 +1,4 @@
+import { Errors } from "@portable-devshell/shared";
 import type {
     ConfigBatchUpdateRequest,
     ConfigDraft,
@@ -9,7 +10,7 @@ import type {
 import type { WebDomainSession } from "../app/domain/Session.js";
 import { approvalOperationKey, WebOperationCoordinator } from "./Operation.js";
 import { createInitialWebState, type WebState } from "./Model.js";
-import { errorMessage, withRequestTimeout } from "./Request.js";
+import { withRequestTimeout } from "./Request.js";
 
 export type { WebState } from "./Model.js";
 
@@ -71,7 +72,7 @@ export class WebStore {
                 this.#set({ ...this.#state, error: undefined });
             } catch (error) {
                 if (this.#current(generation))
-                    this.#set({ ...this.#state, error: errorMessage(error) });
+                    this.#set({ ...this.#state, error: Errors.message(error) });
             }
         })();
         this.#loading = loading;
@@ -107,7 +108,7 @@ export class WebStore {
                 this.#set({ ...this.#state, error: undefined });
         } catch (error) {
             if (this.#current(generation))
-                this.#set({ ...this.#state, error: errorMessage(error) });
+                this.#set({ ...this.#state, error: Errors.message(error) });
         }
     }
 
@@ -124,7 +125,7 @@ export class WebStore {
                 if (this.#current(generation))
                     this.#set({
                         ...this.#state,
-                        error: errorMessage(error),
+                        error: Errors.message(error),
                         notice: undefined,
                     });
                 return false;
@@ -158,7 +159,7 @@ export class WebStore {
             },
             (error: unknown) => {
                 if (this.#current(generation))
-                    this.#set({ ...this.#state, error: errorMessage(error), notice: undefined });
+                    this.#set({ ...this.#state, error: Errors.message(error), notice: undefined });
             },
         );
         this.#auditRefresh = refresh;
@@ -283,7 +284,7 @@ export class WebStore {
                         await this.domains.context.disable(ctxId, signal);
                     } catch (error) {
                         signal.throwIfAborted();
-                        failures.push(`${ctxId}: ${errorMessage(error)}`);
+                        failures.push(`${ctxId}: ${Errors.message(error)}`);
                     }
                 }
                 if (failures.length > 0)
@@ -449,7 +450,7 @@ export class WebStore {
                     } catch (error) {
                         enrollment = [
                             `Reverse instance ${result.name} was created, but device code generation failed:`,
-                            errorMessage(error),
+                            Errors.message(error),
                             `Recover with: devshell instance device-code ${result.name}`,
                         ].join(" ");
                     }
@@ -510,7 +511,7 @@ export class WebStore {
         } catch (error) {
             this.#set({
                 ...this.#state,
-                error: errorMessage(error),
+                error: Errors.message(error),
                 notice: undefined,
             });
             return undefined;
@@ -615,7 +616,7 @@ export class WebStore {
         } catch (error) {
             this.#set({
                 ...this.#state,
-                error: errorMessage(error),
+                error: Errors.message(error),
                 notice: undefined,
             });
             return false;
@@ -635,7 +636,7 @@ export class WebStore {
                     return true;
                 }
             } catch (error) {
-                lastError = errorMessage(error);
+                lastError = Errors.message(error);
             }
         }
         this.#set({

@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import type {
     ExtensionCapabilities,
     ExtensionCapability,
@@ -5,7 +6,6 @@ import type {
     ExtensionConfigChange,
     ExtensionJsonValue,
 } from "@portable-devshell/extension";
-import { isRecord } from "../../../util/Input.js";
 import type {
     ExtensionArtifactCapability,
     ExtensionArtifactDirectoryCommitInput,
@@ -595,7 +595,7 @@ async function deliverInstanceWatchProgress(
     watch: ExtensionInstanceEventWatch,
     progress: ExtensionJsonValue,
 ): Promise<void> {
-    if (!isRecord(progress)) {
+    if (!Input.isRecord(progress)) {
         throw new TypeError(
             "Extension sandbox Instance watch progress must be an object.",
         );
@@ -603,7 +603,7 @@ async function deliverInstanceWatchProgress(
     if (progress.kind === "seed") {
         const seed = progress.seed;
         if (
-            !isRecord(seed) ||
+            !Input.isRecord(seed) ||
             !Array.isArray(seed.events) ||
             typeof seed.lastSeq !== "number" ||
             !Number.isSafeInteger(seed.lastSeq) ||
@@ -626,7 +626,7 @@ async function deliverInstanceWatchProgress(
     if (progress.kind === "gap") {
         const gap = progress.gap;
         if (
-            !isRecord(gap) ||
+            !Input.isRecord(gap) ||
             !Number.isSafeInteger(gap.lastSeq) ||
             !Number.isSafeInteger(gap.nextSeq)
         ) {
@@ -649,7 +649,7 @@ function readInstanceWatchEvent(
     value: ExtensionJsonValue | undefined,
 ): ExtensionInstanceEvent {
     if (
-        !isRecord(value) ||
+        !Input.isRecord(value) ||
         typeof value.at !== "string" ||
         typeof value.instanceName !== "string" ||
         typeof value.seq !== "number" ||

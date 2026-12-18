@@ -1,3 +1,4 @@
+import { Errors, Fs } from "@portable-devshell/shared";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { join, sep } from "node:path";
@@ -10,7 +11,6 @@ import type {
     ExtensionSqlRow,
     ExtensionSqlValue,
 } from "@portable-devshell/extension/database";
-import { assertPlainDirectory, isMissing } from "../../../../util/Fs.js";
 
 type Handle = {
     allowTransaction: boolean;
@@ -261,7 +261,7 @@ export class ExtensionDatabaseCapabilityControl implements ExtensionDatabaseCapa
                     if (error.code !== "EEXIST") throw error;
                 },
             );
-            await assertPlainDirectory(
+            await Fs.assertPlainDirectory(
                 directory,
                 "Extension database directory",
                 (msg) => new Error(msg),
@@ -273,7 +273,7 @@ export class ExtensionDatabaseCapabilityControl implements ExtensionDatabaseCapa
             );
         const file = join(parent, parts.at(-1)! + ".sqlite3");
         const existing = await lstat(file).catch((error: unknown) => {
-            if (isMissing(error)) return undefined;
+            if (Errors.isEnoent(error)) return undefined;
             throw error;
         });
         if (

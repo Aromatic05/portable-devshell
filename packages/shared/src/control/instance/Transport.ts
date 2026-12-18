@@ -1,23 +1,15 @@
-import { bindObjectPath } from "../../client/Object.js";
-import { EventStreamReader, readStreamGapPayload, type EventStreamPort } from "../../client/Stream.js";
+import { createObjectTransport, openObjectEventStream } from "../../client/Object.js";
+import type { EventStreamPort } from "../../client/Stream.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
-import type { MessageStream } from "../../transport/packet/Stream.js";
 import type { JsonValue } from "../../types/Json.js";
 import type { ConfigUpdateInstanceRequest, ConfigView } from "../config/Model.js";
 import type {
-    WorkspaceEnvLookupInput,
-    WorkspaceEnvRecord,
-    WorkspaceEnvSetInput,
-    WorkspaceEnvUnsetInput,
-    WorkspaceEnvValidationResult,
+    WorkspaceEnvLookupInput, WorkspaceEnvRecord, WorkspaceEnvSetInput,
+    WorkspaceEnvUnsetInput, WorkspaceEnvValidationResult,
 } from "./Env.js";
 import type {
-    InstanceChangeEvent,
-    InstanceCreateDraft,
-    InstanceCreateResult,
-    InstanceCreateSchema,
-    InstanceCreateSummary,
-    InstanceListEnvelope,
+    InstanceChangeEvent, InstanceCreateDraft, InstanceCreateResult,
+    InstanceCreateSchema, InstanceCreateSummary, InstanceListEnvelope,
 } from "./Model.js";
 
 export interface InstanceTransport {
@@ -41,46 +33,25 @@ export interface InstanceTransport {
     validateWorkspaceEnv(input: WorkspaceEnvLookupInput): Promise<WorkspaceEnvValidationResult>;
 }
 
-export function createInstanceTransport(endpoint: Endpoint): InstanceTransport {
-    const obj = bindObjectPath(endpoint, "/instances");
-    return {
-        createInstance: (draft, signal) => obj.invoke("createInstance", draft, { signal }),
-        createInstanceSchema: () => obj.invoke("createInstanceSchema"),
-        deleteInstance: (instanceName, signal) => obj.invoke("deleteInstance", { instanceName }, { signal }),
-        deleteWorkspaceEnv: (input) => obj.invoke("deleteWorkspaceEnv", input),
-        disableInstance: (instanceName, signal) => obj.invoke("disableInstance", { instanceName }, { signal }),
-        enableInstance: (instanceName, signal) => obj.invoke("enableInstance", { instanceName }, { signal }),
-        getWorkspaceEnv: (input) => obj.invoke("getWorkspaceEnv", input),
-        listCleanupDebts: () => obj.invoke("listCleanupDebts"),
-        listInstances: () => obj.invoke("listInstances"),
-        listWorkspaceEnvs: () => obj.invoke("listWorkspaceEnvs"),
-        retryCleanupDebt: (instanceName) => obj.invoke("retryCleanupDebt", { instanceName }),
-        setWorkspaceEnv: (input) => obj.invoke("setWorkspaceEnv", input),
-        snapshotInstances: (signal) => obj.invoke("snapshotInstances", undefined, { signal }),
-        subscribeInstances: async (fromRevision) => new InstanceChangeStream(await obj.subscribe({ fromRevision })),
-        unsetWorkspaceEnv: (input) => obj.invoke("unsetWorkspaceEnv", input),
-        updateInstance: (request) => obj.invoke("updateInstance", request),
-        validateInstanceCreate: (draft) => obj.invoke("validateInstanceCreate", draft),
-        validateWorkspaceEnv: (input) => obj.invoke("validateWorkspaceEnv", input),
-    };
-}
-
-class InstanceChangeStream extends EventStreamReader<InstanceChangeEvent> {
-    constructor(stream: MessageStream) {
-        super(stream, {
-            decodeEvent: (value) => {
-                if (
-                    typeof value !== "object" ||
-                    value === null ||
-                    Array.isArray(value) ||
-                    (value.kind !== "config" && value.kind !== "registry") ||
-                    typeof value.revision !== "number"
-                ) {
+export const createInstanceTransport = (endpoint: Endpoint): InstanceTransport =>
+    createObjectTransport<InstanceTransport>(
+        endpoint,
+        "/instances",
+        {
+            createInstance: "passthrough", createInstanceSchema: "none", deleteInstance: "instanceName",
+            deleteWorkspaceEnv: "passthrough", disableInstance: "instanceName", enableInstance: "instanceName",
+            getWorkspaceEnv: "passthrough", listCleanupDebts: "none", listInstances: "none",
+            listWorkspaceEnvs: "none", retryCleanupDebt: "instanceName", setWorkspaceEnv: "passthrough",
+            snapshotInstances: "none", unsetWorkspaceEnv: "passthrough", updateInstance: "passthrough",
+            validateInstanceCreate: "passthrough", validateWorkspaceEnv: "passthrough",
+        },
+        (obj) => ({
+            subscribeInstances: (fromRevision) => openObjectEventStream(obj, { fromRevision }, (value) => {
+                if (typeof value !== "object" || value === null || Array.isArray(value) ||
+                    (value.kind !== "config" && value.kind !== "registry") || typeof value.revision !== "number") {
                     throw new Error("Invalid instance change event.");
                 }
                 return { kind: value.kind, revision: value.revision };
-            },
-            readGap: readStreamGapPayload,
-        });
-    }
-}
+            }),
+        }),
+    );

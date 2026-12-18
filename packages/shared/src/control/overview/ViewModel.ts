@@ -1,7 +1,8 @@
+import { Errors } from "../../util/Errors.js";
 import type { OperationalOverview } from "./Model.js";
 import type { OverviewTransport } from "./Transport.js";
 import { withRequestTimeout } from "../../client/Request.js";
-import { PollingProjection, toViewModelError } from "../../client/Snapshot.js";
+import { PollingProjection} from "../../client/Snapshot.js";
 
 type OverviewViewModelStatus = "idle" | "ready" | "unsupported" | "failed";
 
@@ -34,7 +35,7 @@ export class OverviewViewModel {
                     this.#projection.patch(
                         unsupported
                             ? { failure: undefined, overview: undefined, status: "unsupported" }
-                            : { failure: toViewModelError(error), status: "failed" },
+                            : { failure: Errors.toError(error), status: "failed" },
                     );
                 }
             },

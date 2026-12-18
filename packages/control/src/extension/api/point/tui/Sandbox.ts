@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import {
     pages,
@@ -29,15 +30,15 @@ export const tuiPagesSandboxCodec: ExtensionSandboxPointCodec = Object.freeze({
         context: ExtensionPointSandboxInvocationContext,
     ): Promise<unknown> {
         validateTuiPageBinding(binding, context);
-        const value = readRecord(input, "TUI page invocation");
+        const value = Input.record(input, "TUI page invocation");
         const request = readRequest(value.request);
-        const invocation = readRecord(
+        const invocation = Input.record(
             value.context,
             "TUI page invocation context",
         );
         return await (binding as TuiPageBinding)(request, {
-            localOwner: readBoolean(invocation.localOwner, "localOwner"),
-            requestId: readString(invocation.requestId, "requestId"),
+            localOwner: Input.boolean(invocation.localOwner, "localOwner"),
+            requestId: Input.string(invocation.requestId, "requestId"),
             signal,
         });
     },
@@ -48,7 +49,7 @@ export function createTuiPageSandboxBinding(
     context: ExtensionPointValidationContext,
     bridge: ExtensionPointSandboxBridge,
 ): TuiPageBinding {
-    const value = readRecord(
+    const value = Input.record(
         descriptor,
         `Extension ${context.extensionId} tui.pages/${context.id} sandbox descriptor`,
     );
@@ -94,7 +95,7 @@ export function validateTuiPageBinding(
 }
 
 function readRequest(value: ExtensionJsonValue | undefined): TuiPageRequest {
-    const record = readRecord(value, "TUI page request");
+    const record = Input.record(value, "TUI page request");
     if (
         record.kind === "read" &&
         Object.keys(record).every((key) => key === "kind")
@@ -107,37 +108,13 @@ function readRequest(value: ExtensionJsonValue | undefined): TuiPageRequest {
                 "TUI page action request contains unknown fields.",
             );
         return {
-            actionId: readString(record.actionId, "actionId"),
+            actionId: Input.string(record.actionId, "actionId"),
             ...(record.itemId === undefined
                 ? {}
-                : { itemId: readString(record.itemId, "itemId") }),
+                : { itemId: Input.string(record.itemId, "itemId") }),
             kind: "action",
         };
     }
     throw new TypeError("TUI page request kind is invalid.");
 }
 
-function readRecord(
-    value: ExtensionJsonValue | undefined,
-    label: string,
-): Record<string, ExtensionJsonValue> {
-    if (typeof value === "object" && value !== null && !Array.isArray(value))
-        return value as Record<string, ExtensionJsonValue>;
-    throw new TypeError(`${label} must be an object.`);
-}
-
-function readString(
-    value: ExtensionJsonValue | undefined,
-    label: string,
-): string {
-    if (typeof value === "string" && value.length > 0) return value;
-    throw new TypeError(`${label} must be a non-empty string.`);
-}
-
-function readBoolean(
-    value: ExtensionJsonValue | undefined,
-    label: string,
-): boolean {
-    if (typeof value === "boolean") return value;
-    throw new TypeError(`${label} must be boolean.`);
-}

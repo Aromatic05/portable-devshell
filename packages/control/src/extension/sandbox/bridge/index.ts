@@ -1,3 +1,4 @@
+import { Errors } from "@portable-devshell/shared";
 import {
     MessageChannel,
     Worker,
@@ -350,7 +351,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
                 }),
             ]);
         } catch (error) {
-            failure = toError(error);
+            failure = Errors.toError(error);
             this.#fault(failure);
         }
         if (timer !== undefined) clearTimeout(timer);
@@ -451,7 +452,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             );
             port.on("message", (message: ExtensionSandboxToHostMessage) => {
                 void this.#accept(message).catch((error: unknown) =>
-                    this.#fault(toError(error)),
+                    this.#fault(Errors.toError(error)),
                 );
             });
             port.start();
@@ -478,7 +479,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             this.#closing = true;
             if (this.#readyTimer !== undefined) clearTimeout(this.#readyTimer);
             this.#watchdog.stop();
-            this.#readyReject?.(toError(error));
+            this.#readyReject?.(Errors.toError(error));
             void ready?.catch(() => undefined);
             for (const unsubscribe of [
                 this.#configUnsubscribe,
@@ -496,7 +497,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
                 this.#logger.error(
                     "Extension sandbox construction cleanup failed.",
                     {
-                        message: toError(cleanupError).message,
+                        message: Errors.toError(cleanupError).message,
                     },
                 );
             });
@@ -720,7 +721,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             this.#workerProcesses.closeAll(),
         ]);
         const failures = results.flatMap((result) =>
-            result.status === "rejected" ? [toError(result.reason)] : [],
+            result.status === "rejected" ? [Errors.toError(result.reason)] : [],
         );
         if (failures.length === 0) return undefined;
         if (failures.length === 1) return failures[0];
@@ -747,10 +748,6 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
         );
         await Promise.race([termination, delay(WORKER_TERMINATE_WAIT_MS)]);
     }
-}
-
-function toError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
 }
 
 function positiveMegabytes(value: number, label: string): number {

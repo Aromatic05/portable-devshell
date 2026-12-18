@@ -5,11 +5,11 @@ import {
     type ArtifactImageContent,
     type InstanceLogEntry,
     type ToolCallRecord,
+    Input,
+    Format,
 } from "@portable-devshell/shared";
 
-import { workspaceFolderName } from "../../../../Presentation.js";
 import {
-    formatRelativeTime,
     formatToolValue,
     resolveToolCallOutput,
     toolCallDuration,
@@ -105,13 +105,13 @@ export function ToolCallEntry({
                                     dateTime={call.startedAt}
                                     title={call.startedAt}
                                 >
-                                    {formatRelativeTime(call.startedAt, now)}
+                                    {Format.relativeTime(call.startedAt, now)}
                                 </time>
                             </span>
                         </div>
                         <div className="tool-call-summary-sub">
                             <span>
-                                {workspaceFolderName(call.workspace)} ·{" "}
+                                {Format.workspaceName(call.workspace)} ·{" "}
                                 {call.instance}
                             </span>
                             <span className="tool-call-summary-sep" aria-hidden="true">
@@ -441,7 +441,7 @@ function ToolCallDetails({
 function auditImageMetadataList(
     call: ToolCallRecord,
 ): Array<{ imageRef: string; name: string }> {
-    if (!isRecord(call.output)) return [];
+    if (!Input.isRecord(call.output)) return [];
     if (call.toolName === "artifact_viewImage") {
         const imageRef = call.output.imageRef;
         const name = call.output.name;
@@ -457,13 +457,13 @@ function auditImageMetadataList(
     }
     const items: Array<{ imageRef: string; name: string }> = [];
     for (const fileValue of call.output.files) {
-        if (!isRecord(fileValue) || !Array.isArray(fileValue.images)) continue;
+        if (!Input.isRecord(fileValue) || !Array.isArray(fileValue.images)) continue;
         const path =
             typeof fileValue.path === "string" && fileValue.path.length > 0
                 ? fileValue.path
                 : "Image";
         for (const imageValue of fileValue.images) {
-            if (!isRecord(imageValue)) continue;
+            if (!Input.isRecord(imageValue)) continue;
             const imageRef = imageValue.imageRef;
             if (typeof imageRef !== "string" || imageRef.length === 0) continue;
             const page =
@@ -478,10 +478,6 @@ function auditImageMetadataList(
         }
     }
     return items;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function CopyPayloadButton({

@@ -1,3 +1,4 @@
+import { Errors } from "@portable-devshell/shared";
 import { randomBytes, randomUUID } from "node:crypto";
 
 import type {
@@ -88,7 +89,7 @@ export class SandboxInvocationTracker {
                 if (storedToken !== undefined) {
                     storedToken.aborted = true;
                 }
-                pending.abortError = abortError(signal);
+                pending.abortError = Errors.abort(signal, "Extension sandbox invocation was aborted.");
                 this.#send({
                     error: serializeSandboxError(pending.abortError),
                     id,
@@ -210,8 +211,3 @@ function freezeScope(
     });
 }
 
-function abortError(signal: AbortSignal | undefined): Error {
-    return signal?.reason instanceof Error
-        ? signal.reason
-        : new Error("Extension sandbox invocation was aborted.");
-}

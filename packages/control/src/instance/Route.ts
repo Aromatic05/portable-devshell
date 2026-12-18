@@ -8,16 +8,17 @@ import type {
 } from "@portable-devshell/shared";
 import {
     asInstanceName,
-    controlErrorCodes,
     createRemoteError,
     requirePort,
     resolveEffectiveInstanceId,
+    ControlObject,
+    Errors,
+    Input,
+    type ControlObjectSpec,
 } from "@portable-devshell/shared";
 import { attachObjectChangeStream, CONTROL_INSTANCES_CALLER_METHODS } from "../object/Public.js";
-import { defineControlObject, ownerRead, ownerWrite, type ControlObjectSpec } from "../util/ControlObject.js";
 
 import type { InstanceConfigControlObjectOptions } from "./Api.js";
-import { isRecord, readRevisionFromPayload } from "../util/Input.js";
 
 export function createInstanceConfigControlObject(
     options: InstanceConfigControlObjectOptions,
@@ -31,26 +32,26 @@ export function createInstanceConfigControlObject(
         return names;
     };
 
-    return defineControlObject({
+    return ControlObject.define({
         objectId: "/instances",
         subscribePath: "/instances",
         extraMethods: CONTROL_INSTANCES_CALLER_METHODS,
         methods: {
-            createInstance: ownerWrite(async (input) => (await create().createInstance(input)) as never),
-            createInstanceSchema: ownerRead(() => create().getSchema() as never),
-            deleteInstance: ownerWrite(async (input) => await editor().deleteInstance(input)),
-            deleteWorkspaceEnv: ownerWrite(async (input) =>
+            createInstance: ControlObject.ownerWrite(async (input) => (await create().createInstance(input)) as never),
+            createInstanceSchema: ControlObject.ownerRead(() => create().getSchema() as never),
+            deleteInstance: ControlObject.ownerWrite(async (input) => await editor().deleteInstance(input)),
+            deleteWorkspaceEnv: ControlObject.ownerWrite(async (input) =>
                 (await envStore().delete(readWorkspaceEnvLookupPayload(input))) as never),
-            disableInstance: ownerWrite(async (input) => await editor().disableInstance(input)),
-            enableInstance: ownerWrite(async (input) => await editor().enableInstance(input)),
-            getWorkspaceEnv: ownerRead(async (input) => {
+            disableInstance: ControlObject.ownerWrite(async (input) => await editor().disableInstance(input)),
+            enableInstance: ControlObject.ownerWrite(async (input) => await editor().enableInstance(input)),
+            getWorkspaceEnv: ControlObject.ownerRead(async (input) => {
                 const payload = readWorkspaceEnvLookupPayload(input);
                 return ((await envStore().resolve(payload.instance, payload.workspace)) ?? null) as never;
             }),
-            listCleanupDebts: ownerRead(async () => await editor().listCleanupDebts() as never),
-            listInstances: ownerRead(() => readInstances(options) as never),
-            listWorkspaceEnvs: ownerRead(async () => (await envStore().list()) as never),
-            retryCleanupDebt: ownerWrite(async (input) => {
+            listCleanupDebts: ControlObject.ownerRead(async () => await editor().listCleanupDebts() as never),
+            listInstances: ControlObject.ownerRead(() => readInstances(options) as never),
+            listWorkspaceEnvs: ControlObject.ownerRead(async () => (await envStore().list()) as never),
+            retryCleanupDebt: ControlObject.ownerWrite(async (input) => {
                 const payload = input as { instanceName?: string } | undefined;
                 if (typeof payload?.instanceName !== "string" || payload.instanceName.length === 0)
                     throw new Error("An instance name is required to retry cleanup.");
@@ -66,21 +67,21 @@ export function createInstanceConfigControlObject(
                 await editor().reconcileCleanupDebt(name);
                 return await editor().listCleanupDebts() as never;
             }),
-            setWorkspaceEnv: ownerWrite(async (input) =>
+            setWorkspaceEnv: ControlObject.ownerWrite(async (input) =>
                 (await envStore().set(readWorkspaceEnvSetPayload(input))) as never),
-            snapshotInstances: ownerRead(() => ({
+            snapshotInstances: ControlObject.ownerRead(() => ({
                 instances: readInstances(options),
                 revision: options.objectRegistry.revision,
             }) as never),
-            unsetWorkspaceEnv: ownerWrite(async (input) =>
+            unsetWorkspaceEnv: ControlObject.ownerWrite(async (input) =>
                 (await envStore().unset(readWorkspaceEnvUnsetPayload(input))) as never),
-            updateInstance: ownerWrite(async (input) => await editor().updateInstanceConfig(input)),
-            validateInstanceCreate: ownerRead((input) => create().validateDraft(input) as never),
-            validateWorkspaceEnv: ownerRead(async (input) =>
+            updateInstance: ControlObject.ownerWrite(async (input) => await editor().updateInstanceConfig(input)),
+            validateInstanceCreate: ControlObject.ownerRead((input) => create().validateDraft(input) as never),
+            validateWorkspaceEnv: ControlObject.ownerRead(async (input) =>
                 (await envStore().validate(readWorkspaceEnvLookupPayload(input), knownInstanceNames())) as never),
         },
         subscribe: (stream, request) => {
-            const fromRevision = readRevisionFromPayload(request.payload, "instance.subscribeInstances");
+            const fromRevision = Input.revision(request.payload, "instance.subscribeInstances");
             attachObjectChangeStream(
                 stream,
                 options.objectRegistry,
@@ -126,33 +127,30 @@ function readInstances(options: InstanceConfigControlObjectOptions): InstanceLis
     });
 }
 
-function invalidTarget(message: string): never {
-    throw createRemoteError({ code: controlErrorCodes.invalidTarget, message, retryable: false });
-}
-
 function readWorkspaceEnvLookupPayload(payload?: JsonValue): WorkspaceEnvLookupInput {
-    if (!isRecord(payload) || typeof payload.instance !== "string" || payload.instance.trim().length === 0
-        || typeof payload.workspace !== "string" || payload.workspace.trim().length === 0) {
-        invalidTarget("Workspace env operation requires instance and workspace.");
-    }
-    return { instance: payload.instance.trim(), workspace: payload.workspace.trim() };
+    if (!Input.isRecord(payload)) throw Errors.invalidTarget("Workspace env operation requires instance and workspace.");
+    const fail = () => Errors.invalidTarget("Workspace env operation requires instance and workspace.");
+    return {
+        instance: Input.string(payload.instance, "instance", { trim: true }, fail),
+        workspace: Input.string(payload.workspace, "workspace", { trim: true }, fail),
+    };
 }
 
 function readWorkspaceEnvSetPayload(payload?: JsonValue): WorkspaceEnvSetInput {
     const base = readWorkspaceEnvLookupPayload(payload);
     const record = payload as Record<string, JsonValue>;
-    if (!Array.isArray(record.environments)) invalidTarget("setWorkspaceEnv requires an environments array.");
+    if (!Array.isArray(record.environments)) throw Errors.invalidTarget("setWorkspaceEnv requires an environments array.");
     const environments: WorkspaceEnvTarget[] = record.environments.map((item, index) => {
-        if (!isRecord(item) || typeof item.instance !== "string" || typeof item.workspace !== "string") {
-            invalidTarget(`environments[${index}] requires instance and workspace.`);
+        if (!Input.isRecord(item) || typeof item.instance !== "string" || typeof item.workspace !== "string") {
+            throw Errors.invalidTarget(`environments[${index}] requires instance and workspace.`);
         }
         if (item.description !== undefined && typeof item.description !== "string") {
-            invalidTarget(`environments[${index}].description must be a string.`);
+            throw Errors.invalidTarget(`environments[${index}].description must be a string.`);
         }
         return { ...(item.description === undefined ? {} : { description: item.description }), instance: item.instance, workspace: item.workspace };
     });
     if (record.description !== undefined && record.description !== null && typeof record.description !== "string") {
-        invalidTarget("description must be a string or null.");
+        throw Errors.invalidTarget("description must be a string or null.");
     }
     return { ...base, ...(record.description === undefined ? {} : { description: record.description }), environments };
 }
@@ -160,8 +158,8 @@ function readWorkspaceEnvSetPayload(payload?: JsonValue): WorkspaceEnvSetInput {
 function readWorkspaceEnvUnsetPayload(payload?: JsonValue): WorkspaceEnvUnsetInput {
     const base = readWorkspaceEnvLookupPayload(payload);
     const record = payload as Record<string, JsonValue>;
-    if (typeof record.targetInstance !== "string" || record.targetInstance.trim().length === 0) {
-        invalidTarget("unsetWorkspaceEnv requires targetInstance.");
-    }
-    return { ...base, targetInstance: record.targetInstance.trim() };
+    return {
+        ...base,
+        targetInstance: Input.string(record.targetInstance, "targetInstance", { trim: true }, () => Errors.invalidTarget("unsetWorkspaceEnv requires targetInstance.")),
+    };
 }

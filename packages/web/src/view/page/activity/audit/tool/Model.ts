@@ -5,16 +5,10 @@ import {
     type InstanceLogEntry,
     type JsonValue,
     type ToolCallRecord,
+    Format,
 } from "@portable-devshell/shared";
 
-import {
-    formatJsonValue,
-    formatRelativeTime,
-    jsonSearchLimits,
-    parseJsonFallback,
-} from "../../../../Presentation.js";
 
-export { formatRelativeTime };
 
 export type ToolCallResult = "all" | "failure" | "pending" | "success";
 export type ToolCallPeriod = "all" | "1h" | "24h";
@@ -143,11 +137,11 @@ export function formatToolValue(
     value: JsonValue | undefined,
     fallback = "-",
 ): string {
-    return formatJsonValue(value ?? parseJsonFallback(fallback));
+    return Format.json(value ?? Format.parseJsonFallback(fallback));
 }
 
 export function formatToolSearchValue(value: JsonValue | undefined): string {
-    return value === undefined ? "" : formatJsonValue(value, jsonSearchLimits);
+    return value === undefined ? "" : Format.json(value, Format.jsonSearchLimits);
 }
 
 export function resolveToolCallOutput(

@@ -1,8 +1,6 @@
 import {
     createEnvironmentTransport,
     createProcessTransport,
-    isInstanceExtensionEnabled,
-    resolveEffectiveInstanceId,
     type ControlConfig,
     type Endpoint,
 } from "@portable-devshell/shared";
@@ -25,10 +23,10 @@ import { syncExtensionBuiltinSkills } from "./extension/api/point/skill/Sync.js"
 import { ToolCallExtensionBinding } from "./extension/api/point/toolcall/index.js";
 import { ToolCallSecretRewrite } from "./extension/api/interface/secret/index.js";
 import type { PersistentSecretStoreApi } from "./secret/Api.js";
-import { ContextSecretStore } from "./secret/Public.js";
+import { ContextSecretStore, SecretService } from "./secret/Public.js";
 import type { BuiltinExtensionSource } from "./extension/install/BuiltinSource.js";
 import type { InstanceRegistry, WorkspaceEnvStore } from "./instance/Api.js";
-import { isEntryInstanceAllowedTarget } from "./instance/Public.js";
+import { createInstanceAccessors, isEntryInstanceAllowedTarget } from "./instance/Public.js";
 import type { ObjectCoreRuntime } from "./object/Api.js";
 import type { ToolCallRegistry } from "./toolcall/Api.js";
 import { installInstanceToolDefinitions } from "./toolcall/index.js";
@@ -52,9 +50,12 @@ export interface ControlStateOptions {
 
 export class ControlState {
     readonly artifact: ArtifactRuntime;
+    readonly code?: CodePort;
     readonly contexts: ContextRuntime;
     readonly debug: DebugRuntime;
     readonly extensions: ExtensionRuntime;
+    readonly instanceEnvStore?: WorkspaceEnvStore;
+    readonly internalEndpoint: Endpoint;
     readonly objectCore?: ObjectCoreRuntime;
     readonly secrets: ContextSecretStore;
     readonly secretService: SecretService;
@@ -74,9 +75,12 @@ export class ControlState {
 
     constructor(options: ControlStateOptions) {
         this.artifact = options.artifact;
+        if (options.code !== undefined) this.code = options.code;
         this.contexts = options.contexts;
         this.debug = createDebugRuntime();
         this.extensions = options.extensions;
+        if (options.instanceEnvStore !== undefined) this.instanceEnvStore = options.instanceEnvStore;
+        this.internalEndpoint = options.internalEndpoint;
         if (options.objectCore !== undefined) {
             this.objectCore = options.objectCore;
         }
@@ -104,30 +108,7 @@ export class ControlState {
                 options.persistentSecrets,
             ),
         );
-        const isExtensionEnabled =
-            options.config === undefined
-                ? undefined
-                : (instanceName: string, extensionId: string): boolean => {
-                      const found = options
-                          .config!()
-                          .instances.find((item) => item.name === instanceName);
-                      return found === undefined
-                          ? true
-                          : isInstanceExtensionEnabled(
-                                found.extensions,
-                                extensionId,
-                            );
-                  };
-        const resolveInstanceId = (instanceName: string): string | undefined => {
-            const runtime = options.instances.get(instanceName);
-            if (runtime?.config?.id !== undefined) return runtime.config.id;
-            const found = options
-                .config?.()
-                .instances.find((item) => item.name === instanceName);
-            return found === undefined
-                ? undefined
-                : resolveEffectiveInstanceId(found);
-        };
+        const { isExtensionEnabled, resolveInstanceId } = createInstanceAccessors(options.instances, options.config);
         const extensionMcpTools = new McpExtensionService(this.extensions, {
             ...(isExtensionEnabled === undefined
                 ? {}
@@ -354,4 +335,3 @@ export class ControlState {
         this.#closed = true;
     }
 }
-import { SecretService } from "./secret/Public.js";

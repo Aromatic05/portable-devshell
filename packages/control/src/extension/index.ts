@@ -1,3 +1,4 @@
+import { Errors } from "@portable-devshell/shared";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
@@ -24,7 +25,6 @@ import {
     type ExtensionPathLayoutOptions,
 } from "./state/Layout.js";
 import { createExtensionRegistryPort } from "./state/Model.js";
-import { isMissing } from "../util/Fs.js";
 
 type ExtensionRuntimeOptions = Omit<
     ExtensionLoaderOptions,
@@ -138,7 +138,7 @@ async function hasEnabledAccessEndpoints(
     try {
         source = await readFile(join(stateDirectory, "config.json"), "utf8");
     } catch (error) {
-        if (isMissing(error)) return false;
+        if (Errors.isEnoent(error)) return false;
         return true;
     }
     try {

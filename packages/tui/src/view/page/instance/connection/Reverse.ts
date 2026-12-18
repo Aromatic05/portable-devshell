@@ -1,8 +1,8 @@
+import { Input } from "@portable-devshell/shared";
 import type { BoxModel } from "../../../../layout/Box.js";
 import type { TuiDomainReader } from "../../../../app/control/Reader.js";
 import type { TuiAppState } from "../../../../state/store/Model.js";
 import { formatField, makeBox } from "../../Support.js";
-import { asRecord } from "../../../../state/editor/Draft.js";
 import { buttonLine } from "../../../component/Editor.js";
 
 export function buildReverseConnectionBoxes(
@@ -14,7 +14,7 @@ export function buildReverseConnectionBoxes(
     const configEntries = reader.config.view?.instances;
     const instanceConfig = Array.isArray(configEntries)
         ? configEntries
-              .map((value) => asRecord(value))
+              .map((value) => Input.asRecord(value))
               .find((value) => value?.name === routeInstance)
         : undefined;
     const provider =

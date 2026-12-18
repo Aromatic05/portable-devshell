@@ -1,8 +1,10 @@
+import { Errors } from "../../util/Errors.js";
 import { readHistoryPage } from "./HistoryRequest.js";
 import {
-    InstanceEventSubscription,
-    type InstanceEventSubscriptionStatus,
-} from "../../client/Stream.js";
+    InstanceEventProjection,
+    ObservableState,
+    } from "../../client/Snapshot.js";
+import type { InstanceEventSubscriptionStatus } from "../../client/Stream.js";
 import {
     type ContextMessageListInput,
     type ContextMessageRecord,
@@ -34,340 +36,147 @@ interface MessageViewModelOptions {
 const REFRESH_DELAY_MS = 100;
 const MESSAGE_LIST_LIMIT = 400;
 const MESSAGE_LIST_MAX_BYTES = 1024 * 1024;
+
 export class MessageViewModel {
-    readonly #transport: MessageTransport;
-    readonly #listeners = new Set<() => void>();
-    readonly #onEvent?: (event: MessageEvent) => void;
-    readonly #wanted = new Set<string>();
-    readonly #versions = new Map<string, number>();
     readonly #instanceGenerations = new Map<string, number>();
-    #versionSerial = 0;
+    readonly #onEvent?: (event: MessageEvent) => void;
+    readonly #proj: InstanceEventProjection<MessageViewModelState, MessageInstanceState, MessageEvent>;
+    readonly #transport: MessageTransport;
     #loadVersion = 0;
-    readonly #refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
-    readonly #subscriptions = new Map<
-        string,
-        InstanceEventSubscription<MessageEvent>
-    >();
-    #epoch = 0;
-    #publishedState: MessageViewModelState =
-        createInitialMessageViewModelState();
-    #state: MessageViewModelState = createInitialMessageViewModelState();
 
     constructor(options: MessageViewModelOptions) {
         this.#transport = options.transport;
         this.#onEvent = options.onEvent;
+        this.#proj = new InstanceEventProjection(
+            () => ({ failures: {}, instances: {} }),
+            () => ({ lastSeq: 0, messages: [], status: "stopped" }),
+        );
     }
 
-    get state(): Readonly<MessageViewModelState> {
-        return this.#publishedState;
-    }
+    get state(): Readonly<MessageViewModelState> { return this.#proj.state; }
+    subscribe(listener: () => void): () => void { return this.#proj.subscribe(listener); }
 
-    subscribe(listener: () => void): () => void {
-        this.#listeners.add(listener);
-        return () => this.#listeners.delete(listener);
-    }
-
-    /**
-     * Hydrates and subscribes each instance. Instances added later use
-     * `ensureInstance`.
-     */
     async load(instances: readonly string[] = []): Promise<void> {
-        const epoch = this.#epoch;
+        const epoch = this.#proj.epoch;
         const version = ++this.#loadVersion;
         const names = new Set(instances);
-        for (const instance of this.#wanted)
-            if (!names.has(instance)) this.release(instance);
-        for (const instance of names) this.#wanted.add(instance);
-        await Promise.all(
-            instances.map((instance) => this.refreshInstance(instance)),
-        );
-        if (!this.#current(epoch) || version !== this.#loadVersion) return;
+        for (const instance of [...this.#proj.wanted]) if (!names.has(instance)) this.release(instance);
+        for (const instance of names) this.#proj.wanted.add(instance);
+        await Promise.all(instances.map((instance) => this.refreshInstance(instance)));
+        if (!this.#proj.current(epoch) || version !== this.#loadVersion) return;
         for (const instance of instances) {
-            const state = this.#state.instances[instance];
-            if (state !== undefined && this.#wanted.has(instance))
-                this.#ensureSubscription(instance, state.lastSeq + 1);
+            const state = this.#proj.draft.instances[instance];
+            if (state !== undefined && this.#proj.wanted.has(instance)) this.#ensureSubscription(instance, state.lastSeq + 1);
         }
-        this.#closeOrphanSubscriptions(names);
+        for (const orphan of this.#proj.orphanInstances(names)) this.release(orphan);
     }
 
-    /**
-     * Reads the authoritative Context message snapshot. Returns the read-time
-     * instance sequence so the caller can resume from lastSeq + 1.
-     */
     async refreshInstance(instance: string, signal?: AbortSignal): Promise<number | undefined> {
-        const key = this.#instanceVersionKey(instance);
-        const epoch = this.#epoch;
-        const version = this.#nextVersion(key);
+        const key = `message:${instance}`;
+        const epoch = this.#proj.epoch;
+        const version = this.#proj.nextVersion(key);
         try {
-            const result = await this.#transport.listContextMessages(instance, {
-                limit: MESSAGE_LIST_LIMIT,
-                maxBytes: MESSAGE_LIST_MAX_BYTES,
-            }, signal);
-            if (signal?.aborted || !this.#valid(key, version, epoch)) return undefined;
-            this.#updateInstance(instance, (state) => ({
+            const result = await this.#transport.listContextMessages(instance, { limit: MESSAGE_LIST_LIMIT, maxBytes: MESSAGE_LIST_MAX_BYTES }, signal);
+            if (signal?.aborted || !this.#proj.valid(key, version, epoch)) return undefined;
+            this.#proj.updateInstance(instance, (state) => ({
                 ...state,
                 lastSeq: Math.max(state.lastSeq, result.lastSeq),
-                messages: mergeContextMessageList(
-                    state.messages,
-                    result.messages,
-                ),
+                messages: mergeContextMessageList(state.messages, result.messages),
             }));
-            this.#clearFailure(key);
-            this.#emit();
-            if (this.#wanted.has(instance))
-                this.#ensureSubscription(instance, result.lastSeq + 1);
+            this.#proj.clearFailure(key);
+            this.#proj.emit();
+            if (this.#proj.wanted.has(instance)) this.#ensureSubscription(instance, result.lastSeq + 1);
             return result.lastSeq;
         } catch (error) {
-            if (signal?.aborted || !this.#valid(key, version, epoch)) return undefined;
-            this.#setFailure(key, error);
-            this.#emit();
+            if (signal?.aborted || !this.#proj.valid(key, version, epoch)) return undefined;
+            this.#proj.setFailure(key, error);
+            this.#proj.emit();
             return undefined;
         }
     }
 
-    /** Reads a paginated Context message page and merges in-flight records. */
-    async loadMessages(
-        instance: string,
-        options: ContextMessageListInput = {},
-    ): Promise<void> {
-        const key = this.#instanceVersionKey(instance);
-        const epoch = this.#epoch;
-        const version = this.#nextVersion(key);
+    async loadMessages(instance: string, options: ContextMessageListInput = {}): Promise<void> {
+        const key = `message:${instance}`;
+        const epoch = this.#proj.epoch;
+        const version = this.#proj.nextVersion(key);
         try {
-            const result = await this.#transport.listContextMessages(
-                instance,
-                options,
-            );
-            if (!this.#valid(key, version, epoch)) return;
-            this.#updateInstance(instance, (state) => {
+            const result = await this.#transport.listContextMessages(instance, options);
+            if (!this.#proj.valid(key, version, epoch)) return;
+            this.#proj.updateInstance(instance, (state) => {
                 let messages = state.messages;
-                for (const message of result.messages)
-                    messages = mergeContextMessage(messages, message);
-                return {
-                    ...state,
-                    lastSeq: Math.max(state.lastSeq, result.lastSeq),
-                    messages,
-                };
+                for (const message of result.messages) messages = mergeContextMessage(messages, message);
+                return { ...state, lastSeq: Math.max(state.lastSeq, result.lastSeq), messages };
             });
-            this.#clearFailure(key);
-            this.#emit();
+            this.#proj.clearFailure(key);
+            this.#proj.emit();
         } catch (error) {
-            if (!this.#valid(key, version, epoch)) return;
-            this.#setFailure(key, error);
-            this.#emit();
+            if (!this.#proj.valid(key, version, epoch)) return;
+            this.#proj.setFailure(key, error);
+            this.#proj.emit();
         }
     }
 
-    async queue(
-        instance: string,
-        ctxId: string,
-        text: string,
-        signal?: AbortSignal,
-    ): Promise<ContextMessageRecord> {
-        const epoch = this.#epoch;
+    async queue(instance: string, ctxId: string, text: string, signal?: AbortSignal): Promise<ContextMessageRecord> {
+        const epoch = this.#proj.epoch;
         const generation = this.#instanceGenerations.get(instance) ?? 0;
-        const queued = await this.#transport.queueContextMessage(instance, {
-            ctxId,
-            text,
-        }, signal);
-        if (this.#current(epoch) && generation === (this.#instanceGenerations.get(instance) ?? 0))
+        const queued = await this.#transport.queueContextMessage(instance, { ctxId, text }, signal);
+        if (this.#proj.current(epoch) && generation === (this.#instanceGenerations.get(instance) ?? 0)) {
             this.mergeMessage(instance, queued);
+        }
         return queued;
     }
 
-    /** Folds an authoritative queued/read message into the projection. */
     mergeMessage(instance: string, message: ContextMessageRecord): void {
-        this.#updateInstance(instance, (state) => ({
-            ...state,
-            messages: mergeContextMessage(state.messages, message),
-        }));
-        this.#clearFailure(this.#instanceVersionKey(instance));
-        this.#emit();
+        this.#proj.updateInstance(instance, (state) => ({ ...state, messages: mergeContextMessage(state.messages, message) }));
+        this.#proj.clearFailure(`message:${instance}`);
+        this.#proj.emit();
     }
 
     ensureInstance(instance: string, fromSeq?: number): void {
-        this.#wanted.add(instance);
-        const state = this.#state.instances[instance];
-        if (state === undefined) return;
-        this.#ensureSubscription(instance, fromSeq ?? state.lastSeq + 1);
+        this.#proj.wanted.add(instance);
+        const state = this.#proj.draft.instances[instance];
+        if (state !== undefined) this.#ensureSubscription(instance, fromSeq ?? state.lastSeq + 1);
     }
 
     release(instance: string): void {
-        this.#wanted.delete(instance);
         this.#instanceGenerations.set(instance, (this.#instanceGenerations.get(instance) ?? 0) + 1);
-        this.#versions.delete(this.#instanceVersionKey(instance));
-        const timer = this.#refreshTimers.get(instance);
-        if (timer !== undefined) clearTimeout(timer);
-        this.#refreshTimers.delete(instance);
-        const subscription = this.#subscriptions.get(instance);
-        this.#subscriptions.delete(instance);
-        subscription?.stop();
-        const instances = { ...this.#state.instances };
-        delete instances[instance];
-        this.#state.instances = instances;
-        this.#clearFailure(this.#instanceVersionKey(instance));
-        this.#emit();
+        this.#proj.deleteVersion(`message:${instance}`);
+        this.#proj.stop(instance);
+        this.#proj.deleteInstance(instance);
+        this.#proj.clearFailure(`message:${instance}`);
+        this.#proj.emit();
     }
 
     reset(): void {
-        this.#epoch += 1;
         this.#instanceGenerations.clear();
         this.#loadVersion += 1;
-        this.#wanted.clear();
-        for (const timer of this.#refreshTimers.values()) clearTimeout(timer);
-        this.#refreshTimers.clear();
-        this.#versions.clear();
-        this.#closeSubscriptions();
-        this.#state = createInitialMessageViewModelState();
-        this.#emit();
+        this.#proj.reset(false);
     }
 
     close(): void {
-        this.reset();
-        this.#listeners.clear();
+        this.#instanceGenerations.clear();
+        this.#loadVersion += 1;
+        this.#proj.reset(true);
     }
 
     #ensureSubscription(instance: string, fromSeq: number): void {
-        if (this.#subscriptions.has(instance)) return;
-        const epoch = this.#epoch;
-        const subscription: InstanceEventSubscription<MessageEvent> = new InstanceEventSubscription<MessageEvent>(
-            fromSeq,
-            {
-                onEvent: (event) => {
-                    if (this.#current(epoch) && this.#subscriptions.get(instance) === subscription)
-                        this.#applyEvent(event);
-                },
-                onGap: () => this.#subscriptions.get(instance) === subscription
-                    ? this.#recover(instance, epoch, subscription)
-                    : undefined,
-                onStatusChange: (status) => {
-                    if (!this.#current(epoch) || this.#subscriptions.get(instance) !== subscription) return;
-                    this.#updateInstance(instance, (state) => ({
-                        ...state,
-                        status,
-                    }));
-                    this.#emit();
-                },
-                open: (cursor) => this.#transport.subscribe(instance, cursor),
+        this.#proj.ensureSubscription(instance, fromSeq, {
+            onEvent: (event) => {
+                if (!isContextMessageEvent(event)) return;
+                this.#proj.updateInstance(event.instanceName, (state) => ({ ...state, lastSeq: Math.max(state.lastSeq, event.seq) }));
+                this.#proj.scheduleRefresh(event.instanceName, this.#proj.epoch, REFRESH_DELAY_MS, () => this.refreshInstance(event.instanceName));
+                this.#onEvent?.(event);
+                this.#proj.emit();
             },
-        );
-        this.#subscriptions.set(instance, subscription);
-        subscription.start();
-    }
-
-    #applyEvent(event: MessageEvent): void {
-        if (!isContextMessageEvent(event)) return;
-        this.#updateInstance(event.instanceName, (state) => ({
-            ...state,
-            lastSeq: Math.max(state.lastSeq, event.seq),
-        }));
-        this.#scheduleRefresh(event.instanceName, this.#epoch);
-        this.#onEvent?.(event);
-        this.#emit();
-    }
-
-    async #recover(
-        instance: string,
-        epoch: number,
-        subscription: InstanceEventSubscription<MessageEvent>,
-    ): Promise<number | undefined> {
-        const lastSeq = await this.refreshInstance(instance);
-        if (!this.#current(epoch) || lastSeq === undefined ||
-            this.#subscriptions.get(instance) !== subscription) return undefined;
-        return lastSeq + 1;
-    }
-
-    #scheduleRefresh(instance: string, epoch: number): void {
-        if (this.#refreshTimers.has(instance)) return;
-        const timer = setTimeout(() => {
-            this.#refreshTimers.delete(instance);
-            if (this.#current(epoch)) void this.refreshInstance(instance);
-        }, REFRESH_DELAY_MS);
-        this.#refreshTimers.set(instance, timer);
-    }
-
-    #closeOrphanSubscriptions(names: ReadonlySet<string>): void {
-        for (const instance of new Set([
-            ...this.#subscriptions.keys(), ...Object.keys(this.#state.instances),
-        ])) {
-            if (!names.has(instance)) this.release(instance);
-        }
-    }
-
-    #closeSubscriptions(): void {
-        for (const subscription of this.#subscriptions.values())
-            subscription.stop();
-        this.#subscriptions.clear();
-    }
-
-    #updateInstance(
-        instance: string,
-        update: (state: MessageInstanceState) => MessageInstanceState,
-    ): void {
-        this.#state.instances = {
-            ...this.#state.instances,
-            [instance]: update(
-                this.#state.instances[instance] ??
-                    createInitialMessageInstanceState(),
-            ),
-        };
-    }
-
-    #instanceVersionKey(instance: string): string {
-        return `message:${instance}`;
-    }
-
-    #setFailure(key: string, error: unknown): void {
-        this.#state.failures = {
-            ...this.#state.failures,
-            [key]: error instanceof Error ? error : new Error(String(error)),
-        };
-    }
-
-    #clearFailure(key: string): void {
-        if (this.#state.failures[key] === undefined) return;
-        const failures = { ...this.#state.failures };
-        delete failures[key];
-        this.#state.failures = failures;
-    }
-
-    #nextVersion(key: string): number {
-        const version = ++this.#versionSerial;
-        this.#versions.set(key, version);
-        return version;
-    }
-
-    #valid(key: string, version: number, epoch: number): boolean {
-        return this.#current(epoch) && this.#versions.get(key) === version;
-    }
-
-    #current(epoch: number): boolean {
-        return this.#epoch === epoch;
-    }
-
-    #emit(): void {
-        this.#publishedState = this.#state;
-        this.#state = {
-            ...this.#publishedState,
-            failures: { ...this.#publishedState.failures },
-            instances: { ...this.#publishedState.instances },
-        };
-        for (const listener of this.#listeners) listener();
+            onGap: async () => {
+                const lastSeq = await this.refreshInstance(instance);
+                return lastSeq === undefined ? undefined : lastSeq + 1;
+            },
+            open: (cursor) => this.#transport.subscribe(instance, cursor),
+        });
     }
 }
-function createInitialMessageViewModelState(): MessageViewModelState {
-    return {
-        failures: {},
-        instances: {},
-    };
-}
-function createInitialMessageInstanceState(): MessageInstanceState {
-    return {
-        lastSeq: 0,
-        messages: [],
-        status: "stopped",
-    };
-}
+
 interface MessageHistoryInstanceState {
     entries: MessageEntry[];
     lastSeq: number;
@@ -395,386 +204,207 @@ interface MessageHistoryViewModelOptions {
 const MESSAGE_HISTORY_REFRESH_DELAY_MS = 100;
 const MESSAGE_HISTORY_LIST_LIMIT = 400;
 const MESSAGE_HISTORY_LIST_MAX_BYTES = 1024 * 1024;
+
 export class MessageHistoryViewModel {
-    readonly #transport: MessageTransport;
-    readonly #listeners = new Set<() => void>();
     readonly #onEvent?: (event: MessageEvent) => void;
-    readonly #wanted = new Set<string>();
-    readonly #versions = new Map<string, number>();
-    #versionSerial = 0;
-    #loadVersion = 0;
-    readonly #refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
-    readonly #subscriptions = new Map<
-        string,
-        InstanceEventSubscription<MessageEvent>
-    >();
-    #contextSelection = 0;
+    readonly #proj: InstanceEventProjection<MessageHistoryViewModelState, MessageHistoryInstanceState, MessageEvent>;
+    readonly #transport: MessageTransport;
     #contextRefreshVersion = 0;
-    #epoch = 0;
-    #publishedState: MessageHistoryViewModelState =
-        createInitialMessageHistoryViewModelState();
-    #state: MessageHistoryViewModelState =
-        createInitialMessageHistoryViewModelState();
+    #contextSelection = 0;
+    #loadVersion = 0;
 
     constructor(options: MessageHistoryViewModelOptions) {
         this.#transport = options.transport;
         this.#onEvent = options.onEvent;
+        this.#proj = new InstanceEventProjection(
+            () => ({ failures: {}, instances: {} }),
+            () => ({ entries: [], lastSeq: 0, status: "stopped" }),
+        );
     }
 
-    get state(): Readonly<MessageHistoryViewModelState> {
-        return this.#publishedState;
-    }
+    get state(): Readonly<MessageHistoryViewModelState> { return this.#proj.state; }
+    subscribe(listener: () => void): () => void { return this.#proj.subscribe(listener); }
 
-    subscribe(listener: () => void): () => void {
-        this.#listeners.add(listener);
-        return () => this.#listeners.delete(listener);
-    }
-
-    /** Hydrates and subscribes each instance. */
     async load(instances: readonly string[] = []): Promise<void> {
-        const epoch = this.#epoch;
+        const epoch = this.#proj.epoch;
         const version = ++this.#loadVersion;
         const names = new Set(instances);
-        for (const instance of this.#wanted)
-            if (!names.has(instance)) this.release(instance);
-        for (const instance of names) this.#wanted.add(instance);
-        await Promise.all(
-            instances.map((instance) => this.refreshInstance(instance)),
-        );
-        if (!this.#current(epoch) || version !== this.#loadVersion) return;
+        for (const instance of [...this.#proj.wanted]) if (!names.has(instance)) this.release(instance);
+        for (const instance of names) this.#proj.wanted.add(instance);
+        await Promise.all(instances.map((instance) => this.refreshInstance(instance)));
+        if (!this.#proj.current(epoch) || version !== this.#loadVersion) return;
         for (const instance of instances) {
-            const state = this.#state.instances[instance];
-            if (state !== undefined && this.#wanted.has(instance))
-                this.#ensureSubscription(instance, state.lastSeq + 1);
+            const state = this.#proj.draft.instances[instance];
+            if (state !== undefined && this.#proj.wanted.has(instance)) this.#ensureSubscription(instance, state.lastSeq + 1);
         }
-        this.#closeOrphanSubscriptions(names);
+        for (const orphan of this.#proj.orphanInstances(names)) this.release(orphan);
     }
 
-    /**
-     * Reads the authoritative Message snapshot. Returns the read-time
-     * instance sequence so the caller can resume from lastSeq + 1.
-     */
     async refreshInstance(instance: string, signal?: AbortSignal): Promise<number | undefined> {
-        const key = this.#instanceVersionKey(instance);
-        const epoch = this.#epoch;
-        const version = this.#nextVersion(key);
+        const key = `message-history:${instance}`;
+        const epoch = this.#proj.epoch;
+        const version = this.#proj.nextVersion(key);
         try {
-            const result = await this.#transport.listMessageEntries(
-                instance,
-                {
-                    limit: MESSAGE_HISTORY_LIST_LIMIT,
-                    maxBytes: MESSAGE_HISTORY_LIST_MAX_BYTES,
-                }, signal,
-            );
-            if (signal?.aborted || !this.#valid(key, version, epoch)) return undefined;
-            this.#updateInstance(instance, (state) => ({
+            const result = await this.#transport.listMessageEntries(instance, { limit: MESSAGE_HISTORY_LIST_LIMIT, maxBytes: MESSAGE_HISTORY_LIST_MAX_BYTES }, signal);
+            if (signal?.aborted || !this.#proj.valid(key, version, epoch)) return undefined;
+            this.#proj.updateInstance(instance, (state) => ({
                 ...state,
-                entries: mergeMessageEntryList(
-                    state.entries,
-                    result.entries,
-                ),
+                entries: mergeMessageEntryList(state.entries, result.entries),
                 lastSeq: Math.max(state.lastSeq, result.lastSeq),
             }));
-            this.#clearFailure(key);
-            this.#emit();
-            if (this.#wanted.has(instance))
-                this.#ensureSubscription(instance, result.lastSeq + 1);
-            const context = this.#state.context;
-            if (context?.instance === instance)
-                void this.#refreshContext(instance, context.ctxId);
+            this.#proj.clearFailure(key);
+            this.#proj.emit();
+            if (this.#proj.wanted.has(instance)) this.#ensureSubscription(instance, result.lastSeq + 1);
+            const context = this.#proj.draft.context;
+            if (context?.instance === instance) void this.#refreshContext(instance, context.ctxId);
             return result.lastSeq;
         } catch (error) {
-            if (signal?.aborted || !this.#valid(key, version, epoch)) return undefined;
-            this.#setFailure(key, error);
-            this.#emit();
+            if (signal?.aborted || !this.#proj.valid(key, version, epoch)) return undefined;
+            this.#proj.setFailure(key, error);
+            this.#proj.emit();
             return undefined;
         }
     }
 
-    /** A Context's history is queried before applying the page limit. */
     async loadContext(instance: string, ctxId: string, signal?: AbortSignal): Promise<void> {
-        const current = this.#state.context;
+        const current = this.#proj.draft.context;
         if (current?.instance !== instance || current.ctxId !== ctxId) {
             this.#contextSelection++;
-            this.#state.context = { ctxId, entries: [], instance, loading: true };
-            this.#emit();
+            this.#proj.draft.context = { ctxId, entries: [], instance, loading: true };
+            this.#proj.emit();
         }
         await this.#refreshContext(instance, ctxId, signal);
     }
 
     clearContext(instance: string, ctxId: string): void {
-        if (this.#state.context?.instance !== instance || this.#state.context.ctxId !== ctxId)
-            return;
+        if (this.#proj.draft.context?.instance !== instance || this.#proj.draft.context.ctxId !== ctxId) return;
         this.#contextSelection++;
-        this.#state.context = undefined;
-        this.#emit();
+        this.#proj.draft.context = undefined;
+        this.#proj.emit();
     }
 
     async loadOlderContext(instance: string, ctxId: string, signal?: AbortSignal): Promise<number> {
-        const initial = this.#state.context;
+        const initial = this.#proj.draft.context;
         if (initial?.instance !== instance || initial.ctxId !== ctxId ||
             initial.historyBefore === undefined || initial.historyExhausted) return 0;
         const before = initial.historyBefore;
-        const epoch = this.#epoch;
+        const epoch = this.#proj.epoch;
         const selection = this.#contextSelection;
         const result = await readHistoryPage((pageSignal) => this.#transport.listMessageEntries(instance, {
-            ctxId, before, limit: MESSAGE_HISTORY_LIST_LIMIT,
-            maxBytes: MESSAGE_HISTORY_LIST_MAX_BYTES,
+            ctxId, before, limit: MESSAGE_HISTORY_LIST_LIMIT, maxBytes: MESSAGE_HISTORY_LIST_MAX_BYTES,
         }, pageSignal), signal);
-        const current = this.#state.context;
-        if (!this.#current(epoch) || selection !== this.#contextSelection ||
+        const current = this.#proj.draft.context;
+        if (!this.#proj.current(epoch) || selection !== this.#contextSelection ||
             current?.instance !== instance || current.ctxId !== ctxId ||
             current.historyBefore !== before) return 0;
         let entries = current.entries;
         for (const entry of result.entries) entries = mergeMessageEntry(entries, entry);
-        this.#state.context = {
+        this.#proj.draft.context = {
             ...current, entries, failure: undefined,
             historyBefore: result.entries[0]?.id ?? before,
             historyExhausted: result.entries.length === 0,
             historyLoaded: true,
         };
-        this.#emit();
+        this.#proj.emit();
         return result.entries.length;
     }
 
     async #refreshContext(instance: string, ctxId: string, signal?: AbortSignal): Promise<void> {
-        const context = this.#state.context;
+        const context = this.#proj.draft.context;
         if (context?.instance !== instance || context.ctxId !== ctxId) return;
-        const epoch = this.#epoch;
+        const epoch = this.#proj.epoch;
         const selection = this.#contextSelection;
         const version = ++this.#contextRefreshVersion;
-        this.#state.context = { ...context, loading: true };
-        this.#emit();
+        this.#proj.draft.context = { ...context, loading: true };
+        this.#proj.emit();
         try {
             const result = await readHistoryPage((pageSignal) => this.#transport.listMessageEntries(instance, {
-                ctxId, limit: MESSAGE_HISTORY_LIST_LIMIT,
-                maxBytes: MESSAGE_HISTORY_LIST_MAX_BYTES,
+                ctxId, limit: MESSAGE_HISTORY_LIST_LIMIT, maxBytes: MESSAGE_HISTORY_LIST_MAX_BYTES,
             }, pageSignal), signal);
             const cursors = new Set<string>();
             const known = new Set(context.historyLoaded ? context.entries.map((entry) => entry.id) : []);
             let page = result.entries;
             while (known.size > 0 && page.length > 0 && !page.some((entry) => known.has(entry.id))) {
-                if (!this.#current(epoch) || selection !== this.#contextSelection || version !== this.#contextRefreshVersion) return;
+                if (!this.#proj.current(epoch) || selection !== this.#contextSelection || version !== this.#contextRefreshVersion) return;
                 const before = page[0]!.id;
                 if (cursors.has(before)) throw new Error("History could not advance. Retry the operation.");
                 cursors.add(before);
                 const older = await readHistoryPage((pageSignal) => this.#transport.listMessageEntries(instance, {
-                    ctxId, before: page[0]!.id, limit: MESSAGE_HISTORY_LIST_LIMIT,
-                    maxBytes: MESSAGE_HISTORY_LIST_MAX_BYTES,
+                    ctxId, before: page[0]!.id, limit: MESSAGE_HISTORY_LIST_LIMIT, maxBytes: MESSAGE_HISTORY_LIST_MAX_BYTES,
                 }, pageSignal), signal);
                 page = older.entries;
                 result.entries.unshift(...page);
             }
-            const current = this.#state.context;
-            if (!this.#current(epoch) || selection !== this.#contextSelection ||
+            const current = this.#proj.draft.context;
+            if (!this.#proj.current(epoch) || selection !== this.#contextSelection ||
                 version !== this.#contextRefreshVersion ||
                 current?.instance !== instance || current.ctxId !== ctxId) return;
             let entries = current.historyLoaded ? current.entries : [];
             for (const entry of result.entries) entries = mergeMessageEntry(entries, entry);
-            this.#state.context = {
+            this.#proj.draft.context = {
                 ...current, entries, failure: undefined,
                 historyBefore: current.historyLoaded ? current.historyBefore : result.entries[0]?.id,
                 historyExhausted: current.historyLoaded ? current.historyExhausted : result.entries.length === 0,
                 loading: false,
             };
-            this.#emit();
+            this.#proj.emit();
         } catch (error) {
-            const current = this.#state.context;
-            if (!this.#current(epoch) || selection !== this.#contextSelection ||
+            const current = this.#proj.draft.context;
+            if (!this.#proj.current(epoch) || selection !== this.#contextSelection ||
                 version !== this.#contextRefreshVersion ||
                 current?.instance !== instance || current.ctxId !== ctxId) return;
-            this.#state.context = {
+            this.#proj.draft.context = {
                 ...current, loading: false,
-                failure: signal?.aborted ? current.failure : error instanceof Error ? error : new Error(String(error)),
+                failure: signal?.aborted ? current.failure : Errors.toError(error),
             };
-            this.#emit();
+            this.#proj.emit();
         }
     }
 
     ensureInstance(instance: string, fromSeq?: number): void {
-        this.#wanted.add(instance);
-        const state = this.#state.instances[instance];
-        if (state === undefined) return;
-        this.#ensureSubscription(instance, fromSeq ?? state.lastSeq + 1);
+        this.#proj.wanted.add(instance);
+        const state = this.#proj.draft.instances[instance];
+        if (state !== undefined) this.#ensureSubscription(instance, fromSeq ?? state.lastSeq + 1);
     }
 
     release(instance: string): void {
-        this.#wanted.delete(instance);
-        this.#versions.delete(this.#instanceVersionKey(instance));
-        const timer = this.#refreshTimers.get(instance);
-        if (timer !== undefined) clearTimeout(timer);
-        this.#refreshTimers.delete(instance);
-        const subscription = this.#subscriptions.get(instance);
-        this.#subscriptions.delete(instance);
-        subscription?.stop();
-        if (this.#state.context?.instance === instance) {
+        this.#proj.deleteVersion(`message-history:${instance}`);
+        this.#proj.stop(instance);
+        if (this.#proj.draft.context?.instance === instance) {
             this.#contextSelection += 1;
-            this.#state.context = undefined;
+            this.#proj.draft.context = undefined;
         }
-        const instances = { ...this.#state.instances };
-        delete instances[instance];
-        this.#state.instances = instances;
-        this.#clearFailure(this.#instanceVersionKey(instance));
-        this.#emit();
+        this.#proj.deleteInstance(instance);
+        this.#proj.clearFailure(`message-history:${instance}`);
+        this.#proj.emit();
     }
 
     reset(): void {
-        this.#epoch += 1;
         this.#loadVersion += 1;
-        this.#wanted.clear();
-        for (const timer of this.#refreshTimers.values()) clearTimeout(timer);
-        this.#refreshTimers.clear();
-        this.#versions.clear();
-        this.#closeSubscriptions();
-        this.#state = createInitialMessageHistoryViewModelState();
-        this.#emit();
+        this.#proj.reset(false);
     }
 
     close(): void {
-        this.reset();
-        this.#listeners.clear();
+        this.#loadVersion += 1;
+        this.#proj.reset(true);
     }
 
     #ensureSubscription(instance: string, fromSeq: number): void {
-        if (this.#subscriptions.has(instance)) return;
-        const epoch = this.#epoch;
-        const subscription: InstanceEventSubscription<MessageEvent> = new InstanceEventSubscription<MessageEvent>(
-            fromSeq,
-            {
-                onEvent: (event) => {
-                    if (this.#current(epoch) && this.#subscriptions.get(instance) === subscription)
-                        this.#applyEvent(event);
-                },
-                onGap: () => this.#subscriptions.get(instance) === subscription
-                    ? this.#recover(instance, epoch, subscription)
-                    : undefined,
-                onStatusChange: (status) => {
-                    if (!this.#current(epoch) || this.#subscriptions.get(instance) !== subscription) return;
-                    this.#updateInstance(instance, (state) => ({
-                        ...state,
-                        status,
-                    }));
-                    this.#emit();
-                },
-                open: (cursor) => this.#transport.subscribe(instance, cursor),
+        this.#proj.ensureSubscription(instance, fromSeq, {
+            onEvent: (event) => {
+                if (!isMessageHistoryEvent(event)) return;
+                this.#proj.updateInstance(event.instanceName, (state) => ({ ...state, lastSeq: Math.max(state.lastSeq, event.seq) }));
+                this.#proj.scheduleRefresh(event.instanceName, this.#proj.epoch, MESSAGE_HISTORY_REFRESH_DELAY_MS, () => this.refreshInstance(event.instanceName));
+                this.#onEvent?.(event);
+                this.#proj.emit();
             },
-        );
-        this.#subscriptions.set(instance, subscription);
-        subscription.start();
+            onGap: async () => {
+                const lastSeq = await this.refreshInstance(instance);
+                return lastSeq === undefined ? undefined : lastSeq + 1;
+            },
+            open: (cursor) => this.#transport.subscribe(instance, cursor),
+        });
     }
-
-    #applyEvent(event: MessageEvent): void {
-        if (!isMessageHistoryEvent(event)) return;
-        this.#updateInstance(event.instanceName, (state) => ({
-            ...state,
-            lastSeq: Math.max(state.lastSeq, event.seq),
-        }));
-        this.#scheduleRefresh(event.instanceName, this.#epoch);
-        this.#onEvent?.(event);
-        this.#emit();
-    }
-
-    async #recover(
-        instance: string,
-        epoch: number,
-        subscription: InstanceEventSubscription<MessageEvent>,
-    ): Promise<number | undefined> {
-        const lastSeq = await this.refreshInstance(instance);
-        if (!this.#current(epoch) || lastSeq === undefined ||
-            this.#subscriptions.get(instance) !== subscription) return undefined;
-        return lastSeq + 1;
-    }
-
-    #scheduleRefresh(instance: string, epoch: number): void {
-        if (this.#refreshTimers.has(instance)) return;
-        const timer = setTimeout(() => {
-            this.#refreshTimers.delete(instance);
-            if (this.#current(epoch)) void this.refreshInstance(instance);
-        }, MESSAGE_HISTORY_REFRESH_DELAY_MS);
-        this.#refreshTimers.set(instance, timer);
-    }
-
-    #closeOrphanSubscriptions(names: ReadonlySet<string>): void {
-        for (const instance of new Set([
-            ...this.#subscriptions.keys(), ...Object.keys(this.#state.instances),
-        ])) {
-            if (!names.has(instance)) this.release(instance);
-        }
-    }
-
-    #closeSubscriptions(): void {
-        for (const subscription of this.#subscriptions.values())
-            subscription.stop();
-        this.#subscriptions.clear();
-    }
-
-    #updateInstance(
-        instance: string,
-        update: (state: MessageHistoryInstanceState) => MessageHistoryInstanceState,
-    ): void {
-        this.#state.instances = {
-            ...this.#state.instances,
-            [instance]: update(
-                this.#state.instances[instance] ??
-                    createInitialMessageHistoryInstanceState(),
-            ),
-        };
-    }
-
-    #instanceVersionKey(instance: string): string {
-        return `message-history:${instance}`;
-    }
-
-    #setFailure(key: string, error: unknown): void {
-        this.#state.failures = {
-            ...this.#state.failures,
-            [key]: error instanceof Error ? error : new Error(String(error)),
-        };
-    }
-
-    #clearFailure(key: string): void {
-        if (this.#state.failures[key] === undefined) return;
-        const failures = { ...this.#state.failures };
-        delete failures[key];
-        this.#state.failures = failures;
-    }
-
-    #nextVersion(key: string): number {
-        const version = ++this.#versionSerial;
-        this.#versions.set(key, version);
-        return version;
-    }
-
-    #valid(key: string, version: number, epoch: number): boolean {
-        return this.#current(epoch) && this.#versions.get(key) === version;
-    }
-
-    #current(epoch: number): boolean {
-        return this.#epoch === epoch;
-    }
-
-    #emit(): void {
-        this.#publishedState = this.#state;
-        this.#state = {
-            ...this.#publishedState,
-            failures: { ...this.#publishedState.failures },
-            instances: { ...this.#publishedState.instances },
-        };
-        for (const listener of this.#listeners) listener();
-    }
-}
-function createInitialMessageHistoryViewModelState(): MessageHistoryViewModelState {
-    return {
-        failures: {},
-        instances: {},
-    };
-}
-function createInitialMessageHistoryInstanceState(): MessageHistoryInstanceState {
-    return {
-        entries: [],
-        lastSeq: 0,
-        status: "stopped",
-    };
 }
 
 export interface MessagePreferenceViewModelState {
@@ -784,43 +414,29 @@ export interface MessagePreferenceViewModelState {
 }
 
 export class MessagePreferenceViewModel {
-    readonly #listeners = new Set<() => void>();
+    readonly #store = new ObservableState<MessagePreferenceViewModelState>(() => ({
+        loading: false,
+        preferences: createEmptyMessagePreferences(),
+    }));
     readonly #transport: MessagePreferenceTransport;
     #generation = 0;
-    #published: MessagePreferenceViewModelState = emptyMessagePreferenceViewModelState();
-    #state: MessagePreferenceViewModelState = emptyMessagePreferenceViewModelState();
 
-    constructor(transport: MessagePreferenceTransport) {
-        this.#transport = transport;
-    }
+    constructor(transport: MessagePreferenceTransport) { this.#transport = transport; }
 
-    get state(): Readonly<MessagePreferenceViewModelState> {
-        return this.#published;
-    }
-
-    subscribe(listener: () => void): () => void {
-        this.#listeners.add(listener);
-        return () => this.#listeners.delete(listener);
-    }
+    get state(): Readonly<MessagePreferenceViewModelState> { return this.#store.state; }
+    subscribe(listener: () => void): () => void { return this.#store.subscribe(listener); }
 
     async refresh(): Promise<MessagePreferencesSnapshot | undefined> {
         const generation = ++this.#generation;
-        this.#state = { ...this.#state, loading: true };
-        this.#emit();
+        this.#store.patch({ loading: true });
         try {
             const preferences = await this.#transport.getMessagePreferences();
             if (generation !== this.#generation) return undefined;
-            this.#state = { loading: false, preferences };
-            this.#emit();
+            this.#store.patch({ failure: undefined, loading: false, preferences });
             return preferences;
         } catch (error) {
             if (generation !== this.#generation) return undefined;
-            this.#state = {
-                ...this.#state,
-                failure: messageError(error),
-                loading: false,
-            };
-            this.#emit();
+            this.#store.patch({ failure: Errors.toError(error), loading: false });
             return undefined;
         }
     }
@@ -828,34 +444,12 @@ export class MessagePreferenceViewModel {
     async update(patch: MessagePreferencesPatch, signal?: AbortSignal): Promise<MessagePreferencesSnapshot> {
         const generation = ++this.#generation;
         const preferences = await this.#transport.updateMessagePreferences(patch, signal);
-        if (generation === this.#generation) {
-            this.#state = { loading: false, preferences };
-            this.#emit();
-        }
+        if (generation === this.#generation) this.#store.patch({ failure: undefined, loading: false, preferences });
         return preferences;
     }
 
     close(): void {
         this.#generation += 1;
-        this.#listeners.clear();
-        this.#state = emptyMessagePreferenceViewModelState();
-        this.#published = this.#state;
+        this.#store.reset();
     }
-
-    #emit(): void {
-        this.#published = this.#state;
-        this.#state = { ...this.#state };
-        for (const listener of this.#listeners) listener();
-    }
-}
-
-function emptyMessagePreferenceViewModelState(): MessagePreferenceViewModelState {
-    return {
-        loading: false,
-        preferences: createEmptyMessagePreferences(),
-    };
-}
-
-function messageError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
 }

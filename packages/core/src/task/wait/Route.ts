@@ -2,6 +2,7 @@ import {
     routeModule,
     createRemoteError,
     controlErrorCodes,
+    Input,
 } from "@portable-devshell/shared";
 import type {
     ControlPortContext,
@@ -47,7 +48,7 @@ export function createWaitTaskRouteModule(
         {
             getWaits: async (request) => {
                 const payload = request.payload;
-                if (!isRecord(payload) || typeof payload.ctxId !== "string" || payload.ctxId.trim().length === 0)
+                if (!Input.isRecord(payload) || typeof payload.ctxId !== "string" || payload.ctxId.trim().length === 0)
                     throw createRemoteError({
                         code: controlErrorCodes.invalidTarget,
                         message: "task.getWaits requires a Context ID.",
@@ -79,7 +80,7 @@ export function createWaitTaskRouteModule(
 
 export function readTaskSubscriptionFromSeq(payload?: JsonValue): number {
     if (
-        !isRecord(payload) ||
+        !Input.isRecord(payload) ||
         typeof payload.fromSeq !== "number" ||
         !Number.isSafeInteger(payload.fromSeq) ||
         payload.fromSeq < 0
@@ -93,8 +94,3 @@ export function readTaskSubscriptionFromSeq(payload?: JsonValue): number {
     return payload.fromSeq;
 }
 
-function isRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}

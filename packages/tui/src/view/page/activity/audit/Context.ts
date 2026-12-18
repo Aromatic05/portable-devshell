@@ -2,9 +2,9 @@ import {
     statelessMcpContextId,
     type ApprovalRequest,
     type ToolCallRecord,
+    Format,
 } from "@portable-devshell/shared";
 
-import { workspaceFolderName } from "../../../presentation/Workspace.js";
 
 import type { BoxModel } from "../../../../layout/Box.js";
 import { type TuiAppState } from "../../../../state/store/Model.js";
@@ -126,11 +126,11 @@ function callBox(
         summaryLines: [
             compactSummary(
                 ["status", call.status],
-                ["workspace", workspaceFolderName(call.workspace)],
+                ["workspace", Format.workspaceName(call.workspace)],
                 ["duration", duration(call)],
             ),
         ],
-        title: `${call.toolName} · ${workspaceFolderName(call.workspace)}`,
+        title: `${call.toolName} · ${Format.workspaceName(call.workspace)}`,
     });
 }
 
@@ -160,10 +160,10 @@ function approvalBox(
             compactSummary(
                 ["approval", approval.status],
                 ["risk", approval.riskLevel],
-                ["workspace", workspaceFolderName(approval.workspace)],
+                ["workspace", Format.workspaceName(approval.workspace)],
             ),
         ],
-        title: `Approval · ${approval.toolName} · ${workspaceFolderName(approval.workspace)}`,
+        title: `Approval · ${approval.toolName} · ${Format.workspaceName(approval.workspace)}`,
     });
 }
 

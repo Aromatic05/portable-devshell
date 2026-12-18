@@ -1,3 +1,4 @@
+import { Errors } from "@portable-devshell/shared";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { MessagePort } from "node:worker_threads";
@@ -117,7 +118,7 @@ export class SandboxWorkerTransport {
             const abort = () => {
                 if (!this.#capabilityRequests.delete(id)) return;
                 cleanup();
-                const error = abortError(options.signal);
+                const error = Errors.abort(options.signal, "Extension sandbox request was aborted.");
                 this.send({
                     error: serializeSandboxError(error),
                     id,
@@ -175,7 +176,7 @@ export class SandboxWorkerTransport {
                 const abort = () => {
                     if (!this.#interfaceRequests.delete(id)) return;
                     cleanup();
-                    reject(abortError(signal));
+                    reject(Errors.abort(signal, "Extension sandbox request was aborted."));
                 };
                 this.#interfaceRequests.set(id, {
                     invocationId,
@@ -336,8 +337,3 @@ export class SandboxWorkerTransport {
     }
 }
 
-function abortError(signal: AbortSignal | undefined): Error {
-    return signal?.reason instanceof Error
-        ? signal.reason
-        : new Error("Extension sandbox request was aborted.");
-}

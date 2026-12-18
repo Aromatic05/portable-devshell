@@ -11,7 +11,7 @@ import type {
     ExtensionProcessExit,
     ExtensionProcessStartInput,
 } from "@portable-devshell/extension/process";
-import { ControlPathHome } from "@portable-devshell/shared";
+import { ControlPathHome, Input } from "@portable-devshell/shared";
 
 const PROCESS_TERMINATE_GRACE_MS = 2_000;
 
@@ -140,7 +140,7 @@ class ManagedExtensionProcess implements ExtensionManagedProcess {
         child.stdout?.setEncoding("utf8");
         child.stderr?.setEncoding("utf8");
         child.on("message", (value: unknown) => {
-            const message = toJsonValue(value);
+            const message = Input.toJsonValue(value);
             if (message === undefined) return;
             for (const listener of this.#messageListeners) listener(message);
         });
@@ -303,16 +303,6 @@ function normalizeStartInput(
         environment: Object.freeze({ ...(input.environment ?? {}) }),
         messages: input.messages === true,
     });
-}
-
-function toJsonValue(value: unknown): ExtensionJsonValue | undefined {
-    try {
-        const encoded = JSON.stringify(value);
-        if (encoded === undefined) return undefined;
-        return JSON.parse(encoded) as ExtensionJsonValue;
-    } catch {
-        return undefined;
-    }
 }
 
 function resolveStableExtensionProcessWorkingDirectory(): string {

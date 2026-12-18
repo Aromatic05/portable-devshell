@@ -1,5 +1,4 @@
-import { requirePort, type JsonValue } from "@portable-devshell/shared";
-import { defineControlObject, ownerRead, ownerWrite, type ControlObjectSpec } from "../util/ControlObject.js";
+import { requirePort, type JsonValue, ControlObject, type ControlObjectSpec } from "@portable-devshell/shared";
 import type { ArtifactRouteApi } from "./Api.js";
 import {
     readArtifactImageRef,
@@ -20,19 +19,19 @@ export {
 
 export function createArtifactControlObject(service?: ArtifactRouteApi): ControlObjectSpec {
     const artifact = () => requirePort(service, "Artifact service is not available.");
-    return defineControlObject({
+    return ControlObject.define({
         objectId: "/artifacts",
         methods: {
-            cancelTransfer: ownerWrite(async (input) => (await artifact().cancelTransfer(readTransferId(input))) as unknown as JsonValue),
-            createShare: ownerWrite(async (input) => (await artifact().createShare(readArtifactShareInput(input), readDefaultInstance(input))) as unknown as JsonValue),
-            getTransfer: ownerRead((input) => artifact().getTransfer(readTransferId(input)) as unknown as JsonValue),
-            listShares: ownerRead(() => artifact().listShares() as unknown as JsonValue),
-            listTransfers: ownerRead(() => artifact().listTransfers() as unknown as JsonValue),
-            readImage: ownerRead(async (input) => (await artifact().readImage(readArtifactImageRef(input))) as unknown as JsonValue),
-            revokeShare: ownerWrite(async (input) => (await artifact().revokeShare(readShareId(input))) as unknown as JsonValue),
-            snapshot: ownerRead(() => artifact().snapshot() as unknown as JsonValue),
-            startTransfer: ownerWrite(async (input) => (await artifact().startTransfer(readArtifactTransferStartInput(input), readDefaultInstance(input))) as unknown as JsonValue),
-            viewImage: ownerRead(async (input) => (await artifact().viewImage(readArtifactViewImageInput(input), readDefaultInstance(input))) as unknown as JsonValue),
+            cancelTransfer: ControlObject.ownerWrite(async (input) => (await artifact().cancelTransfer(readTransferId(input))) as unknown as JsonValue),
+            createShare: ControlObject.ownerWrite(async (input) => (await artifact().createShare(readArtifactShareInput(input), readDefaultInstance(input))) as unknown as JsonValue),
+            getTransfer: ControlObject.ownerRead((input) => artifact().getTransfer(readTransferId(input)) as unknown as JsonValue),
+            listShares: ControlObject.ownerRead(() => artifact().listShares() as unknown as JsonValue),
+            listTransfers: ControlObject.ownerRead(() => artifact().listTransfers() as unknown as JsonValue),
+            readImage: ControlObject.ownerRead(async (input) => (await artifact().readImage(readArtifactImageRef(input))) as unknown as JsonValue),
+            revokeShare: ControlObject.ownerWrite(async (input) => (await artifact().revokeShare(readShareId(input))) as unknown as JsonValue),
+            snapshot: ControlObject.ownerRead(() => artifact().snapshot() as unknown as JsonValue),
+            startTransfer: ControlObject.ownerWrite(async (input) => (await artifact().startTransfer(readArtifactTransferStartInput(input), readDefaultInstance(input))) as unknown as JsonValue),
+            viewImage: ControlObject.ownerRead(async (input) => (await artifact().viewImage(readArtifactViewImageInput(input), readDefaultInstance(input))) as unknown as JsonValue),
         },
         subscribe: async (stream, request, context) => {
             await artifact().subscribe(stream, readArtifactSubscriptionFromSeq(request.payload), context.signal);

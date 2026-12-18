@@ -10,9 +10,9 @@ import {
     type InstanceListEntry,
     type ContextRecord,
     type MessageViewModelState,
+    Format,
 } from "@portable-devshell/shared";
 
-import { workspaceFolderName } from "../../../Presentation.js";
 
 export interface WebMessageEntry {
     error?: string;
@@ -95,8 +95,8 @@ function projectWebMessageSessions(
         sessions.set(key, {
             ctxId,
             instance,
-            latestAt: laterTimestamp(current?.latestAt, patch.latestAt),
-            startedAt: earlierTimestamp(current?.startedAt, patch.startedAt),
+            latestAt: Format.later(current?.latestAt, patch.latestAt),
+            startedAt: Format.earlier(current?.startedAt, patch.startedAt),
             status: patch.status ?? current?.status,
             workspace: patch.workspace ?? current?.workspace,
         });
@@ -217,24 +217,6 @@ function isWebMessageSessionActive(
     return Date.parse(session.latestAt) >= now - activeSessionWindowMs;
 }
 
-function laterTimestamp(
-    left: string | undefined,
-    right: string | undefined,
-): string {
-    if (left === undefined) return right ?? "";
-    if (right === undefined) return left;
-    return left.localeCompare(right) >= 0 ? left : right;
-}
-
-function earlierTimestamp(
-    left: string | undefined,
-    right: string | undefined,
-): string {
-    if (left === undefined) return right ?? "";
-    if (right === undefined) return left;
-    return left.localeCompare(right) <= 0 ? left : right;
-}
-
 function messageSummary(text: string): string | undefined {
     const compact = parseContextMessageDirective(text)
         .body.replace(/\s+/gu, " ")
@@ -269,7 +251,7 @@ export function groupMessageSessionsByWorkspace(
             label:
                 session.workspace === undefined
                     ? session.instance
-                    : workspaceFolderName(session.workspace),
+                    : Format.workspaceName(session.workspace),
             sessions: [],
             ...(session.workspace === undefined
                 ? {}

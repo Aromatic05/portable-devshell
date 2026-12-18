@@ -1,3 +1,4 @@
+import { Errors, Fs } from "@portable-devshell/shared";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
@@ -19,7 +20,6 @@ import {
     resolveExtensionInstallLimits,
     type ExtensionInstallLimits,
 } from "../../../install/Policy.js";
-import { assertPlainDirectory, isMissing } from "../../../../util/Fs.js";
 
 export interface ExtensionAssetCapabilityControlOptions {
     allowed: boolean;
@@ -79,7 +79,7 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
             `.asset-source-${transactionId}.bundle`,
         );
         await mkdir(bundleRoot, { mode: 0o700, recursive: true });
-        await assertPlainDirectory(bundleRoot, "Extension asset bundle root");
+        await Fs.assertPlainDirectory(bundleRoot, "Extension asset bundle root");
 
         try {
             const digest = await snapshotPlainFile(
@@ -102,7 +102,7 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
                 );
                 const existing = await lstat(destination).catch(
                     (error: unknown) => {
-                        if (isMissing(error)) return undefined;
+                        if (Errors.isEnoent(error)) return undefined;
                         throw error;
                     },
                 );
@@ -111,7 +111,7 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
                         await rename(staging, destination);
                     } catch (error) {
                         if (!isAlreadyExists(error)) throw error;
-                        await assertPlainDirectory(
+                        await Fs.assertPlainDirectory(
                             destination,
                             `Extension asset bundle ${generation}`,
                         );
@@ -207,7 +207,7 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
         const root = this.#bundleRoot();
         const entries = await readdir(root, { withFileTypes: true }).catch(
             (error: unknown) => {
-                if (isMissing(error)) return [];
+                if (Errors.isEnoent(error)) return [];
                 throw error;
             },
         );
@@ -238,7 +238,7 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
         assertBundleGeneration(generation);
         const directory = join(this.#bundleRoot(), generation);
         const metadata = await lstat(directory).catch((error: unknown) => {
-            if (isMissing(error)) return undefined;
+            if (Errors.isEnoent(error)) return undefined;
             throw error;
         });
         if (metadata === undefined) return undefined;
