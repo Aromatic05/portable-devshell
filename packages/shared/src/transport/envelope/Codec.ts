@@ -1,3 +1,4 @@
+import { Errors } from "../../util/Errors.js";
 import type { Channel } from "../endpoint/channel/Channel.js";
 import {
     decodeWireEnvelope,
@@ -35,7 +36,7 @@ export class EnvelopeCodec {
                         sizeBytes: error.sizeBytes,
                         maxBytes: ENVELOPE_MAX_SIZE,
                     });
-                this.close(asError(error));
+                this.close(Errors.toError(error));
             }
         });
         channel.onClose((error) => {
@@ -153,8 +154,4 @@ export class EnvelopeCodec {
         this.#buffer.set(chunk, this.#end);
         this.#end += chunk.byteLength;
     }
-}
-
-function asError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
 }

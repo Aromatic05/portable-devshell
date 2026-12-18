@@ -7,6 +7,7 @@ import {
     type ExtensionPublicRuntimeRecord,
     type OfficialExtensionCatalogEntry,
     type OfficialExtensionId,
+    Errors,
 } from "@portable-devshell/shared";
 
 import { useDomainSnapshot, useWebDomains } from "../../app/domain/Context.js";
@@ -74,7 +75,7 @@ export function ExtensionsManagerPage({
         try {
             await domains.extension.refreshCatalogs();
         } catch (error) {
-            setFeedback({ kind: "error", text: errorText(error) });
+            setFeedback({ kind: "error", text: Errors.message(error) });
         } finally {
             setRefreshing(false);
         }
@@ -99,7 +100,7 @@ export function ExtensionsManagerPage({
             setFeedback(message);
             setPendingRemoval(undefined);
         } catch (error) {
-            setFeedback({ kind: "error", text: errorText(error) });
+            setFeedback({ kind: "error", text: Errors.message(error) });
         } finally {
             setBusyId(undefined);
         }
@@ -653,8 +654,4 @@ function matchesCatalogQuery(
         .join(" ")
         .toLowerCase()
         .includes(query);
-}
-
-function errorText(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
 }

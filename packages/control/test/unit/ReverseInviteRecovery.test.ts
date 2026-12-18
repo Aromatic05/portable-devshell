@@ -8,20 +8,22 @@ import test from "node:test";
 import { ReverseCredentials } from "../../src/instance/reverse/Credentials.js";
 import { ReverseCredentialStore } from "../../src/instance/reverse/credential/Store.js";
 import { ReverseInviteStore } from "../../src/instance/reverse/invite/Store.js";
+import { ObjectRegistry } from "../../src/object/Public.js";
 
 test("the same Invite operation survives a lost allocation result, replay, and a lost commit result", async () => {
     const home = await mkdtemp(join(tmpdir(), "devshell-invite-recovery-"));
+    let objectRegistry = new ObjectRegistry(join(home, "control.sqlite3"));
     const instances = new Map<
         string,
         { config: { name: string; provider: "reverse" }; allocationId: string }
     >();
-    const store = new ReverseInviteStore(home);
+    let store = new ReverseInviteStore(objectRegistry);
     let allocations = 0;
     let loseAllocation = true;
     const service = () =>
         new ReverseCredentials({
-            credentialStore: new ReverseCredentialStore(home),
-            homeDirectory: home,
+            credentialStore: new ReverseCredentialStore(objectRegistry),
+            objectRegistry,
             instanceRegistry: { get: (name) => instances.get(name) as never },
             lookupInviteInstance: async (name) => {
                 const current = instances.get(name);
@@ -75,6 +77,9 @@ test("the same Invite operation survives a lost allocation result, replay, and a
         assert.equal(instances.size, 1);
         assert.ok(first.commitToken);
         await restarted.commitInviteEnrollment(first.commitToken);
+        objectRegistry.dispose();
+        objectRegistry = new ObjectRegistry(join(home, "control.sqlite3"));
+        store = new ReverseInviteStore(objectRegistry);
         const afterRestart = service();
         const confirmed = await afterRestart.abortInviteEnrollment(
             first.commitToken,
@@ -96,22 +101,24 @@ test("the same Invite operation survives a lost allocation result, replay, and a
             /revoked/u,
         );
     } finally {
+        objectRegistry.dispose();
         await rm(home, { recursive: true, force: true });
     }
 });
 
 test("cancelled reservations free capacity, retry cleanup, and cannot delete a replacement instance", async () => {
     const home = await mkdtemp(join(tmpdir(), "devshell-invite-cleanup-"));
+    const objectRegistry = new ObjectRegistry(join(home, "control.sqlite3"));
     const instances = new Map<
         string,
         { config: { name: string; provider: "reverse" }; allocationId: string }
     >();
-    const credentials = new ReverseCredentialStore(home);
+    const credentials = new ReverseCredentialStore(objectRegistry);
     let failCleanup = true;
     const service = () =>
         new ReverseCredentials({
-            credentialStore: new ReverseCredentialStore(home),
-            homeDirectory: home,
+            credentialStore: new ReverseCredentialStore(objectRegistry),
+            objectRegistry,
             instanceRegistry: { get: (name) => instances.get(name) as never },
             lookupInviteInstance: async (name) => {
                 const current = instances.get(name);
@@ -180,14 +187,16 @@ test("cancelled reservations free capacity, retry cleanup, and cannot delete a r
         await service().commitInviteEnrollment(second.commitToken);
         assert.equal((await service().listInvites()).invites[0]?.usedCount, 1);
     } finally {
+        objectRegistry.dispose();
         await rm(home, { recursive: true, force: true });
     }
 });
 
 test("an allocation name alone is not a prepared enrollment", async () => {
     const home = await mkdtemp(join(tmpdir(), "devshell-invite-prepare-"));
+    const objectRegistry = new ObjectRegistry(join(home, "control.sqlite3"));
     try {
-        const store = new ReverseInviteStore(home);
+        const store = new ReverseInviteStore(objectRegistry);
         const { inviteCode } = await store.createInvite({ maxUses: 1 });
         const reservation = await store.reserveInvite(
             inviteCode,
@@ -215,15 +224,17 @@ test("an allocation name alone is not a prepared enrollment", async () => {
         );
         assert.equal((await store.listInvites())[0]?.usedCount, 0);
     } finally {
+        objectRegistry.dispose();
         await rm(home, { recursive: true, force: true });
     }
 });
 
 test("an expired Invite cannot commit a prepared enrollment or consume another use", async (t) => {
     const home = await mkdtemp(join(tmpdir(), "devshell-invite-expiry-"));
+    const objectRegistry = new ObjectRegistry(join(home, "control.sqlite3"));
     t.mock.timers.enable({ apis: ["Date"] });
     try {
-        const store = new ReverseInviteStore(home);
+        const store = new ReverseInviteStore(objectRegistry);
         const { inviteCode } = await store.createInvite({
             maxUses: 1,
             ttlSeconds: 60,
@@ -266,6 +277,7 @@ test("an expired Invite cannot commit a prepared enrollment or consume another u
         );
     } finally {
         t.mock.timers.reset();
+        objectRegistry.dispose();
         await rm(home, { recursive: true, force: true });
     }
 });

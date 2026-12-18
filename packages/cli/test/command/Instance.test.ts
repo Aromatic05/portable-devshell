@@ -641,7 +641,7 @@ function createInstanceHarness(): { attach: (socket: Socket) => void } {
                 new Rpc(endpoint.bind("object", "@control"), {
                     invoke: (payload) => {
                         const { method, path } = payload as { method: string; path: string };
-                        if (path === "/control/instances" && method === "listInstances") {
+                        if (path === "/instances" && method === "listInstances") {
                             return [
                                 {
                                     enabled: true,

@@ -2,11 +2,8 @@
 export { createCliRouteModule } from "./api/point/cli/Endpoint.js";
 export { CliExtensionCommandService } from "./api/point/cli/command/Service.js";
 export { CodeExtensionObjectService } from "./api/point/code/Service.js";
-export { ControlExtensionRouteService } from "./api/point/control/Dispatch.js";
-export {
-    TuiExtensionPageService,
-    createTuiPageRouteModule,
-} from "./api/point/tui/Service.js";
+export { ExtensionPageService } from "./api/point/PageService.js";
+export { TuiExtensionPageService } from "./api/point/tui/Service.js";
 export { createExtensionControlObject } from "./manager/Endpoint.js";
 export {
     isInstanceLive,

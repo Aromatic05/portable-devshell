@@ -1,3 +1,4 @@
+import { Input } from "../../util/Input.js";
 import protobuf from "protobufjs/minimal.js";
 
 import type { Address } from "../endpoint/Address.js";
@@ -176,7 +177,7 @@ function encodePacket(writer: protobuf.Writer, value: Packet): protobuf.Writer {
         secure.ldelim();
         return writer;
     }
-    const packet = asRecord(value, "Packet");
+    const packet = Input.record(value, "Packet");
     if (
         packet.protocol === "stream" &&
         packet.type === "data" &&
@@ -358,12 +359,12 @@ function uint64Number(value: number | { toString(): string }): number {
 }
 
 function decodePacket(value: unknown): Packet {
-    const packet = asRecord(value, "Packet");
+    const packet = Input.record(value, "Packet");
     if (packet.value === "secure") {
-        const secure = asRecord(packet.secure, "Secure packet");
+        const secure = Input.record(packet.secure, "Secure packet");
         const hops = requiredInteger(secure.hops, "Hop count");
         if (secure.body === "init") {
-            const init = asRecord(secure.init, "Secure init");
+            const init = Input.record(secure.init, "Secure init");
             return {
                 protocol: "secure",
                 kind: "init",
@@ -375,7 +376,7 @@ function decodePacket(value: unknown): Packet {
             } satisfies SecurePacket;
         }
         if (secure.body === "record") {
-            const record = asRecord(secure.record, "Secure record");
+            const record = Input.record(secure.record, "Secure record");
             return {
                 protocol: "secure",
                 kind: "record",
@@ -388,7 +389,7 @@ function decodePacket(value: unknown): Packet {
         throw new Error("Secure packet body is missing.");
     }
     if (packet.value === "streamData") {
-        const data = asRecord(packet.streamData, "Stream DATA");
+        const data = Input.record(packet.streamData, "Stream DATA");
         return {
             protocol: "stream",
             type: "data",
@@ -407,17 +408,11 @@ function decodePacket(value: unknown): Packet {
 }
 
 function decodeAddress(value: unknown, name: string): Address {
-    const address = asRecord(value, `Envelope ${name}`);
+    const address = Input.record(value, `Envelope ${name}`);
     return {
         host: requiredString(address.host, `Envelope ${name}.host`),
         port: requiredString(address.port, `Envelope ${name}.port`),
     };
-}
-
-function asRecord(value: unknown, name: string): Record<string, unknown> {
-    if (typeof value !== "object" || value === null || Array.isArray(value))
-        throw new Error(`${name} must be an object.`);
-    return value as Record<string, unknown>;
 }
 
 function requiredString(value: unknown, name: string): string {

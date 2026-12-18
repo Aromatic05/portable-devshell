@@ -1,14 +1,18 @@
 import type { ExtensionSecretSlotDeclaration } from "@portable-devshell/extension";
 import type { ExtensionContextEnvironmentRetiredEvent } from "@portable-devshell/extension/context";
+import type { WebPageRequest } from "@portable-devshell/extension/web";
 import type {
     ExtensionCatalogSnapshot,
     ExtensionSnapshot,
     ExtensionRemoveResult,
     ExtensionRuntimeRecord,
+    WebApplicationDescriptor,
+    WebPageDescriptor,
+    WebPageSnapshot,
 } from "@portable-devshell/shared";
 
 import type { ExtensionCatalogRegistration } from "./discovery/Catalog.js";
-import type { ExtensionChangeHub } from "./manager/Change.js";
+import type { ObjectRegistry } from "../object/Api.js";
 import type { ExtensionGenerationLease } from "./registration/Generation.js";
 import type { ExtensionRuntimeRegistration } from "./registration/Registration.js";
 export type {
@@ -16,6 +20,19 @@ export type {
     DowngradedCliCommandExecutor,
 } from "./api/point/cli/Endpoint.js";
 export type { TuiPagePort } from "./api/point/tui/Service.js";
+
+export interface WebApplicationCatalogPort {
+    list(): readonly WebApplicationDescriptor[];
+}
+
+export interface WebPagePort {
+    invoke(
+        pageId: string,
+        request: WebPageRequest,
+        context: { localOwner?: boolean; requestId: string; signal: AbortSignal },
+    ): Promise<WebPageSnapshot>;
+    list(): readonly WebPageDescriptor[];
+}
 
 export interface ExtensionRegistrationLease {
     extensionId: string;
@@ -36,7 +53,7 @@ export interface ExtensionControlPort {
 }
 
 export interface ExtensionRuntime {
-    readonly changes: ExtensionChangeHub;
+    readonly objectRegistry: ObjectRegistry;
     readonly control: ExtensionControlPort;
     snapshot(catalogs: () => ExtensionCatalogSnapshot): Promise<ExtensionSnapshot>;
     acquireRegistration(

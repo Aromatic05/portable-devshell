@@ -1,3 +1,4 @@
+import { Format } from "@portable-devshell/shared";
 import { renderExpandableBoxLines } from "../../../layout/Box.js";
 import type { TuiAppStore } from "../../../state/store/App.js";
 import type { TuiInteractionProjection } from "../../Projection.js";
@@ -80,8 +81,8 @@ export class TuiCommandDispatcherFocus {
         const key = this.#projection.selectMainScrollKey(state);
         const max = this.maxMainScrollOffset();
         const stored = state.ui.scrollOffsets[key];
-        const current = clamp(stored ?? 0, 0, max);
-        const next = clamp(delta === 0 ? current : current + delta, 0, max);
+        const current = Format.clamp(stored ?? 0, 0, max);
+        const next = Format.clamp(delta === 0 ? current : current + delta, 0, max);
         const target =
             state.ui.selectedPage === "messages" && next === max
                 ? Number.MAX_SAFE_INTEGER
@@ -97,7 +98,7 @@ export class TuiCommandDispatcherFocus {
         const state = this.#store.getState();
         const key = this.#projection.selectMainScrollKey(state);
         const max = this.maxMainScrollOffset();
-        const next = clamp(offset, 0, max);
+        const next = Format.clamp(offset, 0, max);
         const target =
             state.ui.selectedPage === "messages" && next === max
                 ? Number.MAX_SAFE_INTEGER
@@ -147,7 +148,7 @@ export class TuiCommandDispatcherFocus {
         if (range.end > current + viewportRows) {
             this.#store.setScrollOffset(
                 metrics.scrollKey,
-                clamp(range.end - viewportRows, 0, this.maxMainScrollOffset()),
+                Format.clamp(range.end - viewportRows, 0, this.maxMainScrollOffset()),
             );
         }
     }
@@ -194,8 +195,4 @@ export class TuiCommandDispatcherFocus {
             ? this.#mainContentColumns()
             : this.#mainBoxInnerColumns();
     }
-}
-
-function clamp(value: number, min: number, max: number): number {
-    return Math.min(Math.max(value, min), max);
 }

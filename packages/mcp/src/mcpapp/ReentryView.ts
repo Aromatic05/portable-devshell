@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import type {
     GoalSnapshot,
     JsonValue,
@@ -19,7 +20,7 @@ export function projectMcpAppReentry(
     agentBusy: boolean,
     directives?: McpAppReentryDirective[],
 ): McpAppReentryView {
-    const state = record(value) ?? {};
+    const state = Input.asRecord(value) ?? {};
     const uncertain =
         state.uncertain === true ||
         state.attempted === true ||
@@ -93,10 +94,4 @@ function latestTimestamp(
             : [],
     );
     return valid.sort((left, right) => right.time - left.time)[0]?.value;
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? (value as Record<string, unknown>)
-        : undefined;
 }

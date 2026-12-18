@@ -21,10 +21,9 @@ import { InstanceRegistry } from "../../src/instance/Registry.ts";
 import { ReverseCredentials } from "../../src/instance/reverse/Credentials.ts";
 import { ReverseCredentialStore } from "../../src/instance/reverse/credential/Store.ts";
 import { ReverseIngress } from "../../src/server/reverse/Ingress.ts";
-import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
+import { createTestObjectRegistry } from "../support/ObjectRegistry.ts";
 
-test("WSS reverse connection authenticates, handshakes, and a higher generation replaces the old channel", async () => {
-    const home = await createTestTempDirectory("devshell-reverse-gateway");
+test("WSS reverse connection authenticates, handshakes, and a higher generation replaces the old channel", async (t) => {
     const instance = Instance.create(
         normalizeConfigInstanceDraft({
             enabled: true,
@@ -33,7 +32,8 @@ test("WSS reverse connection authenticates, handshakes, and a higher generation 
         }),
     );
     const registry = new InstanceRegistry([instance]);
-    const credentialStore = new ReverseCredentialStore(home);
+    const objectRegistry = createTestObjectRegistry(t);
+    const credentialStore = new ReverseCredentialStore(objectRegistry);
     const server = new HttpHost({
         listenHost: "127.0.0.1",
         listenPort: 0,
@@ -43,6 +43,7 @@ test("WSS reverse connection authenticates, handshakes, and a higher generation 
     const credentials = new ReverseCredentials({
         credentialStore,
         instanceRegistry: registry,
+        objectRegistry,
         publicBaseUrl: "http://127.0.0.1/base",
     });
     const ingress = new ReverseIngress({
@@ -172,8 +173,7 @@ test("WSS reverse connection authenticates, handshakes, and a higher generation 
     }
 });
 
-test("SSE plus POST fallback completes RPC handshake and deduplicates repeated upstream frames", async () => {
-    const home = await createTestTempDirectory("devshell-reverse-sse");
+test("SSE plus POST fallback completes RPC handshake and deduplicates repeated upstream frames", async (t) => {
     const instance = Instance.create(
         normalizeConfigInstanceDraft({
             enabled: true,
@@ -182,7 +182,8 @@ test("SSE plus POST fallback completes RPC handshake and deduplicates repeated u
         }),
     );
     const registry = new InstanceRegistry([instance]);
-    const credentialStore = new ReverseCredentialStore(home);
+    const objectRegistry = createTestObjectRegistry(t);
+    const credentialStore = new ReverseCredentialStore(objectRegistry);
     const server = new HttpHost({
         listenHost: "127.0.0.1",
         listenPort: 0,
@@ -192,6 +193,7 @@ test("SSE plus POST fallback completes RPC handshake and deduplicates repeated u
     const credentials = new ReverseCredentials({
         credentialStore,
         instanceRegistry: registry,
+        objectRegistry,
         publicBaseUrl: "http://127.0.0.1/base",
     });
     const ingress = new ReverseIngress({

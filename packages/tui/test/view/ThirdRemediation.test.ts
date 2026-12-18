@@ -50,20 +50,24 @@ async function launch(columns: number, rows: number) {
             environments: [{ instance: "alpha", workspace: "/review/work" }], status: "active" }] as never,
     });
     const domains = fixture.value;
-    const historySource = domains.messageHistory as unknown as {
+    const historySource = domains.messages as unknown as {
         patch: (state: { context?: unknown }) => void;
     };
-    domains.messageHistory.loadContext = async (instance: string, ctxId: string) => {
+    domains.messages.loadContext = async (instance: string, ctxId: string) => {
         historySource.patch({ context: { instance, ctxId, loading: false, historyExhausted: true,
             entries: [{ id: "history", ctxId, kind: "report", createdAt: now,
                 text: Array.from({ length: 30 }, (_, index) => `history-${index}`).join("\n") }] } });
     };
-    domains.messageHistory.clearContext = () => historySource.patch({ context: undefined });
+    domains.messages.clearContext = () => historySource.patch({ context: undefined });
     const queued: unknown[][] = [];
     const messages = domains.messages as unknown as {
         queue: (...args: unknown[]) => Promise<unknown>;
     };
-    messages.queue = async (...args: unknown[]) => { queued.push(args); return {}; };
+    messages.queue = async (instance, ctxId, text, signal) => {
+        assert.ok(signal instanceof AbortSignal);
+        queued.push([instance, ctxId, text]);
+        return {};
+    };
     const terminal = new TuiTerminalSession({ ptyFactory: () => ({
         kill() {}, resize() {}, write() {},
         onData() { return { dispose() {} }; }, onExit() { return { dispose() {} }; },

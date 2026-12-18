@@ -1,3 +1,4 @@
+import { Errors, Fs } from "@portable-devshell/shared";
 import { createHash, randomUUID } from "node:crypto";
 import {
     copyFile,
@@ -18,7 +19,6 @@ import {
 } from "@portable-devshell/extension/skill";
 
 import type { ExtensionRuntime } from "../../../Api.js";
-import { resolveContainedPath } from "./Declaration.js";
 
 export interface BuiltinSkillManifestEntry {
     readonly extensionId: string;
@@ -80,10 +80,11 @@ export async function syncExtensionBuiltinSkills(
             registration.extensionId,
             registration.generation,
         );
-        const sourceDir = resolveContainedPath(
+        const sourceDir = Fs.resolveContained(
             codeDirectory,
             declaration.directory,
             "Skill directory",
+            "the Extension code directory",
         );
         if (!(await isPlainSkillDirectory(sourceDir))) continue;
 
@@ -93,7 +94,7 @@ export async function syncExtensionBuiltinSkills(
         activeIds.add(declaration.id);
 
         const existingInfo = await lstat(targetDir).catch((error: unknown) => {
-            if (isEnoent(error)) return undefined;
+            if (Errors.isEnoent(error)) return undefined;
             throw error;
         });
 
@@ -198,7 +199,7 @@ async function replaceSkillDirectory(
             await rename(targetDir, backup);
             movedOld = true;
         } catch (error) {
-            if (!isEnoent(error)) throw error;
+            if (!Errors.isEnoent(error)) throw error;
         }
         try {
             await rename(staging, targetDir);
@@ -336,13 +337,4 @@ async function writeManifest(
 
 function normalizePosix(path: string): string {
     return path.replaceAll("\\", "/");
-}
-
-function isEnoent(error: unknown): boolean {
-    return (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        (error as NodeJS.ErrnoException).code === "ENOENT"
-    );
 }

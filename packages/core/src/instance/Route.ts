@@ -16,6 +16,7 @@ import {
     type ControlHostDefinition,
     type ControlPortDefinition,
     type ToolCallProvenanceApi,
+    Input,
 } from "@portable-devshell/shared";
 
 import { createApprovalRouteModule } from "../approval/Public.js";
@@ -395,18 +396,12 @@ export function readProcessSubscriptionFromSeq(payload?: JsonValue): number {
     return readFromSeq(payload, "process.subscribe");
 }
 
-function isRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function readString(
     payload: JsonValue | undefined,
     field: string,
     operation: string,
 ): string {
-    if (!isRecord(payload) || typeof payload[field] !== "string")
+    if (!Input.isRecord(payload) || typeof payload[field] !== "string")
         throw invalid(`${operation} requires string ${field}.`);
     return payload[field];
 }
@@ -415,7 +410,7 @@ function readRecord(
     payload: JsonValue | undefined,
     operation: string,
 ): Record<string, JsonValue> {
-    if (!isRecord(payload)) throw invalid(`${operation} requires an object.`);
+    if (!Input.isRecord(payload)) throw invalid(`${operation} requires an object.`);
     return payload;
 }
 
@@ -424,7 +419,7 @@ function readFromSeq(
     operation: string,
 ): number {
     if (
-        !isRecord(payload) ||
+        !Input.isRecord(payload) ||
         typeof payload.fromSeq !== "number" ||
         !Number.isSafeInteger(payload.fromSeq) ||
         payload.fromSeq < 0

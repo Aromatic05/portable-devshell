@@ -23,6 +23,7 @@ import { ConfigEditorCoordinator } from "../../../src/config/editor/index.ts";
 import { InstanceEditorCoordinator } from "../../../src/instance/editor/index.ts";
 import { ControlConfig as ControlConfigOwner } from "../../../src/config/index.ts";
 import { ControlInstances } from "../../../src/instance/index.ts";
+import { ObjectRegistry } from "../../../src/object/Public.ts";
 import { createToolCallRegistry } from "../../../src/toolcall/index.ts";
 import { createInstance } from "@portable-devshell/core";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
@@ -845,8 +846,11 @@ function createEditors(
         getRestartControlRequired: () => owners.config.restartRequired,
         markRestartControlRequired: () => owners.config.markRestartRequired(),
         homeDirectory: owners.homeDirectory,
-        changeHub: owners.config.changes,
-        mutationRunner: owners.config.mutations,
+        onConfigChange: (paths: readonly string[]) => {
+            if (paths.some((path) => path === "instances" || path.startsWith("instances."))) {
+                owners.instances.notifyChange("config");
+            }
+        },
         registry: owners.config.registry,
         runtimeApply: { apply: applyRuntimeConfig },
         setConfig: (config: ControlConfig) => owners.config.set(config),
@@ -855,7 +859,7 @@ function createEditors(
     const instanceEditor = new InstanceEditorCoordinator({
         engine,
         instanceRegistry: owners.instances.registry,
-        instanceChanges: owners.instances.changes,
+        objectRegistry: new ObjectRegistry(),
         createRuntimeInstance: (config) => createInstance(config),
         finalizeRuntimeInstance: async (instance) => await instance.close(),
         mcp: mcp.instancePort,
@@ -893,16 +897,6 @@ async function createOwners(
     });
     await config.load(homeDirectory);
     const instances = new ControlInstances();
-    config.changes.onChange((change) => {
-        if (
-            change.paths.some(
-                (path) =>
-                    path === "instances" || path.startsWith("instances."),
-            )
-        ) {
-            instances.changes.publish("config");
-        }
-    });
     await instances.load(config.require());
     const toolRegistry = createToolCallRegistry();
     return {

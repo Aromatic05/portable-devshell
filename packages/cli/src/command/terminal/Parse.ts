@@ -1,3 +1,4 @@
+import { CliArgs } from "../Args.js";
 import { CliRenderError } from "../../app/Failure.js";
 import type { CliParsedCommand } from "../Parse.js";
 import { renderCliTopicUsage } from "../Usage.js";
@@ -91,26 +92,26 @@ function parseCreate(argv: readonly string[]): CliTerminalCommand {
     for (let index = 0; index < argv.length; index += 1) {
         const arg = argv[index]!;
         if (arg === "--workspace") {
-            workspace = requireOptionValue(argv, ++index, "--workspace");
+            workspace = CliArgs.requireOptionValue(argv, ++index, "--workspace");
         } else if (arg === "--name") {
-            name = requireOptionValue(argv, ++index, "--name");
+            name = CliArgs.requireOptionValue(argv, ++index, "--name");
         } else if (arg === "--cwd") {
-            cwd = requireOptionValue(argv, ++index, "--cwd");
+            cwd = CliArgs.requireOptionValue(argv, ++index, "--cwd");
         } else if (arg === "--command") {
-            command = requireOptionValue(argv, ++index, "--command");
+            command = CliArgs.requireOptionValue(argv, ++index, "--command");
         } else if (arg === "--shell") {
-            shell = requireOptionValue(argv, ++index, "--shell");
+            shell = CliArgs.requireOptionValue(argv, ++index, "--shell");
         } else if (arg === "--cols") {
-            cols = parsePositiveInt(
-                requireOptionValue(argv, ++index, "--cols"),
+            cols = CliArgs.positiveInt(
+                CliArgs.requireOptionValue(argv, ++index, "--cols"),
                 "--cols",
-                2,
+                { max: 4096, min: 2 },
             );
         } else if (arg === "--rows") {
-            rows = parsePositiveInt(
-                requireOptionValue(argv, ++index, "--rows"),
+            rows = CliArgs.positiveInt(
+                CliArgs.requireOptionValue(argv, ++index, "--rows"),
                 "--rows",
-                1,
+                { max: 4096, min: 1 },
             );
         } else if (arg === "--ephemeral") {
             ephemeral = true;
@@ -209,29 +210,4 @@ function parseSingleTarget(
         kind,
         ...(target === undefined ? {} : { target }),
     };
-}
-
-function requireOptionValue(
-    argv: readonly string[],
-    index: number,
-    flag: string,
-): string {
-    const value = argv[index];
-    if (value === undefined || value.length === 0) {
-        throw CliRenderError.usage(`${flag} requires a value`);
-    }
-    return value;
-}
-
-function parsePositiveInt(value: string, flag: string, min: number): number {
-    if (!/^\d+$/u.test(value)) {
-        throw CliRenderError.usage(`${flag} must be an integer >= ${min}`);
-    }
-    const parsed = Number.parseInt(value, 10);
-    if (!Number.isSafeInteger(parsed) || parsed < min || parsed > 4096) {
-        throw CliRenderError.usage(
-            `${flag} must be an integer between ${min} and 4096`,
-        );
-    }
-    return parsed;
 }

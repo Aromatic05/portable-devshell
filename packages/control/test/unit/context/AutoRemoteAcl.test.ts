@@ -121,7 +121,7 @@ test("Context auto-remote attaches allowed remote instance to homeDirectory and 
         await runtime.initialize();
         const route = createContextControlObject(runtime.api);
         const session = (await route.handler(
-            { definitionId: route.definition.id, objectId: route.objectId, path: "/control/contexts" },
+            { definitionId: route.definition.id, objectId: route.objectId, path: "/contexts" },
             "ensureAutoSession",
             {
                 instance: "entry-local",

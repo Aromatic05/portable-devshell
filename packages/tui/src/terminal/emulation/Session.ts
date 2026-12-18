@@ -1,3 +1,4 @@
+import { Errors } from "@portable-devshell/shared";
 import type { TuiTerminalCommand } from "./Model.js";
 import { TuiTerminalBuffer } from "./Buffer.js";
 import {
@@ -138,7 +139,7 @@ export class TuiTerminalSession {
         } catch (error) {
             this.#replaceSnapshot({
                 ...this.#buffer.getSnapshot(),
-                error: readErrorMessage(error),
+                error: Errors.message(error),
                 instance: options.instance,
                 status: "error",
             });
@@ -247,7 +248,7 @@ export class TuiTerminalSession {
                     if (generation === this.#processGeneration) {
                         this.#replaceSnapshot({
                             ...this.#snapshot,
-                            error: readErrorMessage(error),
+                            error: Errors.message(error),
                             status: "error",
                         });
                     }
@@ -406,8 +407,4 @@ function emptySnapshot(columns = 1, rows = 1): TuiTerminalSnapshot {
 
 function clampDimension(value: number): number {
     return Math.max(1, Math.floor(value));
-}
-
-function readErrorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
 }

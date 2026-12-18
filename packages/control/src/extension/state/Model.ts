@@ -1,4 +1,31 @@
-import { assertOnlyKeys, isRecord } from "../../util/Input.js";
+import { Input } from "@portable-devshell/shared";
+import type { ObjectRegistry } from "../../object/Api.js";
+
+export interface ExtensionRegistryPort {
+    read(): Promise<ExtensionRegistrySnapshot>;
+    write(snapshot: ExtensionRegistrySnapshot): Promise<void>;
+}
+
+const EXTENSION_REGISTRY_PATH = "/extensions/registry";
+
+export function createExtensionRegistryPort(
+    objectRegistry: ObjectRegistry,
+): ExtensionRegistryPort {
+    const ensureState = () =>
+        objectRegistry.ensureState<ExtensionRegistrySnapshot>(
+            EXTENSION_REGISTRY_PATH,
+            "extensions.registry",
+            emptyExtensionRegistry(),
+            "sqlite",
+        );
+    return {
+        read: async () => cloneExtensionRegistry(parseExtensionRegistry(ensureState().get())),
+        write: async (snapshot) => {
+            const validated = parseExtensionRegistry(cloneExtensionRegistry(snapshot));
+            await ensureState().update(() => validated);
+        },
+    };
+}
 
 export const EXTENSION_REGISTRY_SCHEMA_VERSION = 1;
 
@@ -20,25 +47,25 @@ export function emptyExtensionRegistry(): ExtensionRegistrySnapshot {
 export function parseExtensionRegistry(
     value: unknown,
 ): ExtensionRegistrySnapshot {
-    if (!isRecord(value))
+    if (!Input.isRecord(value))
         throw new TypeError("Extension registry must be an object.");
-    assertOnlyKeys(value, ["extensions", "schemaVersion"], "Extension registry");
+    Input.onlyKeys(value, ["extensions", "schemaVersion"], "Extension registry");
     if (value.schemaVersion !== EXTENSION_REGISTRY_SCHEMA_VERSION) {
         throw new TypeError(
             `Unsupported Extension registry schemaVersion: ${String(value.schemaVersion)}.`,
         );
     }
-    if (!isRecord(value.extensions))
+    if (!Input.isRecord(value.extensions))
         throw new TypeError("Extension registry extensions must be an object.");
 
     const extensions: Record<string, ExtensionRegistryEntry> = {};
     for (const [id, rawEntry] of Object.entries(value.extensions)) {
         assertExtensionId(id);
-        if (!isRecord(rawEntry))
+        if (!Input.isRecord(rawEntry))
             throw new TypeError(
                 `Extension registry entry ${id} must be an object.`,
             );
-        assertOnlyKeys(
+        Input.onlyKeys(
             rawEntry,
             ["enabled", "lastKnownGoodGeneration", "selectedGeneration"],
             `Extension registry entry ${id}`,

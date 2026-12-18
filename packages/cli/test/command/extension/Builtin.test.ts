@@ -15,7 +15,6 @@ import { skillExtensionDirectory } from "@portable-devshell/skill-extension";
 import { storageExtensionDirectory } from "@portable-devshell/storage-extension";
 
 import { BUILTIN_EXTENSION_IDS } from "../../../../control/src/extension/install/index.ts";
-import { modelCommandAuthorized } from "../../../../control/src/extension/api/point/cli/command/Broker.ts";
 import { cliBuiltinExtensionSources, resolveCompiledBuiltinDir } from "../../../src/command/extension/Builtin.js";
 
 test("CLI lifecycle injects every builtin Extension source including MCP", () => {
@@ -49,8 +48,8 @@ test("every bundled CLI Extension is accepted by the Control builtin installer",
     );
 });
 
-test("every bundled capability.objects model command is authorized automatically (install = trust)", () => {
-    const retiredPoints = ["cli.native-commands", "cli.model-commands", "code.objects", "mcp.tools"];
+test("every bundled builtin extension declares capability.objects and no retired points", () => {
+    const retiredPoints = ["cli.native-commands", "cli.model-commands", "code.objects", "mcp.tools", "services.provides", "control.routes", "control.streams"];
     let checked = 0;
     for (const source of cliBuiltinExtensionSources()) {
         const manifest = JSON.parse(
@@ -62,10 +61,6 @@ test("every bundled capability.objects model command is authorized automatically
         for (const capability of manifest.extensions?.["capability.objects"] ?? []) {
             if (Array.isArray(capability.methods) && !capability.methods.some((method) => !method.audiences || method.audiences.includes("model"))) continue;
             checked += 1;
-            assert.ok(
-                modelCommandAuthorized(undefined, { extensionId: source.id, id: capability.id }),
-                `Model CLI must authorize ${source.id}/${capability.id}`,
-            );
         }
     }
     assert.ok(checked > 0, "Expected at least one bundled model capability object");

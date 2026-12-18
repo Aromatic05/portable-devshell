@@ -1,5 +1,5 @@
+import { Input } from "@portable-devshell/shared";
 import { isAbsolute } from "node:path";
-import { isRecord } from "../../util/Input.js";
 
 export const CONTROL_BUILTIN_EXTENSION_SOURCES_ENV =
     "PORTABLE_DEVSHELL_BUILTIN_EXTENSION_SOURCES";
@@ -32,7 +32,7 @@ export function readBuiltinExtensionSources(
     const sources: BuiltinExtensionSource[] = [];
     for (const value of parsed) {
         if (
-            !isRecord(value) ||
+            !Input.isRecord(value) ||
             typeof value.id !== "string" ||
             typeof value.path !== "string"
         ) {

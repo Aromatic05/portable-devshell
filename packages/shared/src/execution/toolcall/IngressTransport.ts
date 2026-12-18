@@ -1,3 +1,4 @@
+import { Input } from "../../util/Input.js";
 import { asInstanceName } from "../../types/Instance.js";
 import type { JsonValue } from "../../types/Json.js";
 import { controlErrorCodes } from "../../types/Error.js";
@@ -86,7 +87,7 @@ export function createToolCallIngressTransportRoute(
                     });
                 }
                 const opened = readIngress(request.payload);
-                const binding = record(request.payload)?.session;
+                const binding = Input.asRecord(request.payload)?.session;
                 const sessionLease = binding === undefined ? undefined
                     : validateSession?.(binding, opened.context, opened.recording, route);
                 if (binding !== undefined && sessionLease === undefined)
@@ -160,9 +161,9 @@ function readIngress(value: unknown): {
     recording: "host" | "caller";
     toolName: string;
 } {
-    const input = record(value);
-    const callbacks = record(input?.callbacks);
-    const context = record(input?.context);
+    const input = Input.asRecord(value);
+    const callbacks = Input.asRecord(input?.callbacks);
+    const context = Input.asRecord(input?.context);
     if (
         input === undefined ||
         callbacks === undefined ||
@@ -204,7 +205,7 @@ function readIngress(value: unknown): {
         context.externalBindings !== undefined &&
         (!Array.isArray(context.externalBindings) ||
             context.externalBindings.some((binding: unknown) => {
-                const entry = record(binding);
+                const entry = Input.asRecord(binding);
                 return (
                     typeof entry?.kind !== "string" ||
                     typeof entry.value !== "string"
@@ -222,10 +223,4 @@ function readIngress(value: unknown): {
         recording: input.recording,
         toolName: input.toolName,
     };
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? (value as Record<string, unknown>)
-        : undefined;
 }

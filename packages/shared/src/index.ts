@@ -1,11 +1,12 @@
 export { statelessMcpContextId, type ControlMcpContextMode } from "./execution/toolcall/Type.js";
 export { connectControlChannel, CONTROL_REMOTE_BEARER_SUBPROTOCOL_PREFIX, CONTROL_REMOTE_RPC_PATH, CONTROL_REMOTE_RPC_SUBPROTOCOL, CONTROL_WEB_BASE_PATH, CONTROL_WEB_RPC_SUBPROTOCOL, type ControlChannelOptions, controlRemoteRpcPath, controlWebBasePath } from "./client/Control.js";
-export { createObjectClient, type ObjectClient, type ObjectInvokeOptions, type ObjectListResponse, type ObjectMethodSummary, type VisibleObjectSummary } from "./client/Object.js";
+export { bindObjectPath, createObjectClient, type BoundObjectClient, type DevObjectStatus, type ObjectClient, type ObjectInvokeOptions, type ObjectListResponse, type ObjectMethodSummary, type ObjectSubscribeOptions, type TreeNodeKind, type TreeObjectHeader, type VisibleObjectSummary } from "./client/Object.js";
 export { ControlLifecycleManager, ControlLogger, ControlPidFile } from "./client/Daemon.js";
 export { ControlPathHome, ControlPathRuntime, ControlSocketFile, hashWorkspaceEnvKey, isWindowsNamedPipePath, normalizeWorkspaceEnvKeyPath, removeControlIpcEndpoint } from "./client/Path.js";
 export { withRequestTimeout } from "./client/Request.js";
+export { ObjectSession, decideInstanceApproval, loadInstanceAudit, loadSessionMessages, runInstanceProcess } from "./client/ObjectSession.js";
 export { ServerSession } from "./client/Session.js";
-export { readStreamGap, type InstanceEventRecord, type InstanceEventSource, type InstanceEventStreamGap, type InstanceEventStreamPort, type InstanceEventStreamSlice, STREAM_GAP_CODE, type StreamMessage } from "./client/Stream.js";
+export { isStreamGapError, readStreamGap, type InstanceEventRecord, type InstanceEventSource, type InstanceEventStreamGap, type InstanceEventStreamPort, type InstanceEventStreamSlice, STREAM_GAP_CODE, type StreamMessage } from "./client/Stream.js";
 export { type AuthExplainActor, type AuthExplainEffectiveSpace, type AuthExplainRequest, type AuthExplainResult, type AuthStatus, generateOAuth2ApprovalToken, type OAuthApprovalDecision, type OAuthApprovalKind, type OAuthApprovalRequest } from "./control/auth/Model.js";
 export { type AuthTransport, createAuthTransport } from "./control/auth/Transport.js";
 export { AuthViewModel } from "./control/auth/ViewModel.js";
@@ -26,7 +27,7 @@ export { ConfigViewModel } from "./control/config/ViewModel.js";
 export { InstanceConfigViewModel } from "./control/instance/ViewModel.js";
 export { type ReverseControlMessage, type ReverseDeviceCodeResult, type ReverseDirectCandidate, type ReverseDirectEndpointsControlMessage, type ReverseEnrollmentRequest, type ReverseInviteCreateInput, type ReverseInviteCreateResult, type ReverseInviteRecord, type ReverseMigrateCancelControlMessage, type ReverseMigrateControlMessage, type ReverseMigrationDirective, type ReverseSseFrame, type ReverseUpstreamBatch, type ReverseWorkerConnectionState } from "./execution/reverse/Model.js";
 export { isReverseInviteCode, reverseInviteCommands } from "./execution/reverse/InviteCommand.js";
-export { type ConnectionTransport, createConnectionTransport } from "./execution/reverse/Transport.js";
+export { type ConnectionTransport, createConnectionTransport, type PeerTransport, createPeerTransport } from "./execution/reverse/Transport.js";
 export { type DebugInvocationSummary, type DebugPatchLoadRequest, type DebugPatchScope, type DebugPatchSummary, type DebugTargetSummary } from "./control/debug/Model.js";
 export { createDebugTransport, type DebugTransport } from "./control/debug/Transport.js";
 export {
@@ -58,7 +59,7 @@ export { OverviewViewModel } from "./control/overview/ViewModel.js";
 export { DOCTOR_SECTIONS, doctorReportHasFailure, isDoctorSection, summarizeDoctorChecks, type DoctorCheck, type DoctorReport, type DoctorSection, type DoctorSeverity, type DoctorSummary, type SandboxProbeBubblewrap, type SandboxProbeLandlock, type SandboxProbeReport, type SandboxProbeSeatbelt } from "./control/doctor/Model.js";
 export { CONTROL_PROTOCOL_RANGE, CONTROL_PROTOCOL_VERSION, type ControlClientKind, type ControlInstanceLoadFailure, type ControlMobilePairResult, type ControlMobilePairUrlSource, type ControlProtocolHelloResponse } from "./control/server/Model.js";
 export { createServerTransport, type ServerTransport } from "./control/server/Transport.js";
-export { artifactErrorCodes, type ArtifactDirectoryCommitInput, type ArtifactDirectoryEntry, type ArtifactDirectoryRecord, type ArtifactEventType, type ArtifactImageContent, type ArtifactImageMediaType, type ArtifactPayloadChunk, type ArtifactPayloadDescriptor, type ArtifactShareInput, type ArtifactShareResult, type ArtifactShareRevokeResult, type ArtifactSnapshot, type ArtifactSourceDescriptor, type ArtifactTargetDescriptor, type ArtifactTransferRecord, type ArtifactTransferResult, type ArtifactTransferStartInput, type ArtifactViewImageInput, type ArtifactViewImageResult, isArtifactTransferTerminal, recoverArtifactTransferStatus } from "./execution/artifact/Model.js";
+export { artifactErrorCodes, type ArtifactDirectoryCommitInput, type ArtifactDirectoryEntry, type ArtifactDirectoryRecord, type ArtifactEvent, type ArtifactEventType, type ArtifactImageContent, type ArtifactImageMediaType, type ArtifactPayloadChunk, type ArtifactPayloadDescriptor, type ArtifactShareInput, type ArtifactShareResult, type ArtifactShareRevokeResult, type ArtifactSnapshot, type ArtifactSourceDescriptor, type ArtifactTargetDescriptor, type ArtifactTransferRecord, type ArtifactTransferResult, type ArtifactTransferStartInput, type ArtifactViewImageInput, type ArtifactViewImageResult, isArtifactTransferTerminal, recoverArtifactTransferStatus } from "./execution/artifact/Model.js";
 export type { WorkerArtifactApi } from "./execution/artifact/Api.js";
 export { type ArtifactTransport, createArtifactTransport } from "./execution/artifact/Transport.js";
 export { ArtifactViewModel } from "./execution/artifact/ViewModel.js";
@@ -176,7 +177,7 @@ export { type ContextAutoSessionInput, type ContextAutoSessionResult, type Conte
 export { ContextViewModel } from "./workspace/context/ViewModel.js";
 export { compactContextId, type ContextMessageDirective, type ContextMessageListInput, type ContextMessageQueueInput, type ContextMessageReadResult, type ContextMessageRecord, type ContextMessageStatus, type MessageEntry, type MessageEntryKind, type MessageListInput, humanMessageTitle, isMessageEventType, type MessageEvent, type MessageEventType, parseContextMessageDirective } from "./workspace/message/Model.js";
 export { createMessagePreferenceTransport, type MessagePreferenceTransport, createMessageTransport, type MessageTransport } from "./workspace/message/Transport.js";
-export { MessageHistoryViewModel, type MessageHistoryViewModelState, MessagePreferenceViewModel, type MessagePreferenceViewModelState, MessageViewModel, type MessageViewModelState } from "./workspace/message/ViewModel.js";
+export { MessagePreferenceViewModel, type MessagePreferenceViewModelState, MessageViewModel, type MessageViewModelState } from "./workspace/message/ViewModel.js";
 export { type GoalActivityKind, type GoalContinuationInput, type GoalManageInput, type GoalRecord, type GoalSnapshot, isTaskEventType, type TaskEvent, type TaskEventType, type WaitDetachInput, type WaitRecord, type WaitStatus } from "./workspace/task/Model.js";
 export { createTaskTransport, type TaskTransport } from "./workspace/task/Transport.js";
 export { GoalViewModel } from "./workspace/task/ViewModel.js";
@@ -255,3 +256,23 @@ export {
     type QrMatrix,
 } from "./mobile/QrCode.js";
 export { CONTROL_CONFIG_CORE_JSON_SCHEMA, getControlConfigCoreJsonSchema, type ControlConfigJsonSchemaSection } from "./control/config/Schema.js";
+export { Errors } from "./util/Errors.js";
+export { Input, type InputFail, type ReadIntegerOptions, type ReadStringOptions } from "./util/Input.js";
+export { Format, type JsonFormatLimits } from "./util/Format.js";
+export { Protocol } from "./util/Protocol.js";
+export {
+    ControlObject,
+    type ControlObjectDefinitionSpec,
+    type ControlObjectDispatchHandler,
+    type ControlObjectExtraDefinition,
+    type ControlObjectHandleView,
+    type ControlObjectInvocationContext,
+    type ControlObjectMethodDescriptor,
+    type ControlObjectMethodHandler,
+    type ControlObjectMethodSpec,
+    type ControlObjectSpec,
+    type ControlObjectVisibility,
+} from "./util/ControlObject.js";
+export { KeyedMutex, KeyedReadWriteLock } from "./util/Lock.js";
+export { Fs, type AtomicWriteFileOptions, type AtomicWriteJsonOptions } from "./util/Fs.js";
+export { Http } from "./util/Http.js";

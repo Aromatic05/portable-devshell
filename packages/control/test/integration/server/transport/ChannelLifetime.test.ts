@@ -14,7 +14,6 @@ import { createProcessTransport } from '../../../../../../packages/shared/src/ex
 import { receiveToolCallResult, ToolCallCallbackServer } from '../../../../../../packages/shared/src/execution/toolcall/TargetTransport.ts';
 import { WorkerToolInvoker } from '../../../../../../packages/core/src/toolcall/worker/Invoker.ts';
 import { WorkerToolCatalog } from '../../../../../../packages/core/src/toolcall/worker/Catalog.ts';
-import { ControlExtensionRouteService } from '../../../../../../packages/control/src/extension/api/point/control/Dispatch.ts';
 
 class MemoryChannel extends ChannelBase {
     peer!: MemoryChannel;
@@ -342,20 +341,19 @@ async function extensionFixture(t: TestContext) {
     const finish=deferred();
     let signal!:AbortSignal;
     let leases=0;
-    const declaration={id:'audit-wait',module:'audit',operation:'wait',scope:'control'};
-    const service=new ControlExtensionRouteService({
-        listDeclarations:(point:string) => point==='control.routes' ? [{id:declaration.id,declaration,extensionId:'audit',generation:'isolated',pointId:point}] : [],
-        onChange:() => () => {},
-        acquireRegistration:async () => {
+    const auditModule = routeModule('audit', {
+        async wait(_request, context: ControlPortContext) {
             leases++;
-            return {extensionId:'audit',registration:{id:declaration.id,declaration,pointId:'control.routes',binding:async (_request: unknown,context: ControlPortContext) => {
-                signal=context.signal;
+            signal=context.signal;
+            try {
                 await Promise.race([finish.promise,new Promise<void>(resolve => signal.addEventListener('abort',() => resolve(),{once:true}))]);
                 return {};
-            }},lease:{generation:'isolated',manifest:{} as never,retirementSignal:new AbortController().signal,release:() => {leases--;}}};
-        }
-    } as unknown as ConstructorParameters<typeof ControlExtensionRouteService>[0]);
-    const f=await controlFixture(t,[...service.modules('control')]);
+            } finally {
+                leases--;
+            }
+        },
+    });
+    const f=await controlFixture(t,[auditModule]);
     const rpc=new Rpc(await f.endpoint.connect('@control','audit'));
     t.after(async () => {finish.resolve(); rpc.close(); await drain();});
     return {...f, rpc, leases:() => leases, extensionSignal:() => signal};

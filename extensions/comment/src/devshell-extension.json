@@ -21,46 +21,9 @@
       },
       {
         "id": "progress"
-      }
-    ],
-    "control.streams": [
-      {
-        "id": "message-subscribe",
-        "module": "message",
-        "operation": "subscribe",
-        "scope": "instance"
-      }
-    ],
-    "control.routes": [
-      {
-        "id": "context-message-list",
-        "module": "message",
-        "operation": "listContextMessages",
-        "scope": "instance"
       },
       {
-        "id": "context-message-queue",
-        "module": "message",
-        "operation": "queueContextMessage",
-        "scope": "instance"
-      },
-      {
-        "id": "message-list",
-        "module": "message",
-        "operation": "listMessageEntries",
-        "scope": "instance"
-      },
-      {
-        "id": "message-preferences",
-        "module": "message",
-        "operation": "preferences",
-        "scope": "control"
-      },
-      {
-        "id": "message-update-preferences",
-        "module": "message",
-        "operation": "updatePreferences",
-        "scope": "control"
+        "id": "message"
       }
     ],
     "toolcall.review": [

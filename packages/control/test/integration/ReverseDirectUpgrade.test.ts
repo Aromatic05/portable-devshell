@@ -23,10 +23,9 @@ import { ReverseCredentials } from "../../src/instance/reverse/Credentials.ts";
 import { ReverseCredentialStore } from "../../src/instance/reverse/credential/Store.ts";
 import { ReverseDirectHost } from "../../src/server/reverse/DirectHost.ts";
 import { ReverseIngress } from "../../src/server/reverse/Ingress.ts";
-import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
+import { createTestObjectRegistry } from "../support/ObjectRegistry.ts";
 
-test("v3 stays backward-compatible while v4 receives direct endpoints and upgrades Make-Before-Break over pinned TLS", async () => {
-    const home = await createTestTempDirectory("devshell-reverse-direct");
+test("v3 stays backward-compatible while v4 receives direct endpoints and upgrades Make-Before-Break over pinned TLS", async (t) => {
     const instance = Instance.create(
         normalizeConfigInstanceDraft({
             enabled: true,
@@ -35,7 +34,8 @@ test("v3 stays backward-compatible while v4 receives direct endpoints and upgrad
         }),
     );
     const registry = new InstanceRegistry([instance]);
-    const credentialStore = new ReverseCredentialStore(home);
+    const objectRegistry = createTestObjectRegistry(t);
+    const credentialStore = new ReverseCredentialStore(objectRegistry);
     const server = new HttpHost({
         listenHost: "127.0.0.1",
         listenPort: 0,
@@ -45,6 +45,7 @@ test("v3 stays backward-compatible while v4 receives direct endpoints and upgrad
     const credentials = new ReverseCredentials({
         credentialStore,
         instanceRegistry: registry,
+        objectRegistry,
         publicBaseUrl: "http://127.0.0.1/base",
     });
     const ingress = new ReverseIngress({
@@ -63,7 +64,6 @@ test("v3 stays backward-compatible while v4 receives direct endpoints and upgrad
             mode: "legacy",
             stunServers: [],
         },
-        homeDirectory: home,
         onUpgrade: (req, socket, head) =>
             ingress.handleDirectWebSocketUpgrade(req, socket, head),
     });

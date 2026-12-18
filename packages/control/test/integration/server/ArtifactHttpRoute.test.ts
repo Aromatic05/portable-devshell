@@ -14,6 +14,8 @@ import type {
     WorkerArtifactApi,
 } from "@portable-devshell/shared";
 import { ArtifactHttpRoute, artifactShareRoute } from "../../../src/artifact/route/Http.ts";
+import { ObjectRegistry } from "../../../src/object/Public.ts";
+
 import { ArtifactService } from "../../../src/artifact/Service.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 
@@ -153,7 +155,9 @@ async function fixture(
         listenHost: "127.0.0.1",
         listenPort: 0,
     });
+    const objectRegistry = new ObjectRegistry();
     const service = new ArtifactService({
+        objectRegistry,
         resolveEndpoint: (name) => (name === "source-a" ? endpoint : undefined),
         shareUrl: (token) => {
             const base = new URL(publicBaseUrl ?? "http://127.0.0.1");
@@ -181,6 +185,7 @@ async function fixture(
     t.after(async () => {
         await server.stop();
         await service.stop();
+        objectRegistry.dispose();
         await rm(storageDir, { force: true, recursive: true });
     });
     const port = requireTcpPort(server.address);
@@ -235,14 +240,17 @@ async function readArtifactEvents(
     fromSeq: number,
 ): Promise<Array<{ type?: string }>> {
     const messages: Array<{ name?: string; payload?: JsonValue }> = [];
+    const closeListeners: Array<() => void> = [];
     let closed = false;
     const stream = {
         async send(message?: { name?: string; payload?: JsonValue }) {
             messages.push(message ?? {});
             closed = true;
+            for (const listener of closeListeners.splice(0)) queueMicrotask(listener);
         },
         onClose(listener: () => void) {
             if (closed) queueMicrotask(listener);
+            else closeListeners.push(listener);
             return () => undefined;
         },
         onCancel() {

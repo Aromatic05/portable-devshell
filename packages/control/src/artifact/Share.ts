@@ -3,15 +3,16 @@ import {
     artifactErrorCodes, controlErrorCodes,
     type ArtifactEventType, type ArtifactShareInput, type ArtifactShareResult,
     type ArtifactShareRevokeResult, type JsonValue, type WorkerArtifactApi,
+    KeyedMutex,
+    Input,
 } from "@portable-devshell/shared";
 import {
     ARTIFACT_RECORD_VERSION, ArtifactRecordStore, applyInstanceSlotMigration, artifactRemoteError,
-    compactTerminalRecords, enqueueKeyed, isInstanceSlotLive, matchesAnyInstanceSlot,
-    mutateAndPersistRecord, resolveInstanceSlotId, resolveLiveInstanceName, toJsonValue,
-    type StoredArtifactShare,
+    compactTerminalRecords, isInstanceSlotLive, matchesAnyInstanceSlot,
+    mutateAndPersistRecord, resolveInstanceSlotId, resolveLiveInstanceName,     type StoredArtifactShare,
 } from "./RecordStore.js";
 import type { ArtifactOwnershipOptions } from "./Api.js";
-import type { ArtifactEventRecorder } from "./EventLog.js";
+import type { ArtifactEventRecorder } from "./Api.js";
 import { readSharePayloadSourceInput, readSourceInstance, requireArtifactEndpoint, sourceDescriptor } from "./Source.js";
 
 const DEFAULT_ARTIFACT_SHARE_TTL_SECONDS = 60 * 60;
@@ -42,7 +43,7 @@ export class ArtifactShareService {
     readonly #inflightPayloadCloses = new Map<string, Promise<boolean>>();
     readonly #options: ArtifactShareServiceOptions;
     readonly #revokedCreations = new Map<string, StoredArtifactShare>();
-    readonly #shareQueues = new Map<string, Promise<unknown>>();
+    readonly #shareLocks = new KeyedMutex();
     readonly #shares = new Map<string, StoredArtifactShare>();
     readonly #shareIdsByToken = new Map<string, string>();
     #initialized = false;
@@ -111,7 +112,7 @@ export class ArtifactShareService {
         this.#initialized = false;
         this.#lifecycleGeneration += 1;
         for (const creation of this.#activeCreations) creation.retired = true;
-        while (this.#shareQueues.size > 0) await Promise.allSettled([...this.#shareQueues.values()]);
+        await this.#shareLocks.drain();
         this.#activeDownloads.clear();
         this.#activeQuotaDownloads.clear();
     }
@@ -320,7 +321,7 @@ export class ArtifactShareService {
     }
 
     #exclusiveShare<T>(shareId: string, operation: () => Promise<T>): Promise<T> {
-        return enqueueKeyed(this.#shareQueues, shareId, operation);
+        return this.#shareLocks.run(shareId, operation);
     }
 
     async #commitDownload(share: StoredArtifactShare, details?: JsonValue, consumesQuota = true): Promise<void> {
@@ -339,7 +340,7 @@ export class ArtifactShareService {
             this.#releaseDownload(shareId, consumesQuota);
         }
         this.#record("artifact.shareDownloaded", share.authorityInstance, {
-            ...(isJsonRecord(details) ? details : {}), downloadCount: share.result.downloadCount ?? 0,
+            ...(Input.isRecord(details) ? details : {}), downloadCount: share.result.downloadCount ?? 0,
             ...(consumesQuota ? {} : { partialRange: true }), shareId,
         });
         if (exhausted) {
@@ -399,7 +400,7 @@ export class ArtifactShareService {
     }
 
     #record(type: ArtifactEventType, instance: string, data?: unknown): void {
-        this.#options.recordEvent(instance, type, data === undefined ? undefined : toJsonValue(data));
+        this.#options.recordEvent(instance, type, data === undefined ? undefined : Input.toJsonValue(data));
     }
 
     #isOwnerStillLive(sourceInstance: string, ownerInstanceId: string | undefined): boolean {
@@ -413,6 +414,5 @@ const decrementCounter = (map: Map<string, number>, key: string): void => {
     const count = map.get(key) ?? 0;
     if (count <= 1) map.delete(key); else map.set(key, count - 1);
 };
-const isJsonRecord = (value: JsonValue | undefined): value is Record<string, JsonValue> => typeof value === "object" && value !== null && !Array.isArray(value);
 const exhaustedShare = (shareId: string) => artifactRemoteError(artifactErrorCodes.shareExhausted, "Artifact share has reached its download limit.", { shareId });
 const retiredShareError = (sourceInstance: string) => artifactRemoteError(controlErrorCodes.instanceNotFound, `Instance ${sourceInstance} was retired while creating the artifact share.`, { instance: sourceInstance });

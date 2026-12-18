@@ -7,6 +7,8 @@ import test, { type TestContext } from "node:test";
 import { ReverseConnections, type Instance } from "@portable-devshell/core";
 import { ChannelBase, Endpoint, Rpc, asInstanceName, type Channel } from "@portable-devshell/shared";
 
+import { createTestObjectRegistry } from "../../../support/ObjectRegistry.ts";
+
 import { ReverseCredentials } from "../../../../src/instance/reverse/Credentials.ts";
 import type { ReverseCredentialStore } from "../../../../src/instance/reverse/credential/Store.ts";
 import type { ReverseHttpHost } from "../../../../src/server/reverse/Api.ts";
@@ -70,6 +72,7 @@ function fixture(t: TestContext) {
     const credentials = new ReverseCredentials({
         instanceRegistry: instances,
         publicBaseUrl: "http://controller.test",
+        objectRegistry: createTestObjectRegistry(t),
         credentialStore: {
             async authenticate() { return true; },
             async withAuthenticatedToken(_name: string, token: string, operation: (replacement: boolean) => Promise<void>) {

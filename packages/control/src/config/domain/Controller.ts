@@ -1,6 +1,6 @@
 import type { JsonValue } from "@portable-devshell/shared";
 
-import type { ControlConfigMutationRunner } from "../engine/Lock.js";
+import type { ControlConfigMutationRunner } from "../engine/Api.js";
 import {
     assertConfigDomainValue,
     type ConfigDomainDefinition,
@@ -8,20 +8,24 @@ import {
     normalizeConfigDomainDefinition,
     sameConfigOwner,
 } from "./Registry.js";
-import { ConfigDomainStore } from "./Store.js";
+
+export interface ConfigDomainStatePort {
+    read(): Promise<Readonly<Record<string, JsonValue>> | undefined> | Readonly<Record<string, JsonValue>> | undefined;
+    write(value: Readonly<Record<string, JsonValue>>): Promise<void> | void;
+}
 
 export interface ConfigDomainControllerOptions {
     definition: ConfigDomainDefinition;
     mutationRunner: ControlConfigMutationRunner;
     registry: ConfigRegistry;
-    store: ConfigDomainStore;
+    store: ConfigDomainStatePort;
 }
 
 export class ConfigDomainController {
     readonly #definition: ConfigDomainDefinition;
     readonly #mutationRunner: ControlConfigMutationRunner;
     readonly #registry: ConfigRegistry;
-    readonly #store: ConfigDomainStore;
+    readonly #store: ConfigDomainStatePort;
 
     constructor(options: ConfigDomainControllerOptions) {
         this.#definition = normalizeConfigDomainDefinition(options.definition);

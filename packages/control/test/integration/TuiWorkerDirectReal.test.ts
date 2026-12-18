@@ -15,7 +15,7 @@ import {
     PEER_CONTROL_PORT,
     PeerLinkManager,
     Rpc,
-    createPortClient,
+    bindObjectPath,
     createServerTransport,
     createTerminalTransport,
     normalizeConfigInstanceDraft,
@@ -27,13 +27,15 @@ import {
 
 import { TuiControlTerminalPtyFactory } from "../../../tui/src/terminal/control/Pty.ts";
 import { createWorkerBridgePeerDialer } from "../../../tui/src/terminal/control/WebRtcDialer.ts";
-import { PeerCoordinator, createPeerRouteModule } from "../../src/server/peer/index.ts";
+import { PeerCoordinator, createPeerControlObject } from "../../src/server/peer/index.ts";
+import { createObjectCore, createObjectRouteModule, registerControlObjects } from "../../src/object/Public.ts";
 import { InstanceRegistry } from "../../src/instance/Registry.ts";
 import { ReverseCredentials } from "../../src/instance/reverse/Credentials.ts";
 import { ReverseCredentialStore } from "../../src/instance/reverse/credential/Store.ts";
 import { ReverseIngress } from "../../src/server/reverse/Ingress.ts";
 import { ControlTransportServer } from "../../src/server/transport/endpoint/Server.ts";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
+import { createTestObjectRegistry } from "../support/ObjectRegistry.ts";
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(import.meta.dirname, "../../../..");
@@ -129,7 +131,8 @@ test(
             }),
         );
         const registry = new InstanceRegistry([instance]);
-        const credentialStore = new ReverseCredentialStore(controlHome);
+        const objectRegistry = createTestObjectRegistry(t);
+        const credentialStore = new ReverseCredentialStore(objectRegistry);
         const publicHost = new HttpHost({
             listenHost: "127.0.0.1",
             listenPort: 0,
@@ -139,6 +142,7 @@ test(
         const credentials = new ReverseCredentials({
             credentialStore,
             instanceRegistry: registry,
+            objectRegistry,
             publicBaseUrl: "http://127.0.0.1/base",
         });
         const ingress = new ReverseIngress({
@@ -165,12 +169,16 @@ test(
         });
 
         const peerCoordinator = new PeerCoordinator();
+        const objectCore = createObjectCore();
+        const registered = registerControlObjects(objectCore, [createPeerControlObject(peerCoordinator)]);
+        const objectPort = createObjectRouteModule({ objectCore });
+        t.after(() => { registered.dispose(); objectCore.dispose(); });
         const [serverChannel, tuiChannel] = createChannelPair();
         let acceptServerChannel:
             | ((connection: {
                   admission: {
                       allowedPeers: readonly ("tui")[];
-                      subject: { id: string; kind: "local" };
+                      subject: { id: string; kind: "local-owner" };
                   };
                   channel: MemoryChannel;
               }) => void)
@@ -203,7 +211,7 @@ test(
                                     protocolVersion: CONTROL_PROTOCOL_VERSION,
                                 }),
                             }),
-                            createPeerRouteModule(peerCoordinator),
+                            objectPort,
                         ],
                     },
                     instance.host(),
@@ -215,7 +223,7 @@ test(
         acceptServerChannel?.({
             admission: {
                 allowedPeers: ["tui"],
-                subject: { id: "tui-e2e", kind: "local" },
+                subject: { id: "tui-e2e", kind: "local-owner" },
             },
             channel: serverChannel,
         });
@@ -358,11 +366,7 @@ test(
             },
         });
 
-        const peerControlPort = createPortClient(
-            tuiEndpoint,
-            "@control",
-            PEER_CONTROL_PORT,
-        );
+        const peerControlPort = bindObjectPath(tuiEndpoint, "/network/peers");
         const tuiPeerManager = new PeerLinkManager({
             endpoint: tuiEndpoint,
             dialer: createWorkerBridgePeerDialer({
@@ -370,13 +374,13 @@ test(
             }),
             signaler: {
                 exchangeOffer: async (input, signal) =>
-                    (await peerControlPort.request(
+                    (await peerControlPort.invoke(
                         "offer",
                         {
                             targetHost: input.targetHost,
                             offerSdp: input.offerSdp,
                         },
-                        signal,
+                        { signal },
                     )) as unknown as PeerOfferExchangeResult,
             },
         });
@@ -397,14 +401,14 @@ test(
                 peerManager: tuiPeerManager,
                 targetHostForInstance: () => workerHost,
                 resolveTerminalScope: async (input, signal) => {
-                    const issued = await peerControlPort.request<SignedPeerCredential & {
+                    const issued = await peerControlPort.invoke<SignedPeerCredential & {
                         terminalScope: { terminalId: string; generation: number; allowTakeover: boolean; seqOffset: number };
                     }>("authorize", {
                         targetHost: input.targetHost, allowedPorts: ["terminal"],
                         publicKey: await tuiEndpoint.securePublicKey(),
                         metadata: { terminalId: input.terminalId, generation: input.generation,
                             ...(input.takeover === undefined ? {} : { takeover: input.takeover }) },
-                    }, signal);
+                    }, { signal });
                     await tuiEndpoint.installPeerCredential(issued);
                     return issued.terminalScope;
                 },

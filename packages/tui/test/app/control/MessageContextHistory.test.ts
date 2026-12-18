@@ -16,7 +16,7 @@ test("TUI Messages thread loads and releases only its scoped Context history", a
             state: { instances: [{ name: "alpha" }] },
         },
         context: { refresh: async () => { loaded.push("registry"); } },
-        messageHistory: {
+        messages: {
             load: async () => { loaded.push("preview"); },
             loadContext: async (instance: string, ctxId: string) => {
                 loaded.push(`context:${instance}:${ctxId}`);
@@ -26,7 +26,6 @@ test("TUI Messages thread loads and releases only its scoped Context history", a
             },
         },
         messagePreferences: { refresh: async () => { loaded.push("preferences"); } },
-        messages: { load: async () => { loaded.push("messages"); } },
     } as unknown as TuiDomainSession;
     const loader = new TuiRouteDataLoader({ domains, store: new TuiAppStore() });
     const signal = new AbortController().signal;
@@ -35,7 +34,8 @@ test("TUI Messages thread loads and releases only its scoped Context history", a
     }, signal });
     assert.ok(loaded.includes("preview"));
     assert.equal(loaded.at(-1), "context:alpha:ctx-old");
-    if (typeof cleanup === "function") cleanup();
+    assert.ok(cleanup);
+    cleanup();
     assert.equal(loaded.at(-1), "clear:alpha:ctx-old");
 });
 
@@ -45,7 +45,7 @@ test("TUI Messages projects selected Context history and exposes its older-page 
         createdAt: "2026-09-01T00:00:00Z", ctxId: "ctx-other",
         id: "preview", kind: "comment", text: "Wrong preview entry", status: "delivered",
     }]);
-    domains.messageHistory.patch({ context: {
+    domains.messages.patch({ context: {
         instance: "alpha", ctxId: "ctx-old", historyBefore: "oldest", loading: false,
         historyExhausted: false, entries: [{
             createdAt: "2026-09-01T00:00:00Z", ctxId: "ctx-old",

@@ -1,3 +1,4 @@
+import { Input } from "../../util/Input.js";
 import type { z } from "zod";
 import { configInputError, type ConfigPathSegment } from "./Error.js";
 import {
@@ -112,24 +113,19 @@ export interface ParsedDelegatedInstanceSecurity {
     readonly remote?: readonly string[];
 }
 
-function asRecord(value: unknown, path: Path): Record<string, unknown> {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
-        parseError(path, "config.type.object", "must be an object");
-    }
-    return value as Record<string, unknown>;
-}
-
 export function parseDelegatedInstanceSecurity(
     rawSecurity: unknown,
     path: Path = ["security"],
 ): ParsedDelegatedInstanceSecurity {
     if (rawSecurity === undefined) return {};
-    const record = asRecord(rawSecurity, path);
+    const record = Input.asRecord(rawSecurity);
+    if (record === undefined) parseError(path, "config.type.object", "must be an object");
     const remote = record.remote === undefined ? undefined : parseStrictRemote(record.remote, [...path, "remote"]);
     let controlInstances: ControlSecurityControlInstancesInput | undefined;
     if (record.control !== undefined) {
         const controlPath = [...path, "control"];
-        const controlRecord = asRecord(record.control, controlPath);
+        const controlRecord = Input.asRecord(record.control);
+        if (controlRecord === undefined) parseError(controlPath, "config.type.object", "must be an object");
         for (const key of Object.keys(controlRecord)) {
             if (key !== "instances") parseError([...controlPath, key], "config.field.unknown", "is not supported");
         }

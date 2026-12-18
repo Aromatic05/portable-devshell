@@ -194,7 +194,7 @@ test("runtime transport requests the extension snapshot and decodes change/gap f
     const rpc = new Rpc(port, {
         invoke: (payload) => {
             const { method, path } = payload as { method: string; path: string };
-            assert.equal(path, "/control/extensions");
+            assert.equal(path, "/extensions");
             assert.equal(method, "snapshot");
             return current;
         },
@@ -221,7 +221,7 @@ test("runtime transport requests the extension snapshot and decodes change/gap f
     });
     await assert.rejects(subscription.next(), /Invalid Extension change event/);
     subscription.close();
-    assert.deepEqual(requests, [{ name: "subscribe", payload: { fromRevision: 5, path: "/control/extensions" } }]);
+    assert.deepEqual(requests, [{ name: "subscribe", payload: { fromRevision: 5, path: "/extensions" } }]);
 });
 
 test("a late catalog install response cannot undo lazy activation observed by subscription", async (context) => {

@@ -1,3 +1,4 @@
+import { Errors } from "../../../util/Errors.js";
 import { ChannelBase, asChannelError, type Channel } from "./Channel.js";
 import { WebChannel, type WebChannelConnectOptions } from "./Web.js";
 
@@ -351,7 +352,7 @@ export async function connectWebRtcChannel(
     readonly channel: WebRtcDataChannel;
     readonly link: BrowserTransportLinkInfo;
 }> {
-    if (isAborted(signal)) throw abortError(signal);
+    if (isAborted(signal)) throw Errors.abort(signal, "WebRTC connection was aborted.");
     const createPeer =
         options.peerConnectionFactory ?? defaultPeerConnectionFactory();
     const fetchFn = options.fetch ?? defaultFetch();
@@ -387,7 +388,7 @@ export async function connectWebRtcChannel(
               )
             : [...DEFAULT_STUN_SERVERS];
 
-    if (isAborted(signal)) throw abortError(signal);
+    if (isAborted(signal)) throw Errors.abort(signal, "WebRTC connection was aborted.");
 
     const pc = createPeer({
         iceServers: stunServers.map((urls) => ({ urls })),
@@ -440,7 +441,7 @@ export async function connectWebRtcChannel(
         await pc.setLocalDescription(offer);
         await waitForIceGathering(pc, gatherTimeoutMs, signal);
         gatherMs = Date.now() - gatherStart;
-        if (isAborted(signal)) throw abortError(signal);
+        if (isAborted(signal)) throw Errors.abort(signal, "WebRTC connection was aborted.");
         const localSdp = pc.localDescription?.sdp;
         if (typeof localSdp !== "string" || localSdp.length === 0) {
             throw new Error("Local WebRTC SDP offer is empty.");
@@ -532,7 +533,7 @@ export async function connectBrowserControlChannel(
     options: BrowserControlChannelOptions,
     signal?: AbortSignal,
 ): Promise<Channel> {
-    if (isAborted(signal)) throw abortError(signal);
+    if (isAborted(signal)) throw Errors.abort(signal, "WebRTC connection was aborted.");
     const shouldTryWebRtc =
         options.webrtc !== false &&
         (options.peerConnectionFactory !== undefined ||
@@ -692,7 +693,7 @@ function waitForIceGathering(
             if (settled) return;
             settled = true;
             cleanup();
-            reject(abortError(signal!));
+            reject(Errors.abort(signal!, "WebRTC connection was aborted."));
         };
         const onState = () => {
             if (pc.iceGatheringState === "complete") done();
@@ -783,7 +784,7 @@ function createDataChannelOpenTracker(
             waiter = undefined;
         },
         wait(timeoutMs: number, signal?: AbortSignal): Promise<void> {
-            if (isAborted(signal)) return Promise.reject(abortError(signal));
+            if (isAborted(signal)) return Promise.reject(Errors.abort(signal, "WebRTC connection was aborted."));
             if (opened) return Promise.resolve();
             if (failure !== undefined) return Promise.reject(failure);
             return new Promise<void>((resolve, reject) => {
@@ -797,7 +798,7 @@ function createDataChannelOpenTracker(
                     if (error !== undefined) reject(error);
                     else resolve();
                 };
-                const onAbort = () => finish(abortError(signal!));
+                const onAbort = () => finish(Errors.abort(signal!, "WebRTC connection was aborted."));
                 const timer = setTimeout(
                     () =>
                         finish(
@@ -996,10 +997,4 @@ async function toBytes(value: unknown): Promise<Uint8Array> {
 
 function isAborted(signal: AbortSignal | undefined): boolean {
     return signal?.aborted === true;
-}
-
-function abortError(signal: AbortSignal | undefined): Error {
-    return signal?.reason instanceof Error
-        ? signal.reason
-        : new Error("WebRTC connection was aborted.");
 }

@@ -1,3 +1,4 @@
+import { Protocol, Http } from "@portable-devshell/shared";
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
@@ -11,7 +12,6 @@ type HttpHost = Pick<ControlHttpLease, "registerRawRoute" | "registerMiddleware"
 import type { ControlWebOAuth2Config } from "@portable-devshell/shared";
 
 import type { ControlWebSessionService } from "./Session.js";
-import { normalizeBasePath } from "../../../util/Fs.js";
 
 const STATE_COOKIE_NAME = "devshell_web_oauth_state";
 const STATE_TTL_MS = 10 * 60 * 1_000;
@@ -56,7 +56,7 @@ export class ControlWebOAuthFlow {
     #releaseResource?: () => void;
 
     constructor(options: ControlWebOAuthFlowOptions) {
-        this.#basePath = normalizeBasePath(options.basePath);
+        this.#basePath = Protocol.normalizeBasePath(options.basePath);
         this.#config = options.config;
         this.#installProvider = options.installProvider ?? options.ownsProvider;
         this.#now = options.now ?? Date.now;
@@ -119,7 +119,7 @@ export class ControlWebOAuthFlow {
             "get",
             metadataPath,
             (_request, response) => {
-                writeJson(
+                Http.writeJson(
                     response,
                     200,
                     this.#protectedResource.protectedResourceMetadata(
@@ -208,7 +208,7 @@ export class ControlWebOAuthFlow {
         const requestUrl = new URL(request.url ?? "/", "http://127.0.0.1");
         const code = requestUrl.searchParams.get("code");
         const state = requestUrl.searchParams.get("state");
-        const stateCookie = readCookie(
+        const stateCookie = Http.readCookie(
             request.headers.cookie,
             STATE_COOKIE_NAME,
         );
@@ -265,14 +265,14 @@ export class ControlWebOAuthFlow {
         response.setHeader(
             "Location",
             pending.returnTo ??
-                `${stripTrailingSlash(this.#resourceUrl.href)}/`,
+                `${Protocol.stripTrailingSlash(this.#resourceUrl.href)}/`,
         );
         response.setHeader("Cache-Control", "no-store");
         response.end();
     }
 
     get #redirectUri(): string {
-        return `${stripTrailingSlash(this.#resourceUrl.href)}/oauth/callback`;
+        return `${Protocol.stripTrailingSlash(this.#resourceUrl.href)}/oauth/callback`;
     }
 
     #scope(): string {
@@ -350,10 +350,6 @@ export class ControlWebOAuthFlow {
     }
 }
 
-function stripTrailingSlash(value: string): string {
-    return value.endsWith("/") ? value.slice(0, -1) : value;
-}
-
 function safeReturnTo(
     value: string | null,
     basePath: string,
@@ -373,44 +369,6 @@ function safeReturnTo(
     )
         return undefined;
     return `${target.pathname}${target.search}${target.hash}`;
-}
-
-function readCookie(
-    header: string | undefined,
-    name: string,
-): string | undefined {
-    if (header === undefined) {
-        return undefined;
-    }
-    for (const segment of header.split(";")) {
-        const separator = segment.indexOf("=");
-        if (separator < 0) {
-            continue;
-        }
-        if (segment.slice(0, separator).trim() !== name) {
-            continue;
-        }
-        const value = segment.slice(separator + 1).trim();
-        return value.length === 0 ? undefined : value;
-    }
-    return undefined;
-}
-
-function writeJson(
-    response: ServerResponse,
-    statusCode: number,
-    body: unknown,
-): void {
-    if (response.headersSent) {
-        response.end();
-        return;
-    }
-    const payload = JSON.stringify(body);
-    response.statusCode = statusCode;
-    response.setHeader("Cache-Control", "no-store");
-    response.setHeader("Content-Type", "application/json; charset=utf-8");
-    response.setHeader("Content-Length", Buffer.byteLength(payload));
-    response.end(payload);
 }
 
 function writeLoginError(response: ServerResponse, statusCode: number, basePath: string): void {

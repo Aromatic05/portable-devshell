@@ -4,6 +4,7 @@ import {
     normalizeModelSchema,
     type JsonValue,
     type ToolDefinition,
+    Input,
 } from "@portable-devshell/shared";
 
 export interface McpTool {
@@ -50,7 +51,7 @@ export function withMcpCommentOutputSchema(
     tool: ToolDefinition,
 ): ToolDefinition {
     if (
-        !isRecord(tool.outputSchema) ||
+        !Input.isRecord(tool.outputSchema) ||
         !isObjectSchemaType(tool.outputSchema.type)
     ) {
         throw new McpToolSchemaUnavailableError(tool.name);
@@ -60,7 +61,7 @@ export function withMcpCommentOutputSchema(
         outputSchema: {
             ...tool.outputSchema,
             properties: {
-                ...(isRecord(tool.outputSchema.properties)
+                ...(Input.isRecord(tool.outputSchema.properties)
                     ? tool.outputSchema.properties
                     : {}),
                 comment: commentOutputSchema,
@@ -130,10 +131,4 @@ function isObjectSchemaType(type: JsonValue | undefined): boolean {
         type === "object" ||
         (Array.isArray(type) && type.includes("object"))
     );
-}
-
-function isRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }

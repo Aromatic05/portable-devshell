@@ -2,7 +2,7 @@ import { isAbsolute } from "node:path";
 
 import type { CliCommandIo, CliCommandResult, CliNativeCommandInvocationContext } from "@portable-devshell/extension/cli";
 import {
-    controlErrorCodes, createRemoteError, isLocalHostControlSubject, isOwnerControlSubject,
+    Errors, Input, controlErrorCodes, isLocalHostControlSubject, isOwnerControlSubject,
     requirePort, routeModule, toRemoteErrorBody,
     type CliCommandDescriptor, type CliCommandWireResult, type ControlPortContext,
     type ControlPortDefinition, type ControlStreamMessage, type JsonValue,
@@ -13,8 +13,7 @@ import type { InstanceRegistry } from "../../../../instance/Api.js";
 import type { ObjectCoreRuntime } from "../../../../object/Api.js";
 import { ownerPrincipalFromControlSubject } from "../../../../object/Public.js";
 import {
-    assertOnlyKeys, fallbackAuditPrincipal, readOptionalString, readRecord,
-    recordAllowAudit, recordErrorAudit, requireCli, resolveDowngradedOwnerSpace,
+    fallbackAuditPrincipal, recordAllowAudit, recordErrorAudit, requireCli, resolveDowngradedOwnerSpace,
 } from "../../../../server/auth/Route.js";
 import { resolveInstanceDefaults } from "../../../InstanceDefaults.js";
 import { extractExplicitInstanceArg, firstCommandMethod, type DowngradedModelCommandRequest } from "./command/Broker.js";
@@ -43,7 +42,6 @@ export interface CliRouteModuleOptions {
     readonly modelCommands?: DowngradedCliCommandExecutor;
     readonly objectCore?: ObjectCoreRuntime;
     readonly resolveContextEntryInstance?: (ctxId: string) => string | undefined;
-    readonly syncObjectCore?: () => void;
 }
 
 const CLI_ONLY_MSG = "CLI command access is available only to CLI clients.";
@@ -75,10 +73,11 @@ export function createCliRouteModule(port: CliCommandPort, options: CliRouteModu
                     const result = assertCommandResult(await runCliCommand(port, options, input, context, io), input.commandId);
                     await stream.close(result as unknown as JsonValue);
                 } catch (error) {
-                    const body = toRemoteErrorBody(error) ?? createRemoteError({
-                        code: controlErrorCodes.cliCommandFailed, details: { commandId: input.commandId },
-                        message: `CLI command ${input.commandId} failed.`, retryable: false,
-                    }).toBody();
+                    const body = toRemoteErrorBody(error) ?? Errors.remote(
+                        controlErrorCodes.cliCommandFailed,
+                        `CLI command ${input.commandId} failed.`,
+                        { commandId: input.commandId },
+                    ).toBody();
                     await stream.cancel(body);
                 } finally {
                     offData(); offClose(); offCancel(); io.closeInput();
@@ -91,32 +90,32 @@ export function createCliRouteModule(port: CliCommandPort, options: CliRouteModu
 function readAuthorizedCommand(payload: JsonValue | undefined, context: ControlPortContext) {
     const input = readCommand(payload);
     if (input.workingDirectory !== undefined && !(context.peer === "cli" && isLocalHostControlSubject(context.subject))) {
-        throw createRemoteError({
-            code: controlErrorCodes.cliAccessDenied,
-            message: "CLI command workingDirectory is restricted to the local owner CLI.",
-            retryable: false,
-        });
+        throw Errors.remote(
+            controlErrorCodes.cliAccessDenied,
+            "CLI command workingDirectory is restricted to the local owner CLI.",
+        );
     }
     return input;
 }
 
+const cliInput = Input.parser(controlErrorCodes.cliCommandInvalid);
+
 function readCommand(payload: JsonValue | undefined): {
     argv: string[]; asSpace?: string; commandId: string; defaultInstance?: string; workingDirectory?: string;
 } {
-    const invalidCode = controlErrorCodes.cliCommandInvalid;
-    const value = readRecord(payload, "cli.command", invalidCode);
-    assertOnlyKeys(value, ["argv", "asSpace", "commandId", "defaultInstance", "workingDirectory"], "cli.command", invalidCode);
+    const value = cliInput.record(payload, "cli.command");
+    cliInput.onlyKeys(value, ["argv", "asSpace", "commandId", "defaultInstance", "workingDirectory"], "cli.command");
     if (!Array.isArray(value.argv) || value.argv.some((c) => typeof c !== "string")) {
-        throw invalid("cli.command argv must be an array of strings.");
+        throw cliInput.fail("cli.command argv must be an array of strings.");
     }
-    const asSpace = readOptionalString(value.asSpace, "cli.command asSpace", invalidCode, true);
-    const defaultInstance = readOptionalString(value.defaultInstance, "cli.command defaultInstance", invalidCode, true);
-    const workingDirectory = readOptionalString(value.workingDirectory, "cli.command workingDirectory", invalidCode);
+    const asSpace = cliInput.optionalString(value.asSpace, "cli.command asSpace", { nonEmpty: true, trim: true });
+    const defaultInstance = cliInput.optionalString(value.defaultInstance, "cli.command defaultInstance", { nonEmpty: true, trim: true });
+    const workingDirectory = cliInput.optionalString(value.workingDirectory, "cli.command workingDirectory", { nonEmpty: false });
     if (workingDirectory !== undefined && !isAbsolute(workingDirectory)) {
-        throw invalid("cli.command workingDirectory must be an absolute path.");
+        throw cliInput.fail("cli.command workingDirectory must be an absolute path.");
     }
     if (typeof value.commandId !== "string" || !/^[a-z][a-z0-9-]*$/u.test(value.commandId)) {
-        throw invalid("commandId must match [a-z][a-z0-9-]*.");
+        throw cliInput.fail("commandId must match [a-z][a-z0-9-]*.");
     }
     return {
         argv: [...value.argv] as string[],
@@ -172,35 +171,19 @@ async function runCliCommand(
 
 function assertCommandResult(value: CliCommandResult, commandId: string): CliCommandWireResult {
     const failed = (message: string): never => {
-        throw createRemoteError({ code: controlErrorCodes.cliCommandFailed, details: { commandId }, message, retryable: false });
+        throw Errors.remote(controlErrorCodes.cliCommandFailed, message, { commandId });
     };
     if (value.kind === "text" && typeof value.text === "string") return { kind: "text", text: value.text };
     if (value.kind === "json") {
         if (value.text !== undefined && typeof value.text !== "string") failed(`CLI command ${commandId} returned an invalid text rendering.`);
+        if (!Input.isJsonValue(value.value)) {
+            throw Errors.remote(controlErrorCodes.cliCommandFailed, `CLI command ${commandId} result is not JSON serializable.`);
+        }
         return {
             kind: "json",
             ...(value.text === undefined ? {} : { text: value.text }),
-            value: assertJsonValue(value.value, `CLI command ${commandId} result`),
+            value: value.value,
         };
     }
     return failed(`CLI command ${commandId} returned an invalid result.`);
 }
-
-function assertJsonValue(value: unknown, label: string): JsonValue {
-    if (value === null || typeof value === "string" || typeof value === "boolean") return value;
-    if (typeof value === "number" && Number.isFinite(value)) return value;
-    if (Array.isArray(value)) return value.map((candidate) => assertJsonValue(candidate, label));
-    if (typeof value === "object" && value !== null) {
-        const result: Record<string, JsonValue> = {};
-        for (const [key, candidate] of Object.entries(value)) {
-            if (candidate === undefined) {
-                throw createRemoteError({ code: controlErrorCodes.cliCommandFailed, message: `${label} is not JSON serializable.`, retryable: false });
-            }
-            result[key] = assertJsonValue(candidate, label);
-        }
-        return result;
-    }
-    throw createRemoteError({ code: controlErrorCodes.cliCommandFailed, message: `${label} is not JSON serializable.`, retryable: false });
-}
-
-const invalid = (message: string) => createRemoteError({ code: controlErrorCodes.cliCommandInvalid, message, retryable: false });

@@ -12,10 +12,10 @@ import { controlErrorCodes, toRemoteErrorBody, type ControlPortContext, type Con
 
 import { CliExtensionCommandService } from "../../../../src/extension/api/point/cli/command/index.ts";
 import { createCliRouteModule } from "../../../../src/extension/api/point/cli/Endpoint.ts";
-import { createTuiPageRouteModule, TuiExtensionPageService } from "../../../../src/extension/api/point/tui/index.ts";
+import { TuiExtensionPageService } from "../../../../src/extension/api/point/tui/index.ts";
+import { createExtensionControlObject } from "../../../../src/extension/manager/Endpoint.ts";
 import type { ExtensionCatalogRegistration } from "../../../../src/extension/discovery/Catalog.ts";
 import { WebApplicationCatalog } from "../../../../src/server/web/extension/application/Catalog.ts";
-import { createWebApplicationRouteModule } from "../../../../src/server/web/extension/application/Route.ts";
 import { WebExtensionPageService } from "../../../../src/server/web/extension/page/Service.ts";
 
 const capReg = (extensionId: string, spec: CapabilityObjectSpec): ExtensionCatalogRegistration => ({
@@ -169,19 +169,25 @@ test("Web and TUI Extension pages keep separate discovery, invocation, client-do
     };
     const webPages = new WebExtensionPageService(extensions as never);
     const tuiPages = new TuiExtensionPageService(extensions as never);
-    const web = createWebApplicationRouteModule({ list: () => [] }, webPages);
-    const tui = createTuiPageRouteModule(tuiPages);
+    const extObj = createExtensionControlObject({} as never, { tuiPages, webApplications: { list: () => [] }, webPages });
+    const callExt = (method: string, input: unknown, peer: "cli" | "tui" | "web", kind?: string) =>
+        extObj.handler(
+            { definitionId: extObj.definition.id, objectId: extObj.objectId, path: "/extensions" } as never,
+            method,
+            input as never,
+            { portContext: context(peer, kind), signal: new AbortController().signal } as never,
+        );
 
-    assert.deepEqual(await operation(web, "webPages").handle({ id: "1", name: "pages" }, context("web")), [{ extensionId: "access", id: "access", title: "Access Web" }]);
-    assert.deepEqual(await operation(tui, "tuiPages").handle({ id: "2", name: "pages" }, context("tui", "local-owner")), [{ extensionId: "access", id: "access", title: "Access TUI" }]);
-    assert.deepEqual(await operation(web, "webPage").handle({ id: "3", name: "page", payload: { kind: "read", pageId: "access" } }, context("web")), {
+    assert.deepEqual(await callExt("webPages", undefined, "web"), [{ extensionId: "access", id: "access", title: "Access Web" }]);
+    assert.deepEqual(await callExt("tuiPages", undefined, "tui", "local-owner"), [{ extensionId: "access", id: "access", title: "Access TUI" }]);
+    assert.deepEqual(await callExt("webPage", { kind: "read", pageId: "access" }, "web"), {
         tables: [{ columns: [{ id: "state", label: "State" }], id: "endpoints", rows: [{ cells: { state: { text: "running" } }, id: "endpoint" }] }],
     });
-    assert.deepEqual(await operation(tui, "tuiPage").handle({ id: "4", name: "page", payload: { kind: "read", pageId: "access" } }, context("tui", "local-owner")), {
+    assert.deepEqual(await callExt("tuiPage", { kind: "read", pageId: "access" }, "tui", "local-owner"), {
         items: [{ id: "endpoint", summary: [{ text: "running" }], title: "endpoint" }],
     });
-    await assert.rejects(async () => await operation(web, "webPage").handle({ id: "5", name: "page", payload: { kind: "read", pageId: "access" } }, context("tui", "local-owner")), /only to Web clients/u);
-    await assert.rejects(async () => await operation(tui, "tuiPage").handle({ id: "6", name: "page", payload: { kind: "read", pageId: "access" } }, context("web")), /only to TUI clients/u);
+    await assert.rejects(async () => await callExt("webPage", { kind: "read", pageId: "access" }, "tui", "local-owner"), /only to WEB clients/iu);
+    await assert.rejects(async () => await callExt("tuiPage", { kind: "read", pageId: "access" }, "web"), /only to TUI clients/iu);
     assert.deepEqual(events, ["web:read:req-1", "release:web.pages", "tui:read:req-1:true", "release:tui.pages"]);
 
     const unsafeHost = (pointId: "tui.pages" | "web.pages", binding: unknown) => ({
@@ -242,12 +248,19 @@ test("CLI command route owns invocation, caller cwd, payload validation, and san
 
 test("CLI and Web discovery routes enforce their owning client domain", async () => {
     const cli = createCliRouteModule(new CliExtensionCommandService(extensionHost([agentCap]), { surface: "native" }));
-    const web = createWebApplicationRouteModule({ list: () => [{ extensionId: "agent", id: "agent", title: "Agent" }] });
+    const extObj = createExtensionControlObject({} as never, { webApplications: { list: () => [{ extensionId: "agent", id: "agent", title: "Agent" }] } });
+    const callApps = (peer: "cli" | "web") =>
+        extObj.handler(
+            { definitionId: extObj.definition.id, objectId: extObj.objectId, path: "/extensions" } as never,
+            "webApplications",
+            null,
+            { portContext: context(peer), signal: new AbortController().signal } as never,
+        );
 
     assert.deepEqual(await operation(cli, "cliCommands").handle({ id: "1", name: "commands" }, context("cli")), [{
         extensionId: "agent", id: "agent", summary: "Run and manage Agent providers", title: "Agent", usage: "agent <command>",
     }]);
     await assert.rejects(async () => await operation(cli, "cliCommands").handle({ id: "2", name: "commands" }, context("web")), /only to CLI clients/u);
-    assert.deepEqual(await operation(web, "webApplications").handle({ id: "3", name: "applications" }, context("web")), [{ extensionId: "agent", id: "agent", title: "Agent" }]);
-    await assert.rejects(async () => await operation(web, "webApplications").handle({ id: "4", name: "applications" }, context("cli")), /only to Web clients/u);
+    assert.deepEqual(await callApps("web"), [{ extensionId: "agent", id: "agent", title: "Agent" }]);
+    await assert.rejects(async () => await callApps("cli"), /only to WEB clients/iu);
 });

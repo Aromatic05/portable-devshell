@@ -1,17 +1,8 @@
-import { createRemoteError, runtimeErrorCodes, type CommandDiagnostic } from "@portable-devshell/shared";
+import { Errors, createRemoteError, runtimeErrorCodes, type CommandDiagnostic } from "@portable-devshell/shared";
 import { toJsonDetails } from "../../transport/endpoint/channel/worker/Error.js";
 
 export function getErrorCode(error: unknown, fallback: string): string {
-    if (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        typeof error.code === "string"
-    ) {
-        return error.code;
-    }
-
-    return fallback;
+    return Errors.code(error) ?? fallback;
 }
 
 export function readErrorMessage(error: unknown): string {

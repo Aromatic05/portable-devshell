@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { MessageHistoryViewModel } from "../../src/workspace/message/ViewModel.ts";
+import { MessageViewModel } from "../../src/workspace/message/ViewModel.ts";
 import type { MessageEntry, MessageListInput } from "../../src/workspace/message/Model.ts";
 import type { MessageTransport } from "../../src/workspace/message/Transport.ts";
 
@@ -16,8 +16,10 @@ function entry(index: number, ctxId: string): MessageEntry {
 test("Context messages paginate independently of the Instance's newest 400 entries", async (t) => {
     const all = Array.from({ length: 30 * 430 }, (_, i) => entry(i, `ctx-${i % 30}`));
     const queries: MessageListInput[] = [];
-    const model = new MessageHistoryViewModel({
+    const model = new MessageViewModel({
         transport: {
+            listContextMessages: async () => ({ messages: [], lastSeq: all.length }),
+            subscribe: async () => ({ next: async () => await new Promise<never>(() => {}), close() {} }),
             listMessageEntries: async (_instance: string, query: MessageListInput = {}) => {
                 queries.push(query);
                 const scoped = all.filter((item) => query.ctxId === undefined || item.ctxId === query.ctxId);
@@ -52,7 +54,7 @@ test("late Context pages cannot append to a different Context or a reopened Cont
         resolveOld = resolve;
     });
     let reads = 0;
-    const model = new MessageHistoryViewModel({
+    const model = new MessageViewModel({
         transport: {
             listMessageEntries: async (_instance: string, query: MessageListInput = {}) => {
                 if (query.before !== undefined) {
@@ -82,7 +84,7 @@ test("late Context pages cannot append to a different Context or a reopened Cont
 
 test("paged Context refresh bridges more than 400 new messages and preserves the older cursor", async (t) => {
     const all = Array.from({ length: 850 }, (_, i) => entry(i, "ctx-a"));
-    const model = new MessageHistoryViewModel({ transport: {
+    const model = new MessageViewModel({ transport: {
         listMessageEntries: async (_instance: string, query: MessageListInput = {}) => {
             const end = query.before === undefined ? all.length : all.findIndex((item) => item.id === query.before);
             return { entries: all.slice(0, end).slice(-(query.limit ?? 400)), lastSeq: all.length };
@@ -112,7 +114,7 @@ test("aborting a Context page releases an unresolved read and ignores it after r
     const oldPage = new Promise<{ entries: MessageEntry[]; lastSeq: number }>((resolve) => { resolveOld = resolve; });
     let pageSignal: AbortSignal | undefined;
     let reads = 0;
-    const model = new MessageHistoryViewModel({ transport: {
+    const model = new MessageViewModel({ transport: {
         listMessageEntries: (_instance, query, signal) => {
             reads++;
             if (reads === 2) { pageSignal = signal; return oldPage; }

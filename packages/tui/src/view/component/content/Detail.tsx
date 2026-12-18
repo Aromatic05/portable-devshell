@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { Box, Text } from "ink";
-import { type ArtifactViewImageResult } from "@portable-devshell/shared";
+import { type ArtifactViewImageResult, Format } from "@portable-devshell/shared";
 import type { TuiTextDetailImageGallery } from "../../../state/Overlay.js";
 import {
     tuiTextDetailBodyRows,
@@ -36,7 +36,7 @@ export function TuiComponentTextDetail(props: TuiComponentTextDetailProps) {
     const imageRows = hasImage ? tuiTextDetailImageRows(props.viewportRows) : 0;
     const viewport = tuiTextDetailBodyRows(props.viewportRows, hasImage);
     const lines = wrapTerminalText(props.detail.body, width);
-    const offset = clamp(
+    const offset = Format.clamp(
         props.detail.scrollOffset,
         0,
         Math.max(0, lines.length - viewport),
@@ -82,10 +82,6 @@ export function TuiComponentTextDetail(props: TuiComponentTextDetailProps) {
             >{`line ${Math.min(offset + 1, Math.max(lines.length, 1))}-${Math.min(offset + viewport, lines.length)} / ${lines.length}${footerImageHint} · Esc/Enter back`}</Text>
         </Box>
     );
-}
-
-function clamp(value: number, min: number, max: number): number {
-    return Math.min(Math.max(value, min), max);
 }
 
 function detailLineColor(line: string): string | undefined {

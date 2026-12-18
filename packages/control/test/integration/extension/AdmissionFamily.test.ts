@@ -175,14 +175,6 @@ const adapterCases: readonly AdapterCase[] = [
         changedDeclaration: { id: "shared", automatic: true },
         invoke: (host) => resolveExecutionDrivers(host, { environment: [{ name: "shared", order: 1, content: {} }] }),
     },
-    {
-        label: "execution.sandbox",
-        pointId: "execution.sandbox",
-        declaration: { id: "shared" },
-        changedDeclaration: { id: "shared" },
-        allowChanged: true,
-        invoke: (host) => resolveExecutionDrivers(host, { sandbox: { name: "shared", content: {} } }),
-    },
 ];
 
 for (const tc of adapterCases) {

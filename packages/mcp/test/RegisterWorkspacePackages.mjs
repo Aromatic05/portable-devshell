@@ -39,10 +39,10 @@ function installTestWatchdog() {
     after(() => {
         const handles = process._getActiveHandles();
 
-        if (handles.length > 0 && handles.every(isStdioSocket)) {
+        if ((process.exitCode ?? 0) === 0 && handles.length > 0 && handles.every(isStdioSocket)) {
             clearTimeout(testWatchdog);
             setImmediate(() => {
-                process.exit(process.exitCode ?? 0);
+                process.exit(0);
             });
         }
     });
@@ -111,8 +111,8 @@ const workspacePackages = new Map([
         new URL("../../extension/src/domain/context.ts", import.meta.url).href,
     ],
     [
-        "@portable-devshell/extension/control",
-        new URL("../../extension/src/domain/control.ts", import.meta.url).href,
+        "@portable-devshell/extension/object",
+        new URL("../../extension/src/domain/object.ts", import.meta.url).href,
     ],
     [
         "@portable-devshell/extension/instance",

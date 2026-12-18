@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ConfigChangeHub } from "../../../../src/config/change/Config.ts";
 import { createConfigControlObject } from "../../../../src/config/Route.ts";
 import { buildApplyResult } from "../../../../src/config/engine/Result.ts";
 import { ControlServerConfig } from "../../../../src/server/Config.ts";
@@ -14,15 +13,14 @@ import { normalizeConfigDraft } from "@portable-devshell/shared";
 
 test("config route keeps legacy get while snapshot carries revision", async () => {
     const view = { restartControlRequired: false };
-    const changes = new ConfigChangeHub();
-    changes.publish(["control.logLevel"]);
+    const revision = 1;
     const spec = createConfigControlObject(
         {
             getConfigView: () => view as never,
         } as never,
-        changes,
+        { get revision() { return revision; }, subscribe: () => undefined },
     );
-    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/config" };
+    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/config" };
     const ctx = { signal: new AbortController().signal };
 
     assert.deepEqual(
@@ -80,7 +78,6 @@ test("network config changes mark restartControlRequired and do not hot-apply", 
 });
 
 test("config mutation routes require Owner authority across all Owner channels", async (t) => {
-    const changes = new ConfigChangeHub();
     const updates: string[] = [];
     const core = createObjectCore();
     t.after(() => core.dispose());
@@ -95,7 +92,7 @@ test("config mutation routes require Owner authority across all Owner channels",
             updateWebConfig: async () => ({}),
             validateConfigDraft: () => ({}),
         } as never,
-        changes,
+        { get revision() { return core.registry.revision; }, subscribe: () => undefined },
     );
     const registered = registerControlObjects(core, [spec]);
     t.after(registered.dispose);
@@ -104,7 +101,7 @@ test("config mutation routes require Owner authority across all Owner channels",
 
     for (const kind of ["local-owner", "web-session", "bearer", "oauth2", "pair-code"]) {
         await invokeOp.handle(
-            { id: `u-${kind}`, name: "invoke", payload: { input: {}, method: "update", path: "/control/config" } },
+            { id: `u-${kind}`, name: "invoke", payload: { input: {}, method: "update", path: "/config" } },
             { subject: { id: `sub-${kind}`, kind } } as never,
         );
     }
@@ -114,7 +111,7 @@ test("config mutation routes require Owner authority across all Owner channels",
         await assert.rejects(
             async () =>
                 await invokeOp.handle(
-                    { id: "deny", name: "invoke", payload: { input: {}, method: "update", path: "/control/config" } },
+                    { id: "deny", name: "invoke", payload: { input: {}, method: "update", path: "/config" } },
                     { subject } as never,
                 ),
             (error: unknown) =>

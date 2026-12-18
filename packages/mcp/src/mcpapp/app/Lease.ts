@@ -1,3 +1,4 @@
+import { Errors } from "@portable-devshell/shared";
 import {
     createHash,
     randomBytes,
@@ -161,7 +162,7 @@ export class McpAppLeaseStore {
         try {
             raw = await readFile(this.#filePath, "utf8");
         } catch (error) {
-            if (isMissing(error)) return;
+            if (Errors.isEnoent(error)) return;
             throw error;
         }
         const document = parseDocument(JSON.parse(raw) as unknown);
@@ -319,13 +320,4 @@ function parseLease(value: unknown): McpAppLeaseRecord | undefined {
         tokenHashes,
         updatedAt: lease.updatedAt,
     };
-}
-
-function isMissing(error: unknown): error is NodeJS.ErrnoException {
-    return (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "ENOENT"
-    );
 }

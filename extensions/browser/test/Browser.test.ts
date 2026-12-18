@@ -11,9 +11,7 @@ import {
 import { objects as capabilityObjects, validateCanonicalCapabilityObjectDescriptor, projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import type { CliModelCommandInvocationContext, CliNativeCommandInvocationContext } from "@portable-devshell/extension/cli";
 import type { CodeObjectBinding } from "@portable-devshell/extension/code";
-import { routes, streams } from "@portable-devshell/extension/control";
 import type { ExtensionDatabaseConnection, ExtensionSqlRow, ExtensionSqlValue } from "@portable-devshell/extension/database";
-import { provides as serviceProvides, type ExtensionServiceBinding } from "@portable-devshell/extension/service";
 import type { ExtensionWorkerProcess } from "@portable-devshell/extension/worker";
 import { BrowserRuntime } from "../src/Browser.js";
 import { browserCapability, browserCapabilityDescriptor } from "../src/BrowserCapability.js";
@@ -206,14 +204,14 @@ describe("BrowserRuntime.retire serialization", () => {
 });
 
 describe("Browser extension capability and index.ts handlers", () => {
-    const expectedPoints = ["capability.objects", "control.routes", "control.streams", "services.provides", "skill.entries", "web.applications"];
+    const expectedPoints = ["capability.objects", "skill.entries", "web.applications"];
 
     it("declares capability.objects stub in devshell-extension.json and compiled descriptor in dist/devshell-extension.json", async () => {
         const sourceText = await readFile(new URL("../devshell-extension.json", import.meta.url), "utf8");
         assert.ok(sourceText.includes('\n  "id": "browser"'), "source manifest must be 2-space indented");
         const source = parseExtensionManifest(JSON.parse(sourceText) as unknown);
         assert.deepEqual(Object.keys(source.extensions).sort(), expectedPoints);
-        assert.deepEqual(source.extensions["capability.objects"], [{ id: "browser" }]);
+        assert.deepEqual(source.extensions["capability.objects"], [{ id: "browser" }, { id: "browser-viewer" }]);
 
         const distText = await readFile(new URL("../dist/devshell-extension.json", import.meta.url), "utf8");
         assert.ok(distText.includes('\n  "id": "browser"'), "dist manifest must be 2-space indented");
@@ -256,13 +254,14 @@ describe("Browser extension capability and index.ts handlers", () => {
 
     it("validates identity(target) in browser-frames and reports missing capabilities clearly", async () => {
         const { getBinding } = await setupBrowser();
-        const streamHandler = getBinding<(s: { write(b: Uint8Array): Promise<void> }, req: { payload?: ExtensionJsonValue }, inv: { peer: string; signal: AbortSignal }) => Promise<void>>(streams, "browser-frames");
-        const routeHandler = getBinding<(req: { payload?: ExtensionJsonValue }, inv: { peer: string; signal: AbortSignal }) => Promise<ExtensionJsonValue>>(routes, "browser-request");
+        const viewer = getBinding<CodeObjectBinding>(capabilityObjects, "browser-viewer");
         const signal = new AbortController().signal;
+        const webCtx = { ...codeCtx(signal), peer: "web" as const };
+        const noopStream = { async close() {}, async send() {}, async write() {} };
 
-        await assert.rejects(streamHandler({ async write() {} }, { payload: { instance: "dev", profile: "../escape" } }, { peer: "web", signal }), /Invalid browser profile name\./);
-        await assert.rejects(routeHandler({ payload: { op: "runtimes" } }, { peer: "web", signal }), /Browser extension requires the "instanceObserve" capability\./);
-        await assert.rejects(routeHandler({ payload: { op: "bundles" } }, { peer: "web", signal }), /Browser extension requires the "assets" capability\./);
+        await assert.rejects(Promise.resolve(viewer.subscribe!(noopStream, { instance: "dev", profile: "../escape" }, webCtx)), /Invalid browser profile name\./);
+        await assert.rejects(Promise.resolve(viewer.invoke("request", { op: "runtimes" }, webCtx)), /Browser extension requires the "instanceObserve" capability\./);
+        await assert.rejects(Promise.resolve(viewer.invoke("request", { op: "bundles" }, webCtx)), /Browser extension requires the "assets" capability\./);
     });
 
     it("registers capability.objects binding for devshell.browser with profile handles and workspace check", async () => {
@@ -310,12 +309,12 @@ describe("Browser extension capability and index.ts handlers", () => {
                 },
             },
         });
-        const binding = getBinding<ExtensionServiceBinding>(serviceProvides, "browser.render-extract@1");
-        const svcCtx = { callerExtensionId: "web", instance: "local", signal: new AbortController().signal };
+        const binding = getBinding<CodeObjectBinding>(capabilityObjects, "browser");
+        const svcCtx = codeCtx(new AbortController().signal, { instance: "local" });
 
         assert.deepEqual(await binding.invoke("renderExtract", { url: "https://example.com/" }, svcCtx), expected);
         assert.deepEqual(ops, ["open", "render-extract"]);
-        await assert.rejects(() => binding.invoke("renderExtract", { url: "file:///etc/passwd" }, svcCtx), /http\(s\) URL/u);
+        await assert.rejects(() => Promise.resolve(binding.invoke("renderExtract", { url: "file:///etc/passwd" }, svcCtx)), /http\(s\) URL/u);
     });
 
     it("supports GNU-style --instance ordering for runtime list, 2-positional runtime install, and defaultInstance omission", async () => {
@@ -377,15 +376,16 @@ describe("Browser extension capability and index.ts handlers", () => {
                 },
             },
         });
-        const route = getBinding<(req: { payload?: ExtensionJsonValue }, inv: { peer: string; signal: AbortSignal; subject?: { id: string; kind: string } }) => Promise<ExtensionJsonValue>>(routes, "browser-request");
-        const stream = getBinding<(s: { write(b: Uint8Array): Promise<void> }, req: { payload?: ExtensionJsonValue }, inv: { peer: string; signal: AbortSignal; subject?: { id: string; kind: string } }) => Promise<void>>(streams, "browser-frames");
+        const viewer = getBinding<CodeObjectBinding>(capabilityObjects, "browser-viewer");
         const binding = getBinding<CodeObjectBinding>(capabilityObjects, "browser");
         const model = projectCapabilityObjectToCli(browserCapability.descriptor, binding, "model");
         const signal = new AbortController().signal;
+        const webCtx = (ctxId?: string) => ({ ...codeCtx(signal, ctxId === undefined ? {} : { ctxId }), peer: "web" as const });
+        const noopStream = { async close() {}, async send() {}, async write() {} };
 
-        await route({ payload: { args: ["open"], instance: "box-a", op: "command", profile: "default" } }, { peer: "web", signal });
-        const ownerStream = stream({ async write() {} }, { payload: { instance: "box-a", profile: "default" } }, { peer: "web", signal });
-        const ctx1Stream = stream({ async write() {} }, { payload: { instance: "box-a", profile: "default" } }, { peer: "web", signal, subject: { id: "ctx-1", kind: "context" } });
+        await viewer.invoke("request", { args: ["open"], instance: "box-a", op: "command", profile: "default" }, webCtx());
+        const ownerStream = viewer.subscribe!(noopStream, { instance: "box-a", profile: "default" }, webCtx());
+        const ctx1Stream = viewer.subscribe!(noopStream, { instance: "box-a", profile: "default" }, webCtx("ctx-1"));
         await model(["--profile", "isolated", "open"], modelCtx({ ctxId: "ctx-1", instance: "box-a", signal }));
         await model(["open"], modelCtx({ ctxId: "ctx-1", instance: "box-b", signal }));
         const ctx1Handle = await binding.openHandle!("default", codeCtx(signal, { ctxId: "ctx-1", instance: "box-a", parentCallId: "c1", requestId: "r1" }));

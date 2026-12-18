@@ -70,17 +70,13 @@
             "types": "./dist/domain/worker.d.ts",
             "default": "./dist/domain/worker.js"
         },
-        "./control": {
-            "types": "./dist/domain/control.d.ts",
-            "default": "./dist/domain/control.js"
-        },
         "./secret": {
             "types": "./dist/domain/secret.d.ts",
             "default": "./dist/domain/secret.js"
         },
-        "./service": {
-            "types": "./dist/domain/service.d.ts",
-            "default": "./dist/domain/service.js"
+        "./object": {
+            "types": "./dist/domain/object.d.ts",
+            "default": "./dist/domain/object.js"
         },
         "./skill": {
             "types": "./dist/domain/skill.d.ts",

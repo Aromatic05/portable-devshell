@@ -8,12 +8,7 @@ import {
     type ExtensionJsonValue,
 } from "@portable-devshell/extension";
 import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
-import {
-    routes as controlRoutes,
-    streams as controlStreams,
-    type ControlRouteBinding,
-    type ControlRouteScope,
-} from "@portable-devshell/extension/control";
+import type { CodeObjectInvocationContext } from "@portable-devshell/extension/code";
 import type { ExtensionContextEnvironmentRetiredEvent } from "@portable-devshell/extension/context";
 import type {
     ExtensionInstanceEventPublishCapability,
@@ -31,28 +26,25 @@ import {
 } from "@portable-devshell/extension/toolcall";
 import {
     runtimeErrorCodes,
+    type ContextMessageListInput,
+    type ContextMessageQueueInput,
     type ContextMessageReadResult,
     type ContextMessageRecord,
+    type JsonValue,
     type MessageEntry,
     type MessageListInput,
-    type JsonValue,
-    type ControlPortDefinition,
+    type MessagePreferencesPatch,
+    type MessagePreferencesSnapshot,
+    parseMessagePreferencesPatch,
     type MessageEventType,
 } from "@portable-devshell/shared";
 
-import {
-    CommentService,
-    createCommentRouteModule,
-} from "./comment/CommentService.js";
-import {
-    MessageService,
-    createMessageHistoryRouteModule,
-} from "./message/MessageService.js";
-import { createMessagePreferenceRouteModule } from "./message/preference/Route.js";
+import { CommentService } from "./comment/CommentService.js";
+import { MessageService } from "./message/MessageService.js";
 import { MessagePreferenceStore } from "./message/preference/Store.js";
 import { MessageStore } from "./message/store/MessageStore.js";
 import { migrateMessageDatabase } from "./message/migration/index.js";
-import { createMessageSubscriptionBinding } from "./message/Route.js";
+import { createMessageSubscriptionBinding } from "./message/Subscription.js";
 import { resolveToolCallHints } from "./hint/Resolver.js";
 import { mergeComments } from "./comment/Merge.js";
 import { CommentReportService } from "./comment/report/Service.js";
@@ -66,6 +58,8 @@ export {
     createProgressCapabilityBinding,
     memoryCapability,
     memoryCapabilityDescriptor,
+    messageCapability,
+    messageCapabilityDescriptor,
     progressCapability,
     progressCapabilityDescriptor,
 } from "./CommentCapability.js";
@@ -153,10 +147,6 @@ export interface MessageHistoryPort {
     ): Promise<void>;
 }
 
-export interface CommentRoutePort {
-    control(): readonly ControlPortDefinition[];
-    instance(instance: string): readonly ControlPortDefinition[];
-}
 
 interface CommentExtensionInstanceState {
     readonly comment: CommentService;
@@ -171,7 +161,6 @@ interface CommentExtensionInstanceState {
 export class CommentExtension {
     readonly comment: CommentPort;
     readonly messageHistory: MessageHistoryPort;
-    readonly routes: CommentRoutePort;
     readonly #database: ExtensionDatabaseCapability;
     readonly #preferences: MessagePreferenceStore;
     readonly #instances = new Map<string, CommentExtensionInstanceState>();
@@ -230,37 +219,39 @@ export class CommentExtension {
                 ),
         };
         this.messageHistory = Object.freeze(messageHistory);
-        const routes: CommentRoutePort = {
-            control: () => [createMessagePreferenceRouteModule(preferences)],
-            instance: (instance) => {
-                const state = this.#instances.get(instance);
-                if (state === undefined || !state.enabled) return [];
-                const contextMessages = createCommentRouteModule({
-                    list: async (input) =>
-                        await this.#require(instance).comment.list(input),
-                    queue: async (input) =>
-                        await this.#require(instance).comment.queue(input),
-                });
-                const history = createMessageHistoryRouteModule({
-                    list: async (input) =>
-                        await this.#require(instance).messageHistory.list(
-                            input,
-                        ),
-                });
-                return [
-                    {
-                        name: "message",
-                        operations: [
-                            ...contextMessages.operations,
-                            ...history.operations,
-                        ],
-                    },
-                ];
-            },
-        };
-        this.routes = Object.freeze(routes);
         this.#sync();
         this.#unsubscribe = this.#source.onChange(() => this.#sync());
+    }
+
+    async listContextMessages(
+        instance: string,
+        input: ContextMessageListInput = {},
+    ): Promise<ContextMessageRecord[]> {
+        return await this.#require(instance).comment.list(input);
+    }
+
+    async queueContextMessage(
+        instance: string,
+        input: ContextMessageQueueInput,
+    ): Promise<ContextMessageRecord> {
+        return await this.#require(instance).comment.queue(input);
+    }
+
+    async listMessageEntries(
+        instance: string,
+        input: MessageListInput = {},
+    ): Promise<MessageEntry[]> {
+        return await this.#require(instance).messageHistory.list(input);
+    }
+
+    async readMessagePreferences(): Promise<MessagePreferencesSnapshot> {
+        return await this.#preferences.read();
+    }
+
+    async updateMessagePreferences(
+        patch: MessagePreferencesPatch,
+    ): Promise<MessagePreferencesSnapshot> {
+        return await this.#preferences.update(patch);
     }
 
     readonly handoff = {
@@ -708,122 +699,135 @@ function registerCommentRoutes(
     source: BuiltinCommentInstanceSource,
     comment: CommentExtension,
 ): void {
-    context.register(
-        controlStreams,
-        "message-subscribe",
-        createMessageSubscriptionBinding(context.capabilities.instanceObserve!),
-    );
-    for (const route of [
-        {
-            id: "context-message-list",
-            module: "message",
-            operation: "listContextMessages",
-            scope: "instance",
+    const observe = context.capabilities.instanceObserve!;
+    const subscribe = createMessageSubscriptionBinding(observe);
+    context.register(capabilityObjects, "message", {
+        async invoke(method: string, input: ExtensionJsonValue, invocation: CodeObjectInvocationContext) {
+            await source.refresh();
+            const body = input && typeof input === "object" && !Array.isArray(input)
+                ? (input as Record<string, ExtensionJsonValue>)
+                : {};
+            const isPreference = method === "preferences" || method === "updatePreferences";
+            const destination = isPreference
+                ? "@control"
+                : (typeof body.instance === "string" && body.instance.length > 0 ? body.instance : invocation.instance);
+            if (!destination) {
+                throw new ExtensionError({ code: "control.invalidTarget", message: `Comment ${method} requires an instance.`, retryable: false });
+            }
+            const listOperation = method === "listContextMessages" || method === "listMessageEntries";
+            const lastSeq = listOperation ? (await observe.snapshot(destination)).lastSeq : undefined;
+            const { instance: _ignored, ...payload } = body;
+            let result: ExtensionJsonValue | undefined;
+            switch (method) {
+                case "listContextMessages":
+                    result = await comment.listContextMessages(destination, readMessageListInput(payload)) as unknown as ExtensionJsonValue;
+                    break;
+                case "queueContextMessage":
+                    result = await comment.queueContextMessage(destination, readContextMessageQueueInput(payload)) as unknown as ExtensionJsonValue;
+                    break;
+                case "listMessageEntries":
+                    result = await comment.listMessageEntries(destination, readMessageListInput(payload)) as unknown as ExtensionJsonValue;
+                    break;
+                case "preferences":
+                    result = await comment.readMessagePreferences() as unknown as ExtensionJsonValue;
+                    break;
+                case "updatePreferences":
+                    result = await comment.updateMessagePreferences(readMessagePreferencesPatch(payload)) as unknown as ExtensionJsonValue;
+                    break;
+                default:
+                    throw new ExtensionError({
+                        code: "control.methodNotFound",
+                        details: { destination, module: "message", operation: method },
+                        message: `Comment route message.${method} is unavailable for ${destination}.`,
+                        retryable: false,
+                    });
+            }
+            if (lastSeq === undefined) return result;
+            if (!Array.isArray(result)) {
+                throw new ExtensionError({
+                    code: "control.invalidTarget",
+                    message: `Comment ${method} returned a non-list result.`,
+                    retryable: false,
+                });
+            }
+            return method === "listContextMessages"
+                ? { lastSeq, messages: result }
+                : { entries: result, lastSeq };
         },
-        {
-            id: "context-message-queue",
-            module: "message",
-            operation: "queueContextMessage",
-            scope: "instance",
-        },
-        {
-            id: "message-list",
-            module: "message",
-            operation: "listMessageEntries",
-            scope: "instance",
-        },
-        {
-            id: "message-preferences",
-            module: "message",
-            operation: "preferences",
-            scope: "control",
-        },
-        {
-            id: "message-update-preferences",
-            module: "message",
-            operation: "updatePreferences",
-            scope: "control",
-        },
-    ] as const) {
-        context.register(
-            controlRoutes,
-            route.id,
-            createCommentRouteBinding(
-                source,
-                comment,
-                context.capabilities.instanceObserve!,
-                route,
-            ),
+        subscribe,
+    });
+}
+
+function readContextMessageQueueInput(value: JsonValue): ContextMessageQueueInput {
+    if (
+        !isRecord(value) ||
+        typeof value.ctxId !== "string" ||
+        typeof value.text !== "string" ||
+        Object.keys(value).some((key) => key !== "ctxId" && key !== "text")
+    ) {
+        throw invalidRouteInput(
+            "message.queueContextMessage requires only ctxId and text strings.",
         );
+    }
+    return { ctxId: value.ctxId, text: value.text };
+}
+
+function readMessageListInput(value: JsonValue): MessageListInput {
+    if (
+        !isRecord(value) ||
+        Object.keys(value).some(
+            (key) => !["before", "ctxId", "limit", "maxBytes"].includes(key),
+        )
+    ) {
+        throw invalidRouteInput(
+            "message list operations accept only before, ctxId, limit, and maxBytes.",
+        );
+    }
+    if (value.before !== undefined && typeof value.before !== "string")
+        throw invalidRouteInput("message list before must be a string.");
+    if (value.ctxId !== undefined && typeof value.ctxId !== "string")
+        throw invalidRouteInput("message list ctxId must be a string.");
+    if (
+        value.limit !== undefined &&
+        (typeof value.limit !== "number" || !Number.isSafeInteger(value.limit))
+    )
+        throw invalidRouteInput("message list limit must be an integer.");
+    if (
+        value.maxBytes !== undefined &&
+        (typeof value.maxBytes !== "number" || !Number.isSafeInteger(value.maxBytes))
+    )
+        throw invalidRouteInput("message list maxBytes must be an integer.");
+    return {
+        ...(value.before === undefined ? {} : { before: value.before }),
+        ...(value.ctxId === undefined ? {} : { ctxId: value.ctxId }),
+        ...(value.limit === undefined ? {} : { limit: Math.min(Math.max(value.limit, 1), 1_000) }),
+        ...(value.maxBytes === undefined ? {} : { maxBytes: Math.min(Math.max(value.maxBytes, 1), 1024 * 1024) }),
+    };
+}
+
+function readMessagePreferencesPatch(value: JsonValue): MessagePreferencesPatch {
+    try {
+        return parseMessagePreferencesPatch(value);
+    } catch (error) {
+        if (!(error instanceof TypeError)) throw error;
+        throw new ExtensionError({
+            code: "control.invalidTarget",
+            message: error.message,
+            retryable: false,
+        });
     }
 }
 
-function createCommentRouteBinding(
-    source: BuiltinCommentInstanceSource,
-    comment: CommentExtension,
-    observe: Pick<ExtensionInstanceObserveCapability, "snapshot">,
-    route: {
-        readonly module: string;
-        readonly operation: string;
-        readonly scope: ControlRouteScope;
-    },
-): ControlRouteBinding {
-    return async (request, invocation) => {
-        await source.refresh();
-        const modules =
-            route.scope === "control"
-                ? comment.routes.control()
-                : comment.routes.instance(invocation.destination);
-        const module = modules.find(
-            (candidate) => candidate.name === route.module,
-        );
-        const operation = module?.operations.find(
-            (candidate) => candidate.name === route.operation,
-        );
-        if (operation === undefined) {
-            throw new ExtensionError({
-                code: "control.methodNotFound",
-                details: {
-                    destination: invocation.destination,
-                    module: route.module,
-                    operation: route.operation,
-                },
-                message: `Comment route ${route.module}.${route.operation} is unavailable for ${invocation.destination}.`,
-                retryable: false,
-            });
-        }
-        // Capture the Instance event cursor before the database read. Events
-        // committed during the read will be replayed by subscribers from
-        // lastSeq + 1, so ViewModels cannot miss delivered Comments.
-        const listOperation =
-            route.operation === "listContextMessages" ||
-            route.operation === "listMessageEntries";
-        const lastSeq = listOperation
-            ? (await observe.snapshot(invocation.destination)).lastSeq
-            : undefined;
-        const result = (await operation.handle(
-            {
-                id: invocation.requestId,
-                name: route.operation,
-                ...(request.payload === undefined
-                    ? {}
-                    : { payload: request.payload as unknown as JsonValue }),
-                ...(request.seq === undefined ? {} : { seq: request.seq }),
-            },
-            undefined as never,
-        )) as unknown as ExtensionJsonValue | undefined;
-        if (lastSeq === undefined) return result;
-        if (!Array.isArray(result)) {
-            throw new ExtensionError({
-                code: "control.invalidTarget",
-                message: `Comment ${route.operation} returned a non-list result.`,
-                retryable: false,
-            });
-        }
-        return route.operation === "listContextMessages"
-            ? { lastSeq, messages: result }
-            : { entries: result, lastSeq };
-    };
+function invalidRouteInput(message: string): Error {
+    return new ExtensionError({
+        code: "control.invalidTarget",
+        message,
+        retryable: false,
+    });
+}
+
+function isRecord(value: JsonValue): value is Record<string, JsonValue> {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 class BuiltinCommentInstanceSource implements CommentInstanceSource {

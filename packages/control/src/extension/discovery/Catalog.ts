@@ -1,4 +1,4 @@
-import { routes, streams, type ControlRouteDeclaration } from "@portable-devshell/extension/control";
+import { Input } from "@portable-devshell/shared";
 import type {
     ExtensionManifest,
     ExtensionPointDeclaration,
@@ -7,7 +7,6 @@ import type {
 
 import { ExtensionPointRegistry } from "../registration/PointRegistry.js";
 import { readExtensionDeclarations } from "../registration/Registration.js";
-import { registrationKey } from "../../util/Input.js";
 
 export interface ExtensionCatalogRegistration {
     readonly declaration: ExtensionPointDeclaration;
@@ -33,7 +32,7 @@ export class ExtensionCatalog {
     }
 
     get(pointId: string, id: string): ExtensionCatalogRegistration | undefined {
-        return this.#registrations.get(registrationKey(pointId, id));
+        return this.#registrations.get(Input.registrationKey(pointId, id));
     }
 
     getExtension(extensionId: string): ExtensionCatalogGeneration | undefined {
@@ -105,7 +104,7 @@ export class ExtensionCatalog {
         );
         for (const registration of registrations) {
             this.#registrations.set(
-                registrationKey(registration.pointId, registration.id),
+                Input.registrationKey(registration.pointId, registration.id),
                 registration,
             );
         }
@@ -135,7 +134,7 @@ export class ExtensionCatalog {
         );
         for (const registration of registrations) {
             const existing = this.#registrations.get(
-                registrationKey(registration.pointId, registration.id),
+                Input.registrationKey(registration.pointId, registration.id),
             );
             if (existing === undefined || existing.extensionId === extensionId)
                 continue;
@@ -143,22 +142,6 @@ export class ExtensionCatalog {
                 `Extension registration conflict for ${registration.pointId}/${registration.id}: ` +
                     `${extensionId} and ${existing.extensionId}.`,
             );
-        }
-        const addresses = new Set<string>();
-        const retained = [...this.#registrations.values()].filter(
-            (entry) => entry.extensionId !== extensionId,
-        );
-        for (const entry of [...retained, ...registrations]) {
-            if (entry.pointId !== routes.id && entry.pointId !== streams.id) continue;
-            const declaration = entry.declaration as ControlRouteDeclaration;
-            // Operations and streams share the endpoint module namespace.
-            const key = JSON.stringify([declaration.scope, declaration.module, declaration.operation]);
-            if (addresses.has(key)) {
-                throw new TypeError(
-                    `Control route ${declaration.scope}/${declaration.module}/${declaration.operation} is registered more than once.`,
-                );
-            }
-            addresses.add(key);
         }
         return registrations;
     }

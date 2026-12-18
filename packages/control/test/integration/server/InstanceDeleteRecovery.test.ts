@@ -23,7 +23,7 @@ import { ControlConfigStore } from "../../../src/config/store/index.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 import { resolveTestWorkerBinary } from "../../../../../test/TestPlatformSupport.ts";
 import { ConfigEngine } from "../../../src/config/engine/index.ts";
-import { InstanceChangeHub } from "../../../src/instance/Change.ts";
+import { ObjectRegistry } from "../../../src/object/Public.ts";
 import { InstanceRegistry } from "../../../src/instance/Registry.ts";
 import { InstanceEditorCoordinator } from "../../../src/instance/editor/index.ts";
 import { InstanceCreateCoordinator } from "../../../src/instance/editor/create/index.ts";
@@ -184,19 +184,18 @@ test("historical unreachable-provider cleanup debts no longer block same-name re
             mcp: { enabled: true },
         },
     ] as const;
-    const cleanupFile = new ControlPathHome(home).lifecycleCleanupFile;
-    await mkdir(dirname(cleanupFile), { recursive: true });
-    await writeFile(
-        cleanupFile,
-        JSON.stringify(
-            drafts.map((draft) => ({
-                instance: toConfigInstanceDraft(
-                    normalizeConfigInstanceDraft(draft),
-                ),
+    const seedRegistry = new ObjectRegistry(join(new ControlPathHome(home).controlHomeDir, "control.sqlite3"));
+    await seedRegistry.state<Record<string, unknown>>("/instances/cleanup-debt", "instances.cleanupDebt", {}, "sqlite").update(() =>
+        Object.fromEntries(drafts.map((draft) => [
+            `legacy:${draft.name}`,
+            {
+                generationId: `legacy:${draft.name}`,
+                instance: toConfigInstanceDraft(normalizeConfigInstanceDraft(draft)),
                 operation: "delete",
-            })),
-        ),
+            },
+        ])),
     );
+    seedRegistry.dispose();
 
     const control = new Control({
         configStore: store,
@@ -225,11 +224,16 @@ test("historical unreachable-provider cleanup debts no longer block same-name re
         const result = await instances.deleteInstance(draft.name);
         assert.equal(result.cleanupPending, false, draft.name);
     }
-    const retained = JSON.parse(await readFile(cleanupFile, "utf8")) as Array<{
-        generationId?: string;
-        orphaned?: boolean;
-        instance: { name: string };
-    }>;
+    const inspectRegistry = new ObjectRegistry(join(new ControlPathHome(home).controlHomeDir, "control.sqlite3"));
+    t.after(() => inspectRegistry.dispose());
+    const retained = Object.values(
+        inspectRegistry.state<Record<string, { generationId?: string; orphaned?: boolean; instance: { name: string } }>>(
+            "/instances/cleanup-debt",
+            "instances.cleanupDebt",
+            {},
+            "sqlite",
+        ).get(),
+    );
     assert.ok(retained.every((record) => record.orphaned === true));
     assert.equal(new Set(retained.map((record) => record.generationId)).size, retained.length);
     assert.ok(retained.every((record) => drafts.some((draft) => draft.name === record.instance.name)));
@@ -259,7 +263,7 @@ test("same-name creation waits for old provider cleanup and recovery cannot eras
     await original.supervision.lifecycle.start();
     assert.equal(original.supervision.snapshot().ready, true);
     const registry = new InstanceRegistry([original]);
-    const changes = new InstanceChangeHub();
+    const objectRegistry = new ObjectRegistry();
     const store = new ControlConfigStore();
     const engine = new ConfigEngine({
         configStore: store,
@@ -273,11 +277,9 @@ test("same-name creation waits for old provider cleanup and recovery cannot eras
             return createTestInstance(next);
         },
         finalizeRuntimeInstance: async (descriptor: typeof original) => descriptor.close(),
-        engine, instanceChanges: changes, instanceRegistry: registry,
+        engine, objectRegistry, instanceRegistry: registry,
     };
-    const editor = new InstanceEditorCoordinator({
-        ...runtime, cleanupDebtFile: new ControlPathHome(home).lifecycleCleanupFile,
-    });
+    const editor = new InstanceEditorCoordinator(runtime);
     const creator = new InstanceCreateCoordinator({
         ...runtime,
         assertCleanupSettled(name, reconcile) {

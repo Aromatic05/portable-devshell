@@ -29,6 +29,7 @@ test("Comment Extension declares stable ToolCall hook priorities", () => {
     assert.deepEqual(manifest.extensions?.["capability.objects"], [
         { id: "memory" },
         { id: "progress" },
+        { id: "message" },
     ]);
     assert.equal(manifest.extensions?.["cli.native-commands"], undefined);
     assert.equal(manifest.extensions?.["cli.model-commands"], undefined);
@@ -123,7 +124,7 @@ test("Comment Extension activates from observe and event-publish capabilities wi
     t.after(async () => await deactivate());
 
     await activate(context);
-    assert.equal(registrations.length, 14);
+    assert.equal(registrations.length, 9);
     assert.deepEqual(
         registrations.map(({ id, pointId }) => ({ id, pointId })),
         [
@@ -134,15 +135,7 @@ test("Comment Extension activates from observe and event-publish capabilities wi
             { id: "memory-auto", pointId: "toolcall.rewrite" },
             { id: "mailing-trigger", pointId: "toolcall.rewrite" },
             { id: "memory", pointId: "capability.objects" },
-            { id: "message-subscribe", pointId: "control.streams" },
-            { id: "context-message-list", pointId: "control.routes" },
-            { id: "context-message-queue", pointId: "control.routes" },
-            { id: "message-list", pointId: "control.routes" },
-            { id: "message-preferences", pointId: "control.routes" },
-            {
-                id: "message-update-preferences",
-                pointId: "control.routes",
-            },
+            { id: "message", pointId: "capability.objects" },
             { id: "progress", pointId: "capability.objects" },
         ],
     );

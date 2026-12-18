@@ -1,6 +1,5 @@
-import { statelessMcpContextId } from "@portable-devshell/shared";
+import { statelessMcpContextId, Format } from "@portable-devshell/shared";
 import { type BoxModel } from "../../../../layout/Box.js";
-import { workspaceFolderName } from "../../../presentation/Workspace.js";
 import { type TuiAppState } from "../../../../state/store/Model.js";
 import type { TuiDomainReader } from "../../../../app/control/Reader.js";
 import { compactSummary, formatField, makeBox } from "../../Support.js";
@@ -106,7 +105,7 @@ export function buildAuditContextListBoxes(
                     ? "Stateless"
                     : context.workspace === undefined
                       ? context.label
-                      : workspaceFolderName(context.workspace),
+                      : Format.workspaceName(context.workspace),
         }),
     );
 }

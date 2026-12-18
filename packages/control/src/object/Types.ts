@@ -1,10 +1,10 @@
-import { resolveOwnerControlChannel, type ControlPeerSubject, type ControlPortContext, type JsonValue } from "@portable-devshell/shared";
+import { resolveOwnerControlChannel, type ControlPeerSubject, type ControlPortContext, type DevObjectStatus, type JsonValue, type MessageStream, type TreeNodeKind, Input } from "@portable-devshell/shared";
 
 export const CONTROL_ROOT_UUID = "00000000-0000-4000-8000-000000000001";
 export const DEVSHELL_CONTEXT_NAMESPACE = "6ba7b814-9dad-11d1-80b4-00c04fd430c8";
 
 export type DevObjectKind = "capability" | "context" | "control" | "instance-bundle";
-export type DevObjectStatus = "active" | "disabled" | "removed" | "stopped";
+export type { DevObjectStatus, TreeNodeKind };
 export type ObjectVisibility = "caller" | "context" | "owner" | "public";
 export type ObjectAudience = "human" | "model";
 export type OwnerChannel = "bearer-token" | "local-socket" | "oauth2" | "pair-code" | "web-session";
@@ -32,14 +32,15 @@ export type ObjectRef =
     | { readonly createdAt?: string; readonly kind: "mask"; readonly targetInstanceId: string };
 
 export interface ObjectMethodDescriptor {
+    readonly audiences?: readonly ("native" | "model")[];
     readonly description?: string; readonly inputSchema?: JsonValue; readonly maintenanceWhenDisabled?: boolean;
     readonly mutating?: boolean; readonly name: string; readonly outputSchema?: JsonValue;
     readonly requiresWorkspace?: boolean; readonly summary?: string; readonly visibility: ObjectVisibility;
 }
 export interface ObjectDefinition { readonly id: string; readonly kind: DevObjectKind; readonly methods: readonly ObjectMethodDescriptor[]; readonly scope: "context" | "control" | "instance"; readonly summary?: string; }
-export interface DevObject { readonly ctxId?: string; readonly definitionId: string; readonly instanceId?: string; readonly instanceName?: string; readonly kind: DevObjectKind; readonly objectId: string; readonly revision: number; readonly status: DevObjectStatus; readonly uuid: string; }
+export interface DevObject { readonly ctxId?: string; readonly definitionId: string; readonly instanceId?: string; readonly instanceName?: string; readonly kind: DevObjectKind; readonly nodeKind?: TreeNodeKind; readonly objectId: string; readonly path?: string; readonly revision: number; readonly status: DevObjectStatus; readonly uuid: string; }
 export interface InstanceObjectRecord { readonly controlMounts?: Readonly<Record<string, readonly string[]>>; readonly enabled: boolean; readonly id: string; readonly name: string; readonly provider: "docker" | "local" | "podman" | "reverse" | "ssh"; readonly remoteAcl: readonly string[]; readonly revision: number; readonly status: DevObjectStatus; }
-export interface ContextObjectRecord { readonly ctxId: string; readonly entryInstanceId: string; readonly revision: number; readonly stateless: boolean; readonly status: DevObjectStatus; readonly uuid: string; }
+export interface ContextObjectRecord { readonly ctxId: string; readonly entryInstanceId: string; readonly maskedInstanceIds?: readonly string[]; readonly revision: number; readonly stateless: boolean; readonly status: DevObjectStatus; readonly uuid: string; }
 export interface ObjectHandle {
     readonly bundlePermission?: BundlePermission; readonly bundleRefId?: string; readonly capabilityId?: string;
     readonly capabilityPermission?: CapabilityPermission; readonly capabilityRefId?: string; readonly controlRefId?: string;
@@ -63,6 +64,7 @@ export class ObjectError extends Error {
 
 export interface ObjectInvocationContext { readonly decision: AuthDecision; readonly portContext?: ControlPortContext; readonly principal: Principal; readonly signal: AbortSignal; }
 export type ObjectMethodHandler = (handle: ObjectHandle, method: string, input: JsonValue, context: ObjectInvocationContext) => Promise<JsonValue | undefined> | JsonValue | undefined;
+export type ObjectStreamHandler = (handle: ObjectHandle, stream: MessageStream, input: JsonValue, context: ObjectInvocationContext) => Promise<void> | void;
 export interface VisibleMethodEntry { readonly allowed: boolean; readonly descriptor: ObjectMethodDescriptor; readonly deniedReason?: string; }
 export interface VisibleObjectEntry { readonly definition: ObjectDefinition; readonly disabledMaintenanceFacet?: boolean; readonly handle: ObjectHandle; readonly methods: readonly VisibleMethodEntry[]; }
 
@@ -106,7 +108,7 @@ export function intersectBundlePermissions(existing?: BundlePermission, live?: B
             const next = intersectLists(l, r);
             return next === undefined ? undefined : [...next];
         }) : undefined;
-    return compact<BundlePermission>({
+    return Input.compact<BundlePermission>({
         allowCapabilities: intersectLists(existing.allowCapabilities, live.allowCapabilities), allowMethods,
         denyCapabilities: unionLists(existing.denyCapabilities, live.denyCapabilities),
         readOnly: existing.readOnly || live.readOnly || undefined, requireWorkspace: existing.requireWorkspace || live.requireWorkspace || undefined,
@@ -115,20 +117,14 @@ export function intersectBundlePermissions(existing?: BundlePermission, live?: B
 
 export function intersectCapabilityPermissions(existing?: CapabilityPermission, live?: CapabilityPermission): CapabilityPermission | undefined {
     if (existing === undefined || live === undefined) return existing ?? live;
-    return compact<CapabilityPermission>({
+    return Input.compact<CapabilityPermission>({
         allowedMethods: intersectLists(existing.allowedMethods, live.allowedMethods),
         deniedMethods: unionLists(existing.deniedMethods, live.deniedMethods),
         readOnly: existing.readOnly || live.readOnly || undefined,
     });
 }
 
-export function compact<T extends object>(obj: T): T {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(obj)) if (v !== undefined) out[k] = v;
-    return out as T;
-}
-
-export const freezeCompact = <T extends object>(obj: T): T => Object.freeze(compact(obj));
+export const freezeCompact = <T extends object>(obj: T): T => Object.freeze(Input.compact(obj));
 export const own = <V>(rec: Readonly<Record<string, V>> | undefined, key: string): V | undefined => rec && Object.hasOwn(rec, key) ? rec[key] : undefined;
 export const defineOwn = <V>(target: Record<string, V>, key: string, value: V): void => { Object.defineProperty(target, key, { configurable: false, enumerable: true, value, writable: false }); };
 export const isValidSegment = (v: string): boolean => v.length > 0 && v.trim() === v && v !== "." && v !== ".." && !v.includes("/") && !v.includes("\\") && !v.includes("\0");

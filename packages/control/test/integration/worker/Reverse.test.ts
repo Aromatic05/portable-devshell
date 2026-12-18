@@ -32,6 +32,7 @@ import { Control } from "../../../src/Control.ts";
 import { ControlFactory } from "../../../src/Factory.ts";
 import type { InstanceRegistry } from "../../../src/instance/Registry.ts";
 import { ControlPathHome } from "@portable-devshell/shared";
+import { ObjectRegistry } from "../../../src/object/Public.ts";
 import { ReverseCredentialStore } from "../../../src/instance/reverse/credential/Store.ts";
 import {
     encodeGlobalConfig,
@@ -248,11 +249,14 @@ test(
             "utf8",
         );
 
-        const credentialStore = new ReverseCredentialStore(homeDirectory);
+        const objectRegistry = new ObjectRegistry(join(new ControlPathHome(homeDirectory).controlHomeDir, "control.sqlite3"));
+        t.after(() => objectRegistry.dispose());
+        const credentialStore = new ReverseCredentialStore(objectRegistry);
         const code = await credentialStore.createDeviceCode("reverse-test");
         const credential = await credentialStore.consumeDeviceCode(
             code.deviceCode,
         );
+        objectRegistry.dispose();
         const workerHome = join(homeDirectory, ".devshell", "reverse-test");
         await mkdir(join(workerHome, "state"), { recursive: true });
         await mkdir(join(workerHome, "logs"), { recursive: true });
@@ -399,15 +403,19 @@ test(
 
         const transfer = await request(
             server.socketPath,
-            "artifact.startTransfer",
+            "object.invoke",
             "@control",
             {
-                instance: "reverse-test",
-                sourcePath: `./${artifactSourceName}`,
-                sourceWorkspace: workspace,
-                targetInstance: "reverse-test",
-                targetPath: `./${artifactTargetName}`,
-                targetWorkspace: workspace,
+                input: {
+                    instance: "reverse-test",
+                    sourcePath: `./${artifactSourceName}`,
+                    sourceWorkspace: workspace,
+                    targetInstance: "reverse-test",
+                    targetPath: `./${artifactTargetName}`,
+                    targetWorkspace: workspace,
+                },
+                method: "startTransfer",
+                path: "/artifacts",
             },
         );
         const transferId = transfer.transfer.transferId as string;
@@ -415,9 +423,9 @@ test(
             async () => {
                 const status = await request(
                     server.socketPath,
-                    "artifact.getTransfer",
+                    "object.invoke",
                     "@control",
-                    { transferId },
+                    { input: { transferId }, method: "getTransfer", path: "/artifacts" },
                 );
                 if (status.status === "failed") {
                     throw new Error(
@@ -817,9 +825,12 @@ test("T2 old Reverse Worker upgrades before the new version becomes Ready", {
         enabled: true, name: "reverse-upgrade", provider: "reverse",
         logs: { eventBufferSize: 50 }, mcp: { enabled: true },
     }));
-    const credentialStore = new ReverseCredentialStore(home);
+    const objectRegistry = new ObjectRegistry(join(new ControlPathHome(home).controlHomeDir, "control.sqlite3"));
+    t.after(() => objectRegistry.dispose());
+    const credentialStore = new ReverseCredentialStore(objectRegistry);
     const code = await credentialStore.createDeviceCode("reverse-upgrade");
     const credential = await credentialStore.consumeDeviceCode(code.deviceCode);
+    objectRegistry.dispose();
     const workerHome = join(home, ".devshell", "reverse-upgrade");
     for (const child of ["state", "logs", "artifacts"])
         await mkdir(join(workerHome, child), { recursive: true });
@@ -943,9 +954,9 @@ test(
         await pointProxyAtControlMcp(proxy, server.socketPath);
 
         const enroll = async (replaceRunning = false) => {
-            const code = await new ReverseCredentialStore(
-                controlHome,
-            ).createDeviceCode("reverse-reenroll");
+            const objectRegistry = new ObjectRegistry(join(paths.controlHomeDir, "control.sqlite3"));
+            const code = await new ReverseCredentialStore(objectRegistry).createDeviceCode("reverse-reenroll");
+            objectRegistry.dispose();
             const result = await execFileAsync(
                 workerBinary!,
                 [

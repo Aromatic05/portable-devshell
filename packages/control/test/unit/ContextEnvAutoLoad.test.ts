@@ -13,11 +13,13 @@ import {
 import type { PrepareLocalOptions } from "../../src/context/Api.js";
 import { installContextTools } from "../../src/context/tool/Runtime.js";
 import { WorkspaceEnvStore } from "../../src/instance/env/Store.js";
+import { ObjectRegistry } from "../../src/object/Public.js";
 
 test("environ_info auto-loads workspace env peers, respects ACL/mask, and reports available/unavailable peers in comment", async () => {
     const home = await mkdtemp(join(tmpdir(), "devshell-ctx-env-"));
+    const objectRegistry = new ObjectRegistry(join(home, "control.sqlite3"));
     try {
-        const store = new WorkspaceEnvStore(home, () => false);
+        const store = new WorkspaceEnvStore(() => false, objectRegistry);
         await store.set({
             description: "Linux dev host",
             environments: [
@@ -185,6 +187,7 @@ test("environ_info auto-loads workspace env peers, respects ACL/mask, and report
             "ACL-blocked and masked hosts must never leak into environ_info comments",
         );
     } finally {
+        objectRegistry.dispose();
         await rm(home, { force: true, recursive: true });
     }
 });

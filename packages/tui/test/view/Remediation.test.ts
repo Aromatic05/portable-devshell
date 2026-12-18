@@ -299,7 +299,7 @@ test("T08 Space expands a long Goal and End reveals the final objective in Ink",
 test("X02 history failure renders an error and retry hint instead of an empty thread", async () => {
     const h = round6Tui();
     h.domains.setContexts([context as never]);
-    h.domains.messageHistory.patch({
+    h.domains.messages.patch({
         context: {
             instance: "alpha",
             ctxId: "old",
@@ -331,7 +331,7 @@ test("X02 history failure renders an error and retry hint instead of an empty th
 test("X06 failed queued Comment renders its delivery error without dropping the body", async () => {
     const h = round6Tui();
     h.domains.setContexts([context as never]);
-    h.domains.messageHistory.patch({
+    h.domains.messages.patch({
         context: {
             instance: "alpha",
             ctxId: "old",

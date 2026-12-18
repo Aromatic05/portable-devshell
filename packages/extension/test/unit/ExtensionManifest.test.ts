@@ -49,9 +49,9 @@ test("Extension manifest accepts only the resource capability taxonomy and stati
                 "instance.events.publish",
                 "instance.manage",
                 "instance.observe",
+                "objects",
                 "processes",
                 "secrets",
-                "services",
                 "toolcall.history",
                 "worker.delegate",
                 "worker.execute",
@@ -432,7 +432,7 @@ test("Extension manifest validates static secrets.slots declarations", () => {
 test("Extension manifest validates extensionDependencies and optionalExtensionDependencies", () => {
     const manifest = parseExtensionManifest({
         ...base,
-        capabilities: ["services"],
+        capabilities: ["objects"],
         extensionDependencies: {
             core: "^1.0.0",
         },

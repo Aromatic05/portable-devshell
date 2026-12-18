@@ -1,9 +1,9 @@
+import { Input } from "@portable-devshell/shared";
 import type {
     ExtensionSecretCapability,
     ExtensionSecretMetadata,
     ExtensionSecretValue,
 } from "@portable-devshell/extension/secret";
-
 import type { PersistentSecretStoreApi } from "../../../../secret/Api.js";
 
 export interface ExtensionSecretCapabilityControlOptions {
@@ -20,86 +20,60 @@ export interface ExtensionSecretCapabilityControlOptions {
  * secrets are inaccessible.
  */
 export class ExtensionSecretCapabilityControl implements ExtensionSecretCapability {
-    readonly #allowed: boolean;
-    readonly #extensionId: string;
-    readonly #onConsumed?: (scope: string, key: string) => void;
+    readonly #options: ExtensionSecretCapabilityControlOptions;
     readonly #scope: string;
-    readonly #vault?: PersistentSecretStoreApi;
 
     constructor(options: ExtensionSecretCapabilityControlOptions) {
-        this.#allowed = options.allowed;
-        this.#extensionId = options.extensionId;
-        this.#onConsumed = options.onConsumed;
+        this.#options = options;
         this.#scope = `extension:${options.extensionId}`;
-        this.#vault = options.vault;
     }
 
     async get(key: string): Promise<ExtensionSecretValue | undefined> {
-        this.#assertAllowed();
-        const resolved = this.#requireVault().get(this.#scope, key);
-        if (resolved === undefined) return undefined;
-        if (resolved.metadata.visibility === "user-only") return undefined;
-        this.#onConsumed?.(this.#scope, key);
+        const resolved = this.#vault().get(this.#scope, key);
+        if (resolved === undefined || resolved.metadata.visibility === "user-only") return undefined;
+        this.#options.onConsumed?.(this.#scope, key);
         return Object.freeze({
+            ...Input.compact({ utf8: resolved.utf8 }),
             base64: resolved.base64,
             key: resolved.key,
             metadata: toPublicMetadata(resolved.metadata),
-            ...(resolved.utf8 === undefined ? {} : { utf8: resolved.utf8 }),
         });
     }
 
     async has(key: string): Promise<boolean> {
-        this.#assertAllowed();
-        const resolved = this.#requireVault().get(this.#scope, key);
-        if (resolved === undefined) return false;
-        return resolved.metadata.visibility !== "user-only";
+        const resolved = this.#vault().get(this.#scope, key);
+        return resolved !== undefined && resolved.metadata.visibility !== "user-only";
     }
 
     async list(): Promise<readonly ExtensionSecretMetadata[]> {
-        this.#assertAllowed();
-        return this.#requireVault()
-            .list({
-                scope: this.#scope,
-                visibilities: ["model-hidden", "model-blind"],
-            })
+        return this.#vault()
+            .list({ scope: this.#scope, visibilities: ["model-hidden", "model-blind"] })
             .map(toPublicMetadata);
     }
 
-    #assertAllowed(): void {
-        if (this.#allowed) return;
-        throw new Error(
-            `Extension ${this.#extensionId} did not declare the secrets capability.`,
-        );
-    }
-
-    #requireVault(): PersistentSecretStoreApi {
-        if (this.#vault === undefined) {
-            throw new Error(
-                "Control persistent secret vault is unavailable.",
-            );
+    #vault(): PersistentSecretStoreApi {
+        if (!this.#options.allowed) {
+            throw new Error(`Extension ${this.#options.extensionId} did not declare the secrets capability.`);
         }
-        return this.#vault;
+        if (this.#options.vault === undefined) throw new Error("Control persistent secret vault is unavailable.");
+        return this.#options.vault;
     }
 }
 
-function toPublicMetadata(
-    entry: {
-        readonly bytes: number;
-        readonly createdAtMs: number;
-        readonly expiresAtMs?: number;
-        readonly key: string;
-        readonly persistence: "persistent";
-        readonly scope: string;
-        readonly updatedAtMs: number;
-        readonly visibility: "model-hidden" | "model-blind" | "user-only";
-    },
-): ExtensionSecretMetadata {
+function toPublicMetadata(entry: {
+    readonly bytes: number;
+    readonly createdAtMs: number;
+    readonly expiresAtMs?: number;
+    readonly key: string;
+    readonly persistence: "persistent";
+    readonly scope: string;
+    readonly updatedAtMs: number;
+    readonly visibility: "model-hidden" | "model-blind" | "user-only";
+}): ExtensionSecretMetadata {
     return Object.freeze({
+        ...Input.compact({ expiresAtMs: entry.expiresAtMs }),
         bytes: entry.bytes,
         createdAtMs: entry.createdAtMs,
-        ...(entry.expiresAtMs === undefined
-            ? {}
-            : { expiresAtMs: entry.expiresAtMs }),
         key: entry.key,
         persistence: entry.persistence,
         scope: entry.scope,

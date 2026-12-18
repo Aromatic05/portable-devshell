@@ -2,10 +2,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import type { InstanceRegistry } from "../instance/Api.js";
-import type { RevocationLease } from "../object/Api.js";
+import type { ObjectRegistry, RevocationLease } from "../object/Api.js";
 import type {
     ArtifactDirectoryCommitInput,
     ArtifactDirectoryRecord,
+    ArtifactEventType,
     ArtifactImageContent,
     ArtifactSnapshot,
     ArtifactShareInput,
@@ -19,8 +20,11 @@ import type {
     ArtifactViewImageResult,
     ControlConfig,
     ControlPathHome,
+    JsonValue,
     MessageStream,
 } from "@portable-devshell/shared";
+
+export type ArtifactEventRecorder = (instance: string, type: ArtifactEventType, data?: JsonValue) => void;
 
 export interface ArtifactHttpHost {
     registerRawRoute(
@@ -38,6 +42,7 @@ export interface ArtifactRuntimeOptions {
     controlPaths: ControlPathHome;
     homeDirectory?: string;
     instances: InstanceRegistry;
+    objectRegistry: ObjectRegistry;
 }
 
 export interface ArtifactDirectoryManifestResult {

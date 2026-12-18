@@ -1,18 +1,14 @@
 import {
     createRemoteError,
     type JsonValue,
+    ControlObject,
+    Input,
+    type ControlObjectInvocationContext,
+    type ControlObjectSpec,
 } from "@portable-devshell/shared";
 
 import type { ContextSecretSource, SecretServiceApi, SecretSshLocation, SecretSshTransport } from "./Api.js";
 import { validateSecretVisibility } from "./PersistentSecretStore.js";
-import {
-    defineControlObject,
-    ownerRead,
-    ownerWrite,
-    type ControlObjectInvocationContext,
-    type ControlObjectSpec,
-} from "../util/ControlObject.js";
-import { readRecord as readInputRecord, readString as readInputString } from "../util/Input.js";
 
 const VALID_SOURCES = new Set<string>(["cli", "webui", "tui", "stdin", "worker-file", "ssh-file"]);
 
@@ -26,28 +22,28 @@ export function createSecretControlObject(service: SecretServiceApi): ControlObj
         });
     };
 
-    return defineControlObject({
-        objectId: "secret",
+    return ControlObject.define({
+        objectId: "/control/secret",
         methods: {
-            delete: ownerWrite((payload) => {
+            delete: ControlObject.ownerWrite((payload) => {
                 const v = readRecord(payload, "secret.delete");
                 return service.delete(readString(v.ctxId, "ctxId"), readString(v.key, "key")) as unknown as JsonValue;
             }),
-            list: ownerRead((payload) => {
+            list: ControlObject.ownerRead((payload) => {
                 const v = readRecord(payload, "secret.list");
                 return { secrets: service.list(readString(v.ctxId, "ctxId")) } as unknown as JsonValue;
             }),
-            persistentDelete: ownerWrite((payload) => {
+            persistentDelete: ControlObject.ownerWrite((payload) => {
                 const del = requirePersistent(service.deletePersistent);
                 const v = readRecord(payload, "secret.persistentDelete");
                 return del(readString(v.scope, "scope"), readString(v.key, "key")) as unknown as JsonValue;
             }),
-            persistentList: ownerRead((payload) => {
+            persistentList: ControlObject.ownerRead((payload) => {
                 const v = payload === undefined ? {} : readRecord(payload, "secret.persistentList");
                 const scope = optStr(v.scope);
                 return { secrets: service.listPersistent?.(scope === undefined ? {} : { scope }) ?? [] } as unknown as JsonValue;
             }),
-            persistentSet: ownerWrite((payload, context) => {
+            persistentSet: ControlObject.ownerWrite((payload, context) => {
                 const setPersistent = requirePersistent(service.setPersistent);
                 const v = readRecord(payload, "secret.persistentSet");
                 const ttlSec = optNum(v.ttlSec);
@@ -61,11 +57,11 @@ export function createSecretControlObject(service: SecretServiceApi): ControlObj
                     ...(visibility === undefined ? {} : { visibility }),
                 })) as unknown as JsonValue;
             }),
-            slots: ownerRead((payload) => {
+            slots: ControlObject.ownerRead((payload) => {
                 const v = payload === undefined ? {} : readRecord(payload, "secret.slots");
                 return { slots: service.listDeclaredSlots?.(optStr(v.extensionId)) ?? [] } as unknown as JsonValue;
             }),
-            putToFile: ownerWrite(async (payload, context) => {
+            putToFile: ControlObject.ownerWrite(async (payload, context) => {
                 const v = readRecord(payload, "secret.putToFile");
                 const mode = optNum(v.mode);
                 const path = optStr(v.path);
@@ -84,7 +80,7 @@ export function createSecretControlObject(service: SecretServiceApi): ControlObj
                     ...(workspace === undefined ? {} : { workspace }),
                 }, context.signal)) as unknown as JsonValue;
             }),
-            set: ownerWrite((payload, context) => {
+            set: ControlObject.ownerWrite((payload, context) => {
                 const v = readRecord(payload, "secret.set");
                 const ttlSec = optNum(v.ttlSec);
                 const instance = optStr(v.instance);
@@ -98,7 +94,7 @@ export function createSecretControlObject(service: SecretServiceApi): ControlObj
                     ...(ttlSec === undefined ? {} : { ttlSec }),
                 })) as unknown as JsonValue;
             }),
-            setFromFile: ownerWrite(async (payload, context) => {
+            setFromFile: ControlObject.ownerWrite(async (payload, context) => {
                 const v = readRecord(payload, "secret.setFromFile");
                 const maxBytes = optNum(v.maxBytes);
                 const path = optStr(v.path);
@@ -140,12 +136,7 @@ function readSource(raw: JsonValue | undefined, context: ControlObjectInvocation
     return peer === "web" ? "webui" : peer === "tui" ? "tui" : "cli";
 }
 
-const invalidSecretParams = (message: string) =>
-    createRemoteError({ code: "secret.invalidParams", message, retryable: false });
-const readRecord = (payload: JsonValue | undefined, operation: string) =>
-    readInputRecord<Record<string, JsonValue>>(payload, operation, invalidSecretParams);
-const readString = (value: JsonValue | undefined, field: string) =>
-    readInputString(value, field, undefined, invalidSecretParams);
+const { record: readRecord, string: readString } = Input.parser("secret.invalidParams");
 const optStr = (v: JsonValue | undefined): string | undefined =>
     typeof v === "string" && v.length > 0 ? v : undefined;
 const optNum = (v: JsonValue | undefined): number | undefined =>

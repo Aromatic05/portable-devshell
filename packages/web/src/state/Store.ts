@@ -1,3 +1,4 @@
+import { Errors, decideInstanceApproval, loadInstanceAudit, loadSessionMessages, runInstanceProcess } from "@portable-devshell/shared";
 import type {
     ConfigBatchUpdateRequest,
     ConfigDraft,
@@ -9,7 +10,7 @@ import type {
 import type { WebDomainSession } from "../app/domain/Session.js";
 import { approvalOperationKey, WebOperationCoordinator } from "./Operation.js";
 import { createInitialWebState, type WebState } from "./Model.js";
-import { errorMessage, withRequestTimeout } from "./Request.js";
+import { withRequestTimeout } from "./Request.js";
 
 export type { WebState } from "./Model.js";
 
@@ -71,7 +72,7 @@ export class WebStore {
                 this.#set({ ...this.#state, error: undefined });
             } catch (error) {
                 if (this.#current(generation))
-                    this.#set({ ...this.#state, error: errorMessage(error) });
+                    this.#set({ ...this.#state, error: Errors.message(error) });
             }
         })();
         this.#loading = loading;
@@ -107,7 +108,7 @@ export class WebStore {
                 this.#set({ ...this.#state, error: undefined });
         } catch (error) {
             if (this.#current(generation))
-                this.#set({ ...this.#state, error: errorMessage(error) });
+                this.#set({ ...this.#state, error: Errors.message(error) });
         }
     }
 
@@ -124,7 +125,7 @@ export class WebStore {
                 if (this.#current(generation))
                     this.#set({
                         ...this.#state,
-                        error: errorMessage(error),
+                        error: Errors.message(error),
                         notice: undefined,
                     });
                 return false;
@@ -158,7 +159,7 @@ export class WebStore {
             },
             (error: unknown) => {
                 if (this.#current(generation))
-                    this.#set({ ...this.#state, error: errorMessage(error), notice: undefined });
+                    this.#set({ ...this.#state, error: Errors.message(error), notice: undefined });
             },
         );
         this.#auditRefresh = refresh;
@@ -181,41 +182,12 @@ export class WebStore {
             this.domains.context.refresh(signal),
         ]);
         signal.throwIfAborted();
-        const instances = this.domains.instances.state.instances.map(
-            ({ name }) => name,
-        );
-        await Promise.all(
-            instances.map(async (instance) => {
-                signal.throwIfAborted();
-                const runtime = this.domains.runtime(instance);
-                await Promise.all([
-                    runtime.load(signal).then(() => {
-                        signal.throwIfAborted();
-                        return runtime.readLogs(undefined, signal);
-                    }),
-                    this.domains.approval(instance).load(signal),
-                    this.domains.toolCalls.load(instance, undefined, signal),
-                    this.domains.messageHistory.refreshInstance(instance, signal),
-                    this.domains.messages.refreshInstance(instance, signal),
-                ]);
-            }),
-        );
+        await Promise.all(this.domains.instances.state.instances.map(({ name }) =>
+            loadInstanceAudit(this.domains, name, signal),
+        ));
     }
 
-    async refreshMessages(): Promise<void> {
-        await Promise.all([
-            this.domains.instances.refresh(),
-            this.domains.context.refresh(),
-        ]);
-        const instances = this.domains.instances.state.instances.map(
-            ({ name }) => name,
-        );
-        await Promise.all([
-            this.domains.messageHistory.load(instances),
-            this.domains.messagePreferences.refresh(),
-            this.domains.messages.load(instances),
-        ]);
-    }
+    refreshMessages(): Promise<void> { return loadSessionMessages(this.domains); }
 
     async decideTool(
         instance: string,
@@ -227,15 +199,7 @@ export class WebStore {
             approvalOperationKey(instance, approvalId),
             "Approval recorded.",
             generation,
-            async (signal) => {
-                signal = this.domains.instanceSignal(instance, signal);
-                const approval = this.domains.approval(instance);
-                await approval.load(signal);
-                signal.throwIfAborted();
-                if (!this.domains.ownsInstanceModel(instance, approval))
-                    throw new Error("Instance was replaced before approval.");
-                await approval.decide(approvalId, decision, undefined, signal);
-            },
+            (signal) => decideInstanceApproval(this.domains, instance, approvalId, decision, signal),
         );
     }
 
@@ -283,7 +247,7 @@ export class WebStore {
                         await this.domains.context.disable(ctxId, signal);
                     } catch (error) {
                         signal.throwIfAborted();
-                        failures.push(`${ctxId}: ${errorMessage(error)}`);
+                        failures.push(`${ctxId}: ${Errors.message(error)}`);
                     }
                 }
                 if (failures.length > 0)
@@ -313,26 +277,7 @@ export class WebStore {
     }
 
     async restart(instance: string): Promise<boolean> {
-        const generation = this.#generation;
-        return await this.#operations.run(
-            `restart:${instance}`,
-            `${instance} restart requested.`,
-            generation,
-            async (signal) => {
-                signal = this.domains.instanceSignal(instance, signal);
-                const runtime = this.domains.runtime(instance);
-                await runtime.load(signal);
-                signal.throwIfAborted();
-                if (!this.domains.ownsInstanceModel(instance, runtime))
-                    throw new Error("Instance was replaced before the operation.");
-                await runtime.stop(signal);
-                signal.throwIfAborted();
-                if (!this.#current(generation)) return;
-                if (!this.domains.ownsInstanceModel(instance, runtime))
-                    throw new Error("Instance was replaced during restart.");
-                await runtime.start({ signal });
-            },
-        );
+        return await this.#lifecycle(instance, "restart");
     }
 
     async setInstanceEnabled(
@@ -449,7 +394,7 @@ export class WebStore {
                     } catch (error) {
                         enrollment = [
                             `Reverse instance ${result.name} was created, but device code generation failed:`,
-                            errorMessage(error),
+                            Errors.message(error),
                             `Recover with: devshell instance device-code ${result.name}`,
                         ].join(" ");
                     }
@@ -510,7 +455,7 @@ export class WebStore {
         } catch (error) {
             this.#set({
                 ...this.#state,
-                error: errorMessage(error),
+                error: Errors.message(error),
                 notice: undefined,
             });
             return undefined;
@@ -575,23 +520,14 @@ export class WebStore {
 
     async #lifecycle(
         instance: string,
-        action: "start" | "stop",
+        action: "start" | "stop" | "restart",
     ): Promise<boolean> {
         const generation = this.#generation;
         return await this.#operations.run(
             `${action}:${instance}`,
             `${instance} ${action} requested.`,
             generation,
-            async (signal) => {
-                signal = this.domains.instanceSignal(instance, signal);
-                const runtime = this.domains.runtime(instance);
-                await runtime.load(signal);
-                signal.throwIfAborted();
-                if (!this.domains.ownsInstanceModel(instance, runtime))
-                    throw new Error("Instance was replaced before the operation.");
-                if (action === "start") await runtime.start({ signal });
-                else await runtime.stop(signal);
-            },
+            (signal) => runInstanceProcess(this.domains, instance, action, { signal }),
         );
     }
 
@@ -615,7 +551,7 @@ export class WebStore {
         } catch (error) {
             this.#set({
                 ...this.#state,
-                error: errorMessage(error),
+                error: Errors.message(error),
                 notice: undefined,
             });
             return false;
@@ -635,7 +571,7 @@ export class WebStore {
                     return true;
                 }
             } catch (error) {
-                lastError = errorMessage(error);
+                lastError = Errors.message(error);
             }
         }
         this.#set({

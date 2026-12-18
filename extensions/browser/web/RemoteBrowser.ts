@@ -27,7 +27,8 @@ export class RemoteBrowser {
             webSocketFactory: (url, protocols) => new WebSocket(url, protocols) as unknown as WebSocketClientLike,
         }, signal),
     });
-    private readonly port = createPortClient(this.server.endpoint, "@control", "browser");
+    private readonly port = createPortClient(this.server.endpoint, "@control", "object");
+    private readonly viewerPath = "/extensions/browser/capabilities/browser-viewer";
 
     get link(): BrowserTransportLinkInfo | undefined { return this.linkInfo; }
     onLinkChange(listener: (link: BrowserTransportLinkInfo) => void): () => void {
@@ -43,7 +44,7 @@ export class RemoteBrowser {
 
     async request<T>(op: string, target?: Partial<Target>, args?: unknown): Promise<T> {
         await this.connect();
-        return this.port.request<T>("request", { op, ...target, args });
+        return this.port.request<T>("invoke", { path: this.viewerPath, method: "request", input: { op, ...target, args } });
     }
 
     stop(): void { this.subscription?.abort(); this.subscription = undefined; }
@@ -52,7 +53,7 @@ export class RemoteBrowser {
         this.stop();
         const controller = this.subscription = new AbortController();
         await this.connect();
-        const stream = await this.port.open("frames", target, controller.signal);
+        const stream = await this.port.open("subscribe", { path: this.viewerPath, input: target }, controller.signal);
         const decoder = new WireDecoder();
         try {
             while (!controller.signal.aborted) {

@@ -2,6 +2,7 @@ export function renderToolCall(instance: string, toolName: string): string {
     return `instance: ${instance}\ntool: ${toolName}\n`;
 }
 
+import { CliArgs } from "../Args.js";
 import type { JsonValue } from "@portable-devshell/shared";
 
 interface CommandResultLike {
@@ -55,7 +56,7 @@ export function parseApprovalCommand(
         case "help":
         case "--help":
         case "-h":
-            return expectNoExtra(argv, { kind: "help", topic: "approval" });
+            return CliArgs.expectNoExtra(argv, { kind: "help", topic: "approval" });
         case "list":
             return expectApprovalInstance(argv, "approval.list");
         case "show":
@@ -64,8 +65,8 @@ export function parseApprovalCommand(
                     "approval show requires <instance> <approvalId>",
                 );
             return {
-                approvalId: required(argv[2], "approvalId is required"),
-                instance: required(argv[1], "instance name is required"),
+                approvalId: CliArgs.required(argv[2], "approvalId is required"),
+                instance: CliArgs.required(argv[1], "instance name is required"),
                 kind: "approval.show",
             };
         case "approve":
@@ -75,9 +76,9 @@ export function parseApprovalCommand(
                     `approval ${argv[0]} requires <instance> <approvalId>`,
                 );
             return {
-                approvalId: required(argv[2], "approvalId is required"),
+                approvalId: CliArgs.required(argv[2], "approvalId is required"),
                 decision: argv[0],
-                instance: required(argv[1], "instance name is required"),
+                instance: CliArgs.required(argv[1], "instance name is required"),
                 kind: "approval.decide",
                 ...parseApprovalOptions(argv.slice(3)),
             };
@@ -90,7 +91,7 @@ export function parseApprovalCommand(
 
 export function parseToolCommand(argv: readonly string[]): CliParsedCommand {
     if (argv[0] === "help" || argv[0] === "--help" || argv[0] === "-h")
-        return expectNoExtra(argv, { kind: "help", topic: "tool" });
+        return CliArgs.expectNoExtra(argv, { kind: "help", topic: "tool" });
     if (argv[0] !== "calls" || argv.length < 2)
         throw CliRenderError.usage(
             `tool calls requires <instance> [callId] [--limit <n>] [--before <callId>] [--after <callId>]\n\n${renderCliTopicUsage("tool")}`,
@@ -98,7 +99,7 @@ export function parseToolCommand(argv: readonly string[]): CliParsedCommand {
     let offset = 2;
     const callId =
         argv[2] !== undefined && !argv[2].startsWith("--")
-            ? required(argv[2], "callId is required")
+            ? CliArgs.required(argv[2], "callId is required")
             : undefined;
     if (callId !== undefined) offset += 1;
     const options = parseToolCallOptions(argv.slice(offset));
@@ -113,7 +114,7 @@ export function parseToolCommand(argv: readonly string[]): CliParsedCommand {
         );
     return {
         ...(callId === undefined ? {} : { callId }),
-        instance: required(argv[1], "instance name is required"),
+        instance: CliArgs.required(argv[1], "instance name is required"),
         kind: "tool.calls",
         ...options,
     };
@@ -137,9 +138,9 @@ function parseToolCallOptions(argv: readonly string[]): {
                 "tool calls options are --limit <n>, --before <callId>, or --after <callId>",
             );
         if (option === "--after")
-            after = required(value, "after callId is required");
+            after = CliArgs.required(value, "after callId is required");
         else if (option === "--before")
-            before = required(value, "before callId is required");
+            before = CliArgs.required(value, "before callId is required");
         else {
             const parsed = Number(value);
             if (!Number.isSafeInteger(parsed) || parsed < 1)
@@ -178,9 +179,9 @@ function parseApprovalOptions(argv: readonly string[]): {
                 "approval options are --reason <text>, --remember, or --policy-patch <json>",
             );
         if (option === "--reason")
-            reason = required(value, "reason is required");
+            reason = CliArgs.required(value, "reason is required");
         else
-            policyPatchSource = required(
+            policyPatchSource = CliArgs.required(
                 value,
                 "policy patch source is required",
             );
@@ -198,21 +199,8 @@ function expectApprovalInstance(
 ): CliParsedCommand {
     if (argv.length !== 2)
         throw CliRenderError.usage("list requires <instance>");
-    return { instance: required(argv[1], "instance name is required"), kind };
+    return { instance: CliArgs.required(argv[1], "instance name is required"), kind };
 }
-function required(value: string | undefined, message: string): string {
-    if (value) return value;
-    throw CliRenderError.usage(message);
-}
-function expectNoExtra<T extends CliParsedCommand>(
-    argv: readonly string[],
-    value: T,
-): T {
-    if (argv.length !== 1)
-        throw CliRenderError.usage(`Unexpected arguments for ${argv[0]}`);
-    return value;
-}
-
 import type { CliDispatchContext } from "../Dispatch.js";
 export async function executeToolCommand(
     command: CliParsedCommand,

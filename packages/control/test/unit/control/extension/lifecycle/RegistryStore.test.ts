@@ -15,7 +15,8 @@ import {
 
 import { preflightControlUpdate } from "../../../../../src/migration/Control.ts";
 import { ExtensionPathLayout } from "../../../../../src/extension/state/Layout.ts";
-import { ExtensionRegistryStore } from "../../../../../src/extension/state/Store.ts";
+import { createExtensionRegistryPort } from "../../../../../src/extension/state/Model.ts";
+import { ObjectRegistry } from "../../../../../src/object/Public.ts";
 import { createTestTempDirectory } from "../../../../../../../test/TestTempDirectory.ts";
 
 test("Extension state follows PORTABLE_DEVSHELL_HOME", () => {
@@ -34,7 +35,9 @@ test("Extension registry persists selected and last-known-good generations atomi
         homeDirectory: join(root, "home"),
         runtimeRoot: join(root, "runtime"),
     });
-    const store = new ExtensionRegistryStore(paths.registryFile);
+    const objectRegistry = new ObjectRegistry(join(dirname(paths.stateRoot), "control.sqlite3"));
+    t.after(() => objectRegistry.dispose());
+    const store = createExtensionRegistryPort(objectRegistry);
 
     assert.deepEqual(await store.read(), { extensions: {}, schemaVersion: 1 });
     await store.write({
@@ -58,8 +61,12 @@ test("Extension registry persists selected and last-known-good generations atomi
         },
         schemaVersion: 1,
     });
-    const source = await readFile(paths.registryFile, "utf8");
-    assert.match(source, /"lastKnownGoodGeneration": "0\.1\.0-good"/u);
+    const reopened = new ObjectRegistry(join(dirname(paths.stateRoot), "control.sqlite3"));
+    t.after(() => reopened.dispose());
+    assert.equal(
+        (await createExtensionRegistryPort(reopened).read()).extensions.agent?.lastKnownGoodGeneration,
+        "0.1.0-good",
+    );
 });
 
 test("update preflight validates referenced installed Extension generations before mutation", async (t) => {
@@ -71,7 +78,9 @@ test("update preflight validates referenced installed Extension generations befo
         homeDirectory,
         runtimeRoot: join(root, "runtime"),
     });
-    const store = new ExtensionRegistryStore(paths.registryFile);
+    const objectRegistry = new ObjectRegistry(join(dirname(paths.stateRoot), "control.sqlite3"));
+    t.after(() => objectRegistry.dispose());
+    const store = createExtensionRegistryPort(objectRegistry);
     const id = "example";
     const generation = "1.0.0-test";
     await mkdir(paths.generationDirectory(id, generation), { recursive: true });

@@ -1,6 +1,7 @@
 import { Endpoint } from "@portable-devshell/shared";
 import assert from 'node:assert/strict';
 import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import test from 'node:test';
 import { ControlPathHome, createDefaultControlConfig } from '@portable-devshell/shared';
 import { McpAppActionStore } from '../../../../../mcp/src/mcpapp/ActionStore.ts';
@@ -16,7 +17,7 @@ test('MCP App reconciles terminated Contexts on startup and revokes leases on di
     const home = await createTestTempDirectory('mcpapp-context-lifecycle');
     t.after(async () => await rm(home, { force: true, recursive: true }));
     const paths = new ControlPathHome(home);
-    const registry = new ContextRegistry({ filePath: paths.contextsFile });
+    const registry = new ContextRegistry({ filePath: join(paths.controlHomeDir, 'contexts.json') });
     await registry.initialize();
     const active = await registry.create({ principal: 'local' });
     const disabled = await registry.create({ principal: 'local' });
@@ -27,15 +28,19 @@ test('MCP App reconciles terminated Contexts on startup and revokes leases on di
     await old.actions.prepareOnce(disabled.ctxId, 'demo', { actionId: 'disabled-receipt', itemId: 'task-one', instance: 'demo', operation: 'goal-pause', targetId: 'task-one' });
     await registry.disable(disabled.ctxId);
 
-    const changes: Array<{ ctxIds: readonly string[]; terminalCtxIds?: readonly string[] }> = [];
-    const unsubscribe = registry.changes.onChange((change) => changes.push(change));
+    const changes: Array<{ ctxIds?: readonly string[]; terminalCtxIds?: readonly string[] }> = [];
+    const unsubscribe = registry.objectRegistry.onChange((event) => {
+        if (event.kind === "context" && typeof event.detail === "object" && event.detail !== null && !Array.isArray(event.detail)) {
+            changes.push(event.detail as { ctxIds?: readonly string[]; terminalCtxIds?: readonly string[] });
+        }
+    });
     t.after(unsubscribe);
     const module = new McpControlModule({
         endpoint: new Endpoint(),
         http: new ControlHttpServer(),
         config: createDefaultControlConfig(),
         context: {} as never,
-        contextChanges: registry.changes,
+        objectRegistry: registry.objectRegistry,
         contextRecords: () => registry.list(),
         controlPaths: paths,
         instances: { list: () => [] } as never,

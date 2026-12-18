@@ -1,8 +1,10 @@
 import type { ControlConfig } from "@portable-devshell/shared";
-import type { ConfigChangeHub } from "../change/Config.js";
 import type { ConfigRegistry } from "../domain/Registry.js";
-import type { ControlConfigMutationRunner } from "./Lock.js";
 import type { ControlConfigValidator } from "./Validator.js";
+
+export interface ControlConfigMutationRunner {
+    runExclusive<T>(operation: () => Promise<T>): Promise<T>;
+}
 
 export interface ConfigRuntimeChangeSet {
     instanceAuth: boolean;
@@ -16,7 +18,7 @@ export interface ControlConfigWriter {
 }
 
 export interface ConfigEngineOptions {
-    changeHub?: ConfigChangeHub;
+    onConfigChange?: (paths: readonly string[]) => void;
     configStore: ControlConfigWriter;
     getConfig: () => ControlConfig;
     getRestartControlRequired?: () => boolean;

@@ -1,4 +1,4 @@
-import { MASKED_CONFIG_TOKEN } from "@portable-devshell/shared";
+import { MASKED_CONFIG_TOKEN, Errors, Input } from "@portable-devshell/shared";
 import type {
     ConfigBatchUpdateRequest,
     ConfigDraft,
@@ -13,8 +13,7 @@ import { createDefaultInstanceDraft } from "../../../state/editor/Instance.js";
 import { editableProviderChoices } from "../../../state/editor/Instance.js";
 import type { TuiAppStore } from "../../../state/store/App.js";
 import {
-    asRecord,
-    cloneRecord,
+        cloneRecord,
     deletePath,
     editorDraft,
     readPath,
@@ -113,7 +112,7 @@ export class TuiCommandDispatcherEditor {
         } catch (error) {
             this.#store.setScreenStatus(
                 "instances",
-                `Create setup failed: ${readErrorMessage(error)}`,
+                `Create setup failed: ${Errors.message(error)}`,
             );
             return false;
         }
@@ -426,7 +425,7 @@ export class TuiCommandDispatcherEditor {
             this.#store.setEditor({
                 ...editor,
                 editing: false,
-                error: readErrorMessage(error),
+                error: Errors.message(error),
             });
             return false;
         }
@@ -509,7 +508,7 @@ export class TuiCommandDispatcherEditor {
                               instanceName: instance,
                               patch: parseTuiInstancePatch(
                                   changedTuiConfigFields(
-                                      asRecord(state.ui.formDraftBaselines[instanceKey!])!,
+                                      Input.asRecord(state.ui.formDraftBaselines[instanceKey!])!,
                                       instanceDraft,
                                       "instance",
                                   ),
@@ -519,14 +518,14 @@ export class TuiCommandDispatcherEditor {
                     : {}),
                 ...(globalDirty
                     ? { mcp: parseTuiMcpPatch(changedTuiConfigFields(
-                          asRecord(state.ui.formDraftBaselines[globalKey])!,
+                          Input.asRecord(state.ui.formDraftBaselines[globalKey])!,
                           globalDraft,
                           "mcp",
                       )) }
                     : {}),
                 ...(webDirty
                     ? { web: parseTuiWebPatch(changedTuiConfigFields(
-                          asRecord(state.ui.formDraftBaselines[webKey])!,
+                          Input.asRecord(state.ui.formDraftBaselines[webKey])!,
                           webDraft,
                           "web",
                       )) }
@@ -536,7 +535,7 @@ export class TuiCommandDispatcherEditor {
                 instanceDirty || globalDirty || webDirty
                     ? await this.#options.onConfigUpdate(request)
                     : {};
-            if (asRecord(applyResult)?.restartControlRequired === true) {
+            if (Input.asRecord(applyResult)?.restartControlRequired === true) {
                 this.#store.setControlRestartRequired(true);
             }
             if (stoppedForRestart && instance !== undefined) {
@@ -575,7 +574,7 @@ export class TuiCommandDispatcherEditor {
             this.#store.setEditor({
                 ...editor,
                 editing: false,
-                error: readErrorMessage(reported),
+                error: Errors.message(reported),
             });
             return false;
         }
@@ -631,7 +630,7 @@ export class TuiCommandDispatcherEditor {
         } catch (error) {
             this.#store.setEditor({
                 ...editor,
-                error: readErrorMessage(error),
+                error: Errors.message(error),
             });
             return false;
         }
@@ -766,7 +765,7 @@ export class TuiCommandDispatcherEditor {
             editor?.kind === "create"
                 ? true
                 : !tuiEditorRecordsEqual(
-                      asRecord(this.#store.getState().ui.formDraftBaselines[target.key])!,
+                      Input.asRecord(this.#store.getState().ui.formDraftBaselines[target.key])!,
                       value,
                       target.key.startsWith("config:"),
                   );
@@ -788,11 +787,11 @@ export class TuiCommandDispatcherEditor {
         const configView = this.#projection.domains.config.view;
         const entries = configView?.instances;
         const entry = Array.isArray(entries)
-            ? entries.find((value) => asRecord(value)?.name === instanceName)
+            ? entries.find((value) => Input.asRecord(value)?.name === instanceName)
             : undefined;
         return toTuiInstanceEditorRecord(
             cloneRecord(
-                asRecord(entry) ?? {
+                Input.asRecord(entry) ?? {
                     enabled: true,
                     mcp: {
                         auth: "none",
@@ -810,7 +809,7 @@ export class TuiCommandDispatcherEditor {
 
     #mcpDraft(): Record<string, JsonValue> {
         return cloneRecord(
-            asRecord(this.#projection.domains.config.view?.mcp) ?? {
+            Input.asRecord(this.#projection.domains.config.view?.mcp) ?? {
                 enabled: false,
                 listenHost: "127.0.0.1",
                 listenPort: 0,
@@ -819,7 +818,7 @@ export class TuiCommandDispatcherEditor {
     }
 
     #webDraft(): Record<string, JsonValue> {
-        const web = asRecord(this.#projection.domains.config.view?.web);
+        const web = Input.asRecord(this.#projection.domains.config.view?.web);
         if (web === undefined) {
             return {
                 auth: "none",
@@ -839,7 +838,7 @@ export class TuiCommandDispatcherEditor {
         const state = this.#store.getState();
         const instance = state.ui.selectedInstance;
         const config = cloneRecord(
-            asRecord(this.#projection.domains.config.view) ?? {
+            Input.asRecord(this.#projection.domains.config.view) ?? {
                 control: {},
                 instances: [],
                 mcp: this.#mcpDraft(),
@@ -848,7 +847,7 @@ export class TuiCommandDispatcherEditor {
         const rawInstances = config.instances;
         const instances = Array.isArray(rawInstances)
             ? rawInstances.map((entry) => {
-                  const record = asRecord(entry);
+                  const record = Input.asRecord(entry);
                   return instance !== undefined && record?.name === instance
                       ? toTuiInstanceEditorRecord(
                             coerceTuiEditorRecord(
@@ -900,12 +899,8 @@ function inputText(value: JsonValue | undefined): string {
     return String(value ?? "");
 }
 
-function readErrorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
-}
-
 function describeApplyResult(result: JsonValue, restarted: boolean): string {
-    const record = asRecord(result);
+    const record = Input.asRecord(result);
     const controlRestart = record?.restartControlRequired === true;
     if (record?.cleanupPending === true) {
         return "Config committed; instance lifecycle cleanup remains pending. Open Instances to check lifecycle status."

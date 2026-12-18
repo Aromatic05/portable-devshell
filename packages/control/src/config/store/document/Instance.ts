@@ -3,14 +3,14 @@ import {
     parseConfigInstanceDraft,
     type ConfigInstanceDraft,
     type ControlInstanceConfig,
+    Input,
 } from "@portable-devshell/shared";
 
 import type { ConfigTomlDocument } from "../TomlCodec.js";
-import { readRecord } from "../../../util/Input.js";
 
 export class ControlInstanceTomlDocument {
     decode(document: ConfigTomlDocument): ConfigInstanceDraft {
-        const record = readRecord(document, "config", () =>
+        const record = Input.record(document, "config", () =>
             configInputError("parse", [], "config.document.object", "must be an object"),
         );
         const version = readDocumentVersion(record.version);
@@ -63,7 +63,7 @@ export class ControlInstanceTomlDocument {
     }
 
     encode(instance: ControlInstanceConfig): ConfigTomlDocument {
-        return compact({
+        return Input.compactDeep<ConfigTomlDocument>({
             version: 4,
             name: instance.name,
             id: instance.id,
@@ -85,7 +85,7 @@ export class ControlInstanceTomlDocument {
                 enabled: instance.mcp.enabled,
                 oauth2:
                     instance.mcp.auth.mode === "oauth2"
-                        ? compact(instance.mcp.auth.oauth2)
+                        ? Input.compact(instance.mcp.auth.oauth2)
                         : undefined,
                 path: instance.mcp.path,
                 token:
@@ -127,19 +127,4 @@ function rejectLegacyField(
             message,
         );
     }
-}
-
-function compact(value: unknown): ConfigTomlDocument {
-    return compactValue(value) as ConfigTomlDocument;
-}
-
-function compactValue(value: unknown): unknown {
-    if (Array.isArray(value)) return value.map(compactValue);
-    if (typeof value !== "object" || value === null || value instanceof Date)
-        return value;
-    return Object.fromEntries(
-        Object.entries(value)
-            .filter(([, entry]) => entry !== undefined)
-            .map(([key, entry]) => [key, compactValue(entry)]),
-    );
 }

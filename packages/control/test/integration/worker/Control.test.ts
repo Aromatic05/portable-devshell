@@ -118,7 +118,7 @@ if (process.env.PORTABLE_DEVSHELL_REAL_WORKER_CHILD !== "1") {
                 runtimePaths.socketFile,
                 "object.invoke",
                 "@control",
-                { method: "listInstances", path: "/control/instances" },
+                { method: "listInstances", path: "/instances" },
             );
             assert.equal(Array.isArray(listed), true);
             assert.equal(listed[0]?.name, "aromatic-pc");

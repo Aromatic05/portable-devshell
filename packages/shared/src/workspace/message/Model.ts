@@ -1,3 +1,4 @@
+import { Format } from "../../util/Format.js";
 import type { InstanceEventRecord } from "../../client/Stream.js";
 
 export type MessageEventType =
@@ -61,10 +62,6 @@ export interface ContextMessageReadResult {
     callId: string;
     comment?: string;
     messages: Array<Pick<ContextMessageRecord, "createdAt" | "id" | "text">>;
-}
-/** Instance activity events that change the Context message projection. */
-export function isContextMessageEvent(event: MessageEvent): boolean {
-    return event.type.startsWith("context.message.");
 }
 /**
  * Message projection. Status only ever advances, so an out-of-order event
@@ -155,7 +152,7 @@ export function humanMessageTitle(
 ): string {
     return input.workspace === undefined || input.workspace.length === 0
         ? compactContextId(input.ctxId, contextPrefixLength)
-        : workspaceFolderName(input.workspace);
+        : Format.workspaceName(input.workspace);
 }
 /**
  * Message projection. Merges a freshly observed Message entry,
@@ -194,13 +191,4 @@ export function mergeMessageEntryList(
             (entry.kind === "comment" &&
                 (entry.status === "pending" || entry.status === "sent")),
     );
-}
-/** Instance activity events that change the Message projection. */
-export function isMessageHistoryEvent(_event: MessageEvent): boolean {
-    return true;
-}
-function workspaceFolderName(workspace: string): string {
-    const normalized = workspace.replace(/[\\/]+$/u, "");
-    if (normalized.length === 0) return workspace;
-    return normalized.split(/[\\/]/u).at(-1) || workspace;
 }

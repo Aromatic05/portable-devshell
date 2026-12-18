@@ -20,6 +20,7 @@ import {
     type ControlMobilePairUrlSource,
     type ControlNetworkConfig,
     type ControlWebAuthConfig,
+    Http,
 } from "@portable-devshell/shared";
 
 const DEFAULT_WEBRTC_STUN_SERVERS = ["stun:stun.cloudflare.com:3478"] as const;
@@ -91,7 +92,7 @@ export class ControlWebRuntime {
         this.#extensions = options.extensions;
         this.#homeDirectory = options.homeDirectory;
         this.#http = options.http;
-        this.#mcpSharesListener = options.config.mcp.enabled && sameEndpoint(options.config.mcp, options.config.web);
+        this.#mcpSharesListener = options.config.mcp.enabled && Http.sameEndpoint(options.config.mcp, options.config.web);
         this.#mcp = options.mcp;
         this.#network = options.config.network;
         this.#oauthDirectory = options.oauthDirectory;
@@ -399,7 +400,7 @@ export class ControlWebRuntime {
             previous !== undefined &&
             next !== undefined &&
             next !== previous &&
-            sameEndpoint(previousConfig.web, config.web);
+            Http.sameEndpoint(previousConfig.web, config.web);
         try {
             if (same) await previous.stop();
             if (next !== undefined && next !== previous) {
@@ -415,7 +416,7 @@ export class ControlWebRuntime {
         }
         this.#webConfig = config.web;
         this.#mcpConfig = config.mcp;
-        this.#mcpSharesListener = config.mcp.enabled && sameEndpoint(config.mcp, config.web);
+        this.#mcpSharesListener = config.mcp.enabled && Http.sameEndpoint(config.mcp, config.web);
         this.#auth = config.web.auth;
         this.#enabled = config.web.enabled;
         this.#network = config.network;
@@ -434,7 +435,7 @@ export class ControlWebRuntime {
         const current = this.#host;
         this.#webConfig = config.web;
         this.#mcpConfig = config.mcp;
-        this.#mcpSharesListener = config.mcp.enabled && sameEndpoint(config.mcp, config.web);
+        this.#mcpSharesListener = config.mcp.enabled && Http.sameEndpoint(config.mcp, config.web);
         this.#auth = config.web.auth;
         this.#enabled = config.web.enabled;
         this.#network = config.network;
@@ -468,16 +469,6 @@ function shouldTrustWebProxy(config: ControlConfig): boolean {
     return host === "127.0.0.1" || host === "::1" || host === "localhost" || host.startsWith("127.");
 }
 
-function sameEndpoint(
-    left: { listenHost: string; listenPort: number },
-    right: { listenHost: string; listenPort: number },
-): boolean {
-    return (
-        left.listenHost === right.listenHost &&
-        left.listenPort === right.listenPort
-    );
-}
-
 function sameOrigin(
     left: string | undefined,
     right: string | undefined,
@@ -505,7 +496,7 @@ export function resolveMobilePairWebUrl(
     if (webPublic !== undefined && !isLocalHostUrl(webPublic)) {
         return { source: "public", url: formatWebConsoleUrl(webPublic, basePath) };
     }
-    if (config.mcp.enabled && sameEndpoint(config.mcp, config.web)) {
+    if (config.mcp.enabled && Http.sameEndpoint(config.mcp, config.web)) {
         const mcpPublic = normalizeNonEmptyUrl(config.mcp.publicBaseUrl);
         if (mcpPublic !== undefined && !isLocalHostUrl(mcpPublic)) {
             return { source: "public", url: formatWebConsoleUrl(mcpPublic, basePath) };

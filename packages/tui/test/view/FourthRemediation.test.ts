@@ -48,15 +48,15 @@ async function launch(columns: number, rows: number, options: { messages?: Messa
             environments: [{ instance: "alpha", workspace: "/review/work" }], status: "active" }] as never,
     });
     const domains = fixture.value;
-    const historySource = domains.messageHistory as unknown as {
+    const historySource = domains.messages as unknown as {
         patch: (state: { context?: unknown }) => void;
     };
-    domains.messageHistory.loadContext = async (instance: string, ctxId: string) => {
+    domains.messages.loadContext = async (instance: string, ctxId: string) => {
         historySource.patch({ context: { instance, ctxId, loading: false, historyExhausted: true,
             entries: [{ id: "history", ctxId, kind: "report", createdAt: now,
                 text: Array.from({ length: 30 }, (_, index) => `history-${index}`).join("\n") }] } });
     };
-    domains.messageHistory.clearContext = () => historySource.patch({ context: undefined });
+    domains.messages.clearContext = () => historySource.patch({ context: undefined });
     const queued: unknown[][] = [];
     const messages = domains.messages as unknown as {
         queue: (...args: unknown[]) => Promise<unknown>;
@@ -81,17 +81,23 @@ async function launch(columns: number, rows: number, options: { messages?: Messa
 
 import { Endpoint, Rpc, StreamChannel, MessageViewModel, createMessageTransport, createDefaultControlConfig, normalizeConfigInstanceDraft, applyConfigInstancePatch, toConfigView } from '../../../shared/src/index.ts';
 function memoryMessagePeer() {
- const server=new Endpoint({host:'C-virtual-control'}), outbound=new PassThrough(), inbound=new PassThrough();
+ const server=new Endpoint({host:'@control'}), outbound=new PassThrough(), inbound=new PassThrough();
  const accepting=server.accept(new StreamChannel(outbound,inbound));
  const endpoint=new Endpoint({connectChannel:async()=>new StreamChannel(inbound,outbound)});
  let release!:()=>void, fail!:(error:Error)=>void, entered=false, calls=0;
  const gate=new Promise<void>((resolve,reject)=>{release=resolve;fail=reject;});
- const rpc=new Rpc(server.bind('message','alpha'),{
-  queueContextMessage:async(raw: unknown)=>{const input=raw as {ctxId:string; text:string};entered=true;calls++;await gate;return {id:'C-message',instance:'alpha',ctxId:input.ctxId,text:input.text,status:'pending',createdAt:new Date().toISOString()};},
-  listContextMessages:()=>({messages:[],lastSeq:0}),
+ const rpc=new Rpc(server.bind('object'),{
+  invoke:async(raw)=>{
+   const {path,method,input}=raw as {path:string;method:string;input:{instance:string;ctxId:string;text:string}};
+   assert.equal(path,'/extensions/comment/capabilities/message');
+   if(method==='listContextMessages')return {messages:[],lastSeq:0};
+   if(method==='listMessageEntries')return {entries:[],lastSeq:0};
+   assert.equal(method,'queueContextMessage');entered=true;calls++;await gate;
+   return {id:'C-message',instance:input.instance,ctxId:input.ctxId,text:input.text,status:'pending',createdAt:new Date().toISOString()};
+  },
  });
  const model=new MessageViewModel({transport:createMessageTransport(endpoint)});
- return {model,entered:()=>entered,calls:()=>calls,release,fail,async ready(){await endpoint.connect('alpha','message');await accepting;},close(){model.close();rpc.close();endpoint.close();server.close();inbound.destroy();outbound.destroy();}};
+ return {model,entered:()=>entered,calls:()=>calls,release,fail,async ready(){await endpoint.connect('@control','object');await accepting;},close(){model.close();rpc.close();endpoint.close();server.close();inbound.destroy();outbound.destroy();}};
 }
 async function openThread(h:Awaited<ReturnType<typeof launch>>) {
  h.runtime.store.setSelectedInstance('alpha'); await h.key('4');

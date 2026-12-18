@@ -4,6 +4,7 @@ import {
     compactProcessModelOutput,
     summarizeFileEditOperations,
     type JsonValue,
+    Input,
 } from "@portable-devshell/shared";
 
 import { McpNativeToolResult, type McpEndpointResult } from "./Boundary.js";
@@ -95,7 +96,7 @@ export function projectMcpModelOutput(
     const native = original instanceof McpNativeToolResult;
     const originalValue = native ? original.structuredContent : original;
     const processOutput = (toolName === "bash_run" || toolName === "task_input") &&
-        isRecord(originalValue) && !isRecord(originalValue.error) && (!native || !original.isError);
+        Input.isRecord(originalValue) && !Input.isRecord(originalValue.error) && (!native || !original.isError);
     let result = processOutput ? compactProcessModelOutput(originalValue as RecordValue) : originalValue;
     const completeProjection = result;
     let content: CallToolResult["content"] = native ? original.content : [];
@@ -104,7 +105,7 @@ export function projectMcpModelOutput(
         return original;
 
     // The success message is the input the model just sent, not new evidence.
-    if (toolName === "progress_report" && isRecord(result) && result.reported === true)
+    if (toolName === "progress_report" && Input.isRecord(result) && result.reported === true)
         content = [];
 
     if (resultBytes(result, content) > budget) {
@@ -112,27 +113,27 @@ export function projectMcpModelOutput(
             result = compactProcessModelOutput(projectBash(
                 compactProcessModelOutput(originalValue as RecordValue, true), budget, content,
             ));
-        else if ((toolName === "bash_run" || toolName === "task_input") && isRecord(result))
+        else if ((toolName === "bash_run" || toolName === "task_input") && Input.isRecord(result))
             result = projectBash(result, budget, content);
-        else if (toolName === "code_eval" && isRecord(result))
+        else if (toolName === "code_eval" && Input.isRecord(result))
             result = projectCodeEval(result, budget, content);
-        else if (toolName === "task_inspect" && isRecord(result))
+        else if (toolName === "task_inspect" && Input.isRecord(result))
             result = projectTaskInspect(result, budget, content);
-        else if (toolName === "task_manage" && isRecord(result))
+        else if (toolName === "task_manage" && Input.isRecord(result))
             result = projectTaskManage(result, budget, content);
-        else if (toolName === "file_read" && isRecord(result))
+        else if (toolName === "file_read" && Input.isRecord(result))
             result = projectFileRead(result, budget, content);
-        else if (toolName === "file_glob" && isRecord(result))
+        else if (toolName === "file_glob" && Input.isRecord(result))
             result = projectFileGlob(result, budget, content);
-        else if (toolName === "file_grep" && isRecord(result))
+        else if (toolName === "file_grep" && Input.isRecord(result))
             result = projectFileGrep(result, budget, content);
-        else if (toolName === "file_edit" && isRecord(result))
+        else if (toolName === "file_edit" && Input.isRecord(result))
             result = projectFileEdit(result, budget, content);
     }
 
     // Reuse existing continuation data; provide a short next action only when
     // the model projection shortened the original result and budget permits.
-    if (isRecord(result) && result !== (native ? original.structuredContent : original)) {
+    if (Input.isRecord(result) && result !== (native ? original.structuredContent : original)) {
         const hint = modelRecoveryHint(toolName, result);
         if (hint !== undefined) {
             const existing = Array.isArray(result.comment)
@@ -162,7 +163,7 @@ export function projectMcpModelOutput(
         if (processOutput) {
             result = completeProjection;
             content = native ? original.content : [];
-        } else if (!(toolName === "file_glob" && isRecord(result) && typeof result.nextCursor === "string")) {
+        } else if (!(toolName === "file_glob" && Input.isRecord(result) && typeof result.nextCursor === "string")) {
             return original;
         }
     }
@@ -181,19 +182,19 @@ function modelRecoveryHint(toolName: string, output: RecordValue): string | unde
         (output.stdoutTruncated === true || output.stderrTruncated === true))
         return "Output truncated: use file_read with stdoutPath or stderrPath to retrieve omitted content.";
     if (toolName === "file_read" && Array.isArray(output.files) &&
-        output.files.some((file) => isRecord(file) && typeof file.nextSelector === "string"))
+        output.files.some((file) => Input.isRecord(file) && typeof file.nextSelector === "string"))
         return "Continue file_read with the file path and its nextSelector as selector.";
     if (toolName === "file_glob" && output.truncated === true && typeof output.omittedEntries === "number")
         return "Result truncated: rerun file_glob with narrower patterns or maxDepth to inspect omitted entries.";
     if (toolName === "file_grep" && output.truncated === true && typeof output.omittedFiles === "number")
         return "Result truncated: rerun file_grep with narrower paths to inspect omitted files.";
     if (toolName === "file_grep" && Array.isArray(output.files) &&
-        output.files.some((file) => isRecord(file) && typeof file.nextLine === "number"))
+        output.files.some((file) => Input.isRecord(file) && typeof file.nextLine === "number"))
         return "Continue file_grep for that exact file using its nextLine as startLine; use nextCursor alone for more files.";
     if (toolName === "code_eval") {
         if (output.mode === "describe" && output.truncated === true)
             return "Output truncated: pass a narrower describe target or filter to code_eval.";
-        const meta = isRecord(output.meta) ? output.meta : undefined;
+        const meta = Input.isRecord(output.meta) ? output.meta : undefined;
         if (output.mode === "eval" && (meta?.truncatedValue === true || meta?.truncatedLogs === true))
             return "Output truncated: filter or summarize the result inside code_eval before returning.";
     }
@@ -243,7 +244,7 @@ function projectTaskInspect(value: RecordValue, budget: number, content: CallToo
 function projectTaskManage(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
     if (!Array.isArray(value.tasks)) return value;
     const originalCount = value.tasks.length;
-    const tasks = value.tasks.filter(isRecord).map((entry) => ({ ...entry }));
+    const tasks = value.tasks.filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry)).map((entry) => ({ ...entry }));
     for (const entry of tasks) {
         if (typeof entry.command === "string" && Buffer.byteLength(entry.command, "utf8") > 128)
             entry.command = shorten(entry.command, 128, "head");
@@ -275,7 +276,7 @@ function projectTaskManage(value: RecordValue, budget: number, content: CallTool
 
 function projectFileRead(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
     if (!Array.isArray(value.files)) return value;
-    const files = value.files.filter(isRecord);
+    const files = value.files.filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry));
     const demands = files.map((file) =>
         typeof file.content === "string" ? Buffer.byteLength(file.content, "utf8") : 0,
     );
@@ -345,7 +346,7 @@ function projectFileRead(value: RecordValue, budget: number, content: CallToolRe
 
 function projectFileGrep(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
     if (!Array.isArray(value.files)) return value;
-    const files = value.files.filter(isRecord);
+    const files = value.files.filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry));
     const summaryMode =
         value.outputMode === "files" ||
         value.outputMode === "count" ||
@@ -486,9 +487,9 @@ function projectCodeEval(value: RecordValue, budget: number, content: CallToolRe
 
     if (value.mode !== "eval") return value;
 
-    const rawLogs = Array.isArray(value.logs) ? value.logs.filter(isRecord) : [];
+    const rawLogs = Array.isArray(value.logs) ? value.logs.filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry)) : [];
     const hasValue = value.hasValue === true && value.value !== undefined;
-    const baseMeta = isRecord(value.meta) ? value.meta : {};
+    const baseMeta = Input.isRecord(value.meta) ? value.meta : {};
     const serializedValue = !hasValue
         ? ""
         : typeof value.value === "string"
@@ -561,7 +562,7 @@ function projectCodeEval(value: RecordValue, budget: number, content: CallToolRe
 function projectFileEdit(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
     if (!Array.isArray(value.operations)) return value;
     const originalCount = value.operations.length;
-    const operations = value.operations.filter(isRecord).map((operation) => ({ ...operation }));
+    const operations = value.operations.filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry)).map((operation) => ({ ...operation }));
     for (let index = operations.length - 1; index >= 0; index--) {
         if (typeof operations[index]?.diff === "string") {
             delete operations[index].diff;
@@ -704,10 +705,6 @@ function utf8Edge(data: Buffer, bytes: number, tail: boolean): string {
         try { return decoder.decode(segment); } catch { /* partial code point */ }
     }
     return "";
-}
-
-function isRecord(value: JsonValue): value is RecordValue {
-    return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function jsonBytes(value: JsonValue): number {

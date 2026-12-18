@@ -1,19 +1,17 @@
 import type { ExtensionContext, ExtensionJsonValue } from "@portable-devshell/extension";
 import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
+import type { CodeObjectInvocationContext, CodeObjectStream } from "@portable-devshell/extension/code";
 import {
     ContextScopeTracker,
-    routeCtxId,
     type ExtensionContextEnvironmentRetiredEvent,
 } from "@portable-devshell/extension/context";
-import { routes, streams } from "@portable-devshell/extension/control";
 import type { ExtensionInstanceGenerationRetiredEvent } from "@portable-devshell/extension/instance";
-import { provides as serviceProvides } from "@portable-devshell/extension/service";
 import { entries as skillEntries } from "@portable-devshell/extension/skill";
 import { applications } from "@portable-devshell/extension/web";
 import { BrowserRuntime, identity } from "./Browser.js";
 import { createBrowserCapabilityBinding, runBrowserCommand } from "./BrowserCapability.js";
 import { parseSource } from "./Source.js";
-import { BrowserStore, type BrowserTarget } from "./Store.js";
+import { BrowserStore } from "./Store.js";
 
 let runtime: BrowserRuntime | undefined;
 let scopes: ContextScopeTracker | undefined;
@@ -45,38 +43,12 @@ export async function activate(context: ExtensionContext): Promise<void> {
     context.register(capabilityObjects, "browser", createBrowserCapabilityBinding(browser, scopeTracker));
     context.register(applications, "browser", { source: { kind: "files", directory: "web" } });
     context.register(skillEntries, "devshell-browser", { directory: "skills/devshell-browser" });
-    context.register(serviceProvides, "browser.render-extract@1", {
-        async invoke(operation, input, invocation) {
-            if (operation !== "renderExtract") {
-                throw new Error(`Unsupported browser.render-extract@1 operation: ${operation}`);
-            }
-            if (!invocation.instance) {
-                throw new Error("browser.render-extract@1 requires an instance in invocation context.");
-            }
+    context.register(capabilityObjects, "browser-viewer", {
+        async invoke(method: string, input: ExtensionJsonValue, invocation: CodeObjectInvocationContext) {
+            if (method !== "request") throw new Error(`Unknown Browser Viewer method: ${method}`);
+            if (invocation.peer !== "web") throw new Error("Browser Viewer requests require WebUI.");
+            const ctxId = invocation.ctxId;
             const body = payload(input);
-            const url = string(body.url);
-            const profile = typeof body.profile === "string" && body.profile.length > 0 ? body.profile : "default";
-            const waitMs = typeof body.waitMs === "number" ? body.waitMs : undefined;
-            const timeoutMs = typeof body.timeoutMs === "number" ? body.timeoutMs : undefined;
-            const target: BrowserTarget = { instance: invocation.instance, profile };
-            return await scopeTracker.run(target.instance, invocation.ctxId, invocation.signal, async (signal) => {
-                scopeTracker.attachSession(identity(target), target.instance, invocation.ctxId);
-                return await browser.renderExtract(
-                    target,
-                    {
-                        url,
-                        ...(timeoutMs === undefined ? {} : { timeoutMs }),
-                        ...(waitMs === undefined ? {} : { waitMs }),
-                    },
-                    signal,
-                );
-            });
-        },
-    });
-    context.register(routes, "browser-request", async (request, invocation) => {
-        if (invocation.peer !== "web") throw new Error("Browser Viewer requests require WebUI.");
-        const ctxId = routeCtxId(invocation);
-        const body = payload(request.payload);
         if (body.op === "runtimes") {
             const instanceObserve = requireCapability(context.capabilities.instanceObserve, "instanceObserve");
             const runtimes = await store.runtimes();
@@ -150,19 +122,20 @@ export async function activate(context: ExtensionContext): Promise<void> {
             });
         }
         throw new Error("Unknown Browser Viewer operation.");
-    });
-    context.register(streams, "browser-frames", async (stream, request, invocation) => {
-        if (invocation.peer !== "web") throw new Error("Browser Viewer streams require WebUI.");
-        const ctxId = routeCtxId(invocation);
-        const body = payload(request.payload);
-        const target = { instance: string(body.instance), profile: string(body.profile) };
-        identity(target);
-        await scopeTracker.run(target.instance, ctxId, invocation.signal, async (signal) => {
-            const session = await browser.existing(target);
-            if (!session) throw new Error("Open the browser first.");
-            scopeTracker.attachSession(identity(target), target.instance, ctxId);
-            for await (const frame of session.frames(signal)) await stream.write(frame);
-        });
+        },
+        async subscribe(stream: CodeObjectStream, input: ExtensionJsonValue, invocation: CodeObjectInvocationContext) {
+            if (invocation.peer !== "web") throw new Error("Browser Viewer streams require WebUI.");
+            const ctxId = invocation.ctxId;
+            const body = payload(input);
+            const target = { instance: string(body.instance), profile: string(body.profile) };
+            identity(target);
+            await scopeTracker.run(target.instance, ctxId, invocation.signal, async (signal) => {
+                const session = await browser.existing(target);
+                if (!session) throw new Error("Open the browser first.");
+                scopeTracker.attachSession(identity(target), target.instance, ctxId);
+                for await (const frame of session.frames(signal)) await stream.write(frame);
+            });
+        },
     });
 }
 

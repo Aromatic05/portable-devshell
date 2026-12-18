@@ -1,7 +1,8 @@
+import { join } from "node:path";
 import { ControlPathHome, createDefaultControlConfig, normalizeConfigInstanceDraft, type ControlConfig } from "@portable-devshell/shared";
 import { ControlConfigStore } from "../../../../src/config/store/index.ts";
 import { ConfigEngine } from "../../../../src/config/engine/index.ts";
-import { InstanceChangeHub } from "../../../../src/instance/Change.ts";
+import { ObjectRegistry } from "../../../../src/object/Public.ts";
 import { InstanceRegistry } from "../../../../src/instance/Registry.ts";
 import { InstanceEditorCoordinator } from "../../../../src/instance/editor/index.ts";
 import { InstanceCreateCoordinator } from "../../../../src/instance/editor/create/index.ts";
@@ -30,11 +31,12 @@ export async function deletionFixture(home: string, overrides: TestInstanceRunti
     const registry = new InstanceRegistry(config.instances.map(createRuntimeInstance));
     const engine = new ConfigEngine({ configStore: store, homeDirectory: home,
         getConfig: () => config, setConfig: (next) => { config = next; } });
-    const options = { engine, instanceRegistry: registry, instanceChanges: new InstanceChangeHub(),
+    const objectRegistry = new ObjectRegistry(join(new ControlPathHome(home).controlHomeDir, "control.sqlite3"));
+    const options = { engine, instanceRegistry: registry, objectRegistry,
         createRuntimeInstance, finalizeRuntimeInstance: async (descriptor: ReturnType<typeof createTestInstance>) => descriptor.close() };
-    const editor = new InstanceEditorCoordinator({ ...options, cleanupDebtFile: new ControlPathHome(home).lifecycleCleanupFile });
+    const editor = new InstanceEditorCoordinator(options);
     const creator = new InstanceCreateCoordinator({ ...options,
         assertCleanupSettled: (name, reconcile) => editor.assertInstanceCleanupSettled(name, reconcile) });
     return { home, store, engine, registry, editor, creator, descriptors, draft,
-        async close() { for (const descriptor of descriptors) await descriptor.close(); } };
+        async close() { objectRegistry.dispose(); for (const descriptor of descriptors) await descriptor.close(); } };
 }

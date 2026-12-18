@@ -1,5 +1,6 @@
+import { Errors } from "@portable-devshell/shared";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import type {
     ExtensionControlPort,
@@ -7,7 +8,8 @@ import type {
 } from "./Api.js";
 import type { ConfigRegistry } from "../config/Api.js";
 import type { ExtensionCatalogSnapshot } from "@portable-devshell/shared";
-import { ExtensionServiceCapabilityControl } from "./api/cap/service/index.js";
+import { ExtensionObjectCapabilityControl } from "./api/cap/object/index.js";
+import type { InstanceExtensionEnableCheck } from "./api/point/capability/Guard.js";
 import {
     ExtensionLoader,
     type ExtensionLoaderOptions,
@@ -16,28 +18,28 @@ import {
     ExtensionHost,
 } from "./host/index.js";
 import { ExtensionInstallService } from "./install/index.js";
+import { ObjectRegistry } from "../object/Public.js";
 import { ExtensionControlService } from "./manager/index.js";
-import { ExtensionChangeHub } from "./manager/Change.js";
-import { readExtensionSnapshot } from "./manager/Snapshot.js";
 import { createControlExtensionPointRegistry } from "./registration/Points.js";
 import {
     ExtensionPathLayout,
     type ExtensionPathLayoutOptions,
 } from "./state/Layout.js";
-import { ExtensionRegistryStore } from "./state/Store.js";
-import { isMissing } from "../util/Fs.js";
+import { createExtensionRegistryPort } from "./state/Model.js";
 
 type ExtensionRuntimeOptions = Omit<
     ExtensionLoaderOptions,
     "paths" | "points"
 > & {
     configRegistry?: ConfigRegistry;
+    isExtensionEnabled?: InstanceExtensionEnableCheck;
+    objectRegistry?: ObjectRegistry;
     onPurgeExtension?: (id: string) => void | Promise<void>;
     pathOptions?: ExtensionPathLayoutOptions;
 };
 
 class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
-    readonly changes: ExtensionChangeHub;
+    readonly objectRegistry: ObjectRegistry;
     readonly control: ExtensionControlPort;
     readonly #installer: ExtensionInstallService;
     readonly #paths: ExtensionPathLayout;
@@ -46,16 +48,17 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
         options: ExtensionRuntimeOptions,
         hostBox: { current?: ExtensionHost },
     ) {
-        const { configRegistry, onPurgeExtension, pathOptions, ...loaderOptions } =
+        const { configRegistry, isExtensionEnabled, objectRegistry, onPurgeExtension, pathOptions, ...loaderOptions } =
             options;
         const paths = new ExtensionPathLayout(pathOptions);
-        const changes = new ExtensionChangeHub();
+        const registry = objectRegistry ?? new ObjectRegistry(join(dirname(paths.stateRoot), "control.sqlite3"));
         const loader = new ExtensionLoader({
-            servicesFactory: ({ allowed, extensionId, manifest }) =>
-                new ExtensionServiceCapabilityControl({
+            objectsFactory: ({ allowed, extensionId, manifest }) =>
+                new ExtensionObjectCapabilityControl({
                     allowed,
                     callerExtensionId: extensionId,
                     host: () => hostBox.current,
+                    isExtensionEnabled,
                     manifest,
                 }),
             ...loaderOptions,
@@ -63,15 +66,15 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
             points: createControlExtensionPointRegistry(),
         });
         super({
-            changeHub: changes,
             configRegistry,
             loader,
-            registry: new ExtensionRegistryStore(paths.registryFile),
+            objectRegistry: registry,
+            registry: createExtensionRegistryPort(registry),
             shouldActivateEager: async (id) =>
                 id !== "access" ||
-                (await hasEnabledAccessEndpoints(paths.stateDirectory(id))),
+                (await hasEnabledAccessEndpoints(registry, paths.stateDirectory(id))),
         });
-        this.changes = changes;
+        this.objectRegistry = registry;
         this.#paths = paths;
         this.#installer = new ExtensionInstallService({
             host: this,
@@ -85,7 +88,11 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
     }
 
     snapshot(catalogs: () => ExtensionCatalogSnapshot) {
-        return readExtensionSnapshot(this, catalogs);
+        return this.readPublicState(({ extensions, revision }) => ({
+            ...catalogs(),
+            extensions,
+            revision,
+        }));
     }
 
     generationDirectory(id: string, generation: string): string {
@@ -115,26 +122,30 @@ export function createExtensionRuntime(
  * Access still activates and surfaces any configuration problem normally.
  */
 async function hasEnabledAccessEndpoints(
+    objectRegistry: ObjectRegistry,
     stateDirectory: string,
 ): Promise<boolean> {
-    let source: string;
-    try {
-        source = await readFile(join(stateDirectory, "config.json"), "utf8");
-    } catch (error) {
-        if (isMissing(error)) {
-            return false;
-        }
-        return true;
-    }
-    try {
-        const parsed = JSON.parse(source) as { endpoints?: unknown };
-        if (!Array.isArray(parsed?.endpoints)) return true;
-        return parsed.endpoints.some(
+    const check = (value: unknown): boolean => {
+        const endpoints = (value as { endpoints?: unknown } | null)?.endpoints;
+        if (!Array.isArray(endpoints)) return true;
+        return endpoints.some(
             (entry) =>
                 typeof entry !== "object" ||
                 entry === null ||
                 (entry as { enabled?: unknown }).enabled === true,
         );
+    };
+    const stored = objectRegistry.listStoredByPrefix("/config/extensions/access")[0];
+    if (stored !== undefined) return stored.value === null ? false : check(stored.value);
+    let source: string;
+    try {
+        source = await readFile(join(stateDirectory, "config.json"), "utf8");
+    } catch (error) {
+        if (Errors.isEnoent(error)) return false;
+        return true;
+    }
+    try {
+        return check(JSON.parse(source));
     } catch {
         return true;
     }

@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import type { JsonValue } from "@portable-devshell/shared";
 
 export interface McpToolAnnotations extends Record<string, JsonValue> {
@@ -9,7 +10,7 @@ export interface McpToolAnnotations extends Record<string, JsonValue> {
 
 export function mcpToolAnnotations(meta?: JsonValue): McpToolAnnotations {
     const mcp = mcpMeta(meta);
-    const annotations = asRecord(mcp.annotations);
+    const annotations = Input.asRecord(mcp.annotations) ?? {};
     const readOnlyHint = booleanField(annotations, "readOnlyHint") ?? false;
     return {
         readOnlyHint,
@@ -43,7 +44,7 @@ export function mcpToolPreserveInputDescriptions(meta?: JsonValue): boolean {
 export function mcpToolInputHints(
     meta?: JsonValue,
 ): Readonly<Record<string, string>> {
-    const hints = asRecord(mcpMeta(meta).inputHints);
+    const hints = Input.asRecord(mcpMeta(meta).inputHints) ?? {};
     return Object.fromEntries(
         Object.entries(hints).filter(
             (entry): entry is [string, string] => typeof entry[1] === "string",
@@ -61,7 +62,7 @@ export function mcpToolHiddenInputProperties(
 }
 
 function mcpMeta(meta?: JsonValue): Record<string, JsonValue> {
-    return asRecord(asRecord(asRecord(meta).devshell).mcp);
+    return Input.asRecord(Input.asRecord(Input.asRecord(meta)?.devshell)?.mcp) ?? {};
 }
 
 function booleanField(
@@ -80,12 +81,6 @@ function stringField(
     return typeof value[field] === "string" && value[field].length > 0
         ? (value[field] as string)
         : undefined;
-}
-
-function asRecord(value: JsonValue | undefined): Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? value
-        : {};
 }
 
 function humanizeToolName(toolName: string): string {

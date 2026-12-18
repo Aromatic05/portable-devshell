@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import type { ExtensionPointDeclaration } from "@portable-devshell/extension";
 import {
@@ -9,6 +10,7 @@ import type {
     CodeObjectAudience,
     CodeObjectBinding,
     CodeObjectInvocationContext,
+    CodeObjectStreamMessage,
 } from "@portable-devshell/extension/code";
 
 import type {
@@ -36,7 +38,8 @@ export const capabilityObjectsSandboxCodec: ExtensionSandboxPointCodec = Object.
     describeBinding(binding: unknown, context: ExtensionPointValidationContext): ExtensionJsonValue {
         validateCapabilityObjectBinding(binding, context);
         const supportsHandles = typeof binding.openHandle === "function" && typeof binding.invokeHandle === "function";
-        return Object.freeze({ kind: "codeObject", supportsHandles });
+        const supportsSubscribe = typeof binding.subscribe === "function";
+        return Object.freeze({ kind: "codeObject", supportsHandles, ...(supportsSubscribe ? { supportsSubscribe: true } : {}) });
     },
     id: capabilityObjects.id,
     async invokeBinding(
@@ -46,21 +49,34 @@ export const capabilityObjectsSandboxCodec: ExtensionSandboxPointCodec = Object.
         context: ExtensionPointSandboxInvocationContext,
     ): Promise<unknown> {
         validateCapabilityObjectBinding(binding, context);
-        const value = readRecord(input, "Capability object invocation");
-        const op = readString(value.op, "op");
+        const value = Input.record(input, "Capability object invocation");
+        const op = Input.string(value.op, "op");
         if (op === "closeHandle") {
-            await binding.closeHandle?.(readString(value.handleId, "handleId"));
+            await binding.closeHandle?.(Input.string(value.handleId, "handleId"));
             return null;
         }
         const invocation = readInvocationContext(value.context, signal, context);
-        if (op === "invoke") return await binding.invoke(readString(value.method, "method"), value.input ?? {}, invocation);
+        if (op === "invoke") return await binding.invoke(Input.string(value.method, "method"), value.input ?? {}, invocation);
         if (op === "openHandle") {
             if (typeof binding.openHandle !== "function") throw new TypeError(`Capability object ${context.id} does not support openHandle.`);
             return await binding.openHandle(value.target ?? {}, invocation);
         }
         if (op === "invokeHandle") {
             if (typeof binding.invokeHandle !== "function") throw new TypeError(`Capability object ${context.id} does not support invokeHandle.`);
-            return await binding.invokeHandle(readString(value.handleId, "handleId"), readString(value.method, "method"), value.input ?? {}, invocation);
+            return await binding.invokeHandle(Input.string(value.handleId, "handleId"), Input.string(value.method, "method"), value.input ?? {}, invocation);
+        }
+        if (op === "subscribe") {
+            if (typeof binding.subscribe !== "function") throw new TypeError(`Capability object ${context.id} does not support subscribe.`);
+            await binding.subscribe(
+                {
+                    close: async (payload) => { await context.requestInterface("stream.close", payload); },
+                    send: async (message) => { await context.requestInterface("stream.send", message as unknown as ExtensionJsonValue); },
+                    write: async (bytes) => { await context.requestInterface("stream.write", Buffer.from(bytes).toString("base64")); },
+                },
+                value.input ?? {},
+                invocation,
+            );
+            return null;
         }
         throw new TypeError(`Unknown capability.objects sandbox operation: ${op}`);
     },
@@ -72,7 +88,7 @@ export function createCapabilityObjectSandboxBinding(
     bridge: ExtensionPointSandboxBridge,
 ): CodeObjectBinding {
     const pointId = capabilityObjects.id;
-    const desc = readRecord(descriptor, `Extension ${context.extensionId} ${pointId}/${context.id} sandbox descriptor`);
+    const desc = Input.record(descriptor, `Extension ${context.extensionId} ${pointId}/${context.id} sandbox descriptor`);
     if (desc.kind !== "codeObject" || typeof desc.supportsHandles !== "boolean") {
         throw new TypeError(`Extension ${context.extensionId} ${pointId}/${context.id} sandbox descriptor is invalid.`);
     }
@@ -86,6 +102,45 @@ export function createCapabilityObjectSandboxBinding(
     const base: CodeObjectBinding = {
         invoke: async (method, input, invocation) =>
             (await bridge.invokeBinding(pointId, context.id, { context: serializeContext(invocation), input, method, op: "invoke" }, invokeOpts(invocation, method))) as ExtensionJsonValue | undefined,
+        ...(desc.supportsSubscribe === true
+            ? {
+                  subscribe: async (stream, input, invocation) => {
+                      await bridge.invokeBinding(
+                          pointId,
+                          context.id,
+                          { context: serializeContext(invocation), input, op: "subscribe" },
+                          {
+                              interfacePort: {
+                                  async request(operation, payload) {
+                                      if (operation === "stream.send") {
+                                          const msg = Input.record(payload, "Stream message");
+                                          const out: CodeObjectStreamMessage = {
+                                              name: Input.string(msg.name, "name"),
+                                              ...(msg.payload === undefined ? {} : { payload: msg.payload as ExtensionJsonValue }),
+                                              ...(typeof msg.seq === "number" ? { seq: msg.seq } : {}),
+                                          };
+                                          await stream.send(out);
+                                          return undefined;
+                                      }
+                                      if (operation === "stream.write") {
+                                          if (typeof payload !== "string") throw new TypeError("Stream bytes must be base64 string.");
+                                          await stream.write(Buffer.from(payload, "base64"));
+                                          return undefined;
+                                      }
+                                      if (operation === "stream.close") {
+                                          await stream.close(payload);
+                                          return undefined;
+                                      }
+                                      throw new TypeError(`Unsupported stream interface operation: ${operation}.`);
+                                  },
+                              },
+                              scope: invocationScope(invocation),
+                              signal: invocation.signal,
+                          },
+                      );
+                  },
+              }
+            : {}),
         ...(desc.supportsHandles
             ? {
                   closeHandle: async (handleId) => {
@@ -122,7 +177,7 @@ export function validateCapabilityObjectBinding(
     if (typeof record.invoke !== "function") {
         throw new TypeError(`Extension ${context.extensionId} ${capabilityObjects.id}/${context.id} binding must implement invoke().`);
     }
-    for (const optional of ["openHandle", "invokeHandle", "closeHandle"] as const) {
+    for (const optional of ["openHandle", "invokeHandle", "closeHandle", "subscribe"] as const) {
         if (record[optional] !== undefined && typeof record[optional] !== "function") {
             throw new TypeError(`Extension ${context.extensionId} ${capabilityObjects.id}/${context.id} binding.${optional} must be a function.`);
         }
@@ -158,6 +213,7 @@ function serializeContext(inv: CodeObjectInvocationContext): Record<string, Exte
         ...(inv.instanceId === undefined ? {} : { instanceId: inv.instanceId }),
         localOwner: inv.localOwner,
         parentCallId: inv.parentCallId,
+        ...(inv.peer === undefined ? {} : { peer: inv.peer }),
         ...(inv.remoteAccess === undefined ? {} : { remoteAccess: inv.remoteAccess }),
         requestId: inv.requestId,
         ...(inv.workingDirectory === undefined ? {} : { workingDirectory: inv.workingDirectory }),
@@ -170,7 +226,7 @@ function readInvocationContext(
     signal: AbortSignal,
     sandboxContext: ExtensionPointSandboxInvocationContext,
 ): CodeObjectInvocationContext {
-    const record = readRecord(value, "Capability object invocation context");
+    const record = Input.record(value, "Capability object invocation context");
     const audience = record.audience;
     if (audience !== "native" && audience !== "model") throw new TypeError("Capability object invocation audience must be native or model.");
     if (typeof record.localOwner !== "boolean") throw new TypeError("Capability object invocation localOwner must be a boolean.");
@@ -182,9 +238,9 @@ function readInvocationContext(
         ? async (instance: string) => {
               const result = await sandboxContext.requestInterface("code.context.instanceReference", { instance });
               if (result === undefined) return undefined;
-              const ref = readRecord(result, "code.context.instanceReference result");
-              const current = readBoolean(ref.current, "current");
-              const handle = ref.handle === undefined ? undefined : readString(ref.handle, "handle");
+              const ref = Input.record(result, "code.context.instanceReference result");
+              const current = Input.boolean(ref.current, "current");
+              const handle = ref.handle === undefined ? undefined : Input.string(ref.handle, "handle");
               return { current, ...(handle === undefined ? {} : { handle }) };
           }
         : undefined;
@@ -196,9 +252,9 @@ function readInvocationContext(
                   target,
               });
               if (result === undefined) return undefined;
-              const resolved = readRecord(result, "code.context.resolveInstanceTarget result");
-              const instance = readString(resolved.instance, "instance");
-              const workspace = resolved.workspace === undefined ? undefined : readString(resolved.workspace, "workspace");
+              const resolved = Input.record(result, "code.context.resolveInstanceTarget result");
+              const instance = Input.string(resolved.instance, "instance");
+              const workspace = resolved.workspace === undefined ? undefined : Input.string(resolved.workspace, "workspace");
               return { instance, ...(workspace === undefined ? {} : { workspace }) };
           }
         : undefined;
@@ -213,9 +269,10 @@ function readInvocationContext(
         ...(instanceReference === undefined ? {} : { instanceReference }),
         ...(record.hasIo === true ? { io: createSandboxIo(sandboxContext) } : {}),
         localOwner: record.localOwner,
-        parentCallId: readString(record.parentCallId, "parentCallId"),
+        parentCallId: Input.string(record.parentCallId, "parentCallId"),
+        ...(record.peer === "cli" || record.peer === "mcp" || record.peer === "tui" || record.peer === "web" ? { peer: record.peer } : {}),
         ...(typeof record.remoteAccess === "boolean" ? { remoteAccess: record.remoteAccess } : {}),
-        requestId: readString(record.requestId, "requestId"),
+        requestId: Input.string(record.requestId, "requestId"),
         ...(resolveInstanceTarget === undefined ? {} : { resolveInstanceTarget }),
         ...(record.hasSecretStore === true && hasCapabilityHostInterface(sandboxContext.extensionId, "secret.store")
             ? { secretStore: async (request: ExtensionJsonValue) => (await sandboxContext.requestInterface("secret.store", request)) ?? null }
@@ -237,7 +294,7 @@ function createSandboxIo(context: ExtensionPointSandboxInvocationContext): CliCo
         readInput: async () => {
             const value = await context.requestInterface("cli.readInput");
             if (value === undefined) return undefined;
-            const result = readRecord(value, "cli.readInput result");
+            const result = Input.record(value, "cli.readInput result");
             if (typeof result.data !== "string") throw new TypeError("cli.readInput data must be a string.");
             const buf = Buffer.from(result.data, "base64");
             return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -267,26 +324,26 @@ function createInterfacePort(
                     finally { chunk.fill(0); }
                 }
                 if (operation === "cli.requestInput") {
-                    const value = readRecord(input ?? {}, operation);
-                    await io.requestInput({ raw: value.raw === undefined ? false : readBoolean(value.raw, "raw") });
+                    const value = Input.record(input ?? {}, operation);
+                    await io.requestInput({ raw: value.raw === undefined ? false : Input.boolean(value.raw, "raw") });
                     return undefined;
                 }
-                const value = readRecord(input, operation);
+                const value = Input.record(input, operation);
                 if (typeof value.chunk !== "string") throw new TypeError("chunk must be a string.");
                 await (operation === "cli.writeStderr" ? io.writeStderr(value.chunk) : io.writeStdout(value.chunk));
                 return undefined;
             }
             if (operation === "code.context.instanceReference") {
                 if (instanceReference === undefined) throw new TypeError("code.context.instanceReference is unavailable.");
-                const ref = await instanceReference(readString(readRecord(input, operation).instance, "instance"));
+                const ref = await instanceReference(Input.string(Input.record(input, operation).instance, "instance"));
                 return ref === undefined ? undefined : { current: ref.current, ...(ref.handle === undefined ? {} : { handle: ref.handle }) };
             }
             if (operation !== "code.context.resolveInstanceTarget") {
                 throw new TypeError(`Unsupported capability object sandbox interface operation: ${operation}.`);
             }
             if (resolveInstanceTarget === undefined) throw new TypeError("code.context.resolveInstanceTarget is unavailable.");
-            const value = readRecord(input, operation);
-            const resolved = await resolveInstanceTarget(readString(value.target, "target"), {
+            const value = Input.record(input, operation);
+            const resolved = await resolveInstanceTarget(Input.string(value.target, "target"), {
                 autoAttach: value.autoAttach === true,
                 ...(value.includeDisabled === true ? { includeDisabled: true } : {}),
             });
@@ -297,16 +354,4 @@ function createInterfacePort(
     });
 }
 
-const readBoolean = (value: ExtensionJsonValue | undefined, field: string): boolean => {
-    if (typeof value === "boolean") return value;
-    throw new TypeError(`${field} must be boolean.`);
-};
-const readRecord = (value: ExtensionJsonValue | undefined, label: string): Record<string, ExtensionJsonValue> => {
-    if (typeof value === "object" && value !== null && !Array.isArray(value)) return value as Record<string, ExtensionJsonValue>;
-    throw new TypeError(`${label} must be an object.`);
-};
-const readString = (value: ExtensionJsonValue | undefined, field: string): string => {
-    if (typeof value === "string" && value.length > 0) return value;
-    throw new TypeError(`${field} must be a non-empty string.`);
-};
 import { hasCapabilityHostInterface } from "./HostGrants.js";

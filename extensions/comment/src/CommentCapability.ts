@@ -103,6 +103,22 @@ export const progressCapability = defineCapabilityObject({
 
 export const progressCapabilityDescriptor = progressCapability.descriptor;
 
+export const messageCapability = defineCapabilityObject({
+    id: "message",
+    methods: [
+        { audiences: ["native"], input: Type.Record(Type.String(), Type.Any()), name: "listContextMessages", summary: "List queued context messages for an instance.", visibility: "owner" },
+        { audiences: ["native"], input: Type.Record(Type.String(), Type.Any()), mutating: true, name: "queueContextMessage", summary: "Queue a context message for an instance.", visibility: "owner" },
+        { audiences: ["native"], input: Type.Record(Type.String(), Type.Any()), name: "listMessageEntries", summary: "List message history entries for an instance.", visibility: "owner" },
+        { audiences: ["native"], input: Type.Record(Type.String(), Type.Any()), name: "preferences", summary: "Read message preferences.", visibility: "owner" },
+        { audiences: ["native"], input: Type.Record(Type.String(), Type.Any()), mutating: true, name: "updatePreferences", summary: "Update message preferences.", visibility: "owner" },
+    ],
+    requiresWorkspace: false,
+    scopeLevel: "control",
+    summary: "Message history, queued comments, preferences, and live event stream.",
+});
+
+export const messageCapabilityDescriptor = messageCapability.descriptor;
+
 export function createMemoryCapabilityBinding(mailing: MailingService): CodeObjectBinding {
     return memoryCapability.bind({
         inherit: async (args, ctx) => {

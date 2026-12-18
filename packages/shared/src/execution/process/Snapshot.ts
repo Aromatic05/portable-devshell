@@ -2,13 +2,14 @@
 // handoff explicit: every authoritative read returns the instance sequence at
 // read time, and subscribe resumes at lastSeq + 1.
 
+import { Input } from "../../util/Input.js";
 import type { JsonValue } from "../../types/Json.js";
 import type { InstanceSnapshot } from "./Model.js";
 
 export function readInstanceSnapshot(
     value: JsonValue | undefined,
 ): InstanceSnapshot {
-    const snapshot = record(value);
+    const snapshot = Input.asRecord(value);
     if (
         snapshot === undefined ||
         typeof snapshot.name !== "string" ||
@@ -40,14 +41,6 @@ export function readInstanceSnapshot(
         throw new Error("Invalid process snapshot.");
     }
     return snapshot as unknown as InstanceSnapshot;
-}
-
-function record(
-    value: JsonValue | undefined,
-): Record<string, JsonValue> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? value
-        : undefined;
 }
 
 function isOneOf<T extends string>(

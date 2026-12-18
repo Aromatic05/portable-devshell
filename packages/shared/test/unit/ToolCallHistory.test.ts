@@ -6,6 +6,12 @@ import type { ToolCallQuery, ToolCallRecord } from "../../src/execution/toolcall
 import type { ToolTransport } from "../../src/execution/toolcall/Transport.ts";
 import { asInstanceName } from "../../src/types/Instance.ts";
 
+const idleStream = () => ({ close() {}, next: async () => await new Promise<never>(() => {}) });
+const makeCall = (callId: string, extra: Partial<ToolCallRecord> = {}): ToolCallRecord => ({
+    callId, ctxId: "ctx-a", instance: asInstanceName("alpha"), inputSummary: "{}",
+    source: "mcp", startedAt: "2026-10-26T00:00:00Z", status: "completed", toolName: "bash_run", ...extra,
+});
+
 test("Context history filters on the server before paging and remains independent from the instance preview", async (t) => {
     const instance = asInstanceName("alpha");
     const records: ToolCallRecord[] = [];
@@ -35,10 +41,7 @@ test("Context history filters on the server before paging and remains independen
                 .filter((item) => query.ctxId === undefined || item.ctxId === query.ctxId)
                 .slice(-(query.limit ?? records.length));
         },
-        subscribe: async () => ({
-            close() {},
-            next: async () => await new Promise<never>(() => {}),
-        }),
+        subscribe: async () => idleStream(),
     } as unknown as ToolTransport;
     const model = new ToolCallViewModel({ cursor: async () => 0, transport: () => transport });
     t.after(() => model.close());
@@ -74,22 +77,21 @@ test("Context history filters on the server before paging and remains independen
 test("Context history ignores stale responses after switching Contexts", async (t) => {
     let resolveOld!: (records: ToolCallRecord[]) => void;
     const oldResponse = new Promise<ToolCallRecord[]>((resolve) => { resolveOld = resolve; });
-    const record = (ctxId: string): ToolCallRecord => ({
-        callId: `call-${ctxId}`, ctxId, instance: asInstanceName("alpha"),
-        inputSummary: "{}", source: "mcp", startedAt: "2026-10-26T00:00:00Z",
-        status: "completed", toolName: "bash_run",
-    });
+    let oldSignal: AbortSignal | undefined;
     const transport = {
-        listCalls: async (query: ToolCallQuery = {}) =>
-            query.ctxId === "ctx-old" ? await oldResponse : [record(query.ctxId ?? "other")],
-        subscribe: async () => ({ close() {}, next: async () => await new Promise<never>(() => {}) }),
+        listCalls: async (query: ToolCallQuery = {}, signal?: AbortSignal) => {
+            if (query.ctxId === "ctx-old") { oldSignal = signal; return await oldResponse; }
+            return [makeCall(`call-${query.ctxId ?? "other"}`, { ctxId: query.ctxId ?? "other" })];
+        },
+        subscribe: async () => idleStream(),
     } as unknown as ToolTransport;
     const model = new ToolCallViewModel({ cursor: async () => 0, transport: () => transport });
     t.after(() => model.close());
 
     const oldRead = model.loadContext("alpha", "ctx-old");
     await model.loadContext("alpha", "ctx-new");
-    resolveOld([record("ctx-old")]);
+    assert.equal(oldSignal?.aborted, true);
+    resolveOld([makeCall("call-ctx-old", { ctxId: "ctx-old" })]);
     await oldRead;
     assert.equal(model.state.context?.ctxId, "ctx-new");
     assert.deepEqual(model.state.context?.calls.map((call) => call.callId), ["call-ctx-new"]);
@@ -102,17 +104,13 @@ test("Context history ignores stale responses after switching Contexts", async (
 });
 
 test("A Context's older page cannot append to a different Context after navigation", async (t) => {
-    const record = (ctxId: string, callId: string): ToolCallRecord => ({
-        callId, ctxId, instance: asInstanceName("alpha"), inputSummary: "{}",
-        source: "mcp", startedAt: "2026-10-26T00:00:00Z", status: "completed", toolName: "bash_run",
-    });
     let resolveOlder!: (records: ToolCallRecord[]) => void;
     const olderResponse = new Promise<ToolCallRecord[]>((resolve) => { resolveOlder = resolve; });
     const transport = {
         listCalls: async (query: ToolCallQuery = {}) =>
             query.ctxId === "ctx-first" && query.before !== undefined
-                ? await olderResponse : [record(query.ctxId ?? "other", `head-${query.ctxId ?? "other"}`)],
-        subscribe: async () => ({ close() {}, next: async () => await new Promise<never>(() => {}) }),
+                ? await olderResponse : [makeCall(`head-${query.ctxId ?? "other"}`, { ctxId: query.ctxId ?? "other" })],
+        subscribe: async () => idleStream(),
     } as unknown as ToolTransport;
     const model = new ToolCallViewModel({ cursor: async () => 0, transport: () => transport });
     t.after(() => model.close());
@@ -120,7 +118,7 @@ test("A Context's older page cannot append to a different Context after navigati
     await model.loadContext("alpha", "ctx-first");
     const older = model.loadOlderContext("alpha", "ctx-first");
     await model.loadContext("alpha", "ctx-second");
-    resolveOlder([record("ctx-first", "older-first")]);
+    resolveOlder([makeCall("older-first", { ctxId: "ctx-first" })]);
     assert.equal(await older, 0);
     assert.equal(model.state.context?.ctxId, "ctx-second");
     assert.deepEqual(model.state.context?.calls.map((call) => call.callId), ["head-ctx-second"]);
@@ -129,18 +127,13 @@ test("A Context's older page cannot append to a different Context after navigati
 test("Switching Contexts directly releases the old pending page even if the same Context is reopened", async (t) => {
     let resolveOld!: (records: ToolCallRecord[]) => void;
     const oldResponse = new Promise<ToolCallRecord[]>((resolve) => { resolveOld = resolve; });
-    const record = (ctxId: string, callId: string): ToolCallRecord => ({
-        callId, ctxId, instance: asInstanceName("alpha"), inputSummary: "{}",
-        source: "mcp", startedAt: "2026-10-26T00:00:00Z", status: "completed", toolName: "bash_run",
-    });
     let pages = 0;
     const transport = {
         listCalls: async (query: ToolCallQuery = {}) => {
-            if (query.before === undefined) return [record(query.ctxId!, `head-${query.ctxId}`)];
-            pages += 1;
-            return pages === 1 ? await oldResponse : [record(query.ctxId!, "fresh-page")];
+            if (query.before === undefined) return [makeCall(`head-${query.ctxId}`, { ctxId: query.ctxId! })];
+            return ++pages === 1 ? await oldResponse : [makeCall("fresh-page", { ctxId: query.ctxId! })];
         },
-        subscribe: async () => ({ close() {}, next: async () => await new Promise<never>(() => {}) }),
+        subscribe: async () => idleStream(),
     } as unknown as ToolTransport;
     const model = new ToolCallViewModel({ cursor: async () => 0, transport: () => transport });
     t.after(() => model.close());
@@ -150,28 +143,22 @@ test("Switching Contexts directly releases the old pending page even if the same
     await model.loadContext("alpha", "ctx-second");
     await model.loadContext("alpha", "ctx-first");
     const newPage = model.loadOlderContext("alpha", "ctx-first");
-    resolveOld([record("ctx-first", "stale-page")]);
+    resolveOld([makeCall("stale-page", { ctxId: "ctx-first" })]);
     assert.equal(await oldPage, 0);
     assert.equal(await newPage, 1);
     assert.deepEqual(model.state.context?.calls.map((entry) => entry.callId).sort(), ["fresh-page", "head-ctx-first"]);
 });
 
 test("A stale older page cannot append after leaving and reopening the same Context", async (t) => {
-    const record = (callId: string): ToolCallRecord => ({
-        callId, ctxId: "ctx-repeat", instance: asInstanceName("alpha"),
-        inputSummary: "{}", source: "mcp", startedAt: "2026-10-26T00:00:00Z",
-        status: "completed", toolName: "bash_run",
-    });
     let resolveOld!: (records: ToolCallRecord[]) => void;
     const oldResponse = new Promise<ToolCallRecord[]>((resolve) => { resolveOld = resolve; });
     let olderReads = 0;
     const transport = {
         listCalls: async (query: ToolCallQuery = {}) => {
-            if (query.before === undefined) return [record("head")];
-            olderReads += 1;
-            return olderReads === 1 ? await oldResponse : [record("current-older")];
+            if (query.before === undefined) return [makeCall("head", { ctxId: "ctx-repeat" })];
+            return ++olderReads === 1 ? await oldResponse : [makeCall("current-older", { ctxId: "ctx-repeat" })];
         },
-        subscribe: async () => ({ close() {}, next: async () => await new Promise<never>(() => {}) }),
+        subscribe: async () => idleStream(),
     } as unknown as ToolTransport;
     const model = new ToolCallViewModel({ cursor: async () => 0, transport: () => transport });
     t.after(() => model.close());
@@ -180,7 +167,7 @@ test("A stale older page cannot append after leaving and reopening the same Cont
     const old = model.loadOlderContext("alpha", "ctx-repeat");
     model.clearContext("alpha", "ctx-repeat");
     await model.loadContext("alpha", "ctx-repeat");
-    resolveOld([record("stale-older")]);
+    resolveOld([makeCall("stale-older", { ctxId: "ctx-repeat" })]);
     assert.equal(await old, 0);
     assert.deepEqual(model.state.context?.calls.map((item) => item.callId), ["head"]);
     assert.equal(await model.loadOlderContext("alpha", "ctx-repeat"), 1);
@@ -209,10 +196,7 @@ test("ToolCall history reads older audit slices and retains them across live ref
                 .filter((item) => query.toolName === undefined || item.toolName === query.toolName)
                 .slice(-(query.limit ?? records.length));
         },
-        subscribe: async () => ({
-            close() {},
-            next: async () => await new Promise<never>(() => {}),
-        }),
+        subscribe: async () => idleStream(),
     } as unknown as ToolTransport;
     const model = new ToolCallViewModel({
         cursor: async () => 0,
@@ -248,18 +232,13 @@ test("ToolCall history reads older audit slices and retains them across live ref
 
 for (const scope of ["instance", "context"] as const) {
     test(`paged ${scope} refresh bridges more than 200 new calls and preserves the older cursor`, async (t) => {
-        const record = (index: number): ToolCallRecord => ({
-            callId: `call-${index}`, ctxId: "ctx-a", instance: asInstanceName("alpha"),
-            inputSummary: "{}", source: "mcp", status: "completed", toolName: "bash_run",
-            startedAt: new Date(1_700_000_000_000 + index * 1000).toISOString(),
-        });
-        const records = Array.from({ length: 450 }, (_, i) => record(i));
+        const records = Array.from({ length: 450 }, (_, i) => makeCall(`call-${i}`, { startedAt: new Date(1_700_000_000_000 + i * 1000).toISOString() }));
         const transport = {
             listCalls: async (query: ToolCallQuery = {}) => {
                 const end = query.before === undefined ? records.length : records.findIndex((call) => call.callId === query.before);
                 return records.slice(0, end).slice(-(query.limit ?? 200));
             },
-            subscribe: async () => ({ close() {}, next: async () => await new Promise<never>(() => {}) }),
+            subscribe: async () => idleStream(),
         } as unknown as ToolTransport;
         const model = new ToolCallViewModel({ cursor: async () => 0, transport: () => transport });
         t.after(() => model.close());
@@ -269,7 +248,7 @@ for (const scope of ["instance", "context"] as const) {
         await load();
         assert.equal(await older(), 200);
         assert.equal(state()?.historyBefore, "call-50");
-        records.push(...Array.from({ length: 550 }, (_, i) => record(i + 450)));
+        records.push(...Array.from({ length: 550 }, (_, i) => makeCall(`call-${i + 450}`, { startedAt: new Date(1_700_000_000_000 + (i + 450) * 1000).toISOString() })));
         await load();
         assert.deepEqual(state()?.calls.map((call) => call.callId), records.slice(50).reverse().map((call) => call.callId));
         assert.equal(state()?.historyBefore, "call-50");
@@ -277,7 +256,7 @@ for (const scope of ["instance", "context"] as const) {
         assert.equal(await older(), 0);
         assert.equal(state()?.historyExhausted, true);
         assert.deepEqual(state()?.calls.map((call) => call.callId), records.slice().reverse().map((call) => call.callId));
-        records.push(...Array.from({ length: 250 }, (_, i) => record(i + 1000)));
+        records.push(...Array.from({ length: 250 }, (_, i) => makeCall(`call-${i + 1000}`, { startedAt: new Date(1_700_000_000_000 + (i + 1000) * 1000).toISOString() })));
         await load();
         assert.equal(state()?.historyExhausted, true);
         assert.equal(state()?.historyBefore, "call-0");
@@ -286,10 +265,7 @@ for (const scope of ["instance", "context"] as const) {
 }
 
 test("an unavailable Context cursor surfaces failure and preserves history rather than marking exhausted", async (t) => {
-    const call: ToolCallRecord = {
-        callId: "retained-head", ctxId: "ctx-a", instance: asInstanceName("alpha"), inputSummary: "{}",
-        source: "mcp", startedAt: "2026-10-27T00:00:00Z", status: "completed", toolName: "bash_run",
-    };
+    const call = makeCall("retained-head", { startedAt: "2026-10-27T00:00:00Z" });
     const failure = new Error("ToolCall history cursor is unavailable in the requested Context.");
     const transport = { listCalls: async (query: ToolCallQuery = {}) => {
         if (query.before !== undefined) throw failure;
@@ -303,4 +279,27 @@ test("an unavailable Context cursor surfaces failure and preserves history rathe
     assert.equal(model.state.context?.historyExhausted, false);
     assert.equal(model.state.context?.historyBefore, "retained-head");
     assert.deepEqual(model.state.context?.calls.map((record) => record.callId), ["retained-head"]);
+});
+
+test("running-only refresh does not paginate non-exhausted history and guards cursor cycles", async (t) => {
+    let phase = 0, reads = 0;
+    const transport = {
+        listCalls: async (query: ToolCallQuery = {}) => {
+            reads += 1;
+            if (phase === 0) return [makeCall(query.before ? "running-older" : "running-head", { status: "running" })];
+            if (phase === 1) return [makeCall(query.before ? "old-page" : "new-completed")];
+            return [makeCall("stuck-cursor")];
+        },
+        subscribe: async () => idleStream(),
+    } as unknown as ToolTransport;
+    const model = new ToolCallViewModel({ cursor: async () => 0, transport: () => transport });
+    t.after(() => model.close());
+    await model.load("alpha");
+    await model.loadOlder("alpha");
+    phase = 1; reads = 0;
+    await model.refresh("alpha");
+    assert.equal(reads, 1);
+    phase = 2;
+    await model.refresh("alpha");
+    assert.match(model.state.instances.alpha?.failure?.message ?? "", /History could not advance/);
 });

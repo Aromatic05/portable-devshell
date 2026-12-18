@@ -442,47 +442,6 @@ function createRouteHosts(calls: {
                     ],
                 },
                 {
-                    name: "message",
-                    operations: [
-                        {
-                            name: "preferences",
-                            handle: () => {
-                                calls.preferences += 1;
-                                return {
-                                    hiddenContexts: {},
-                                    orderByWorkspace: {},
-                                    titles: {},
-                                    version: 1,
-                                    workspaceOrder: [],
-                                };
-                            },
-                        },
-                        {
-                            name: "updatePreferences",
-                            handle: () => ({
-                                hiddenContexts: {},
-                                orderByWorkspace: {},
-                                titles: {},
-                                version: 1,
-                                workspaceOrder: [],
-                            }),
-                        },
-                    ],
-                },
-                {
-                    name: "artifact",
-                    operations: [
-                        {
-                            name: "snapshot",
-                            handle: () => ({
-                                lastSeq: 0,
-                                shares: [],
-                                transfers: [],
-                            }),
-                        },
-                    ],
-                },
-                {
                     name: "mcp",
                     operations: [
                         { name: "status", handle: () => ({ running: false }) },
@@ -511,7 +470,7 @@ function createRouteHosts(calls: {
                                     case "/control/server:ping":
                                         value = { pong: true };
                                         break;
-                                    case "/control/config:snapshot":
+                                    case "/config:snapshot":
                                         value = {
                                             revision: 0,
                                             view: {
@@ -519,7 +478,7 @@ function createRouteHosts(calls: {
                                             },
                                         };
                                         break;
-                                    case "/control/instances:snapshotInstances":
+                                    case "/instances:snapshotInstances":
                                         value = { instances: [], revision: 0 };
                                         break;
                                     case "/contexts:snapshot":
@@ -531,7 +490,7 @@ function createRouteHosts(calls: {
                                             running: false,
                                         };
                                         break;
-                                    case "/control/extensions:snapshot":
+                                    case "/extensions:snapshot":
                                         value = {
                                             extensions: [],
                                             revision: 0,
@@ -541,6 +500,20 @@ function createRouteHosts(calls: {
                                             webPages: [],
                                             webSupported: true,
                                         };
+                                        break;
+                                    case "/artifacts:snapshot":
+                                        value = {
+                                            lastSeq: 0,
+                                            shares: [],
+                                            transfers: [],
+                                        };
+                                        break;
+                                    case "/extensions/comment/capabilities/message:preferences":
+                                        calls.preferences += 1;
+                                        value = { hiddenContexts: {}, orderByWorkspace: {}, titles: {}, version: 1, workspaceOrder: [] };
+                                        break;
+                                    case "/extensions/comment/capabilities/message:updatePreferences":
+                                        value = { hiddenContexts: {}, orderByWorkspace: {}, titles: {}, version: 1, workspaceOrder: [] };
                                         break;
                                     case "/control/overview:get":
                                         calls.overview += 1;

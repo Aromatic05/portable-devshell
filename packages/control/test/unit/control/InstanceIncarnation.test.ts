@@ -4,7 +4,7 @@ import { createInstance } from "@portable-devshell/core";
 import { normalizeConfigInstanceDraft, type InstanceListEnvelope } from "@portable-devshell/shared";
 
 import { InstanceRegistry } from "../../../src/instance/Registry.ts";
-import { InstanceChangeHub } from "../../../src/instance/Change.ts";
+import { ObjectRegistry } from "../../../src/object/Public.ts";
 import { createInstanceConfigControlObject } from "../../../src/instance/Route.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 
@@ -20,11 +20,11 @@ test("catalog publishes native Instance creation identity across updates and sam
         const original = createInstance(config);
         instances.push(original);
         const registry = new InstanceRegistry([original]);
-        const changes = new InstanceChangeHub();
-        const route = createInstanceConfigControlObject({ registry, changes });
+        const objectRegistry = new ObjectRegistry();
+        const route = createInstanceConfigControlObject({ objectRegistry, registry });
         const snapshot = async () =>
             await route.handler(
-                { definitionId: route.definition.id, objectId: route.objectId, path: "/control/instances" },
+                { definitionId: route.definition.id, objectId: route.objectId, path: "/instances" },
                 "snapshotInstances",
                 null,
                 { signal: new AbortController().signal },
@@ -47,8 +47,9 @@ test("catalog publishes native Instance creation identity across updates and sam
         );
         instances.push(replacement);
         registry.add(replacement);
-        changes.publish("registry");
+        objectRegistry.notify("instance", "registry");
         const finalEntry = (await snapshot()).instances[0]!;
+        objectRegistry.dispose();
         assert.equal(finalEntry.id, replacementId);
         assert.notEqual(finalEntry.id, originalId);
         assert.notEqual(finalEntry.incarnation, identity,

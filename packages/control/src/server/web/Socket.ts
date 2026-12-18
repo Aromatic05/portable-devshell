@@ -9,6 +9,7 @@ import {
     CONTROL_WEB_BASE_PATH,
     WebServerChannel,
     type Channel,
+    Protocol,
 } from "@portable-devshell/shared";
 import { WebSocketServer } from "ws";
 
@@ -20,7 +21,6 @@ import type {
     ControlTransportListener,
 } from "../transport/channel/Listener.js";
 import { ControlWebSessionService } from "./auth/Session.js";
-import { normalizeBasePath } from "../../util/Fs.js";
 import {
     ControlWebSocketSessionAccess,
     type ControlWebSocketAccess,
@@ -83,7 +83,7 @@ export class ControlWebSocketListener implements ControlTransportListener {
 
     constructor(options: ControlWebSocketListenerOptions) {
         this.#assetDirectory = options.assetDirectory;
-        this.#basePath = normalizeBasePath(
+        this.#basePath = Protocol.normalizeBasePath(
             options.basePath ?? CONTROL_WEB_BASE_PATH,
         );
         this.#http = options.http;

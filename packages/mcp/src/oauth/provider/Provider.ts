@@ -1,3 +1,4 @@
+import { Protocol } from "@portable-devshell/shared";
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, link, mkdir, open, readFile, rm } from "node:fs/promises";
 import { userInfo } from "node:os";
@@ -257,7 +258,7 @@ export class McpOAuthProviderRuntime {
         };
         const buildProvider = () => {
             const provider = new OidcProvider(
-                stripTrailingSlash(this.#issuerUrl.href),
+                Protocol.stripTrailingSlash(this.#issuerUrl.href),
                 {
                     adapter,
                     clientDefaults: {
@@ -432,7 +433,7 @@ export class McpOAuthProviderRuntime {
         config: McpOAuth2Config = this.#config,
     ): OAuthProtectedResourceMetadata {
         return {
-            authorization_servers: [stripTrailingSlash(this.#issuerUrl.href)],
+            authorization_servers: [Protocol.stripTrailingSlash(this.#issuerUrl.href)],
             resource: resourceUrlFromServerUrl(resourceServerUrl).href,
             resource_documentation: config.documentationUrl,
             resource_name: config.resourceName,
@@ -623,10 +624,6 @@ function normalizeBasePath(pathname: string): string {
         return "";
     }
     return pathname.replace(/\/+$/u, "");
-}
-
-function stripTrailingSlash(value: string): string {
-    return value.endsWith("/") ? value.slice(0, -1) : value;
 }
 
 function readLocalAccountId(): string {

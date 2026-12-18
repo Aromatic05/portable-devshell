@@ -6,7 +6,6 @@ import test from "node:test";
 import {
     controlErrorCodes,
     type JsonValue,
-    type ControlPortContext,
 } from "@portable-devshell/shared";
 
 import {
@@ -16,16 +15,6 @@ import {
 } from "../../src/index.ts";
 import { MessageStore } from "../../src/message/store/MessageStore.ts";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
-
-const routeContext = {
-    afterReply() {},
-    connectionId: "conn-comment",
-    sourceHost: "conn-comment",
-    host: "alpha",
-    peer: "cli",
-    requestId: "request-comment",
-    signal: new AbortController().signal,
-} as ControlPortContext;
 
 class TestCommentInstances implements CommentInstanceSource {
     readonly #listeners = new Set<() => void>();
@@ -50,7 +39,7 @@ class TestCommentInstances implements CommentInstanceSource {
     }
 }
 
-test("CommentExtension owns instance state, routes, preferences, and replacement persistence", async () => {
+test("CommentExtension owns instance state, object methods, preferences, and replacement persistence", async () => {
     const root = await createTestTempDirectory("comment-extension-owner");
     const preferencesFile = join(root, "message-preferences.json");
     const messageDatabaseFile = join(root, "message.sqlite3");
@@ -77,31 +66,10 @@ test("CommentExtension owns instance state, routes, preferences, and replacement
         ),
     });
 
-    assert.deepEqual(
-        extension.routes.instance("alpha").map((route) => route.name),
-        ["message"],
-    );
-    assert.deepEqual(
-        extension.routes.control().map((route) => route.name),
-        ["message"],
-    );
-
-    const messageRoute = extension.routes
-        .instance("alpha")
-        .find((route) => route.name === "message");
-    const queue = messageRoute?.operations.find(
-        (operation) => operation.name === "queueContextMessage",
-    );
-    if (queue === undefined)
-        throw new Error("message.queueContextMessage is missing");
-    await queue.handle(
-        {
-            id: "queue-1",
-            name: "queueContextMessage",
-            payload: { ctxId: "ctx-alpha", text: "Persist this Comment" },
-        },
-        routeContext,
-    );
+    await extension.queueContextMessage("alpha", {
+        ctxId: "ctx-alpha",
+        text: "Persist this Comment",
+    });
 
     instances.replace([
         {
@@ -115,58 +83,29 @@ test("CommentExtension owns instance state, routes, preferences, and replacement
         },
     ]);
 
-    const list = extension.routes
-        .instance("alpha")
-        .find((route) => route.name === "message")
-        ?.operations.find(
-            (operation) => operation.name === "listMessageEntries",
-        );
-    if (list === undefined) throw new Error("message.list is missing");
-    const history = (await list.handle(
-        {
-            id: "list-1",
-            name: "listMessageEntries",
-            payload: { ctxId: "ctx-alpha" },
-        },
-        routeContext,
-    )) as Array<{ kind: string; text: string }>;
+    const history = await extension.listMessageEntries("alpha", {
+        ctxId: "ctx-alpha",
+    });
+
     assert.deepEqual(
         history.map(({ kind, text }) => ({ kind, text })),
         [{ kind: "comment", text: "Persist this Comment" }],
     );
 
-    const preferenceRoute = extension.routes.control()[0]!;
-    const updatePreferences = preferenceRoute.operations.find(
-        (operation) => operation.name === "updatePreferences",
-    );
-    const preferences = preferenceRoute.operations.find(
-        (operation) => operation.name === "preferences",
-    );
-    if (updatePreferences === undefined || preferences === undefined)
-        throw new Error("Message preference routes are missing");
-    await updatePreferences.handle(
-        {
-            id: "preferences-update",
-            name: "updatePreferences",
-            payload: { titles: { "alpha\\u0000ctx-alpha": "Alpha" } },
-        },
-        routeContext,
-    );
+    await extension.updateMessagePreferences({
+        titles: { "alpha\\u0000ctx-alpha": "Alpha" },
+    });
     assert.equal(
-        (
-            (await preferences.handle(
-                {
-                    id: "preferences",
-                    name: "preferences",
-                },
-                routeContext,
-            )) as { titles: Record<string, string> }
-        ).titles["alpha\\u0000ctx-alpha"],
+        (await extension.readMessagePreferences()).titles["alpha\\u0000ctx-alpha"],
         "Alpha",
     );
 
+
     instances.replace([]);
-    assert.deepEqual(extension.routes.instance("alpha"), []);
+    await assert.rejects(
+        extension.listContextMessages("alpha"),
+        /not found or is disabled/u,
+    );
     await extension.close();
     assert.equal(
         events.some((event) => event.type === "context.message.queued"),
@@ -198,32 +137,20 @@ test("CommentExtension preserves state across a transient disable until committe
         ),
     });
 
-    const message = extension.routes
-        .instance("alpha")
-        .find((route) => route.name === "message");
-    const queue = message?.operations.find(
-        (operation) => operation.name === "queueContextMessage",
-    );
-    if (queue === undefined)
-        throw new Error("message.queueContextMessage is missing");
-    await queue.handle(
-        {
-            id: "queue-before-disable",
-            name: "queueContextMessage",
-            payload: { ctxId: "ctx-alpha", text: "Keep this Comment" },
-        },
-        routeContext,
-    );
+    await extension.queueContextMessage("alpha", {
+        ctxId: "ctx-alpha",
+        text: "Keep this Comment",
+    });
+
 
     instances.replace([source(false)]);
-    assert.deepEqual(extension.routes.instance("alpha"), []);
     await assert.rejects(
-        extension.messageHistory.list("alpha", { ctxId: "ctx-alpha" }),
+        extension.listMessageEntries("alpha", { ctxId: "ctx-alpha" }),
         /not found or is disabled/u,
     );
 
     instances.replace([source(true)]);
-    const history = await extension.messageHistory.list("alpha", {
+    const history = await extension.listMessageEntries("alpha", {
         ctxId: "ctx-alpha",
     });
     assert.deepEqual(
@@ -271,23 +198,14 @@ test("CommentExtension fences a captured route before committed retirement drain
                 : messageDatabaseFile,
         ),
     });
-    const message = extension.routes
-        .instance("alpha")
-        .find((route) => route.name === "message");
-    const queue = message?.operations.find(
-        (operation) => operation.name === "queueContextMessage",
-    );
-    if (queue === undefined)
-        throw new Error("message.queueContextMessage is missing");
+    const queue = (input: { ctxId: string; text: string }) =>
+        extension.queueContextMessage("alpha", input);
 
-    const admitted = queue.handle(
-        {
-            id: "queue-admitted",
-            name: "queueContextMessage",
-            payload: { ctxId: "ctx-alpha", text: "Already admitted" },
-        },
-        routeContext,
-    );
+
+    const admitted = queue({
+        ctxId: "ctx-alpha",
+        text: "Already admitted",
+    });
     await queuedStarted;
     const retiring = extension.retireInstance(
         "alpha",
@@ -296,14 +214,10 @@ test("CommentExtension fences a captured route before committed retirement drain
 
     await assert.rejects(
         async () =>
-            await queue.handle(
-                {
-                    id: "queue-late",
-                    name: "queueContextMessage",
-                    payload: { ctxId: "ctx-alpha", text: "Must never reopen" },
-                },
-                routeContext,
-            ),
+            await queue({
+                ctxId: "ctx-alpha",
+                text: "Must never reopen",
+            }),
         (error: unknown) => {
             assert.equal(
                 (error as { code?: string }).code,
@@ -316,7 +230,7 @@ test("CommentExtension fences a captured route before committed retirement drain
     releaseQueued();
     await admitted;
     await retiring;
-    assert.deepEqual(extension.routes.instance("alpha"), []);
+    await assert.rejects(queue({ ctxId: "ctx-alpha", text: "after retirement" }), /not found or is disabled/u);
 
     const store = new MessageStore({
         filePath: messageDatabaseFile,

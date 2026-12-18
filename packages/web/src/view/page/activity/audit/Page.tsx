@@ -14,9 +14,9 @@ import {
     type InstanceListEntry,
     type ContextRecord,
     type ToolCallRecord,
+    Format,
 } from "@portable-devshell/shared";
 
-import { workspaceFolderName } from "../../../Presentation.js";
 import { ContextBatchDisableDialog, ContextIntervention } from "./Context.js";
 import {
     AuditFilters,
@@ -426,7 +426,7 @@ export function Audit({
                                             {approval.riskLevel} risk
                                         </span>
                                     </div>
-                                    <p className="approval-record-meta">{approval.ctxId === undefined ? "No Context" : approval.ctxId === statelessMcpContextId ? "Stateless" : `ctx ${approval.ctxId}`} · {workspaceFolderName(approval.workspace)}</p>
+                                    <p className="approval-record-meta">{approval.ctxId === undefined ? "No Context" : approval.ctxId === statelessMcpContextId ? "Stateless" : `ctx ${approval.ctxId}`} · {Format.workspaceName(approval.workspace)}</p>
                                     <p className="approval-record-reason">{approval.reason}</p>
                                     <pre>{approval.inputSummary}</pre>
                                     <ApprovalActions approval={approval} disabled={!interactive}
@@ -733,7 +733,7 @@ function auditScopeOptions(
                         ? { id: "contexts:other", label: "Other Contexts" }
                         : {
                               id: `workspace:${context.workspace}`,
-                              label: `Workspace · ${workspaceFolderName(context.workspace)}`,
+                              label: `Workspace · ${Format.workspaceName(context.workspace)}`,
                           },
                 label: `${compactContextId(context.ctxId)} · ${context.instance}${context.status === undefined ? "" : ` · ${context.status}`}`,
                 scope: {

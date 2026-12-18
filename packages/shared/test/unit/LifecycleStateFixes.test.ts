@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { ArtifactViewModel } from "../../src/execution/artifact/ViewModel.ts";
 import { ContextViewModel } from "../../src/workspace/context/ViewModel.ts";
-import { MessageHistoryViewModel } from "../../src/workspace/message/ViewModel.ts";
+import { MessageViewModel } from "../../src/workspace/message/ViewModel.ts";
 import { Endpoint } from "../../src/transport/endpoint/Endpoint.ts";
 import { createProcessTransport } from "../../src/execution/process/Transport.ts";
 import { ProcessViewModel } from "../../src/execution/process/ViewModel.ts";
@@ -162,7 +162,7 @@ for (const kind of ["auth", "overview"] as const) {
 
 test("MessageHistory intentional Context cancellation clears loading; real failures and later reads remain visible", async () => {
     let reads = 0;
-    const vm = new MessageHistoryViewModel({ transport: {
+    const vm = new MessageViewModel({ transport: {
         async listMessageEntries(_instance: string, _query: unknown, signal?: AbortSignal) {
             if (++reads === 1) return await new Promise<never>((_resolve, reject) => {
                 signal?.addEventListener("abort", () => reject(new Error("intentional cancellation")), { once: true });

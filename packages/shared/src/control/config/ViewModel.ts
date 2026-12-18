@@ -1,250 +1,77 @@
-import {
-    EventSubscription,
-    readStreamGap,
-} from "../../client/Stream.js";
-import {
-    type ConfigChangeEvent,
-    type ConfigSnapshot,
-} from "./Revision.js";
-import {
-    type ConfigBatchUpdateRequest,
-    type ConfigDraft,
-    type ConfigUpdateMcpRequest,
-    type ConfigUpdateWebRequest,
-    type ConfigView,
-} from "./Model.js";
-import type { ConfigTransport } from "./Transport.js";
+import { SnapshotProjection } from "../../client/Snapshot.js";
+import type { ConfigBatchUpdateRequest, ConfigDraft, ConfigUpdateMcpRequest, ConfigUpdateWebRequest, ConfigView } from "./Model.js";
+import type { ConfigChangeEvent, ConfigSnapshot, ConfigTransport } from "./Transport.js";
 
-const REFRESH_COALESCE_MS = 100;
 export interface ConfigViewModelState {
     failure?: Error;
-    /** True while a read runs with no projection to show yet. */
     loading: boolean;
-    /** True while a read or update runs with an existing projection. */
     refreshing: boolean;
-    /** Server revision the current view was read at. */
     revision: number;
-    /** False once `get` reports that the config API is unsupported. */
     supported: boolean;
     view?: ConfigView;
 }
+
 export class ConfigViewModel {
-    readonly #listeners = new Set<() => void>();
+    readonly #projection: SnapshotProjection<
+        ConfigViewModelState,
+        ConfigSnapshot,
+        ConfigChangeEvent
+    >;
     readonly #transport: ConfigTransport;
-    #epoch = 0;
-    #generation = 0;
-    #published: ConfigViewModelState = emptyConfigViewModelState();
-    #refreshTimer?: ReturnType<typeof setTimeout>;
-    #state: ConfigViewModelState = emptyConfigViewModelState();
-    #subscription?: EventSubscription<ConfigChangeEvent>;
 
     constructor(transport: ConfigTransport) {
         this.#transport = transport;
-    }
-
-    get state(): Readonly<ConfigViewModelState> {
-        return this.#published;
-    }
-
-    subscribe(listener: () => void): () => void {
-        this.#listeners.add(listener);
-        return () => this.#listeners.delete(listener);
-    }
-
-    /** Loads the authoritative snapshot. Alias of `refresh`. */
-    get(): Promise<ConfigView | undefined> {
-        return this.#read();
-    }
-
-    /** Re-reads the authoritative snapshot. */
-    refresh(): Promise<ConfigView | undefined> {
-        return this.#read();
-    }
-
-    async update(request: ConfigBatchUpdateRequest, signal?: AbortSignal): Promise<ConfigView> {
-        return await this.#mutate(() => this.#transport.update(request, signal));
-    }
-
-    async updateMcpEndpoint(
-        request: ConfigUpdateMcpRequest,
-        signal?: AbortSignal,
-    ): Promise<ConfigView> {
-        return await this.#mutate(() =>
-            this.#transport.updateMcpEndpoint(request, signal),
+        this.#projection = new SnapshotProjection<
+            ConfigViewModelState,
+            ConfigSnapshot,
+            ConfigChangeEvent
+        >(
+            () => ({ loading: false, refreshing: false, revision: 0, supported: true }),
+            () => transport.snapshot(),
+            (cursor) => transport.subscribe(cursor),
+            (snapshot, previous) => ({
+                view:
+                    previous.view !== undefined &&
+                    JSON.stringify(previous.view) === JSON.stringify(snapshot.view)
+                        ? previous.view
+                        : snapshot.view,
+            }),
         );
     }
 
-    async updateWeb(request: ConfigUpdateWebRequest, signal?: AbortSignal): Promise<ConfigView> {
-        return await this.#mutate(() => this.#transport.updateWeb(request, signal));
+    get state(): Readonly<ConfigViewModelState> {
+        return this.#projection.state;
     }
 
-    /** Validates a draft without persisting it, so the projection is untouched. */
+    subscribe(listener: () => void): () => void {
+        return this.#projection.subscribe(listener);
+    }
+
+    async get(): Promise<ConfigView | undefined> {
+        return (await this.#projection.read())?.view;
+    }
+
+    async refresh(): Promise<ConfigView | undefined> {
+        return (await this.#projection.read())?.view;
+    }
+
+    async update(request: ConfigBatchUpdateRequest, signal?: AbortSignal): Promise<ConfigView> {
+        return (await this.#projection.mutate(() => this.#transport.update(request, signal), (view) => view, signal))!;
+    }
+
+    async updateMcpEndpoint(request: ConfigUpdateMcpRequest, signal?: AbortSignal): Promise<ConfigView> {
+        return (await this.#projection.mutate(() => this.#transport.updateMcpEndpoint(request, signal), (view) => view, signal))!;
+    }
+
+    async updateWeb(request: ConfigUpdateWebRequest, signal?: AbortSignal): Promise<ConfigView> {
+        return (await this.#projection.mutate(() => this.#transport.updateWeb(request, signal), (view) => view, signal))!;
+    }
+
     validate(draft: ConfigDraft): Promise<ConfigView> {
         return this.#transport.validate(draft);
     }
 
     close(): void {
-        this.#epoch += 1;
-        this.#generation += 1;
-        if (this.#refreshTimer !== undefined) {
-            clearTimeout(this.#refreshTimer);
-            this.#refreshTimer = undefined;
-        }
-        this.#stopSubscription();
-        this.#listeners.clear();
-        this.#state = emptyConfigViewModelState();
-        this.#published = Object.freeze(this.#state);
+        this.#projection.close();
     }
-
-    async #read(): Promise<ConfigView | undefined> {
-        return (await this.#loadSnapshot())?.view;
-    }
-
-    async #mutate(request: () => Promise<ConfigView>): Promise<ConfigView> {
-        const epoch = this.#epoch;
-        const generation = ++this.#generation;
-        this.#begin();
-        let view: ConfigView;
-        try {
-            view = await request();
-        } catch (error) {
-            if (epoch === this.#epoch && generation === this.#generation)
-                this.#fail(error);
-            throw error;
-        }
-        if (epoch !== this.#epoch) return view;
-        await this.#loadSnapshot();
-        return view;
-    }
-
-    async #loadSnapshot(): Promise<ConfigSnapshot | undefined> {
-        const epoch = this.#epoch;
-        const generation = ++this.#generation;
-        this.#begin();
-        try {
-            const snapshot = await this.#transport.snapshot();
-            if (epoch !== this.#epoch || generation !== this.#generation)
-                return undefined;
-            this.#applySnapshot(snapshot);
-            this.#ensureSubscription(snapshot.revision + 1);
-            return snapshot;
-        } catch (error) {
-            if (epoch !== this.#epoch || generation !== this.#generation)
-                return undefined;
-            if (isMethodNotFound(error)) {
-                this.#markUnsupported();
-                return undefined;
-            }
-            this.#fail(error);
-            return undefined;
-        }
-    }
-
-    #ensureSubscription(fromRevision: number): void {
-        if (this.#subscription !== undefined) return;
-        const subscription = new EventSubscription<ConfigChangeEvent>(
-            fromRevision,
-            {
-                eventSeq: (event) => event.revision,
-                onEvent: (event) => {
-                    if (event.revision > this.#state.revision)
-                        this.#scheduleRefresh();
-                },
-                onGap: () => this.#recover(),
-                open: (cursor) => this.#transport.subscribe(cursor),
-                readGapError: readStreamGap,
-            },
-        );
-        this.#subscription = subscription;
-        subscription.start();
-    }
-
-    #scheduleRefresh(): void {
-        if (this.#refreshTimer !== undefined) return;
-        this.#refreshTimer = setTimeout(() => {
-            this.#refreshTimer = undefined;
-            void this.#read();
-        }, REFRESH_COALESCE_MS);
-    }
-
-    async #recover(): Promise<number | undefined> {
-        const snapshot = await this.#loadSnapshot();
-        return snapshot === undefined ? undefined : snapshot.revision + 1;
-    }
-
-    #stopSubscription(): void {
-        this.#subscription?.stop();
-        this.#subscription = undefined;
-    }
-
-    #begin(): void {
-        const hasView = this.#state.view !== undefined;
-        this.#state = {
-            ...this.#state,
-            loading: !hasView,
-            refreshing: hasView,
-        };
-        this.#emit();
-    }
-
-    #applySnapshot(snapshot: ConfigSnapshot): void {
-        const current = this.#state.view;
-        const view =
-            current !== undefined && sameConfigView(current, snapshot.view)
-                ? current
-                : snapshot.view;
-        this.#state = {
-            failure: undefined,
-            loading: false,
-            refreshing: false,
-            revision: snapshot.revision,
-            supported: true,
-            view,
-        };
-        this.#emit();
-    }
-
-    #markUnsupported(): void {
-        this.#stopSubscription();
-        this.#state = {
-            failure: undefined,
-            loading: false,
-            refreshing: false,
-            revision: 0,
-            supported: false,
-        };
-        this.#emit();
-    }
-
-    #fail(error: unknown): void {
-        this.#state = {
-            ...this.#state,
-            failure: toError(error),
-            loading: false,
-            refreshing: false,
-        };
-        this.#emit();
-    }
-
-    #emit(): void {
-        this.#published = Object.freeze(this.#state);
-        this.#state = { ...this.#published };
-        for (const listener of this.#listeners) listener();
-    }
-}
-function emptyConfigViewModelState(): ConfigViewModelState {
-    return { loading: false, refreshing: false, revision: 0, supported: true };
-}
-function isMethodNotFound(error: unknown): boolean {
-    return (
-        typeof error === "object" &&
-        error !== null &&
-        (error as { code?: unknown }).code === "method_not_found"
-    );
-}
-function sameConfigView(left: ConfigView, right: ConfigView): boolean {
-    return JSON.stringify(left) === JSON.stringify(right);
-}
-function toError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
 }

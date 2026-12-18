@@ -10,6 +10,8 @@ import {
     type ConfigMcpPatch,
     type ConfigWebPatch,
     type JsonValue,
+    Input,
+    Format,
 } from "@portable-devshell/shared";
 
 import { cloneRecord } from "./Draft.js";
@@ -84,7 +86,7 @@ function stripDerivedInstanceFields(
     value: Record<string, JsonValue>,
 ): Record<string, JsonValue> {
     const draft = cloneRecord(value);
-    const security = asRecord(draft.security);
+    const security = Input.asRecord(draft.security);
     if (security !== undefined) {
         const { effectiveMode: _effectiveMode, ...persistedSecurity } =
             security;
@@ -165,7 +167,7 @@ function coerceValue(key: string, value: JsonValue): JsonValue {
     if (Array.isArray(value)) {
         if (key === "instances") {
             return value.map((entry) => {
-                const record = asRecord(entry);
+                const record = Input.asRecord(entry);
                 return record === undefined ? entry : coerceRecord(record);
             });
         }
@@ -208,7 +210,7 @@ function coerceValue(key: string, value: JsonValue): JsonValue {
 function coerceTagList(value: JsonValue): JsonValue | undefined {
     if (value === null) return null;
     if (typeof value === "string") {
-        const items = deduplicateStrings(
+        const items = Format.dedupeStrings(
             value
                 .split(",")
                 .map((item) => item.trim())
@@ -220,7 +222,7 @@ function coerceTagList(value: JsonValue): JsonValue | undefined {
         if (!value.every((item): item is string => typeof item === "string")) {
             return value;
         }
-        const items = deduplicateStrings(
+        const items = Format.dedupeStrings(
             value
                 .map((item) => item.trim())
                 .filter((item) => item.length > 0),
@@ -238,7 +240,7 @@ function coerceSecurityRemote(value: JsonValue): JsonValue {
             return [];
         }
         if (trimmed === "*") return ["*"];
-        const items = deduplicateStrings(
+        const items = Format.dedupeStrings(
             trimmed
                 .split(",")
                 .map((item) => item.trim())
@@ -250,7 +252,7 @@ function coerceSecurityRemote(value: JsonValue): JsonValue {
         if (!value.every((item): item is string => typeof item === "string")) {
             return value;
         }
-        const items = deduplicateStrings(
+        const items = Format.dedupeStrings(
             value
                 .map((item) => item.trim())
                 .filter((item) => item.length > 0),
@@ -262,7 +264,7 @@ function coerceSecurityRemote(value: JsonValue): JsonValue {
 
 function coerceModelOutput(value: JsonValue): JsonValue | undefined {
     if (value === null) return null;
-    const record = asRecord(value);
+    const record = Input.asRecord(value);
     if (record === undefined) return value;
     const result: Record<string, JsonValue> = {};
     for (const [key, entry] of Object.entries(record)) {
@@ -276,10 +278,6 @@ function coerceModelOutput(value: JsonValue): JsonValue | undefined {
         result[key] = coerceValue(key, entry);
     }
     return Object.keys(result).length === 0 ? undefined : result;
-}
-
-function deduplicateStrings(values: readonly string[]): string[] {
-    return Array.from(new Set(values));
 }
 
 const booleanFields = new Set([
@@ -324,14 +322,6 @@ function containerModeValue(value: string): string | undefined {
     }
 }
 
-function asRecord(
-    value: JsonValue | undefined,
-): Record<string, JsonValue> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? value
-        : undefined;
-}
-
 // Only these records are merged field by field by the config patch contract.
 export function changedTuiConfigFields(
     previous: Record<string, JsonValue>,
@@ -350,8 +340,8 @@ export function changedTuiConfigFields(
     const patch: Record<string, JsonValue> = {};
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
         if (semanticJson(before[key] ?? null) === semanticJson(after[key] ?? null)) continue;
-        const oldRecord = asRecord(before[key]);
-        const newRecord = asRecord(after[key]);
+        const oldRecord = Input.asRecord(before[key]);
+        const newRecord = Input.asRecord(after[key]);
         patch[key] = merged.has(key) && oldRecord !== undefined && newRecord !== undefined
             ? changedTuiConfigFields(oldRecord, newRecord, "web")
             : after[key] ?? null;

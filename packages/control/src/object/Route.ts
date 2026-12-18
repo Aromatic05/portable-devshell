@@ -1,35 +1,67 @@
 import {
     controlErrorCodes,
     createRemoteError,
+    deriveCapabilityUuid,
     routeModule,
     type ControlPortContext,
     type ControlPortDefinition,
     type ControlPortStreamHandler,
     type JsonValue,
+    type MessageStream,
+    Input,
+    type ControlObjectSpec,
 } from "@portable-devshell/shared";
 import type { ObjectCoreRuntime } from "./Api.js";
+import type { ObjectRegistry, ObjectRegistryChangeEvent } from "./Registry.js";
+import type { StreamEvent, StreamNode, StreamReadResult, StreamRetention } from "./Storage.js";
 import {
+    CONTROL_ROOT_UUID,
     ObjectError,
     downgradeOwnerPrincipal,
     isOwnerPrincipal,
     ownerPrincipalFromControlSubject,
     type EffectiveSpace,
+    type ObjectHandle,
     type Principal,
     type VisibleObjectEntry,
 } from "./Types.js";
-import type { ControlObjectSpec } from "../util/ControlObject.js";
-import { isRecord } from "../util/Input.js";
 
 export interface ObjectRouteModuleOptions {
     readonly objectCore: ObjectCoreRuntime;
     readonly resolveDowngradeSpace?: (asSpace: string) => { readonly space: Extract<EffectiveSpace, { kind: "context" }> };
     readonly subscriptions?: Readonly<Record<string, ControlPortStreamHandler>>;
-    readonly syncObjectCore?: () => void;
 }
 
 const EMPTY_INPUT: JsonValue = Object.freeze({});
+const DEFAULT_STREAM_RETENTION: StreamRetention = { maxAgeMs: 30 * 86_400_000, maxBytes: 16 * 1024 * 1024, maxEntries: 20_000 };
+
 function invalidObjectRequest(message: string): never {
     throw createRemoteError({ code: controlErrorCodes.invalidTarget, message, retryable: false });
+}
+
+export function registerEventStreams(
+    core: ObjectCoreRuntime,
+): (path: string, parent?: string, key?: string, quota?: StreamRetention) => StreamNode {
+    const id = "stream";
+    if (!core.registry.getDefinition(id)) {
+        core.registry.registerDefinition({
+            id,
+            kind: "control",
+            methods: [{ name: "read", visibility: "owner" }, { name: "export", visibility: "owner" }],
+            scope: "control",
+        });
+        core.dispatcher.registerHandler(id, (handle, _method, input) => {
+            const query = Input.record(input, "stream.read");
+            const stream = core.registry.getStream(handle.uuid);
+            if (!stream) throw new Error(`Stream not found: ${handle.path}`);
+            if ((query.fromSeq !== undefined || query.uuid !== undefined) && query.uuid !== handle.uuid) {
+                throw new Error("Stream identity changed");
+            }
+            return stream.read(query) as unknown as JsonValue;
+        });
+    }
+    return (path, parent = CONTROL_ROOT_UUID, key = path, quota = DEFAULT_STREAM_RETENTION) =>
+        core.registry.stream(path, id, deriveCapabilityUuid(parent, key), quota);
 }
 
 export function registerControlObjects(
@@ -41,14 +73,14 @@ export function registerControlObjects(
     for (const spec of specs) {
         if (spec === undefined) continue;
         core.registry.registerDefinition(spec.definition);
-        core.registry.upsertControlObject(spec.objectId, spec.definition.id);
+        const object = core.registry.upsertControlObject(spec.objectId, spec.definition.id, "active", spec.nodeKind);
         cleanups.push(core.dispatcher.registerHandler(spec.definition.id, spec.handler));
         for (const extra of spec.extraDefinitions ?? []) {
             core.registry.registerDefinition(extra.definition);
             cleanups.push(core.dispatcher.registerHandler(extra.definition.id, extra.handler));
         }
         if (spec.subscribe !== undefined) {
-            subscriptions[spec.subscribePath ?? `/control/${spec.objectId}`] = spec.subscribe;
+            subscriptions[spec.subscribePath ?? object.path!] = spec.subscribe;
         }
     }
     return {
@@ -56,8 +88,46 @@ export function registerControlObjects(
         subscriptions,
     };
 }
+
+export function attachObjectChangeStream(
+    stream: MessageStream,
+    registry: ObjectRegistry,
+    fromRevision: number,
+    match: (change: ObjectRegistryChangeEvent) => boolean,
+    formatPayload: (change: ObjectRegistryChangeEvent) => JsonValue,
+): void {
+    let closed = false;
+    let tail: Promise<void> = Promise.resolve();
+    const close = () => {
+        if (closed) return;
+        closed = true;
+        unsubscribe();
+        void stream.close().catch((error: unknown) => console.warn(error));
+    };
+    const enqueue = (send: () => Promise<void>) => { tail = tail.then(send).catch(close); };
+    const sendChange = (change: ObjectRegistryChangeEvent) =>
+        closed ? Promise.resolve() : stream.send({ name: "event", payload: formatPayload(change), seq: change.revision });
+
+    const slice = registry.readChangesSince(fromRevision);
+    const unsubscribe = registry.onChange((change) => {
+        if (change.revision <= slice.latestRevision || !match(change)) return;
+        enqueue(() => sendChange(change));
+    });
+    stream.onClose(close);
+    stream.onCancel(close);
+
+    if (slice.kind === "gap") {
+        enqueue(() => closed ? Promise.resolve() : stream.send({
+            name: "gap",
+            payload: { latestSeq: slice.latestRevision, oldestAvailableSeq: slice.oldestAvailableRevision, requestedFromSeq: fromRevision },
+        }));
+        return;
+    }
+    for (const change of slice.changes) if (match(change)) enqueue(() => sendChange(change));
+}
+
 const requireObjectPayload = (raw: unknown, op: string): Record<string, JsonValue> =>
-    isRecord(raw) ? (raw as Record<string, JsonValue>) : invalidObjectRequest(`object.${op} requires an object payload.`);
+    Input.isRecord(raw) ? (raw as Record<string, JsonValue>) : invalidObjectRequest(`object.${op} requires an object payload.`);
 const requireNonEmptyField = (payload: Record<string, JsonValue>, field: string, op: string): string => {
     const v = payload[field];
     if (typeof v !== "string" || v.trim().length === 0) invalidObjectRequest(`object.${op} requires a non-empty ${field}.`);
@@ -110,14 +180,160 @@ function serializeVisibleObject(entry: VisibleObjectEntry): JsonValue {
             ...(entry.handle.instanceId === undefined ? {} : { instanceId: entry.handle.instanceId }),
             ...(entry.handle.instanceName === undefined ? {} : { instanceName: entry.handle.instanceName }),
         },
-        methods: entry.methods.map((m) => ({
-            allowed: m.allowed,
-            ...(m.deniedReason === undefined ? {} : { deniedReason: m.deniedReason }),
-            ...(m.descriptor.mutating === true ? { mutating: true } : {}),
-            name: m.descriptor.name,
-            visibility: m.descriptor.visibility,
-        })),
+        methods: entry.methods.filter((m) => m.allowed).map(({ descriptor }) => ({ ...descriptor, allowed: true })),
     } as unknown as JsonValue;
+}
+
+function watchRoot(stream: MessageStream, { dispatcher, registry }: ObjectCoreRuntime, principal: Principal, signal?: AbortSignal): void {
+    if (signal?.aborted) return;
+    const snapshot = (): string => {
+        const access = new Map<string, string>();
+        return JSON.stringify(dispatcher.headers(principal, undefined, access).map((node) => [node, access.get(node.uuid) ?? ""]));
+    };
+    let previous = snapshot();
+    let pending = false;
+    let closed = false;
+    const close = () => {
+        if (closed) return;
+        closed = true;
+        unsubscribe();
+        if (typeof offCancel === "function") offCancel();
+        if (typeof offClose === "function") offClose();
+        signal?.removeEventListener("abort", close);
+    };
+    const unsubscribe = registry.onChange(() => {
+        if (pending || closed) return;
+        pending = true;
+        queueMicrotask(() => {
+            pending = false;
+            if (closed) return;
+            const current = snapshot();
+            if (current === previous) return;
+            previous = current;
+            void stream.send({ name: "event", payload: { revision: registry.revision } }).catch(close);
+        });
+    });
+    const offCancel = stream.onCancel(close);
+    const offClose = stream.onClose(close);
+    signal?.addEventListener("abort", close, { once: true });
+    void stream.send({ name: "seed", payload: { revision: registry.revision } }).catch(close);
+}
+
+export interface AttachStreamNodeOptions {
+    readonly authorize?: () => boolean;
+    readonly formatEvent?: (entry: StreamEvent) => { readonly payload: JsonValue; readonly seq?: number };
+    readonly formatGap?: (page: StreamReadResult, requestedFromSeq: number) => { readonly payload: JsonValue; readonly seq?: number };
+    readonly formatSeed?: (page: StreamReadResult) => JsonValue;
+    readonly fromSeq?: number;
+    readonly limit?: number;
+    readonly onExternalChange?: (closeIfDenied: () => void) => () => void;
+    readonly perEventAfterSeed?: boolean;
+    readonly signal?: AbortSignal;
+}
+
+export async function attachStreamNode(
+    stream: MessageStream,
+    source: StreamNode,
+    options: AttachStreamNodeOptions = {},
+): Promise<void> {
+    let cursor = options.fromSeq;
+    let seeded = false;
+    let closed = false;
+    let sending = false;
+    let pending = true;
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+    const cleanups: (() => void)[] = [];
+    const close = () => {
+        if (closed) return;
+        closed = true;
+        for (const fn of cleanups.splice(0)) fn();
+        options.signal?.removeEventListener("abort", close);
+        void stream.close().catch((error: unknown) => console.warn(error));
+        resolveDone();
+    };
+    async function drain(): Promise<void> {
+        if (sending) return;
+        sending = true;
+        try {
+            while (pending && !closed) {
+                pending = false;
+                if (options.authorize && !options.authorize()) { close(); return; }
+                const requested = cursor;
+                const page = source.read({ fromSeq: cursor, ...(options.limit === undefined ? {} : { limit: options.limit }) });
+                if (page.gap) {
+                    cursor = page.oldestSeq;
+                    seeded = options.perEventAfterSeed === true;
+                    pending = cursor <= page.headSeq;
+                    const gapMsg = options.formatGap ? options.formatGap(page, requested ?? page.oldestSeq) : { payload: page as unknown as JsonValue };
+                    await stream.send({ name: "gap", payload: gapMsg.payload, ...(gapMsg.seq === undefined ? {} : { seq: gapMsg.seq }) });
+                    continue;
+                }
+                if (seeded && options.perEventAfterSeed) {
+                    for (const entry of page.events) {
+                        if (closed) return;
+                        const ev = options.formatEvent ? options.formatEvent(entry) : { payload: entry as unknown as JsonValue, seq: entry.seq };
+                        await stream.send({ name: "event", payload: ev.payload, ...(ev.seq === undefined ? {} : { seq: ev.seq }) });
+                        cursor = entry.seq + 1;
+                    }
+                    pending = (cursor ?? 1) <= page.headSeq;
+                    continue;
+                }
+                const isSingleLiveEvent = seeded && page.events.length === 1 && page.events[0]!.seq === page.headSeq;
+                cursor = (page.events.at(-1)?.seq ?? page.headSeq) + 1;
+                seeded = true;
+                pending = cursor <= page.headSeq;
+                if (isSingleLiveEvent) {
+                    const entry = page.events[0]!;
+                    const ev = options.formatEvent ? options.formatEvent(entry) : { payload: entry as unknown as JsonValue };
+                    await stream.send({ name: "event", payload: ev.payload, ...(ev.seq === undefined ? {} : { seq: ev.seq }) });
+                } else {
+                    await stream.send({ name: "seed", payload: options.formatSeed ? options.formatSeed(page) : (page as unknown as JsonValue) });
+                }
+            }
+        } finally {
+            sending = false;
+        }
+    }
+    if (options.signal?.aborted) { close(); return; }
+    for (const off of [stream.onCancel(close), stream.onClose(close), source.subscribe(() => { pending = true; void drain().catch(close); })]) {
+        if (typeof off === "function") cleanups.push(off);
+    }
+    const offExternal = options.onExternalChange?.(() => { if (options.authorize && !options.authorize()) close(); });
+    if (offExternal) cleanups.push(offExternal);
+    options.signal?.addEventListener("abort", close, { once: true });
+    try {
+        await drain();
+    } catch {
+        close();
+        return;
+    }
+    if (!closed) await done;
+}
+
+function watchEvents(
+    stream: MessageStream,
+    core: ObjectCoreRuntime,
+    source: StreamNode,
+    principal: Principal,
+    handle: ObjectHandle,
+    payload: Record<string, JsonValue>,
+    signal?: AbortSignal,
+): void {
+    const authorize = () => core.dispatcher.explain(principal, handle, "read").allowed;
+    if (!authorize()) invalidObjectRequest("Stream is not readable.");
+    if (
+        ((payload.uuid !== undefined || payload.fromSeq !== undefined) && payload.uuid !== source.uuid) ||
+        (payload.fromSeq !== undefined && (!Number.isSafeInteger(payload.fromSeq) || Number(payload.fromSeq) < 1))
+    ) {
+        invalidObjectRequest("A stream cursor requires the matching UUID and sequence.");
+    }
+    void attachStreamNode(stream, source, {
+        authorize,
+        fromSeq: payload.fromSeq as number | undefined,
+        onExternalChange: (check) => core.registry.onChange(check),
+        signal,
+    });
 }
 
 export function createObjectRouteModule(options: ObjectRouteModuleOptions): ControlPortDefinition {
@@ -125,60 +341,79 @@ export function createObjectRouteModule(options: ObjectRouteModuleOptions): Cont
         "object",
         {
             list: (request, context) => {
-                options.syncObjectCore?.();
-                const payload = request.payload === undefined ? {} : isRecord(request.payload) ? request.payload : invalidObjectRequest("object.list payload must be an object.");
+                const payload = request.payload === undefined ? {} : Input.isRecord(request.payload) ? request.payload : invalidObjectRequest("object.list payload must be an object.");
                 const principal = resolvePrincipal(context, payload.as, options);
                 const prefix = payload.prefix === undefined ? undefined : typeof payload.prefix === "string" ? payload.prefix : invalidObjectRequest("object.list prefix must be a string.");
                 try {
-                    const visible = options.objectCore.dispatcher.visibleObjects(principal);
-                    const filtered = prefix === undefined ? visible : visible.filter((e) => e.handle.path === prefix || e.handle.path.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`));
-                    return { objects: filtered.map(serializeVisibleObject), revision: options.objectCore.registry.policyEpoch } as unknown as JsonValue;
+                    const { dispatcher, registry } = options.objectCore;
+                    const objects = dispatcher.headers(principal, prefix);
+                    const versions = isOwnerPrincipal(principal)
+                        ? { definitionRevision: registry.definitionRevision, policyEpoch: registry.policyEpoch, revision: registry.revision }
+                        : {};
+                    return { objects, ...versions } as unknown as JsonValue;
                 } catch (error) { mapObjectError(error); }
             },
             describe: (request, context) => {
-                options.syncObjectCore?.();
                 const payload = requireObjectPayload(request.payload, "describe");
                 const path = requireNonEmptyField(payload, "path", "describe");
                 const principal = resolvePrincipal(context, payload.as, options);
                 try {
                     const match = options.objectCore.dispatcher.describeObject(principal, path);
-                    if (!match) invalidObjectRequest(`Object "${path}" was not found.`);
+                    if (!match?.methods.some((m) => m.allowed)) invalidObjectRequest(`Object "${path}" was not found.`);
                     return serializeVisibleObject(match);
                 } catch (error) { mapObjectError(error); }
             },
             invoke: async (request, context) => {
-                options.syncObjectCore?.();
                 const payload = requireObjectPayload(request.payload, "invoke");
                 const path = requireNonEmptyField(payload, "path", "invoke");
                 const method = requireNonEmptyField(payload, "method", "invoke");
                 const principal = resolvePrincipal(context, payload.as, options);
+                const workspace = payload.workspace === undefined ? undefined : requireNonEmptyField(payload, "workspace", "invoke");
+                if (workspace && !isOwnerPrincipal(principal)) invalidObjectRequest("A downgraded space cannot override its bound workspace.");
                 const effectiveContext = isOwnerPrincipal(principal)
                     ? context
                     : { ...context, subject: { id: "downgraded", kind: "context" as const } };
                 try {
-                    const result = await options.objectCore.dispatcher.invoke(principal, path, method, payload.input ?? EMPTY_INPUT, { portContext: effectiveContext, signal: context.signal });
+                    const result = await options.objectCore.dispatcher.invoke(
+                        principal, path, method, payload.input ?? EMPTY_INPUT,
+                        { portContext: effectiveContext, signal: context.signal, workspace },
+                    );
                     return (result === undefined ? null : result) as JsonValue;
                 } catch (error) { mapObjectError(error); }
             },
         },
         {
             subscribe: async (stream, request, context) => {
-                options.syncObjectCore?.();
                 const payload = requireObjectPayload(request.payload, "subscribe");
                 const path = requireNonEmptyField(payload, "path", "subscribe");
                 const principal = resolvePrincipal(context, payload.as, options);
                 try {
-                    options.objectCore.dispatcher.resolve(principal, path);
+                    if (path === "/") { watchRoot(stream, options.objectCore, principal, context.signal); return; }
+                    const handle = options.objectCore.dispatcher.resolve(principal, path);
+                    const source = options.objectCore.registry.getStream(handle.uuid);
+                    if (source) { watchEvents(stream, options.objectCore, source, principal, handle, payload, context.signal); return; }
+                    if (!isOwnerPrincipal(principal)) invalidObjectRequest("Management subscriptions require owner authority.");
+                    if (options.objectCore.dispatcher.hasStreamHandler(handle.definitionId)) {
+                        await options.objectCore.dispatcher.subscribe(
+                            principal, handle, stream, payload.input ?? EMPTY_INPUT,
+                            { portContext: context, signal: context.signal },
+                        );
+                        return;
+                    }
                 } catch (error) { mapObjectError(error); }
                 const subscriber = options.subscriptions?.[path];
                 if (!subscriber) invalidObjectRequest(`Object "${path}" does not support subscriptions.`);
-                const effectiveContext = isOwnerPrincipal(principal)
-                    ? context
-                    : { ...context, subject: { id: "downgraded", kind: "context" as const } };
                 await subscriber(
                     stream,
-                    { id: request.id, name: request.name, payload: payload.fromRevision === undefined ? {} : { fromRevision: payload.fromRevision } },
-                    effectiveContext,
+                    {
+                        id: request.id,
+                        name: request.name,
+                        payload: {
+                            ...(payload.fromRevision === undefined ? {} : { fromRevision: payload.fromRevision }),
+                            ...(payload.fromSeq === undefined ? {} : { fromSeq: payload.fromSeq }),
+                        },
+                    },
+                    context,
                 );
             },
         },

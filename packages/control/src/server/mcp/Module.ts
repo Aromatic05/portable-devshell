@@ -16,10 +16,11 @@ import type {
 } from "@portable-devshell/shared";
 
 import type { InstanceMcpRuntimePort } from "../../instance/Api.js";
-import type { ContextChangeSource } from "../../context/Api.js";
+import type { ObjectRegistry } from "../../object/Api.js";
 import {
     type ToolCallProvenanceApi,
     createToolCallIngressTransport,
+    Http,
 } from "@portable-devshell/shared";
 import type { InstanceRegistry } from "../../instance/Api.js";
 import { McpEndpointFactory } from "./Endpoint.js";
@@ -30,7 +31,7 @@ import type { ToolCallRegistry } from "../../toolcall/Api.js";
 export interface McpControlModuleOptions {
     config: ControlConfig;
     context: Pick<ContextTransport, "resolve" | "validateForInstance">;
-    contextChanges?: ContextChangeSource;
+    objectRegistry?: ObjectRegistry;
     contextRecords?: () => Promise<ContextRecord[]>;
     endpoint: Endpoint;
     controlPaths: ControlPathHome;
@@ -55,7 +56,7 @@ export class McpControlModule {
     readonly #toolRegistry: ToolCallRegistry;
     readonly #requestLogger?: (line: string) => void;
     readonly #contextRecords?: () => Promise<ContextRecord[]>;
-    readonly #contextChanges?: ContextChangeSource;
+    readonly #objectRegistry?: ObjectRegistry;
     #unsubscribeContexts?: () => void;
 
     constructor(options: McpControlModuleOptions) {
@@ -75,7 +76,7 @@ export class McpControlModule {
             toolProvenanceFile: options.controlPaths.toolProvenanceFile,
         });
         this.#contextRecords = options.contextRecords;
-        this.#contextChanges = options.contextChanges;
+        this.#objectRegistry = options.objectRegistry;
         if (this.#runtimeState.protocol === undefined)
             throw new Error('MCP protocol provenance runtime is unavailable.');
         this.toolProvenance = this.#runtimeState.protocol.provenance;
@@ -139,7 +140,7 @@ export class McpControlModule {
         const previous = this.#host;
         const sameEndpointAsPrevious =
             previous !== undefined &&
-            sameEndpoint(previousConfig.mcp, config.mcp);
+            Http.sameEndpoint(previousConfig.mcp, config.mcp);
         try {
             if (sameEndpointAsPrevious) await this.stopHost(previous);
             if (next !== undefined) await this.#startHost(next);
@@ -224,9 +225,13 @@ export class McpControlModule {
 
     #subscribeContexts(): void {
         if (this.#unsubscribeContexts !== undefined) return;
-        this.#unsubscribeContexts = this.#contextChanges?.onChange((change) => {
-            for (const ctxId of change.terminalCtxIds ?? [])
-                this.#runtimeState.app.onContextTerminated(ctxId);
+        this.#unsubscribeContexts = this.#objectRegistry?.onChange((event) => {
+            if (event.kind !== "context" || typeof event.detail !== "object" || event.detail === null || Array.isArray(event.detail)) return;
+            const terminal = event.detail.terminalCtxIds;
+            if (!Array.isArray(terminal)) return;
+            for (const ctxId of terminal) {
+                if (typeof ctxId === "string") this.#runtimeState.app.onContextTerminated(ctxId);
+            }
         });
     }
 
@@ -283,14 +288,4 @@ export class McpControlModule {
             throw new AggregateError(failures, "MCP module shutdown failed.");
         }
     }
-}
-
-function sameEndpoint(
-    left: { listenHost: string; listenPort: number },
-    right: { listenHost: string; listenPort: number },
-): boolean {
-    return (
-        left.listenHost === right.listenHost &&
-        left.listenPort === right.listenPort
-    );
 }

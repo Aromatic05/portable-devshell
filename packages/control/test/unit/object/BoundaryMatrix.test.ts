@@ -8,24 +8,29 @@ import { Endpoint, Rpc, controlErrorCodes, createDefaultControlConfig, isInstanc
 import { InstanceToolCatalog } from "../../../../core/src/instance/model/Tools.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 import type { CodeObjectDescriptor, CodeObjectProvider } from "../../../src/code/Api.ts";
-import { ControlNativeCodeObjectProvider } from "../../../src/code/registry/ControlNativeProvider.ts";
+import { createControlCodeObjectProvider } from "../../../src/code/Public.ts";
 import { ToolCallCodeObjectProvider } from "../../../src/code/registry/ToolCallProvider.ts";
 import { CodeService } from "../../../src/code/Service.ts";
-import { TargetResolver } from "../../../src/code/TargetResolver.ts";
+import { createCodeTargetRouting } from "../../../src/code/Routing.ts";
 import { installCodeTools } from "../../../src/code/tool/Installer.ts";
 import { ContextRegistry } from "../../../src/context/registry/index.ts";
 import { ModelCommandBroker } from "../../../src/extension/api/point/cli/command/Broker.ts";
 import { CodeExtensionObjectService } from "../../../src/extension/api/point/code/Service.ts";
 import { SandboxCapabilityDispatcher } from "../../../src/extension/sandbox/bridge/CapabilityDispatcher.ts";
 import { InstanceRegistry } from "../../../src/instance/Registry.ts";
-import type { Principal } from "../../../src/object/Api.js";
-import { createObjectCore, ownerPrincipalFromControlSubject, registerBuiltInObjectCoreDefinitions, statelessContextIdForInstance, syncObjectCoreConfiguredInstances, syncObjectCoreContexts, syncObjectCoreInstanceCapabilities, syncObjectCoreInstances } from "../../../src/object/Public.ts";
+import type { ObjectRegistry, Principal } from "../../../src/object/Api.js";
+import { CONTROL_INSTANCES_CALLER_METHODS, createObjectCore, ownerPrincipalFromControlSubject, statelessContextIdForInstance } from "../../../src/object/Public.ts";
 import { ToolCallRegistryState } from "../../../src/toolcall/Registry.ts";
-import { BASE_DEFS, DENIED, NOT_FOUND, OWNER, UUID_A, UUID_B, UUID_B_NEW, UUID_C, createBrokerInstance, createSeededCore, extPrincipal, hasCode, modelInContext, upsertBox } from "./ObjectTestHarness.js";
+import { BASE_DEFS, DENIED, NOT_FOUND, OWNER, UUID_A, UUID_B, UUID_B_NEW, UUID_C, createBrokerInstance, createSeededCore, extPrincipal, hasCode, modelInContext, syncTestInstanceCaps, syncTestInstances, upsertBox } from "./ObjectTestHarness.js";
 
-async function createTempCtxRegistry(t: TestContext, prefix: string, opts: { now?: () => number; remoteAcl?: (i: string) => readonly string[]; ttlMs?: number } = {}) {
+function mountTestInstancesControl(core: ReturnType<typeof createObjectCore>) {
+    core.registry.registerDefinition({ id: "control.instances", kind: "control", methods: CONTROL_INSTANCES_CALLER_METHODS, scope: "control" });
+    core.registry.upsertControlObject("/instances", "control.instances");
+}
+
+async function createTempCtxRegistry(t: TestContext, prefix: string, opts: { now?: () => number; objectRegistry?: ObjectRegistry; remoteAcl?: (i: string) => readonly string[]; ttlMs?: number } = {}) {
     const dir = await createTestTempDirectory(prefix), filePath = join(dir, "contexts.json");
-    const registry = new ContextRegistry({ filePath, ...(opts.now ? { now: opts.now } : {}), ...(opts.remoteAcl ? { remoteAcl: opts.remoteAcl } : {}), ...(opts.ttlMs !== undefined ? { ttlMs: opts.ttlMs } : {}) });
+    const registry = new ContextRegistry({ filePath, ...(opts.now ? { now: opts.now } : {}), ...(opts.objectRegistry ? { objectRegistry: opts.objectRegistry } : {}), ...(opts.remoteAcl ? { remoteAcl: opts.remoteAcl } : {}), ...(opts.ttlMs !== undefined ? { ttlMs: opts.ttlMs } : {}) });
     t.after(async () => { registry.close(); await rm(dir, { force: true, recursive: true }); });
     await registry.initialize();
     return { dir, filePath, registry };
@@ -63,7 +68,7 @@ async function setupHandleRevalHarness(t: TestContext, autoRemote: boolean) {
             return { ok: true };
         },
     };
-    const code = new CodeService({ config: () => cfg, contexts: contextsApi, endpoint, instances, providers: [provider, new ControlNativeCodeObjectProvider({ config: () => cfg, contexts: contextsApi, endpoint, instances })] });
+    const code = new CodeService({ config: () => cfg, contexts: contextsApi, endpoint, instances, providers: [provider, createControlCodeObjectProvider({ config: () => cfg, contexts: contextsApi, endpoint, instances })] });
     const principal = { allowedExtensions: ["instance", "session"], audience: "model" as const, autoRemote, ctxId: ctxRecord.ctxId, instance: "box-a", localOwner: false, requestId: "req-reval", workspace: "/ws-a" };
     return { boxB, cfg, code, ctxRecord, ctxRegistry, getPingCount: () => pingCount, instances, principal, refBHandle: refB!.handle!, setEntryAcl: (n: readonly string[]) => { entryAcl = n; } };
 }
@@ -115,11 +120,11 @@ test("owner control subjects map uniformly to Root while extensions stay bounded
     for (const sub of subjects) {
         assert.deepEqual([isOwnerControlSubject(sub), isLocalHostControlSubject(sub)], [true, sub.kind === "local-owner"]);
         const owner = ownerPrincipalFromControlSubject(sub)!;
-        assert.deepEqual(await core.dispatcher.invoke(owner, "/control/instances", "create", {}), { controlMethod: "create" });
+        assert.deepEqual(await core.dispatcher.invoke(owner, "/instances", "create", {}), { controlMethod: "create" });
         for (const extId of ["builtin-helper", "third-party-helper"] as const) {
             const ext: Principal = extPrincipal(owner, extId, { allowedCapabilities: { file: ["read"] } });
             assert.ok(await core.dispatcher.invoke(ext, "/instances/box-a/file", "read", {}));
-            for (const [p, m] of [["/instances/box-a/secret", "get"], ["/control/instances", "create"]] as const) await assert.rejects(() => core.dispatcher.invoke(ext, p, m, {}), DENIED);
+            for (const [p, m] of [["/instances/box-a/secret", "get"], ["/instances", "create"]] as const) await assert.rejects(() => core.dispatcher.invoke(ext, p, m, {}), DENIED);
         }
     }
     for (const [sec, exp] of [[{ remote: ["*"] }, ["create"]], [{ remote: ["box-b"] }, []], [{ control: { instances: ["disable", "enable"] }, remote: ["box-b"] }, ["disable", "enable"]]] as const) assert.deepEqual(resolveInstanceControlPermissions(sec as never), [...exp]);
@@ -132,21 +137,24 @@ test("shared ObjectCore drives CodeService, ModelCommandBroker, and stable Lark 
     const endpoint = bindRunningToolCall(t, "shared-control", { callId: "call-shared", context: { ctxId: "", instance: "entry-box", workspace: "/ws-entry" }, status: "running", tool: "bash" });
     const objectCore = createObjectCore();
     t.after(() => objectCore.dispose());
-    registerBuiltInObjectCoreDefinitions(objectCore);
+    mountTestInstancesControl(objectCore);
 
     const cfg = createDefaultControlConfig();
     cfg.instances.push(normalizeConfigInstanceDraft({ id: UUID_A, name: "entry-box", provider: "local", security: { control: { instances: ["create", "disable"] }, remote: ["peer-a"] } }), normalizeConfigInstanceDraft({ id: UUID_B, name: "peer-a", provider: "local" }));
     const ctxRecord = await ctxRegistry.create({ autoRemote: true, environments: [{ instance: "entry-box", temporaryDirectory: "/tmp/entry", workspace: "/ws-entry" }], principal: "agent-shared" });
     const syncAll = () => {
-        syncObjectCoreConfiguredInstances(objectCore, cfg.instances, (i) => resolveInstanceControlPermissions(i.security));
-        syncObjectCoreContexts(objectCore, [{ ctxId: ctxRecord.ctxId, entryInstance: "entry-box", maskedInstances: ctxRegistry.getMaskedInstances(ctxRecord.ctxId), status: "active" }]);
+        syncTestInstances(objectCore, cfg.instances);
+        const maskIds = ctxRegistry.getMaskedInstances(ctxRecord.ctxId)
+            .map((name) => objectCore.registry.getInstanceByName(name)?.id)
+            .filter((id): id is string => id !== undefined);
+        objectCore.registry.upsertContext({ ctxId: ctxRecord.ctxId, entryInstanceId: UUID_A, ...(maskIds.length ? { maskedInstanceIds: maskIds } : {}), status: "active" });
     };
     syncAll();
 
     const actions: string[] = [];
     const entry = createBrokerInstance({ controlInstances: ["create", "disable"], id: UUID_A, mcpEnabled: true, modelExtensions: ["instance"], name: "entry-box", remoteAcl: ["peer-a"] });
     const instances = new InstanceRegistry([entry.instance]), contextsApi = { environment: { attachRemoteEnvironment: async () => ({ instance: "peer-a", workspace: "/ws-peer" }) }, registry: ctxRegistry } as never;
-    const nativeProvider = new ControlNativeCodeObjectProvider({
+    const nativeProvider = createControlCodeObjectProvider({
         config: () => cfg, contexts: contextsApi, endpoint, instances, objectCore,
         instanceCreate: { createInstance: async (d: unknown) => { actions.push(`code.create:${(d as { name?: string }).name ?? ""}`); return { ok: true }; }, getSchema: () => ({}), validateDraft: () => ({}) } as never,
         instanceEditor: { deleteInstance: async () => ({}), disableInstance: async (r: { instanceName: string }) => { actions.push(`code.disable:${r.instanceName}`); return {}; }, enableInstance: async () => ({}), updateInstanceConfig: async () => ({}) } as never,
@@ -177,7 +185,7 @@ test("shared ObjectCore drives CodeService, ModelCommandBroker, and stable Lark 
     assert.deepEqual(actions, ["code.disable:peer-a", "broker:disable peer-a"]);
 });
 
-test("HandleSession + TargetResolver + ContextRegistry revokes open remote handles in autoRemote and manual modes", async (t) => {
+test("HandleSession + TargetRouting + ContextRegistry revokes open remote handles in autoRemote and manual modes", async (t) => {
     const auto = await setupHandleRevalHarness(t, true);
     for (const tc of [{ expectedPings: 1, mode: "tightenAcl", pattern: /not accessible from box-a/u }, { before: () => auto.setEntryAcl(["box-b"]), expectedPings: 2, mode: "mask", pattern: /masked/iu }]) {
         tc.before?.();
@@ -201,7 +209,7 @@ test("HandleSession + TargetResolver + ContextRegistry revokes open remote handl
 
 test("ToolCallRegistryState + installCodeTools materializes stateless-ctx, keeps Lark CFG stable on Worker detach, and drops disposed Control tools", async () => {
     const objectCore = createObjectCore(), toolCatalog = new InstanceToolCatalog(), toolRegistry = new ToolCallRegistryState(), endpoint = new Endpoint({ host: "solo-entry" }), instListeners = new Set<() => void>();
-    registerBuiltInObjectCoreDefinitions(objectCore);
+    mountTestInstancesControl(objectCore);
     objectCore.registry.upsertInstance({ enabled: true, id: UUID_A, name: "solo-entry", provider: "local", remoteAcl: [] });
     const workerReg = toolCatalog.register([makeToolDef("file_read", "file", "Read file.")]);
     let registeredExecute: ((callId: string, rawInput: unknown, value: { context: { contextMode?: string; ctxId?: string; instance: string } }) => Promise<unknown>) | undefined;
@@ -237,7 +245,7 @@ test("delegated create rejects array-wildcard, whitespace-padded, and malformed 
     const endpoint = bindRunningToolCall(t, "entry-guard", { callId: "call-guard", ctxId: "ctx-guard", source: "mcp", status: "running", toolName: "bash_run", workspace: "/ws-entry" });
     const cfg = createDefaultControlConfig(), created: string[] = [];
     cfg.instances.push(normalizeConfigInstanceDraft({ id: UUID_A, name: "entry-guard", provider: "local", security: { remote: ["*"] } }));
-    const provider = new ControlNativeCodeObjectProvider({ config: () => cfg, endpoint, instances: new InstanceRegistry([]), instanceCreate: { createInstance: async () => { created.push("code"); return { ok: true }; }, getSchema: () => ({}), validateDraft: () => ({}) } as never });
+    const provider = createControlCodeObjectProvider({ config: () => cfg, endpoint, instances: new InstanceRegistry([]), instanceCreate: { createInstance: async () => { created.push("code"); return { ok: true }; }, getSchema: () => ({}), validateDraft: () => ({}) } as never });
     const entry = createBrokerInstance({ controlInstances: ["create"], id: UUID_A, mcpEnabled: true, modelExtensions: ["instance"], name: "entry-guard", remoteAcl: ["*"] });
     const broker = new ModelCommandBroker({ changes: { onChange: () => () => {} }, commands: { async command() { created.push("broker"); return { kind: "text", text: "ok" }; }, list: () => [{ extensionId: "instance", id: "instance" }] } as never, configuredInstances: () => cfg.instances, contexts: { environment: {} as never, registry: { getEntryInstance: () => "entry-guard", validateForInstance: async () => ({ environments: [{ instance: "entry-guard", workspace: "/ws-entry" }] }) } } as never, endpoint, instances: new InstanceRegistry([entry.instance]) });
     t.after(() => broker.close());
@@ -262,22 +270,19 @@ test("delegated create rejects array-wildcard, whitespace-padded, and malformed 
     assert.deepEqual(created, []);
 });
 
-test("unattached mask syncs into ObjectCore, discarded ctx fails closed, TargetResolver & Broker enforce immutable entry, and sync handles UUID swap", async (t) => {
-    const { registry: ctxReg } = await createTempCtxRegistry(t, "ocap-sync-mask", { remoteAcl: (i) => (i === "box-a" ? ["box-b", "box-c"] : []) });
+test("unattached mask syncs into ObjectCore, discarded ctx fails closed, TargetRouting & Broker enforce immutable entry, and sync handles UUID swap", async (t) => {
     const endpoint = new Endpoint({ host: "sync-control" }), core = createObjectCore();
     t.after(() => { endpoint.close(); core.dispose(); });
-    registerBuiltInObjectCoreDefinitions(core);
+    mountTestInstancesControl(core);
     core.registry.registerDefinition(BASE_DEFS[0]!);
-    syncObjectCoreInstances(core, [
-        { controlInstances: ["create"], enabled: true, id: UUID_A, name: "box-a", provider: "local", remoteAcl: ["box-b", "box-c"], status: "active" },
-        { enabled: true, id: UUID_B, name: "box-b", provider: "ssh", remoteAcl: [], status: "active" },
-        { enabled: true, id: UUID_C, name: "box-c", provider: "ssh", remoteAcl: [], status: "active" },
-    ]);
-    core.registry.upsertCapability({ capabilityId: "file", definitionId: "file", instanceId: UUID_C });
+    upsertBox(core, UUID_A, "box-a", { controlMounts: { instances: ["create"] }, provider: "local", remoteAcl: ["box-b", "box-c"] });
+    upsertBox(core, UUID_B, "box-b", { provider: "ssh", remoteAcl: [] });
+    upsertBox(core, UUID_C, "box-c", { caps: ["file"], provider: "ssh", remoteAcl: [] });
     core.registry.ensureStatelessContext(UUID_A);
+    const { registry: ctxReg } = await createTempCtxRegistry(t, "ocap-sync-mask", { objectRegistry: core.registry, remoteAcl: (i) => (i === "box-a" ? ["box-b", "box-c"] : []) });
 
     let syncEvents = 0;
-    t.after(ctxReg.changes.onChange(() => { syncEvents += 1; syncObjectCoreContexts(core, ctxReg.snapshotObjectCoreContexts()); }));
+    t.after(ctxReg.objectRegistry.onChange(() => { syncEvents += 1; }));
     const ctxRecord = await ctxReg.create({ autoRemote: true, environments: [{ instance: "box-a", temporaryDirectory: "/tmp/a", workspace: "/ws-a" }], principal: "agent-sync" });
     const p = modelInContext(ctxRecord.ctxId, UUID_A, "box-a");
     assert.equal(core.dispatcher.explain(p, "/instances/box-c/file", "read").allowed, true);
@@ -289,12 +294,12 @@ test("unattached mask syncs into ObjectCore, discarded ctx fails closed, TargetR
     assert.equal(core.registry.getContext(ctxRecord.ctxId), undefined);
     const cfg = createDefaultControlConfig();
     cfg.instances.push(normalizeConfigInstanceDraft({ id: UUID_A, name: "box-a", provider: "local", security: { control: { instances: ["create"] }, remote: ["box-b", "box-c"] } }));
-    const nativeProv = new ControlNativeCodeObjectProvider({ config: () => cfg, endpoint, instanceCreate: { createInstance: async () => ({ ok: true }), getSchema: () => ({}), validateDraft: () => ({}) } as never, instances: new InstanceRegistry([]), objectCore: core });
+    const nativeProv = createControlCodeObjectProvider({ config: () => cfg, endpoint, instanceCreate: { createInstance: async () => ({ ok: true }), getSchema: () => ({}), validateDraft: () => ({}) } as never, instances: new InstanceRegistry([]), objectCore: core });
     await assert.rejects(() => nativeProv.invoke("instance", "create", { name: "nope", provider: "local", security: { control: { instances: [] }, remote: ["box-b"] } }, { audience: "model", autoRemote: true, ctxId: ctxRecord.ctxId, entryInstance: "box-a", instance: "box-a", localOwner: false, parentCallId: "dc", requestId: "rd", signal: new AbortController().signal, workspace: "/ws-a" }), hasCode(controlErrorCodes.ownerAccessDenied));
 
     const cfgTR = createDefaultControlConfig();
     cfgTR.instances.push(normalizeConfigInstanceDraft({ enabled: false, name: "disabled-entry", provider: "local", security: { remote: ["*"] } }), normalizeConfigInstanceDraft({ enabled: true, name: "running-entry", provider: "local", security: { remote: ["peer-a"] } }));
-    const resolver = new TargetResolver({ config: () => cfgTR, instances: new InstanceRegistry([{ config: { mcpEnabled: true, name: "running-entry", remoteAcl: ["peer-a"] } } as unknown as Instance]) });
+    const resolver = createCodeTargetRouting({ config: () => cfgTR, instances: new InstanceRegistry([{ config: { mcpEnabled: true, name: "running-entry", remoteAcl: ["peer-a"] } } as unknown as Instance]) });
     assert.deepEqual(resolver.entryRemoteAcl("running-entry"), ["peer-a"]);
     for (const absent of ["disabled-entry", "deleted-entry"]) assert.deepEqual([resolver.entryRemoteAcl(absent), resolver.isRemoteAllowed(absent, "peer-a")], [[], false]);
 
@@ -319,21 +324,21 @@ test("unattached mask syncs into ObjectCore, discarded ctx fails closed, TargetR
     assert.deepEqual(seenEntries, ["box-a"]);
 
     const live = new Set<string>(["box-a"]), statusOf = (i: { enabled: boolean; name: string }) => (!i.enabled ? "disabled" : live.has(i.name) ? "active" : "stopped");
-    syncObjectCoreConfiguredInstances(core, [normalizeConfigInstanceDraft({ enabled: true, id: UUID_A, name: "box-a", provider: "local" }), normalizeConfigInstanceDraft({ enabled: true, id: UUID_B, name: "box-b", provider: "ssh", ssh: { command: "ssh box-b" } })], (i) => resolveInstanceControlPermissions(i.security), statusOf);
+    syncTestInstances(core, [normalizeConfigInstanceDraft({ enabled: true, id: UUID_A, name: "box-a", provider: "local" }), normalizeConfigInstanceDraft({ enabled: true, id: UUID_B, name: "box-b", provider: "ssh", ssh: { command: "ssh box-b" } })], statusOf);
     assert.deepEqual([core.registry.getInstanceById(UUID_A)?.status, core.registry.getInstanceById(UUID_B)?.status], ["active", "stopped"]);
-    syncObjectCoreConfiguredInstances(core, [normalizeConfigInstanceDraft({ enabled: true, id: UUID_B_NEW, name: "box-a", provider: "local" }), normalizeConfigInstanceDraft({ enabled: false, id: UUID_B, name: "box-b", provider: "ssh", ssh: { command: "ssh box-b" } })], (i) => resolveInstanceControlPermissions(i.security), statusOf);
+    syncTestInstances(core, [normalizeConfigInstanceDraft({ enabled: true, id: UUID_B_NEW, name: "box-a", provider: "local" }), normalizeConfigInstanceDraft({ enabled: false, id: UUID_B, name: "box-b", provider: "ssh", ssh: { command: "ssh box-b" } })], statusOf);
     assert.deepEqual([core.registry.getInstanceById(UUID_A), core.registry.getInstanceByName("box-a")?.id, core.registry.getInstanceById(UUID_B_NEW)?.status, core.registry.getInstanceById(UUID_B)?.status], [undefined, UUID_B_NEW, "active", "disabled"]);
 });
 
 test("per-instance [extensions.<id>] hot-disable via capability.objects keeps Lark CFG byte-stable, hides from Model Code/CLI, invalidates handles, and retains Owner maintenance facet", async (t) => {
     const core = createObjectCore(), cfg = createDefaultControlConfig();
     t.after(() => core.dispose());
-    registerBuiltInObjectCoreDefinitions(core);
+    mountTestInstancesControl(core);
     cfg.instances.push(normalizeConfigInstanceDraft({ enabled: true, id: UUID_A, name: "box-a", provider: "local", security: { remote: [] } }));
     const artifactCap = defineCapabilityObject({ id: "artifact", requiresWorkspace: false, scopeLevel: "instance", summary: "Artifact capability", methods: [{ mutating: true, name: "share", summary: "Create share.", visibility: "caller" }, { maintenanceWhenDisabled: true, mutating: false, name: "shares", summary: "List shares.", visibility: "caller" }, { maintenanceWhenDisabled: true, mutating: true, name: "revoke", summary: "Revoke share.", visibility: "caller" }] });
     const syncAll = () => {
-        syncObjectCoreConfiguredInstances(core, cfg.instances, (i) => resolveInstanceControlPermissions(i.security));
-        syncObjectCoreInstanceCapabilities(core, cfg.instances, [{ capabilityId: "artifact", definition: compileCapabilityToObjectDefinition(artifactCap.descriptor), extensionId: "artifact" }]);
+        syncTestInstances(core, cfg.instances);
+        syncTestInstanceCaps(core, cfg.instances, [{ capabilityId: "artifact", definition: compileCapabilityToObjectDefinition(artifactCap.descriptor), extensionId: "artifact" }]);
     };
     syncAll();
     core.registry.upsertContext({ ctxId: "ctx-ext-toggle", entryInstanceId: UUID_A });

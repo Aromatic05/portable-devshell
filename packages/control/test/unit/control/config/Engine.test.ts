@@ -6,7 +6,6 @@ import {
     type ControlConfig,
 } from "@portable-devshell/shared";
 import { ConfigEngine } from "../../../../src/config/engine/index.ts";
-import { ConfigChangeHub } from "../../../../src/config/change/Config.ts";
 import { createDefaultControlConfig } from "@portable-devshell/shared";
 
 const runtimeChanges = { instanceAuth: false, mcp: false, web: true };
@@ -22,12 +21,12 @@ test("commit validation and preflight failures do not persist or publish", async
     const initial = createDefaultControlConfig();
     let current = initial;
     let writes = 0;
-    const hub = new ConfigChangeHub();
+    const published: (readonly string[])[] = [];
     let preflightCalls = 0;
     let runtimeCalls = 0;
     const preflightFailure = new Error("occupied");
     const engine = new ConfigEngine({
-        changeHub: hub,
+        onConfigChange: (paths) => { published.push(paths); },
         configStore: { async write() { writes += 1; } },
         getConfig: () => current,
         runtimeApply: { async apply() { runtimeCalls += 1; return true; } },
@@ -62,7 +61,7 @@ test("commit validation and preflight failures do not persist or publish", async
     assert.equal(writes, 0);
     assert.equal(current, initial);
     assert.equal(runtimeCalls, 0);
-    assert.equal(hub.revision, 0);
+    assert.equal(published.length, 0);
 });
 
 test("commit persists before runtime apply and publishes only after success", async () => {
@@ -70,10 +69,8 @@ test("commit persists before runtime apply and publishes only after success", as
     const next = nextConfig(previous);
     let current = previous;
     const events: string[] = [];
-    const hub = new ConfigChangeHub();
-    hub.onChange(() => events.push("publish"));
     const engine = new ConfigEngine({
-        changeHub: hub,
+        onConfigChange: () => { events.push("publish"); },
         configStore: { async write(config) { events.push("persist"); assert.equal(current, previous); assert.equal(config.web.listenPort, next.web.listenPort); } },
         getConfig: () => current,
         runtimeApply: { async apply() { events.push("runtime"); assert.equal(current.web.listenPort, next.web.listenPort); return true; } },
@@ -84,7 +81,6 @@ test("commit persists before runtime apply and publishes only after success", as
 
     assert.deepEqual(events, ["persist", "runtime", "publish"]);
     assert.equal(current.web.listenPort, next.web.listenPort);
-    assert.equal(hub.revision, 1);
 });
 
 test("runtime failure restores persisted and current config without publishing", async () => {
@@ -92,10 +88,10 @@ test("runtime failure restores persisted and current config without publishing",
     const next = nextConfig(previous);
     let current = previous;
     const persisted: ControlConfig[] = [];
-    const hub = new ConfigChangeHub();
+    let publishedCount = 0;
     const failure = new Error("runtime failed");
     const engine = new ConfigEngine({
-        changeHub: hub,
+        onConfigChange: () => { publishedCount += 1; },
         configStore: { async write(config) { persisted.push(config); } },
         getConfig: () => current,
         runtimeApply: { async apply() { throw failure; } },
@@ -106,7 +102,7 @@ test("runtime failure restores persisted and current config without publishing",
 
     assert.deepEqual(persisted, [next, previous]);
     assert.equal(current, previous);
-    assert.equal(hub.revision, 0);
+    assert.equal(publishedCount, 0);
 });
 
 test("failed restore write reports both errors without publishing", async () => {
@@ -114,13 +110,11 @@ test("failed restore write reports both errors without publishing", async () => 
     const next = nextConfig(previous);
     let current = previous;
     let writes = 0;
-    const hub = new ConfigChangeHub();
-    const published: number[] = [];
-    hub.onChange((change) => published.push(change.revision));
+    const published: (readonly string[])[] = [];
     const runtimeFailure = new Error("runtime failed");
     const restoreFailure = new Error("restore write failed");
     const engine = new ConfigEngine({
-        changeHub: hub,
+        onConfigChange: (paths) => { published.push(paths); },
         configStore: {
             async write() {
                 writes += 1;
@@ -148,5 +142,4 @@ test("failed restore write reports both errors without publishing", async () => 
     assert.equal(current, next);
     assert.equal(writes, 2);
     assert.deepEqual(published, []);
-    assert.equal(hub.revision, 0);
 });

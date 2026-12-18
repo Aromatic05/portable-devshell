@@ -3,24 +3,25 @@ import test from "node:test";
 import type { Instance } from "@portable-devshell/core";
 import { asInstanceName, type InstanceListEntry } from "@portable-devshell/shared";
 
-import { InstanceChangeHub } from "../../../../src/instance/Change.ts";
 import { InstanceRegistry } from "../../../../src/instance/Registry.ts";
 import { createInstanceConfigControlObject } from "../../../../src/instance/Route.ts";
 import {
+    ObjectRegistry,
     createObjectCore,
     createObjectRouteModule,
     registerControlObjects,
 } from "../../../../src/object/Public.ts";
 
-test("config instance route exposes list and revisioned snapshot", async () => {
-    const changes = new InstanceChangeHub();
-    changes.publish("config");
+test("config instance route exposes list and revisioned snapshot", async (t) => {
+    const objectRegistry = new ObjectRegistry();
+    t.after(() => objectRegistry.dispose());
+    objectRegistry.notify("instance", "config");
     const spec = createInstanceConfigControlObject({
-        changes,
         configuredInstances: () => [],
+        objectRegistry,
         registry: new InstanceRegistry([]),
     });
-    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/instances" };
+    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/instances" };
     const ctx = { signal: new AbortController().signal };
 
     assert.deepEqual(
@@ -33,7 +34,9 @@ test("config instance route exposes list and revisioned snapshot", async () => {
     );
 });
 
-test("config instance route reports the live Worker state and home", async () => {
+test("config instance route reports the live Worker state and home", async (t) => {
+    const objectRegistry = new ObjectRegistry();
+    t.after(() => objectRegistry.dispose());
     const snapshot = {
         connectionState: "connected" as const,
         daemonState: "running" as const,
@@ -50,11 +53,11 @@ test("config instance route reports the live Worker state and home", async () =>
         },
     } as unknown as Instance;
     const spec = createInstanceConfigControlObject({
-        changes: new InstanceChangeHub(),
+        objectRegistry,
         registry: new InstanceRegistry([runtime]),
     });
     const entries = (await spec.handler(
-        { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/instances" },
+        { definitionId: spec.definition.id, objectId: spec.objectId, path: "/instances" },
         "listInstances",
         null,
         { signal: new AbortController().signal },
@@ -64,7 +67,9 @@ test("config instance route reports the live Worker state and home", async () =>
     assert.equal(entries[0]?.homeDirectory, "/home/worker");
 });
 
-test("orphan cleanup retry gives manual-action-required without touching remote resources", async () => {
+test("orphan cleanup retry gives manual-action-required without touching remote resources", async (t) => {
+    const objectRegistry = new ObjectRegistry();
+    t.after(() => objectRegistry.dispose());
     let retired = 0;
     const debts = [{
         instance: "old-remote",
@@ -74,14 +79,14 @@ test("orphan cleanup retry gives manual-action-required without touching remote 
         generationId: "old-generation",
     }];
     const spec = createInstanceConfigControlObject({
-        changes: new InstanceChangeHub(),
+        objectRegistry,
         registry: new InstanceRegistry([]),
         editor: {
             async listCleanupDebts() { return debts; },
             async reconcileCleanupDebt() { retired++; },
         } as never,
     });
-    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/instances" };
+    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/instances" };
     assert.deepEqual(
         await spec.handler(handle, "listCleanupDebts", null, { signal: new AbortController().signal }),
         debts,
@@ -112,7 +117,7 @@ test("instance admin routes enforce Owner parity across channels and reject non-
     const core = createObjectCore();
     t.after(() => core.dispose());
     const spec = createInstanceConfigControlObject({
-        changes: new InstanceChangeHub(),
+        objectRegistry: core.registry,
         create: {
             createInstance: async () => {
                 calls.push("create");
@@ -139,11 +144,11 @@ test("instance admin routes enforce Owner parity across channels and reject non-
 
     for (const kind of ["local-owner", "web-session", "bearer", "oauth2", "pair-code"]) {
         await invokeOp.handle(
-            { id: `c-${kind}`, name: "invoke", payload: { input: {}, method: "createInstance", path: "/control/instances" } },
+            { id: `c-${kind}`, name: "invoke", payload: { input: {}, method: "createInstance", path: "/instances" } },
             { subject: { id: `sub-${kind}`, kind } } as never,
         );
         await invokeOp.handle(
-            { id: `d-${kind}`, name: "invoke", payload: { input: {}, method: "deleteInstance", path: "/control/instances" } },
+            { id: `d-${kind}`, name: "invoke", payload: { input: {}, method: "deleteInstance", path: "/instances" } },
             { subject: { id: `sub-${kind}`, kind } } as never,
         );
     }
@@ -153,7 +158,7 @@ test("instance admin routes enforce Owner parity across channels and reject non-
         await assert.rejects(
             async () =>
                 await invokeOp.handle(
-                    { id: "deny", name: "invoke", payload: { input: {}, method: "createInstance", path: "/control/instances" } },
+                    { id: "deny", name: "invoke", payload: { input: {}, method: "createInstance", path: "/instances" } },
                     { subject } as never,
                 ),
             (error: unknown) =>

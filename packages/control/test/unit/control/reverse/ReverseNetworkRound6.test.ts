@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { ReverseCredentialStore } from "../../../../src/instance/reverse/credential/Store.ts";
+import { createTestObjectRegistry } from "../../../support/ObjectRegistry.ts";
 import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
 
 function barrier() {
@@ -13,11 +14,12 @@ function barrier() {
 
 async function fixture(t: TestContext) {
     const home = await createTestTempDirectory("reverse-network-round6-store");
-    t.after(() => rm(home, { recursive: true, force: true }));
-    const store = new ReverseCredentialStore(home);
+    const database = join(home, "control.sqlite3");
+    const registry = createTestObjectRegistry(t, database);
+    const store = new ReverseCredentialStore(registry);
     const enroll = async (name = "r6-alpha") =>
         (await store.consumeDeviceCode((await store.createDeviceCode(name)).deviceCode)).deviceToken;
-    return { home, store, enroll };
+    return { database, store, enroll };
 }
 
 test("Round6 reenrollment during replacement admission retains the original predecessor until newest admission commits", { timeout: 5_000 }, async (t) => {
@@ -34,7 +36,7 @@ test("Round6 reenrollment during replacement admission retains the original pred
     });
     await entered.promise;
     const newest = await f.enroll();
-    const reopened = new ReverseCredentialStore(f.home);
+    const reopened = new ReverseCredentialStore(createTestObjectRegistry(t, f.database));
     assert.equal(await reopened.authenticate("r6-alpha", original), true);
     assert.equal(await reopened.authenticate("r6-alpha", intermediate), false);
     assert.equal(await reopened.authenticate("r6-alpha", newest), true);
@@ -69,7 +71,7 @@ test("Round6 delayed admission finishing after retirement and fresh enrollment c
     assert.equal(await f.store.withAuthenticatedToken("r6-beta", betaNew, async (replacing) => {
         assert.equal(replacing, true);
     }), true);
-    const reopened = new ReverseCredentialStore(f.home);
+    const reopened = new ReverseCredentialStore(createTestObjectRegistry(t, f.database));
     assert.equal(await reopened.authenticate("r6-beta", betaOld), false);
     assert.equal(await reopened.authenticate("r6-beta", betaNew), true);
     release.resolve();

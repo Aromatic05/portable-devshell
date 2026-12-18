@@ -10,11 +10,9 @@ import {
     createObjectCore,
     createObjectRouteModule,
     registerControlObjects,
-    registerBuiltInObjectCoreDefinitions,
 } from "../../../src/object/Public.js";
 import type { ConfigDomainSchemaProvider } from "../../../src/config/Api.js";
 import {
-    ConfigChangeHub,
     createConfigControlObject,
     resolveControlConfigSchema,
 } from "../../../src/config/Public.js";
@@ -82,9 +80,7 @@ function makeContext(kind: "local-owner" | "context"): ControlPortContext {
 test("object RPC port lists, describes, and invokes control-plane objects with owner authority", async (t) => {
     const core = createObjectCore();
     t.after(() => core.dispose());
-    registerBuiltInObjectCoreDefinitions(core);
 
-    const changes = new ConfigChangeHub();
     const configSpec = createConfigControlObject(
         {
             getConfigView: () => ({ control: { logLevel: "info" }, instances: [] }) as unknown as JsonValue,
@@ -93,7 +89,7 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
             updateWebConfig: async (p) => ({ web: p ?? null }) as JsonValue,
             validateConfigDraft: (p) => ({ valid: true, draft: p ?? null }) as JsonValue,
         },
-        changes,
+        { get revision() { return core.registry.revision; }, subscribe: () => undefined },
         createTestSchemaRegistry(),
     );
     const overviewSpec = createOperationalOverviewControlObject({
@@ -112,30 +108,30 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
     const describeOp = findOp(objectPort, "describe");
     const invokeOp = findOp(objectPort, "invoke");
 
-    const listed = (await listOp({ id: "1", name: "list", payload: { prefix: "/control" } }, ownerCtx)) as {
-        objects: Array<{ handle: { path: string } }>;
+    const listed = (await listOp({ id: "1", name: "list", payload: {} }, ownerCtx)) as {
+        objects: Array<{ path: string }>;
         revision: number;
     };
-    const paths = listed.objects.map((o) => o.handle.path);
-    assert.ok(paths.includes("/control/config"));
+    const paths = listed.objects.map((o) => o.path);
+    assert.deepEqual(Object.keys(listed.objects[0]!).sort(), ["definitionId", "kind", "path", "revision", "status", "uuid"]);
+    assert.ok(paths.includes("/config"));
     assert.ok(paths.includes("/control/overview"));
-    assert.ok(paths.includes("/control/instances"));
 
-    const described = (await describeOp({ id: "2", name: "describe", payload: { path: "/control/config" } }, ownerCtx)) as {
+    const described = (await describeOp({ id: "2", name: "describe", payload: { path: "/config" } }, ownerCtx)) as {
         handle: { path: string };
         methods: Array<{ name: string; allowed: boolean }>;
     };
-    assert.equal(described.handle.path, "/control/config");
+    assert.equal(described.handle.path, "/config");
     assert.ok(described.methods.some((m) => m.name === "schema" && m.allowed));
 
     const schemaResult = (await invokeOp(
-        { id: "3", name: "invoke", payload: { method: "schema", path: "/control/config" } },
+        { id: "3", name: "invoke", payload: { method: "schema", path: "/config" } },
         ownerCtx,
     )) as Record<string, unknown>;
     assert.ok("core" in schemaResult && "domains" in schemaResult);
 
     const viewResult = (await invokeOp(
-        { id: "4", name: "invoke", payload: { method: "get", path: "/control/config" } },
+        { id: "4", name: "invoke", payload: { method: "get", path: "/config" } },
         ownerCtx,
     )) as { control: { logLevel: string } };
     assert.equal(viewResult.control.logLevel, "info");
@@ -147,7 +143,7 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
     assert.equal(overviewResult.healthy, true);
 
     await assert.rejects(
-        async () => await invokeOp({ id: "6", name: "invoke", payload: { method: "get", path: "/control/config" } }, ctxCtx),
+        async () => await invokeOp({ id: "6", name: "invoke", payload: { method: "get", path: "/config" } }, ctxCtx),
         (error: unknown) => (error as { code?: string }).code === controlErrorCodes.ownerAccessDenied,
     );
 
@@ -156,21 +152,78 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
         objectCore: core,
         resolveDowngradeSpace: () => ({ space: { ctxId: "ctx-demo", entryInstanceId: "local", entryInstanceName: "local", kind: "context" } }),
         subscriptions: {
-            "/control/config": async () => { subscribed += 1; },
+            "/config": async () => { subscribed += 1; },
         },
     });
     const subscribeOp = guardedPort.streams?.find((entry) => entry.name === "subscribe")?.handle;
     assert.ok(subscribeOp);
     const dummyStream = {} as never;
-    await subscribeOp(dummyStream, { id: "7", name: "subscribe", payload: { path: "/control/config" } }, ownerCtx);
+    await subscribeOp(dummyStream, { id: "7", name: "subscribe", payload: { path: "/config" } }, ownerCtx);
     assert.equal(subscribed, 1);
     await assert.rejects(
         async () => await subscribeOp(
             dummyStream,
-            { id: "8", name: "subscribe", payload: { as: "ctx-demo", path: "/control/config" } },
+            { id: "8", name: "subscribe", payload: { as: "ctx-demo", path: "/config" } },
             ownerCtx,
         ),
         (error: unknown) => (error as { code?: string }).code === controlErrorCodes.invalidTarget,
     );
     assert.equal(subscribed, 1);
+});
+
+test("stream replay detects eviction, rejects replaced UUID, and closes on revocation", async (t) => {
+    const core = createObjectCore();
+    t.after(() => core.dispose());
+    const path = "/debug/events";
+    const quota = { maxAgeMs: 60_000, maxBytes: 1_000, maxEntries: 1 };
+    const source = core.registry.stream(path, "events", "original", quota);
+    core.registry.registerDefinition({
+        id: "events",
+        kind: "control",
+        methods: [{ name: "read", visibility: "owner" }],
+        scope: "control",
+    });
+    source.append("first", "info", null);
+    source.append("second", "info", null);
+    core.registry.sweep();
+
+    const subscribe = createObjectRouteModule({ objectCore: core }).streams!.find(
+        (op) => op.name === "subscribe",
+    )!.handle;
+    const frames: string[] = [];
+    const stream = {
+        async close() {
+            frames.push("closed");
+        },
+        onCancel() {},
+        onClose() {},
+        async send({ name }: { name: string }) {
+            frames.push(name);
+        },
+    } as never;
+
+    const open = () =>
+        subscribe(
+            stream,
+            { id: "watch", name: "subscribe", payload: { fromSeq: 1, path, uuid: source.uuid } },
+            makeContext("local-owner"),
+        );
+    await open();
+    await Promise.resolve();
+    source.append("third", "info", null);
+    assert.deepEqual(frames, ["gap", "seed", "event"]);
+
+    core.registry.unregisterDefinition("events");
+    source.append("private", "info", null);
+    assert.deepEqual(frames, ["gap", "seed", "event", "closed"]);
+
+    core.registry.removeControlObject(path);
+    core.registry.registerDefinition({
+        id: "events",
+        kind: "control",
+        methods: [{ name: "read", visibility: "owner" }],
+        scope: "control",
+    });
+    core.registry.stream(path, "events", "replacement", quota);
+    await assert.rejects(async () => await open(), /matching UUID/);
 });

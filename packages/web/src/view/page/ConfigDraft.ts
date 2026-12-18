@@ -1,5 +1,7 @@
+import { Input, Format } from "@portable-devshell/shared";
 import type {
     ConfigInstancePatch,
+    ConfigView,
     ConfigMcpPatch,
     JsonValue,
 } from "@portable-devshell/shared";
@@ -27,7 +29,7 @@ export function stripViewOnlyInstanceFields(
     value: Record<string, JsonValue>,
 ): Record<string, JsonValue> {
     const clone = structuredClone(value) as Record<string, JsonValue>;
-    const security = asRecord(clone.security);
+    const security = Input.asRecord(clone.security);
     if (security !== undefined) {
         delete security.effectiveMode;
         clone.security = security;
@@ -56,7 +58,7 @@ export function buildInstancePatch(
         }
     }
 
-    const security = asRecord(clone.security);
+    const security = Input.asRecord(clone.security);
     if (security !== undefined && security.remote !== undefined) {
         security.remote = normalizeSecurityRemoteValue(security.remote);
         clone.security = security;
@@ -74,7 +76,7 @@ export function buildInstancePatch(
 }
 
 export function parseTagList(raw: string): string[] | undefined {
-    const items = deduplicateStrings(splitCommaList(raw));
+    const items = Format.dedupeStrings(splitCommaList(raw));
     return items.length === 0 ? undefined : items;
 }
 
@@ -101,7 +103,7 @@ export function remoteAccessMode(
 export function parseRemoteInstanceList(raw: string): string[] {
     const trimmed = raw.trim();
     if (trimmed.length === 0 || trimmed.toLowerCase() === "false") return [];
-    const items = deduplicateStrings(splitCommaList(raw));
+    const items = Format.dedupeStrings(splitCommaList(raw));
     return items.includes("*") ? ["*"] : items;
 }
 
@@ -131,7 +133,7 @@ export function normalizeSecurityRemoteValue(value: JsonValue): JsonValue {
 export function normalizeMcpModelOutput(
     value: unknown,
 ): McpModelOutputBudget | undefined {
-    const record = asRecord(value);
+    const record = Input.asRecord(value);
     if (record === undefined) return undefined;
     const defaultTokens =
         typeof record.defaultTokens === "number"
@@ -139,7 +141,7 @@ export function normalizeMcpModelOutput(
             : undefined;
     const maxTokens =
         typeof record.maxTokens === "number" ? record.maxTokens : undefined;
-    const rawByTool = asRecord(record.byTool);
+    const rawByTool = Input.asRecord(record.byTool);
     const byToolEntries =
         rawByTool === undefined
             ? []
@@ -188,21 +190,24 @@ function splitCommaList(value: string): string[] {
         .filter(Boolean);
 }
 
-function deduplicateStrings(values: readonly string[]): string[] {
-    return Array.from(new Set(values));
-}
-
 function normalizeStringList(values: readonly JsonValue[]): string[] | undefined {
     if (!values.every((entry): entry is string => typeof entry === "string")) {
         return undefined;
     }
-    return deduplicateStrings(
+    return Format.dedupeStrings(
         values.map((entry) => entry.trim()).filter((entry) => entry.length > 0),
     );
 }
 
-function asRecord(value: unknown): Record<string, JsonValue> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? (value as Record<string, JsonValue>)
-        : undefined;
+export function configInstances(
+    view: ConfigView | undefined,
+): Array<Record<string, JsonValue> & { name: string }> {
+    const values = view?.instances;
+    if (!Array.isArray(values)) return [];
+    return values.flatMap((value) => {
+        const record = Input.asRecord(value);
+        return record !== undefined && typeof record.name === "string"
+            ? [{ ...record, name: record.name }]
+            : [];
+    });
 }

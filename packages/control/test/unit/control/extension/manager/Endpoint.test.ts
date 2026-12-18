@@ -5,7 +5,7 @@ import test from "node:test";
 import type { ControlPortContext, ExtensionRuntimeRecord, MessageStream } from "@portable-devshell/shared";
 
 import { InstanceRegistry } from "../../../../../src/instance/Registry.ts";
-import { ExtensionChangeHub } from "../../../../../src/extension/manager/Change.ts";
+import { ObjectRegistry } from "../../../../../src/object/Public.ts";
 import {
     createExtensionControlObject,
 } from "../../../../../src/extension/manager/Endpoint.ts";
@@ -53,17 +53,17 @@ function subscribe(spec: ReturnType<typeof createExtensionControlObject>, stream
 }
 
 test("extension route snapshot delegates to its contextual atomic snapshot provider", async () => {
-    const hub = new ExtensionChangeHub();
+    const objectRegistry = new ObjectRegistry();
     const expected = { extensions: [], revision: 4, tuiPages: [], tuiSupported: true, webApplications: [], webPages: [], webSupported: true };
     const context = { requestId: "snapshot-request" };
     let received: unknown;
     const spec = createExtensionControlObject(createPort(), {
-        changes: hub,
+        objectRegistry,
         async snapshot(value) { received = value; return expected; },
     });
     assert.deepEqual(
         await spec.handler(
-            { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/extensions" },
+            { definitionId: spec.definition.id, objectId: spec.objectId, path: "/extensions" },
             "snapshot",
             null,
             { portContext: context as never, signal: new AbortController().signal },
@@ -74,8 +74,8 @@ test("extension route snapshot delegates to its contextual atomic snapshot provi
 });
 
 test("extension subscription serializes replay and live sends until the prior send resolves", async () => {
-    const hub = new ExtensionChangeHub();
-    hub.publish(["first"]);
+    const objectRegistry = new ObjectRegistry();
+    objectRegistry.notify("extension", { extensionIds: ["first"] }, "/extensions");
     const sent: unknown[] = [];
     let releaseFirst!: () => void;
     let markFirstEntered!: () => void;
@@ -100,9 +100,9 @@ test("extension subscription serializes replay and live sends until the prior se
         onCancel(listener: () => void) { cancel = listener; },
         async close() { close?.(); },
     } as unknown as MessageStream;
-    subscribe(createExtensionControlObject(createPort(), { changes: hub, async snapshot() { throw new Error("unused"); } }), stream, 1);
+    subscribe(createExtensionControlObject(createPort(), { objectRegistry, async snapshot() { throw new Error("unused"); } }), stream, 1);
     await firstEntered;
-    hub.publish(["second"]);
+    objectRegistry.notify("extension", { extensionIds: ["second"] }, "/extensions");
     await Promise.resolve();
     assert.equal(sendCount, 1);
     releaseFirst();
@@ -112,21 +112,21 @@ test("extension subscription serializes replay and live sends until the prior se
         { name: "event", payload: { extensionIds: ["second"], revision: 2 }, seq: 2 },
     ]);
     close();
-    hub.publish(["third"]);
+    objectRegistry.notify("extension", { extensionIds: ["third"] }, "/extensions");
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(sent.length, 2);
     assert.equal(typeof cancel, "function");
 });
 
 test("extension subscription reports replay gaps and cancel stops later events", async () => {
-    const hub = new ExtensionChangeHub({ historyLimit: 1 });
-    hub.publish(["old"]);
-    hub.publish(["current"]);
+    const objectRegistry = new ObjectRegistry(":memory:", { historyLimit: 1 });
+    objectRegistry.notify("extension", { extensionIds: ["old"] }, "/extensions");
+    objectRegistry.notify("extension", { extensionIds: ["current"] }, "/extensions");
     const recorder = streamRecorder();
-    subscribe(createExtensionControlObject(createPort(), { changes: hub, async snapshot() { throw new Error("unused"); } }), recorder.stream, 1);
+    subscribe(createExtensionControlObject(createPort(), { objectRegistry, async snapshot() { throw new Error("unused"); } }), recorder.stream, 1);
     await new Promise<void>((resolve) => setImmediate(resolve));
     recorder.cancel();
-    hub.publish(["later"]);
+    objectRegistry.notify("extension", { extensionIds: ["later"] }, "/extensions");
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.deepEqual(recorder.sent, [
         { name: "gap", payload: { latestSeq: 2, oldestAvailableSeq: 2, requestedFromSeq: 1 } },
@@ -134,7 +134,7 @@ test("extension subscription reports replay gaps and cancel stops later events",
 });
 
 test("extension subscription detaches after send rejection", async () => {
-    const hub = new ExtensionChangeHub();
+    const objectRegistry = new ObjectRegistry();
     let sendCount = 0;
     let close!: () => void;
     let cancel!: () => void;
@@ -147,10 +147,10 @@ test("extension subscription detaches after send rejection", async () => {
         onCancel(listener: () => void) { cancel = listener; },
         async close() { close?.(); },
     } as unknown as MessageStream;
-    subscribe(createExtensionControlObject(createPort(), { changes: hub, async snapshot() { throw new Error("unused"); } }), stream, 1);
-    hub.publish(["first"]);
+    subscribe(createExtensionControlObject(createPort(), { objectRegistry, async snapshot() { throw new Error("unused"); } }), stream, 1);
+    objectRegistry.notify("extension", { extensionIds: ["first"] }, "/extensions");
     await new Promise<void>((resolve) => setImmediate(resolve));
-    hub.publish(["second"]);
+    objectRegistry.notify("extension", { extensionIds: ["second"] }, "/extensions");
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(sendCount, 1);
     assert.equal(typeof close, "function");
@@ -158,10 +158,10 @@ test("extension subscription detaches after send rejection", async () => {
 });
 
 test("extension subscription rejects a negative fromRevision", () => {
-    const hub = new ExtensionChangeHub();
+    const objectRegistry = new ObjectRegistry();
     const recorder = streamRecorder();
     const module = createExtensionControlObject(createPort(), {
-        changes: hub,
+        objectRegistry,
         async snapshot() { throw new Error("unused"); },
     });
     assert.throws(() => subscribe(module, recorder.stream, -1), /non-negative integer fromRevision/u);
@@ -231,7 +231,7 @@ function operation(
 ) {
     if (!spec.definition.methods.some((candidate) => candidate.name === name))
         throw new Error(`extension.${name} operation is missing`);
-    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/extensions" };
+    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/extensions" };
     return {
         name,
         handle: async (

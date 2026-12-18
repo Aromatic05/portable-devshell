@@ -10,6 +10,7 @@ test("TUI Audit route loads Context-scoped history without replacing the instanc
     const loaded: string[] = [];
     const domains = {
         context: { refresh: async () => { loaded.push("registry"); } },
+        instanceSignal: () => new AbortController().signal,
         runtime: () => ({ load: async () => {}, readLogs: async () => {} }),
         approval: () => ({ load: async () => {} }),
         toolCalls: {
@@ -18,7 +19,6 @@ test("TUI Audit route loads Context-scoped history without replacing the instanc
                 loaded.push(`context:${instance}:${ctxId}`);
             },
         },
-        messageHistory: { refreshInstance: async () => {} },
         messages: { refreshInstance: async () => {} },
     } as unknown as TuiDomainSession;
     const loader = new TuiRouteDataLoader({ domains, store: new TuiAppStore() });

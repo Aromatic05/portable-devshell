@@ -11,7 +11,7 @@ import type {
     ExtensionProcessExit,
     ExtensionProcessStartInput,
 } from "@portable-devshell/extension/process";
-import { ControlPathHome } from "@portable-devshell/shared";
+import { ControlPathHome, Input } from "@portable-devshell/shared";
 
 const PROCESS_TERMINATE_GRACE_MS = 2_000;
 
@@ -140,7 +140,7 @@ class ManagedExtensionProcess implements ExtensionManagedProcess {
         child.stdout?.setEncoding("utf8");
         child.stderr?.setEncoding("utf8");
         child.on("message", (value: unknown) => {
-            const message = toJsonValue(value);
+            const message = Input.toJsonValue(value);
             if (message === undefined) return;
             for (const listener of this.#messageListeners) listener(message);
         });
@@ -171,25 +171,28 @@ class ManagedExtensionProcess implements ExtensionManagedProcess {
     }
 
     onStderr(listener: (chunk: string) => void): () => void {
-        this.#stderrListeners.add(listener);
-        if (!this.#stderrObserved) {
-            this.#stderrObserved = true;
-            this.#child.stderr?.on("data", (chunk: string) => {
-                for (const candidate of this.#stderrListeners) candidate(chunk);
-            });
-        }
-        return () => this.#stderrListeners.delete(listener);
+        return this.#observeStream("stderr", this.#stderrListeners, listener);
     }
 
     onStdout(listener: (chunk: string) => void): () => void {
-        this.#stdoutListeners.add(listener);
-        if (!this.#stdoutObserved) {
-            this.#stdoutObserved = true;
-            this.#child.stdout?.on("data", (chunk: string) => {
-                for (const candidate of this.#stdoutListeners) candidate(chunk);
+        return this.#observeStream("stdout", this.#stdoutListeners, listener);
+    }
+
+    #observeStream(
+        stream: "stderr" | "stdout",
+        listeners: Set<(chunk: string) => void>,
+        listener: (chunk: string) => void,
+    ): () => void {
+        listeners.add(listener);
+        const observed = stream === "stderr" ? this.#stderrObserved : this.#stdoutObserved;
+        if (!observed) {
+            if (stream === "stderr") this.#stderrObserved = true;
+            else this.#stdoutObserved = true;
+            this.#child[stream]?.on("data", (chunk: string) => {
+                for (const candidate of listeners) candidate(chunk);
             });
         }
-        return () => this.#stdoutListeners.delete(listener);
+        return () => listeners.delete(listener);
     }
 
     async send(message: ExtensionJsonValue): Promise<void> {
@@ -253,48 +256,23 @@ interface NormalizedProcessStartInput {
 function normalizeStartInput(
     input: ExtensionProcessStartInput,
 ): NormalizedProcessStartInput {
-    if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    if (!Input.isRecord(input)) {
         throw new TypeError("Extension process start input must be an object.");
     }
     if (typeof input.command !== "string" || input.command.length === 0) {
-        throw new TypeError(
-            "Extension process command must be a non-empty string.",
-        );
+        throw new TypeError("Extension process command must be a non-empty string.");
     }
-    if (
-        input.args !== undefined &&
-        (!Array.isArray(input.args) ||
-            input.args.some((argument) => typeof argument !== "string"))
-    ) {
-        throw new TypeError(
-            "Extension process args must be an array of strings.",
-        );
+    if (input.args !== undefined && (!Array.isArray(input.args) || input.args.some((a) => typeof a !== "string"))) {
+        throw new TypeError("Extension process args must be an array of strings.");
     }
-    if (
-        input.cwd !== undefined &&
-        (typeof input.cwd !== "string" || input.cwd.length === 0)
-    ) {
-        throw new TypeError(
-            "Extension process cwd must be a non-empty string when provided.",
-        );
+    if (input.cwd !== undefined && (typeof input.cwd !== "string" || input.cwd.length === 0)) {
+        throw new TypeError("Extension process cwd must be a non-empty string when provided.");
     }
-    if (
-        input.environment !== undefined &&
-        (typeof input.environment !== "object" ||
-            input.environment === null ||
-            Array.isArray(input.environment) ||
-            Object.values(input.environment).some(
-                (value) => typeof value !== "string",
-            ))
-    ) {
-        throw new TypeError(
-            "Extension process environment must contain string values only.",
-        );
+    if (input.environment !== undefined && (!Input.isRecord(input.environment) || Object.values(input.environment).some((v) => typeof v !== "string"))) {
+        throw new TypeError("Extension process environment must contain string values only.");
     }
     if (input.messages !== undefined && typeof input.messages !== "boolean") {
-        throw new TypeError(
-            "Extension process messages must be boolean when provided.",
-        );
+        throw new TypeError("Extension process messages must be boolean when provided.");
     }
     return Object.freeze({
         args: Object.freeze([...(input.args ?? [])]),
@@ -303,16 +281,6 @@ function normalizeStartInput(
         environment: Object.freeze({ ...(input.environment ?? {}) }),
         messages: input.messages === true,
     });
-}
-
-function toJsonValue(value: unknown): ExtensionJsonValue | undefined {
-    try {
-        const encoded = JSON.stringify(value);
-        if (encoded === undefined) return undefined;
-        return JSON.parse(encoded) as ExtensionJsonValue;
-    } catch {
-        return undefined;
-    }
 }
 
 function resolveStableExtensionProcessWorkingDirectory(): string {

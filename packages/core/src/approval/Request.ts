@@ -2,6 +2,7 @@ import {
     createRemoteError,
     controlErrorCodes,
     type JsonValue,
+    Input,
 } from "@portable-devshell/shared";
 import type { ApprovalDecisionInput } from "./Api.js";
 
@@ -10,7 +11,7 @@ export function readApprovalId(
     operation: string,
 ): string {
     if (
-        !isRecord(payload) ||
+        !Input.isRecord(payload) ||
         typeof payload.approvalId !== "string" ||
         payload.approvalId.length === 0
     ) {
@@ -24,7 +25,7 @@ export function readApprovalListOptions(payload?: JsonValue): {
 } {
     if (payload === undefined) return { pendingOnly: false };
     if (
-        !isRecord(payload) ||
+        !Input.isRecord(payload) ||
         (payload.pendingOnly !== undefined &&
             typeof payload.pendingOnly !== "boolean")
     ) {
@@ -35,7 +36,7 @@ export function readApprovalListOptions(payload?: JsonValue): {
 
 export function readApprovalSubscriptionFromSeq(payload?: JsonValue): number {
     if (
-        !isRecord(payload) ||
+        !Input.isRecord(payload) ||
         typeof payload.fromSeq !== "number" ||
         !Number.isSafeInteger(payload.fromSeq) ||
         payload.fromSeq < 0
@@ -51,7 +52,7 @@ export function readApprovalDecision(
     payload?: JsonValue,
 ): Omit<ApprovalDecisionInput, "decidedBy"> {
     if (
-        !isRecord(payload) ||
+        !Input.isRecord(payload) ||
         (payload.decision !== "approve" && payload.decision !== "deny")
     ) {
         throw invalid(
@@ -77,12 +78,6 @@ export function readApprovalDecision(
             ? {}
             : { remember: payload.remember }),
     };
-}
-
-function isRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function invalid(message: string) {

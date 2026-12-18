@@ -1,3 +1,4 @@
+import { CliArgs } from "../Args.js";
 import { CliRenderError } from "../../app/Failure.js";
 import type { CliParsedCommand } from "../Parse.js";
 import { renderCliTopicUsage } from "../Usage.js";
@@ -57,7 +58,7 @@ export function parseCodeCommand(argv: readonly string[]): CliParsedCommand {
             continue;
         }
         if (arg === "--filter") {
-            filter = requireOptionValue(argv, ++index, "--filter");
+            filter = CliArgs.requireOptionValue(argv, ++index, "--filter");
             continue;
         }
         if (arg.startsWith("--filter=")) {
@@ -70,7 +71,7 @@ export function parseCodeCommand(argv: readonly string[]): CliParsedCommand {
                     "--instance may only be specified once",
                 );
             }
-            instance = requireOptionValue(argv, ++index, arg);
+            instance = CliArgs.requireOptionValue(argv, ++index, arg);
             continue;
         }
         if (arg.startsWith("--instance=")) {
@@ -83,7 +84,7 @@ export function parseCodeCommand(argv: readonly string[]): CliParsedCommand {
             continue;
         }
         if (arg === "-w" || arg === "--workspace") {
-            workspace = requireOptionValue(argv, ++index, arg);
+            workspace = CliArgs.requireOptionValue(argv, ++index, arg);
             continue;
         }
         if (arg.startsWith("--workspace=")) {
@@ -94,7 +95,7 @@ export function parseCodeCommand(argv: readonly string[]): CliParsedCommand {
             if (file !== undefined) {
                 throw CliRenderError.usage("--file may only be specified once");
             }
-            file = requireOptionValue(argv, ++index, arg);
+            file = CliArgs.requireOptionValue(argv, ++index, arg);
             continue;
         }
         if (arg.startsWith("--file=")) {
@@ -105,14 +106,14 @@ export function parseCodeCommand(argv: readonly string[]): CliParsedCommand {
             continue;
         }
         if (arg === "--timeout") {
-            timeoutMs = parsePositiveInt(
-                requireOptionValue(argv, ++index, "--timeout"),
+            timeoutMs = CliArgs.positiveInt(
+                CliArgs.requireOptionValue(argv, ++index, "--timeout"),
                 "--timeout",
             );
             continue;
         }
         if (arg.startsWith("--timeout=")) {
-            timeoutMs = parsePositiveInt(
+            timeoutMs = CliArgs.positiveInt(
                 requireInlineOptionValue(arg, "--timeout"),
                 "--timeout",
             );
@@ -193,33 +194,10 @@ export function parseCodeCommand(argv: readonly string[]): CliParsedCommand {
     };
 }
 
-function requireOptionValue(
-    argv: readonly string[],
-    index: number,
-    flag: string,
-): string {
-    const value = argv[index];
-    if (value === undefined || value.length === 0) {
-        throw CliRenderError.usage(`${flag} requires a value`);
-    }
-    return value;
-}
-
 function requireInlineOptionValue(arg: string, flag: string): string {
     const value = arg.slice(flag.length + 1);
     if (value.length === 0) {
         throw CliRenderError.usage(`${flag} requires a value`);
     }
     return value;
-}
-
-function parsePositiveInt(value: string, flag: string): number {
-    if (!/^\d+$/u.test(value)) {
-        throw CliRenderError.usage(`${flag} must be a positive integer`);
-    }
-    const parsed = Number.parseInt(value, 10);
-    if (!Number.isSafeInteger(parsed) || parsed < 1) {
-        throw CliRenderError.usage(`${flag} must be a positive integer`);
-    }
-    return parsed;
 }

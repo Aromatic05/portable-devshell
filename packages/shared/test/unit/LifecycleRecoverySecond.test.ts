@@ -6,98 +6,97 @@ import { InstanceConfigViewModel } from "../../src/control/instance/ViewModel.ts
 import { OverviewViewModel } from "../../src/control/overview/ViewModel.ts";
 import { ProcessViewModel } from "../../src/execution/process/ViewModel.ts";
 import { ToolCallViewModel } from "../../src/execution/toolcall/ViewModel.ts";
-import { MessageHistoryViewModel, MessageViewModel } from "../../src/workspace/message/ViewModel.ts";
+import { MessageViewModel } from "../../src/workspace/message/ViewModel.ts";
 
 const tick = async () => await new Promise<void>((resolve) => setImmediate(resolve));
 const message = { id: "old-comment", instance: "alpha", ctxId: "old", text: "OLD", status: "pending", createdAt: "2026-01-01T00:00:00Z" };
 const entry = { id: "old-comment", ctxId: "old", kind: "comment", text: "OLD", status: "pending", createdAt: "2026-01-01T00:00:00Z" };
 
-for (const kind of ["message", "history"] as const) {
-    test(`${kind} release retires old subscriptions, cursors and pending entries before same-name recreation`, async () => {
-        let generation = 0, opened = 0, closed = 0;
-        const transport = {
-            async listContextMessages() { return generation === 0 ? { lastSeq: 99, messages: [message] } : { lastSeq: 0, messages: [] }; },
-            async listMessageEntries() { return generation === 0 ? { lastSeq: 99, entries: [entry] } : { lastSeq: 0, entries: [] }; },
-            async subscribe() { opened++; return { next: async () => await new Promise<never>(() => {}), close() { closed++; } }; },
-        };
-        const vm = kind === "message"
-            ? new MessageViewModel({ transport: transport as never })
-            : new MessageHistoryViewModel({ transport: transport as never });
-        try {
-            await vm.load(["alpha"]);
-            await tick();
-            assert.equal(vm.state.instances.alpha?.lastSeq, 99);
-            assert.equal(opened, 1);
-            vm.release("alpha");
-            assert.equal(vm.state.instances.alpha, undefined);
-            generation = 1;
-            await vm.load(["alpha"]);
-            assert.equal((vm.state.instances as Record<string, { lastSeq: number }>).alpha?.lastSeq, 0);
-            assert.equal(closed, 1);
-            assert.equal(opened, 2);
-            if (kind === "message") assert.deepEqual((vm as MessageViewModel).state.instances.alpha?.messages, []);
-            else assert.deepEqual((vm as MessageHistoryViewModel).state.instances.alpha?.entries, []);
-        } finally { vm.close(); }
-    });
+test(`Message release retires old subscriptions, cursors and pending entries before same-name recreation`, async () => {
+    let generation = 0, closed = 0;
+    const cursors: number[] = [];
+    const transport = {
+        async listContextMessages() { return generation === 0 ? { lastSeq: 99, messages: [message] } : { lastSeq: 0, messages: [] }; },
+        async listMessageEntries() { return generation === 0 ? { lastSeq: 96, entries: [entry] } : { lastSeq: 0, entries: [] }; },
+        async subscribe(_name: string, cursor: number) { cursors.push(cursor); return { next: async () => await new Promise<never>(() => {}), close() { closed++; } }; },
+    };
+    const vm = new MessageViewModel({ transport: transport as never });
+    try {
+        await vm.load(["alpha"]);
+        await tick();
+        assert.equal(vm.state.instances.alpha?.lastSeq, 99);
+        assert.deepEqual(cursors, [97]);
+        vm.release("alpha");
+        assert.deepEqual(vm.state.instances, {});
+        generation = 1;
+        await vm.load(["alpha"]);
+        assert.equal(vm.state.instances.alpha?.lastSeq, 0);
+        assert.equal(closed, 1);
+        assert.deepEqual(cursors, [97, 1]);
+        assert.deepEqual(vm.state.instances.alpha?.messages, []);
+        assert.deepEqual(vm.state.instances.alpha?.entries, []);
+    } finally { vm.close(); }
+});
 
-    test(`${kind} last-finishing old load cannot retire streams created by newer catalog`, async () => {
-        let firstResolve!: (data: unknown) => void;
-        let reads = 0;
-        const closed: string[] = [];
-        const transport = {
-            async listContextMessages(instance: string) {
-                if (instance === "alpha" && ++reads === 1)
-                    return await new Promise((resolve) => { firstResolve = resolve; });
-                return { lastSeq: 1, messages: [] };
-            },
-            async listMessageEntries(instance: string) {
-                if (instance === "alpha" && ++reads === 1)
-                    return await new Promise((resolve) => { firstResolve = resolve; });
-                return { lastSeq: 1, entries: [] };
-            },
-            async subscribe(instance: string) {
-                return { next: async () => await new Promise<never>(() => {}), close() { closed.push(instance); } };
-            },
-        };
-        const vm = kind === "message"
-            ? new MessageViewModel({ transport: transport as never })
-            : new MessageHistoryViewModel({ transport: transport as never });
-        try {
-            const old = vm.load(["alpha"]);
-            await vm.load(["alpha", "beta"]);
-            await tick();
-            firstResolve(kind === "message" ? { lastSeq: 0, messages: [] } : { lastSeq: 0, entries: [] });
-            await old;
-            assert.equal(vm.state.instances.beta?.status, "live");
-            assert.deepEqual(closed, []);
-        } finally { vm.close(); }
-    });
+test(`Message last-finishing old load cannot retire streams created by newer catalog`, async () => {
+    let firstResolve!: (data: unknown) => void;
+    let reads = 0;
+    const closed: string[] = [];
+    const transport = {
+        async listContextMessages(instance: string) {
+            if (instance === "alpha" && ++reads === 1)
+                return await new Promise((resolve) => { firstResolve = resolve; });
+            return { lastSeq: 1, messages: [] };
+        },
+        async listMessageEntries(instance: string) {
+            if (instance === "alpha" && ++reads === 1)
+                return await new Promise((resolve) => { firstResolve = resolve; });
+            return { lastSeq: 1, entries: [] };
+        },
+        async subscribe(instance: string) {
+            return { next: async () => await new Promise<never>(() => {}), close() { closed.push(instance); } };
+        },
+    };
+    const vm = new MessageViewModel({ transport: transport as never });
+    try {
+        const old = vm.load(["alpha"]);
+        await vm.load(["alpha", "beta"]);
+        await tick();
+        firstResolve({ lastSeq: 0, messages: [] });
+        await old;
+        assert.equal(vm.state.instances.beta?.status, "live");
+        assert.deepEqual(closed, []);
+    } finally { vm.close(); }
+});
 
-    test(`${kind} recovers its requested stream when first snapshot failed`, async () => {
-        let reads = 0, opens = 0;
-        const transport = {
-            async listContextMessages() { if (++reads === 1) throw new Error("temporary"); return { lastSeq: 3, messages: [] }; },
-            async listMessageEntries() { if (++reads === 1) throw new Error("temporary"); return { lastSeq: 3, entries: [] }; },
-            async subscribe() { opens++; return { next: async () => await new Promise<never>(() => {}), close() {} }; },
-        };
-        const vm = kind === "message"
-            ? new MessageViewModel({ transport: transport as never })
-            : new MessageHistoryViewModel({ transport: transport as never });
-        try {
-            await vm.load(["alpha"]);
-            await vm.refreshInstance("alpha");
-            await tick();
-            assert.equal(opens, 1);
-            assert.equal(vm.state.instances.alpha?.lastSeq, 3);
-            assert.equal(vm.state.instances.alpha?.status, "live");
-        } finally { vm.close(); }
-    });
-}
+test(`Message recovers its requested stream when first snapshot failed`, async () => {
+    let reads = 0, opens = 0;
+    const transport = {
+        async listContextMessages() { if (++reads === 1) throw new Error("temporary"); return { lastSeq: 3, messages: [] }; },
+        async listMessageEntries() { return { lastSeq: 3, entries: [entry] }; },
+        async subscribe() { opens++; return { next: async () => await new Promise<never>(() => {}), close() {} }; },
+    };
+    const vm = new MessageViewModel({ transport: transport as never });
+    try {
+        await vm.load(["alpha"]);
+        assert.equal(vm.state.failures["message:alpha"]?.message, "temporary");
+        assert.deepEqual(vm.state.instances.alpha?.entries, [entry]);
+        assert.equal(opens, 0);
+        await vm.refreshInstance("alpha");
+        assert.deepEqual(vm.state.failures, {});
+        await tick();
+        assert.equal(opens, 1);
+        assert.equal(vm.state.instances.alpha?.lastSeq, 3);
+        assert.equal(vm.state.instances.alpha?.status, "live");
+    } finally { vm.close(); }
+});
 
 test("a queued Comment from the deleted Instance cannot repopulate its replacement", async () => {
     let finishOld!: (value: unknown) => void;
     const vm = new MessageViewModel({ transport: {
         async listContextMessages() { return { lastSeq: 0, messages: [] }; },
+        async listMessageEntries() { return { lastSeq: 0, entries: [] }; },
+        async subscribe() { return { next: async () => await new Promise<never>(() => {}), close() {} }; },
         async queueContextMessage() { return await new Promise((resolve) => { finishOld = resolve; }); },
     } as never });
     try {
@@ -255,30 +254,26 @@ test("cancelling an Audit catalog read clears the Instance refreshing indicator 
     } finally { vm.close(); }
 });
 
-for (const kind of ["message", "history"] as const) {
-    test(`${kind} does not publish a failed read when Audit has cancelled the request`, async () => {
-        const transport = {
-            async listContextMessages(_instance: string, _input: unknown, signal?: AbortSignal) {
-                return await new Promise<never>((_resolve, reject) => {
-                    signal?.addEventListener("abort", () => reject(new Error("request aborted")), { once: true });
-                });
-            },
-            async listMessageEntries(_instance: string, _input: unknown, signal?: AbortSignal) {
-                return await new Promise<never>((_resolve, reject) => {
-                    signal?.addEventListener("abort", () => reject(new Error("request aborted")), { once: true });
-                });
-            },
-        };
-        const vm = kind === "message"
-            ? new MessageViewModel({ transport: transport as never })
-            : new MessageHistoryViewModel({ transport: transport as never });
-        try {
-            const abort = new AbortController();
-            const pending = vm.refreshInstance("alpha", abort.signal);
-            abort.abort();
-            await pending;
-            assert.equal(vm.state.instances.alpha, undefined);
-            assert.deepEqual(vm.state.failures, {});
-        } finally { vm.close(); }
-    });
-}
+test(`Message does not publish a failed read when Audit has cancelled the request`, async () => {
+    const transport = {
+        async listContextMessages(_instance: string, _input: unknown, signal?: AbortSignal) {
+            return await new Promise<never>((_resolve, reject) => {
+                signal?.addEventListener("abort", () => reject(new Error("request aborted")), { once: true });
+            });
+        },
+        async listMessageEntries(_instance: string, _input: unknown, signal?: AbortSignal) {
+            return await new Promise<never>((_resolve, reject) => {
+                signal?.addEventListener("abort", () => reject(new Error("request aborted")), { once: true });
+            });
+        },
+    };
+    const vm = new MessageViewModel({ transport: transport as never });
+    try {
+        const abort = new AbortController();
+        const pending = vm.refreshInstance("alpha", abort.signal);
+        abort.abort();
+        await pending;
+        assert.equal(vm.state.instances.alpha, undefined);
+        assert.deepEqual(vm.state.failures, {});
+    } finally { vm.close(); }
+});

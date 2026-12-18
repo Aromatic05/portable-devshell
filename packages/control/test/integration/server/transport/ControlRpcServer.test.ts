@@ -36,7 +36,7 @@ import { databaseCapability } from "../../../../../../extensions/comment/test/he
 import { ControlConfigStore } from "../../../../src/config/store/index.ts";
 import { DebugPatchManager } from "../../../../src/debug/Patch.ts";
 import { InstanceRegistry } from "../../../../src/instance/Registry.ts";
-import { InstanceChangeHub } from "../../../../src/instance/Change.ts";
+import { createObjectCore } from "../../../../src/object/Public.ts";
 import { ControlSocketServer } from "../../../../src/server/transport/endpoint/Socket.ts";
 import { createTestIpcPath } from "../../../../../../test/TestPlatformSupport.ts";
 import { createTestInstanceDescriptor } from "../../../support/ControlFixtures.ts";
@@ -491,124 +491,14 @@ test("config RPC masks the Web token across get, validate, and update responses"
     });
 });
 
-test("ControlSocketServer exposes server-backed Message preferences through the control route", async (t) => {
-    const directory = await createTestTempDirectory("message-preference-rpc");
-    const socketPath = createTestIpcPath("message-preference-rpc", directory);
-    const comment = new CommentExtension({
-        instances: {
-            list: () => [],
-            onChange: () => () => undefined,
-        },
-        preferencesFile: join(directory, "message-preferences.json"),
-        database: databaseCapability(() =>
-            join(directory, "message-preferences.sqlite3"),
-        ),
-    });
-    const routes = new ControlRouteRegistry({
-        extensionRoutes: {
-            modules(scope) {
-                return scope === "control" ? comment.routes.control() : [];
-            },
-            onChange() {
-                return () => undefined;
-            },
-        },
-        instances: new InstanceRegistry([]),
-        overview: createTestOverview(),
-        shutdown() {},
-    });
-    const server = new ControlSocketServer({ routes, socketPath });
-    await server.start();
-    t.after(async () => {
-        await cleanupInOrder(
-            () => server.stop(),
-            () => routes.dispose(),
-            () => comment.close(),
-            () => rm(directory, { force: true, recursive: true }),
-        );
-    });
-
-    const initialPreferences = await request(
-        socketPath,
-        "@control",
-        "message.preferences",
-        undefined,
-        "tui",
-    );
-    assert.equal(
-        initialPreferences.error,
-        undefined,
-        JSON.stringify(initialPreferences.error),
-    );
-    assert.deepEqual(initialPreferences.payload, {
-        hiddenContexts: {},
-        orderByWorkspace: {},
-        titles: {},
-        version: 1,
-        workspaceOrder: [],
-    });
-
-    const updated = (
-        await request(
-            socketPath,
-            "@control",
-            "message.updatePreferences",
-            {
-                orderByWorkspace: {
-                    "/work/portable-devshell": [
-                        "alpha\u0000ctx-b",
-                        "alpha\u0000ctx-a",
-                    ],
-                },
-                titles: { "alpha\u0000ctx-a": "Audit regression" },
-                workspaceOrder: ["/work/portable-devshell"],
-            },
-            "tui",
-        )
-    ).payload;
-    assert.deepEqual(updated, {
-        hiddenContexts: {},
-        orderByWorkspace: {
-            "/work/portable-devshell": ["alpha\u0000ctx-b", "alpha\u0000ctx-a"],
-        },
-        titles: { "alpha\u0000ctx-a": "Audit regression" },
-        version: 1,
-        workspaceOrder: ["/work/portable-devshell"],
-    });
-    assert.deepEqual(
-        (
-            await request(
-                socketPath,
-                "@control",
-                "message.preferences",
-                undefined,
-                "tui",
-            )
-        ).payload,
-        updated,
-    );
-    assert.equal(
-        (
-            await request(
-                socketPath,
-                "@control",
-                "message.updatePreferences",
-                { unknown: true },
-                "tui",
-            )
-        ).error?.code,
-        controlErrorCodes.invalidTarget,
-    );
-});
-
 test("ControlSocketServer rebuilds route bindings after registry changes", async (t) => {
     const directory = await createTestTempDirectory("route-snapshot");
     const socketPath = createTestIpcPath("control-rpc", directory);
     const registry = new InstanceRegistry([]);
-    const instanceChanges = new InstanceChangeHub();
+    const objectCore = createObjectCore();
     const routes = new ControlRouteRegistry({
         instances: registry,
-        instanceChanges,
+        objectCore,
         overview: createTestOverview(),
         shutdown() {},
     });
@@ -618,6 +508,7 @@ test("ControlSocketServer rebuilds route bindings after registry changes", async
         await cleanupInOrder(
             () => server.stop(),
             () => routes.dispose(),
+            () => objectCore.dispose(),
             () => rm(directory, { force: true, recursive: true }),
         );
     });
@@ -631,7 +522,7 @@ test("ControlSocketServer rebuilds route bindings after registry changes", async
     assert.match(missingRoute.error?.message ?? "", /No route for alpha:process/u);
 
     registry.add(createDescriptor(new FakeWorker("alpha")));
-    instanceChanges.publish("registry");
+    objectCore.registry.notify("instance", "registry");
 
     const after = await request(
         socketPath,
@@ -1123,13 +1014,16 @@ interface RequestResult {
 }
 
 const CONTROL_OBJECT_PATHS: Readonly<Record<string, string>> = {
+    artifact: "/artifacts",
     auth: "/control/auth",
-    config: "/control/config",
+    config: "/config",
+    connection: "/network/reverse",
     context: "/contexts",
-    debug: "/control/debug",
-    extension: "/control/extensions",
-    instance: "/control/instances",
+    debug: "/debug/patches",
+    extension: "/extensions",
+    instance: "/instances",
     overview: "/control/overview",
+    peer: "/network/peers",
     secret: "/control/secret",
     server: "/control/server",
 };

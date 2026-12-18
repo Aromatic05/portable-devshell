@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { createMcpRouteEntries } from "../../src/protocol/Route.ts";
@@ -144,7 +143,7 @@ test("round4 explicit Context survives bearer rotation without storing credentia
     assert.equal(rotated.status, 200);
     assert.equal(contextId((await f.raw(rotated.body.access_token, "tools/call", { name: "environ_info", arguments: { ctxId, workspace }, _meta: { "openai/session": "different-session" } })).payload), ctxId);
     assert.equal((await f.runtime.contexts.registry.list()).length, 1);
-    const persisted = await readFile(join(f.directory, "contexts.jsonl"), "utf8");
+    const persisted = JSON.stringify(f.runtime.contexts.registry.objectRegistry.getState("/contexts/state")!.get());
     assert.ok(persisted.includes(ctxId));
     assert.equal(persisted.includes(alpha.token), false);
     assert.equal(persisted.includes(rotated.body.access_token!), false);

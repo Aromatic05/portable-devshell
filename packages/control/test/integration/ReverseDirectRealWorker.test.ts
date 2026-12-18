@@ -19,6 +19,7 @@ import { ReverseDirectHost } from "../../src/server/reverse/DirectHost.ts";
 import { ReverseIngress } from "../../src/server/reverse/Ingress.ts";
 import { ControlHttpServer } from "../../src/server/http/index.ts";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
+import { createTestObjectRegistry } from "../support/ObjectRegistry.ts";
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(import.meta.dirname, "../../../..");
@@ -64,7 +65,8 @@ test("Real Rust devshell-worker upgrades Make-Before-Break over pinned TLS and f
         }),
     );
     const registry = new InstanceRegistry([instance]);
-    const credentialStore = new ReverseCredentialStore(controlHome);
+    const objectRegistry = createTestObjectRegistry(t);
+    const credentialStore = new ReverseCredentialStore(objectRegistry);
     const publicHost = new HttpHost({
         listenHost: "127.0.0.1",
         listenPort: 0,
@@ -74,6 +76,7 @@ test("Real Rust devshell-worker upgrades Make-Before-Break over pinned TLS and f
     const credentials = new ReverseCredentials({
         credentialStore,
         instanceRegistry: registry,
+        objectRegistry,
         publicBaseUrl: "http://127.0.0.1/base",
     });
     const ingress = new ReverseIngress({
@@ -205,7 +208,8 @@ test("Real Rust devshell-worker rejects forged TLS cert during handshake with ze
         }),
     );
     const registry = new InstanceRegistry([instance]);
-    const credentialStore = new ReverseCredentialStore(controlHome);
+    const objectRegistry = createTestObjectRegistry(t);
+    const credentialStore = new ReverseCredentialStore(objectRegistry);
     const publicHost = new HttpHost({
         listenHost: "127.0.0.1",
         listenPort: 0,
@@ -215,6 +219,7 @@ test("Real Rust devshell-worker rejects forged TLS cert during handshake with ze
     const credentials = new ReverseCredentials({
         credentialStore,
         instanceRegistry: registry,
+        objectRegistry,
         publicBaseUrl: "http://127.0.0.1/base",
     });
     const ingress = new ReverseIngress({
@@ -306,11 +311,13 @@ test("Unified single-port TLS-peek mux upgrades real Rust devshell-worker from R
         }),
     );
     const registry = new InstanceRegistry([instance]);
-    const credentialStore = new ReverseCredentialStore(controlHome);
+    const objectRegistry = createTestObjectRegistry(t);
+    const credentialStore = new ReverseCredentialStore(objectRegistry);
     const connections = new ReverseConnections({ instances: registry });
     const credentials = new ReverseCredentials({
         credentialStore,
         instanceRegistry: registry,
+        objectRegistry,
         publicBaseUrl: "http://127.0.0.1/base",
     });
     const ingress = new ReverseIngress({

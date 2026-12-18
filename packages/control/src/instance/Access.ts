@@ -2,8 +2,15 @@ import {
     controlErrorCodes,
     createRemoteError,
     hasRemoteInstanceAccess,
+    isInstanceControlPermissionsSubsetOf,
+    isInstanceExtensionEnabled,
+    isRemoteAclSubsetOf,
     isRemoteInstanceAllowed,
+    parseDelegatedInstanceSecurity,
+    resolveEffectiveInstanceId,
     resolveRemoteInstanceAcl,
+    type ControlConfig,
+    type ControlInstanceAdminOperation,
 } from "@portable-devshell/shared";
 
 import type { InstanceRegistry } from "./Registry.js";
@@ -65,4 +72,76 @@ export function filterAllowedRemoteInstances<T extends { readonly name: string }
     return candidates.filter((candidate) =>
         isRemoteInstanceAllowed(entryInstance, candidate.name, acl),
     );
+}
+
+export function createInstanceAccessors(
+    instances: RemoteInstanceAclLookup,
+    config?: () => ControlConfig,
+) {
+    const findConfigured = (name: string) => config?.().instances.find((item) => item.name === name);
+    return {
+        findConfigured,
+        isExtensionEnabled: config === undefined
+            ? undefined
+            : (instanceName: string, extensionId: string): boolean => {
+                const configured = findConfigured(instanceName);
+                return configured === undefined ? true : isInstanceExtensionEnabled(configured.extensions, extensionId);
+            },
+        resolveInstanceId: (instanceName: string): string | undefined => {
+            const runtime = instances.get(instanceName);
+            if (runtime?.config?.id !== undefined) return runtime.config.id;
+            const configured = findConfigured(instanceName);
+            return configured === undefined ? undefined : resolveEffectiveInstanceId(configured);
+        },
+    };
+}
+
+export interface DelegatedInstanceSecurityViolation {
+    readonly code: "invalidTarget" | "ownerAccessDenied";
+    readonly field: string;
+    readonly message: string;
+}
+
+export function validateDelegatedInstanceSecurity(
+    security: unknown,
+    entryInstance: string | undefined,
+    policy: {
+        readonly controlInstances: readonly ControlInstanceAdminOperation[];
+        readonly remoteAcl?: readonly string[];
+    },
+): DelegatedInstanceSecurityViolation | undefined {
+    let parsed: ReturnType<typeof parseDelegatedInstanceSecurity>;
+    try {
+        parsed = parseDelegatedInstanceSecurity(security);
+    } catch (err) {
+        return {
+            code: "invalidTarget",
+            field: "security",
+            message: err instanceof Error ? err.message : "Invalid delegated instance security configuration.",
+        };
+    }
+    const label = entryInstance ?? "entry";
+    if (!isRemoteAclSubsetOf(parsed.remote, policy.remoteAcl)) {
+        return {
+            code: "ownerAccessDenied",
+            field: "security.remote",
+            message: `Created instance security.remote cannot exceed ${label}'s remote ACL.`,
+        };
+    }
+    const child = {
+        ...(parsed.controlInstances === undefined ? {} : { control: { instances: parsed.controlInstances } }),
+        ...(parsed.remote === undefined ? {} : { remote: parsed.remote }),
+    };
+    const parent = {
+        control: { instances: policy.controlInstances },
+        ...(policy.remoteAcl === undefined ? {} : { remote: policy.remoteAcl }),
+    };
+    if (!isInstanceControlPermissionsSubsetOf(child, parent)) {
+        return {
+            code: "ownerAccessDenied",
+            field: "security.control.instances",
+            message: `Created instance security.control.instances cannot exceed ${label}'s mounted instance administration permissions.`,
+        };
+    }
+    return undefined;
 }

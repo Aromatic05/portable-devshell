@@ -2,7 +2,6 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import {
-    ControlLogger,
     ControlPathHome,
     CONTROL_PROTOCOL_RANGE,
     Endpoint,
@@ -18,6 +17,7 @@ import {
     listDisabledInstanceExtensions,
     resolveEffectiveInstanceId,
     resolveInstanceControlPermissions,
+    resolveRemoteInstanceAcl,
 } from "@portable-devshell/shared";
 import {
     compileCapabilityToObjectDefinition,
@@ -26,7 +26,7 @@ import {
 } from "@portable-devshell/extension/capability";
 import { ReverseConnections } from "@portable-devshell/core";
 import { createExtensionRuntime } from "./extension/index.js";
-import { CodeExtensionObjectService } from "./extension/Public.js";
+import { CodeExtensionObjectService, syncCapabilityObjectHandlers } from "./extension/Public.js";
 import type { ExtensionRuntime } from "./extension/Api.js";
 import { ExtensionArtifactCapabilityControl } from "./extension/api/cap/artifact/index.js";
 import { ExtensionAssetCapabilityControl } from "./extension/api/cap/asset/index.js";
@@ -46,16 +46,13 @@ import { ControlHttpServer } from "./server/http/index.js";
 import { ControlState } from "./State.js";
 import type { ControlConfig } from "./config/index.js";
 import type { ControlInstances } from "./instance/index.js";
-import { readInstanceRemoteAcl } from "./instance/Public.js";
+import { createInstanceAccessors, readInstanceRemoteAcl } from "./instance/Public.js";
 import {
     createObjectCore,
-    registerBuiltInObjectCoreDefinitions,
-    syncObjectCoreConfiguredInstances,
-    syncObjectCoreContexts,
-    syncObjectCoreControlCapabilities,
-    syncObjectCoreInstanceCapabilities,
+    registerEventStreams,
+    resolveConfiguredInstanceObjectId,
 } from "./object/Public.js";
-import type { ObjectAuthAuditEvent } from "./object/Api.js";
+import type { ObjectAuthAuditEvent, StreamNode } from "./object/Api.js";
 import { createToolCallRegistry } from "./toolcall/index.js";
 import { createContextRuntime } from "./context/index.js";
 import { McpControlModule } from "./server/mcp/Module.js";
@@ -110,74 +107,112 @@ export class ControlFactory {
     }): Promise<{ state: ControlState; server: ControlServer }> {
         const controlPaths = new ControlPathHome(options.homeDirectory ?? homedir());
         const getConfig = () => options.config.require();
-        const findConfiguredInstance = (name: string) => getConfig().instances.find((item) => item.name === name);
-        const isExtensionEnabledOnInstance = (instanceName: string, extensionId: string): boolean => {
-            const configured = findConfiguredInstance(instanceName);
-            return configured === undefined ? true : isInstanceExtensionEnabled(configured.extensions, extensionId);
-        };
-        const resolveConfiguredInstanceId = (instanceName: string): string | undefined => {
-            const runtime = options.instances.registry.get(instanceName);
-            if (runtime?.config?.id !== undefined) return runtime.config.id;
-            const configured = findConfiguredInstance(instanceName);
-            return configured === undefined ? undefined : resolveEffectiveInstanceId(configured);
-        };
+        const {
+            findConfigured: findConfiguredInstance,
+            isExtensionEnabled: isExtensionEnabledOpt,
+            resolveInstanceId: resolveConfiguredInstanceId,
+        } = createInstanceAccessors(options.instances.registry, getConfig);
+        const isExtensionEnabledOnInstance = isExtensionEnabledOpt!;
         const toolRegistry = createToolCallRegistry({ isExtensionEnabled: isExtensionEnabledOnInstance });
-        const requestLog = new ControlLogger(options.homeDirectory);
-        const pendingLogLines: string[] = [];
-        let flushingLogs = false;
-        const flushLogs = (): void => {
-            if (flushingLogs || pendingLogLines.length === 0) return;
-            flushingLogs = true;
-            const batch = pendingLogLines.splice(0, pendingLogLines.length);
-            void requestLog.infoBatch(batch)
-                .catch((error) => console.warn("Control logging failed:", error))
-                .finally(() => {
-                    flushingLogs = false;
-                    if (pendingLogLines.length > 0) flushLogs();
-                });
-        };
-        const enqueueLog = (line: string): void => {
-            pendingLogLines.push(line);
-            if (!flushingLogs) queueMicrotask(flushLogs);
-        };
         const http = new ControlHttpServer();
-        const artifact = createArtifactRuntime({
-            config: getConfig,
-            controlPaths,
-            homeDirectory: options.homeDirectory,
-            instances: options.instances.registry,
-        });
         let composedState: ControlState | undefined;
         let server: ControlServer | undefined;
         let mcpOwner: McpControlModule | undefined;
         let webOwner: ControlWebRuntime | undefined;
         let extensionsOwner: ExtensionRuntime | undefined;
         let closeInternalEndpoint: (() => void) | undefined;
+        const auditRef: { stream?: StreamNode } = {};
         const objectCore = createObjectCore({
+            database: join(controlPaths.controlHomeDir, "control.sqlite3"),
             onAuthAudit: (event) => {
-                if (shouldLogAuthAuditEvent(event)) enqueueLog(`AUTH_AUDIT ${JSON.stringify(event)}`);
+                if (shouldLogAuthAuditEvent(event)) {
+                    auditRef.stream?.append(
+                        event.decision === "allow" ? "auth.allow" : "auth.deny",
+                        event.decision === "allow" ? "info" : "warn",
+                        event as unknown as import("@portable-devshell/shared").JsonValue,
+                    );
+                }
             },
         });
-        registerBuiltInObjectCoreDefinitions(objectCore);
+        const openStream = registerEventStreams(objectCore);
+        auditRef.stream = openStream("/debug/audit");
+        const eventsStream = openStream("/debug/events");
+        const artifact = createArtifactRuntime({
+            config: getConfig,
+            controlPaths,
+            homeDirectory: options.homeDirectory,
+            instances: options.instances.registry,
+            objectRegistry: objectCore.registry,
+        });
         const objectCoreCleanups: Array<() => void> = [];
-        const syncObjectCoreInstancesNow = () => {
-            syncObjectCoreConfiguredInstances(
-                objectCore,
-                getConfig().instances,
-                (instance) => resolveInstanceControlPermissions(instance.security),
-                (instance) => !instance.enabled ? "disabled" : options.instances.registry.get(instance.name) !== undefined ? "active" : "stopped",
-            );
-            for (const entry of objectCore.registry.listInstances()) objectCore.registry.ensureStatelessContext(entry.id);
+        const mountedLogStreams = new Set<string>();
+        let syncingInstances = false;
+        const syncInstancesNow = () => {
+            if (syncingInstances) return;
+            syncingInstances = true;
+            try {
+                const configured = getConfig().instances;
+                const resolved = configured.map((inst) => ({ id: resolveConfiguredInstanceObjectId(inst), inst }));
+                const nextIds = new Set(resolved.map((entry) => entry.id));
+                const nextLogs = new Set<string>();
+                for (const existing of objectCore.registry.listInstances()) {
+                    if (!nextIds.has(existing.id)) objectCore.registry.removeInstance(existing.id);
+                }
+                for (const { id, inst } of resolved) {
+                    const controlInstances = resolveInstanceControlPermissions(inst.security);
+                    const status = !inst.enabled ? "disabled" : options.instances.registry.get(inst.name) !== undefined ? "active" : "stopped";
+                    objectCore.registry.upsertInstance({
+                        ...(controlInstances.length > 0 ? { controlMounts: { instances: [...controlInstances] } } : {}),
+                        enabled: inst.enabled,
+                        id,
+                        name: inst.name,
+                        provider: inst.provider,
+                        remoteAcl: resolveRemoteInstanceAcl(inst.security.remote),
+                        status,
+                    });
+                    objectCore.registry.ensureStatelessContext(id);
+                    const logPath = `/instances/${inst.name}/logs`;
+                    nextLogs.add(logPath);
+                    if (!objectCore.registry.getControlObject(logPath)) openStream(logPath, id, "logs");
+                }
+                for (const logPath of mountedLogStreams) {
+                    if (!nextLogs.has(logPath)) objectCore.registry.removeControlObject(logPath);
+                }
+                mountedLogStreams.clear();
+                for (const logPath of nextLogs) mountedLogStreams.add(logPath);
+            } finally {
+                syncingInstances = false;
+            }
         };
-        syncObjectCoreInstancesNow();
+        syncInstancesNow();
+        let onRegistryChangeExtra: ((event: import("./object/Api.js").ObjectRegistryChangeEvent) => void) | undefined;
         objectCoreCleanups.push(
-            options.config.changes.onChange(syncObjectCoreInstancesNow),
-            options.instances.changes.onChange(syncObjectCoreInstancesNow),
+            objectCore.registry.onChange((event) => {
+                if (event.kind === "config") {
+                    syncInstancesNow();
+                    const detail = event.detail;
+                    if (
+                        typeof detail === "object" && detail !== null && !Array.isArray(detail) &&
+                        Array.isArray(detail.paths) &&
+                        detail.paths.some((path) => path === "instances" || (typeof path === "string" && path.startsWith("instances.")))
+                    ) {
+                        options.instances.notifyChange("config");
+                    }
+                } else if (event.kind === "instance" && event.detail !== undefined) {
+                    syncInstancesNow();
+                }
+                onRegistryChangeExtra?.(event);
+            }),
         );
         try {
-            const instanceEnvStore = new WorkspaceEnvStore(options.homeDirectory, (name) =>
-                getConfig().instances.some(({ name: instance, provider }) => instance === name && provider === "local"),
+            const instanceEnvStore = new WorkspaceEnvStore(
+                (name) => getConfig().instances.some(({ name: instance, provider }) => instance === name && provider === "local"),
+                objectCore.registry,
             );
+            const configMutationRunner = {
+                runExclusive: <T>(operation: () => Promise<T>) =>
+                    objectCore.registry.withResourceLock("config.toml", operation),
+            };
             const internalEndpoint = new Endpoint({
                 connectChannel: (signal) => connectControlChannel({ socketPath: options.socketPath }, signal),
                 initializeConnection: async (connect) => {
@@ -194,7 +229,6 @@ export class ControlFactory {
             const procTransport = (name: string) => createProcessTransport(internalEndpoint, name);
             const runtimeTransport = (name: string) => createInstanceRuntimeTransport(internalEndpoint, name);
             const contexts = createContextRuntime({
-                contextFile: controlPaths.contextsFile,
                 environmentRetired: async (event) => {
                     if (composedState === undefined) throw new Error("Control composition is unavailable for Context retirement.");
                     await composedState.retireContextEnvironment(event);
@@ -205,6 +239,7 @@ export class ControlFactory {
                     if (descriptor === undefined) throw new Error(`Instance ${name} is unavailable.`);
                     return descriptor.lifecycle.acquireLease();
                 },
+                objectRegistry: objectCore.registry,
                 process: procTransport,
                 remoteAcl: (name) => findConfiguredInstance(name)?.security.remote ?? readInstanceRemoteAcl(options.instances.registry, name),
                 runtime: runtimeTransport,
@@ -212,7 +247,7 @@ export class ControlFactory {
             const mcp = new McpControlModule({
                 http,
                 config: getConfig(),
-                contextChanges: contexts.api.registry.changes,
+                objectRegistry: objectCore.registry,
                 contextRecords: () => contexts.api.registry.list(),
                 context: {
                     resolve: (input) => contexts.api.resolve(input),
@@ -223,7 +258,7 @@ export class ControlFactory {
                 factory: this.#mcpFactory,
                 instances: options.instances.registry,
                 toolRegistry,
-                requestLogger: (line) => enqueueLog(`MCP HTTP ${line}`),
+                requestLogger: (line) => { eventsStream.append("mcp.request", "info", { line }); },
             });
             mcpOwner = mcp;
             const configEngine = new ConfigEngine({
@@ -232,8 +267,8 @@ export class ControlFactory {
                 getRestartControlRequired: () => options.config.restartRequired,
                 homeDirectory: options.homeDirectory,
                 markRestartControlRequired: () => options.config.markRestartRequired(),
-                changeHub: options.config.changes,
-                mutationRunner: options.config.mutations,
+                onConfigChange: (paths) => { objectCore.registry.notify("config", { paths: [...paths] }, "/config"); },
+                mutationRunner: configMutationRunner,
                 registry: options.config.registry,
                 runtimeApply: {
                     apply: async (previous, next, changes) => server === undefined ? false : await server.applyRuntimeConfig(previous, next, changes),
@@ -244,12 +279,11 @@ export class ControlFactory {
             const instanceEditor = new InstanceEditorCoordinator({
                 createRuntimeInstance: (config) => options.instances.createRuntimeInstance(config),
                 finalizeRuntimeInstance: (descriptor) => descriptor.close(),
-                cleanupDebtFile: controlPaths.lifecycleCleanupFile,
                 engine: configEngine,
                 detachContextInstance: async (instance) => { await contexts.api.detachInstance(instance); },
                 reconcileContextInstanceCleanup: async (instance, target) => await contexts.api.cleanup.reconcileInstance(instance, target),
                 instanceRegistry: options.instances.registry,
-                instanceChanges: options.instances.changes,
+                objectRegistry: objectCore.registry,
                 isPreviousLifecycleRecoveryPending: (name) => options.instances.isRecovering(name),
                 mcp: mcp.instancePort,
             });
@@ -258,11 +292,38 @@ export class ControlFactory {
                 engine: configEngine,
                 finalizeRuntimeInstance: (descriptor) => descriptor.close(),
                 assertCleanupSettled: async (instance, reconcile) => await instanceEditor.assertInstanceCleanupSettled(instance, reconcile),
-                instanceChanges: options.instances.changes,
+                objectRegistry: objectCore.registry,
                 instanceRegistry: options.instances.registry,
                 mcp: mcp.instancePort,
             });
             const configEditor = new ConfigEditorCoordinator({ engine: configEngine, instances: instanceEditor });
+            const mountedConfigInstances = new Set<string>();
+            const syncConfigInstanceNodes = () => {
+                const next = new Set<string>();
+                for (const inst of getConfig().instances) {
+                    const path = `/config/instances/${inst.name}`;
+                    next.add(path);
+                    objectCore.registry.upsertControlObject(path, "config.instance", inst.enabled ? "active" : "disabled", "state");
+                }
+                for (const failure of options.config.instanceLoadFailures) {
+                    const path = `/config/instances/${failure.instance}`;
+                    next.add(path);
+                    objectCore.registry.upsertControlObject(path, "config.instance", "error", "state");
+                }
+                for (const path of mountedConfigInstances) {
+                    if (!next.has(path)) objectCore.registry.removeControlObject(path);
+                }
+                mountedConfigInstances.clear();
+                for (const path of next) mountedConfigInstances.add(path);
+            };
+            syncConfigInstanceNodes();
+            const reloadConfig = async () => await configMutationRunner.runExclusive(async () => {
+                await options.config.load(options.homeDirectory);
+                syncConfigInstanceNodes();
+                syncInstancesNow();
+                objectCore.registry.notify("config", { paths: ["control", "mcp", "web", "network", "instances"] }, "/config");
+                return configEngine.getConfigView();
+            });
             const validateWorkerContext = async (ctxId: string, instance: string, workspace: string): Promise<void> => {
                 const record = await contexts.api.registry.validateForInstance(ctxId, instance);
                 if (!record.environments.some((env) => env.instance === instance && env.workspace === workspace)) {
@@ -277,6 +338,8 @@ export class ControlFactory {
                 validateContext: validateWorkerContext,
             };
             const extensions = createExtensionRuntime({
+                isExtensionEnabled: isExtensionEnabledOnInstance,
+                objectRegistry: objectCore.registry,
                 onPurgeExtension: (id) => { persistentSecrets.deleteScope(`extension:${id}`); },
                 secretsFactory: ({ allowed, extensionId }) => new ExtensionSecretCapabilityControl({ allowed, extensionId, vault: persistentSecrets }),
                 sandboxEnabled: this.#extensionSandbox,
@@ -308,11 +371,11 @@ export class ControlFactory {
                     }),
                 configFactory: ({ declaration, extensionId, generation, stateDirectory }) =>
                     new ExtensionConfigControl({
-                        changeHub: options.config.changes,
                         declaration,
                         extensionId,
                         generation,
-                        mutationRunner: options.config.mutations,
+                        mutationRunner: configMutationRunner,
+                        objectRegistry: objectCore.registry,
                         readCoreConfig: getConfig,
                         registry: options.config.registry,
                         stateDirectory,
@@ -435,7 +498,7 @@ export class ControlFactory {
                 const connections = new ReverseConnections({ instances: options.instances.registry });
                 reverseConnections = connections;
                 reverseCredentials = new ReverseCredentials({
-                    credentialStore: new ReverseCredentialStore(options.homeDirectory),
+                    credentialStore: new ReverseCredentialStore(objectCore.registry),
                     lookupInviteInstance: async (name) => await configEngine.runExclusive(async () => {
                         const instance = configEngine.current.instances.find((entry) => entry.name === name);
                         return instance === undefined ? undefined : {
@@ -449,7 +512,6 @@ export class ControlFactory {
                     deleteReverseInstance: async (name, allocationId) => {
                         await instanceEditor.deleteInstance({ instanceName: name }, allocationId);
                     },
-                    homeDirectory: options.homeDirectory,
                     configuredReverseNames: () => configEngine.current.instances.filter((entry) => entry.provider === "reverse").map((entry) => entry.name),
                     projectEnrollment: async (name, state, credentialId) => {
                         const instance = options.instances.registry.get(name);
@@ -459,11 +521,16 @@ export class ControlFactory {
                     },
                     instanceRegistry: options.instances.registry,
                     inviteLandingUrl: () => web.inviteLandingUrl(),
+                    objectRegistry: objectCore.registry,
                     publicBaseUrl: reversePublicBaseUrl,
                 });
                 await reverseCredentials.restoreEnrollmentStates();
                 reverseCredentials.setDisconnectHandler((instance) => connections.disconnect(instance));
-                reverseIngress = new ReverseIngress({ connections, credentials: reverseCredentials, publicBaseUrl: reversePublicBaseUrl });
+                reverseIngress = new ReverseIngress({
+                    connections,
+                    credentials: reverseCredentials,
+                    publicBaseUrl: reversePublicBaseUrl,
+                });
                 const ingress = reverseIngress;
                 reverseCredentials.setMigrationBroadcaster((message, targets) => { ingress.broadcastMigration(message, targets); });
                 if (reverseConfig.network?.direct === true) {
@@ -483,17 +550,11 @@ export class ControlFactory {
             instanceEditor.registerInstanceGenerationRetirement(async (instance) => {
                 await artifact.service.retireInstance(instance.name, resolveEffectiveInstanceId(instance));
             });
-            let contextsDirty = true;
-            const syncObjectCoreContextsNow = () => {
-                syncObjectCoreContexts(objectCore, contexts.api.registry.snapshotObjectCoreContexts?.() ?? []);
-                contextsDirty = false;
-            };
-            const syncObjectCoreIfDirty = () => {
-                if (contextsDirty) syncObjectCoreContextsNow();
-            };
             let disposeCapabilityHandlers: (() => void) | undefined;
             objectCoreCleanups.push(() => { disposeCapabilityHandlers?.(); disposeCapabilityHandlers = undefined; });
-            const syncObjectCoreCapabilitiesNow = () => {
+            const mountedInstCaps = new Map<string, string>();
+            const mountedCtrlCaps = new Map<string, string>();
+            const syncCapabilitiesNow = () => {
                 disposeCapabilityHandlers?.();
                 disposeCapabilityHandlers = syncCapabilityObjectHandlers({
                     dispatcher: objectCore.dispatcher,
@@ -502,37 +563,58 @@ export class ControlFactory {
                     resolveInstanceId: resolveConfiguredInstanceId,
                     secretService: () => composedState?.secretService,
                 });
-                const instanceCapabilities = [];
-                const controlCapabilities = [];
+                const nextInst = new Map<string, string>();
+                const nextCtrl = new Map<string, string>();
+                const configured = getConfig().instances;
                 for (const registration of extensions.listDeclarations(capabilityObjectPoint.id)) {
                     const decl = registration.declaration as CanonicalCapabilityObjectDescriptor;
-                    const entry = { capabilityId: decl.id, definition: compileCapabilityToObjectDefinition(decl), extensionId: registration.extensionId };
-                    if (decl.scopeLevel === "instance") instanceCapabilities.push(entry);
-                    else if (decl.scopeLevel === "control") controlCapabilities.push(entry);
+                    const def = compileCapabilityToObjectDefinition(decl);
+                    const curDef = objectCore.registry.getDefinition(def.id);
+                    if (!curDef || JSON.stringify(curDef) !== JSON.stringify(def)) objectCore.registry.registerDefinition(def);
+                    if (decl.scopeLevel === "instance") {
+                        for (const inst of configured) {
+                            const instanceId = resolveConfiguredInstanceObjectId(inst);
+                            if (!objectCore.registry.getInstanceById(instanceId)) continue;
+                            const status = isInstanceExtensionEnabled(inst.extensions, registration.extensionId) ? "active" : "disabled";
+                            nextInst.set(`${instanceId}:${decl.id}`, def.id);
+                            objectCore.registry.upsertCapability({ capabilityId: decl.id, definitionId: def.id, instanceId, status });
+                        }
+                    } else if (decl.scopeLevel === "control") {
+                        const objectId = `/extensions/${registration.extensionId}/capabilities/${decl.id}`;
+                        nextCtrl.set(objectId, def.id);
+                        objectCore.registry.upsertControlObject(objectId, def.id, "active");
+                    }
                 }
-                syncObjectCoreInstanceCapabilities(objectCore, getConfig().instances, instanceCapabilities);
-                syncObjectCoreControlCapabilities(objectCore, controlCapabilities);
+                for (const key of mountedInstCaps.keys()) {
+                    if (!nextInst.has(key)) {
+                        const i = key.indexOf(":");
+                        objectCore.registry.removeCapability(key.slice(0, i), key.slice(i + 1));
+                    }
+                }
+                for (const id of mountedCtrlCaps.keys()) {
+                    if (!nextCtrl.has(id)) objectCore.registry.removeControlObject(id);
+                }
+                const activeDefs = new Set([...nextInst.values(), ...nextCtrl.values()]);
+                for (const defId of new Set([...mountedInstCaps.values(), ...mountedCtrlCaps.values()])) {
+                    if (!activeDefs.has(defId)) objectCore.registry.unregisterDefinition(defId);
+                }
+                mountedInstCaps.clear(); for (const [k, v] of nextInst) mountedInstCaps.set(k, v);
+                mountedCtrlCaps.clear(); for (const [k, v] of nextCtrl) mountedCtrlCaps.set(k, v);
             };
-            syncObjectCoreContextsNow();
-            syncObjectCoreCapabilitiesNow();
-            objectCoreCleanups.push(
-                contexts.api.registry.changes.onChange(() => {
-                    contextsDirty = true;
-                    syncObjectCoreContextsNow();
-                }),
-                options.config.changes.onChange(() => {
-                    contextsDirty = true;
-                    syncObjectCoreContextsNow();
-                    syncObjectCoreCapabilitiesNow();
+            contexts.api.registry.syncObjectRegistry?.();
+            syncCapabilitiesNow();
+            onRegistryChangeExtra = (event) => {
+                if (event.kind === "config") {
+                    syncConfigInstanceNodes();
+                    contexts.api.registry.syncObjectRegistry?.();
+                    syncCapabilitiesNow();
                     toolRegistry.refreshCatalog?.();
-                }),
-                options.instances.changes.onChange(() => {
-                    contextsDirty = true;
-                    syncObjectCoreContextsNow();
-                    syncObjectCoreCapabilitiesNow();
-                }),
-                extensions.onChange(syncObjectCoreCapabilitiesNow),
-            );
+                } else if (event.kind === "instance" && event.detail !== undefined) {
+                    contexts.api.registry.syncObjectRegistry?.();
+                    syncCapabilitiesNow();
+                }
+            };
+            objectCoreCleanups.push(extensions.onChange(syncCapabilitiesNow));
             const code = createCodeRuntime({
                 config: getConfig,
                 contexts: contexts.api,
@@ -558,7 +640,6 @@ export class ControlFactory {
                 contexts,
                 extensions,
                 ...(options.homeDirectory === undefined ? {} : { homeDirectory: options.homeDirectory }),
-                instanceChanges: options.instances.changes,
                 instanceEnvStore,
                 instances: options.instances.registry,
                 internalEndpoint,
@@ -573,41 +654,34 @@ export class ControlFactory {
             });
             const composedServer = new ControlServer({
                 http,
-                artifact: state.artifact,
-                code,
                 config: getConfig,
-                configChanges: options.config.changes,
-                configEditor,
+                configEditor: {
+                    getConfigView: () => configEditor.getConfigView(),
+                    reload: reloadConfig,
+                    updateConfig: (params) => configEditor.updateConfig(params),
+                    updateMcpConfig: (params) => configEditor.updateMcpConfig(params),
+                    updateWebConfig: (params) => configEditor.updateWebConfig(params),
+                    validateConfigDraft: (params) => configEditor.validateConfigDraft(params),
+                },
                 configRegistry: options.config.registry,
-                contexts: state.contexts,
-                debug: state.debug,
-                secret: state.secretService,
                 extensionSandbox: this.#extensionSandbox,
-                extensions: state.extensions,
                 instanceCreate,
                 instanceEditor,
-                instanceEnvStore,
-                instanceChanges: options.instances.changes,
                 instanceLoadFailures: () => options.config.instanceLoadFailures,
                 instances: options.instances.registry,
-                onConnectionDetached: (connectionId) => options.instances.connectionClosed(connectionId),
-                internalControl: { endpoint: internalEndpoint },
                 mcp,
-                modelCommands: state.modelCommands,
-                objectCore,
+                onConnectionDetached: (connectionId) => options.instances.connectionClosed(connectionId),
                 restart: options.restart,
                 reverse: { credentials: reverseCredentials, directHost: reverseDirectHost, ingress: reverseIngress },
                 shutdown: options.shutdown,
                 socketPath: options.socketPath,
-                syncObjectCore: syncObjectCoreIfDirty,
+                state,
                 web,
             });
             server = composedServer;
-            instanceEditor.registerInstanceGenerationRetirement(async (instance) => {
-                await composedServer.retireInstanceGeneration(instance.name);
-            });
             options.instances.attachRuntime({
                 editor: instanceEditor,
+                objectRegistry: objectCore.registry,
                 toolCallEndpoint: internalEndpoint,
                 ...(reverseConnections === undefined ? {} : { reverseConnections }),
             });
@@ -625,9 +699,9 @@ export class ControlFactory {
             }
             if (composedState === undefined) {
                 for (const cleanup of objectCoreCleanups.splice(0)) cleanup();
-                objectCore.dispose();
                 await extensionsOwner?.stop().catch((failure) => cleanupFailures.push(failure));
                 await artifact.stop().catch((failure) => cleanupFailures.push(failure));
+                objectCore.dispose();
             } else {
                 await composedState.close().catch((failure) => cleanupFailures.push(failure));
             }
@@ -657,4 +731,3 @@ export function resolveControlExtensionAssetLimits(
         maxLogicalBytes: 512 * 1024 * 1024,
     };
 }
-import { syncCapabilityObjectHandlers } from "./extension/Public.js";

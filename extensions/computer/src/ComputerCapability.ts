@@ -123,6 +123,32 @@ export const computerCapability = defineCapabilityObject({
 
 export const computerCapabilityDescriptor = computerCapability.descriptor;
 
+export const computerViewerCapability = defineCapabilityObject({
+    id: "computer-viewer",
+    methods: [
+        {
+            audiences: ["native"],
+            input: Type.Record(Type.String(), Type.Any()),
+            mutating: true,
+            name: "request",
+            summary: "Computer Viewer WebUI RPC request.",
+            visibility: "owner",
+        },
+        {
+            audiences: ["native"],
+            input: Type.Record(Type.String(), Type.Any()),
+            name: "subscribe",
+            summary: "Computer Viewer WebUI frame stream.",
+            visibility: "owner",
+        },
+    ],
+    requiresWorkspace: false,
+    scopeLevel: "control",
+    summary: "Computer Viewer WebUI RPC and frame stream.",
+});
+
+export const computerViewerCapabilityDescriptor = computerViewerCapability.descriptor;
+
 type Args = Record<string, ExtensionJsonValue>;
 interface HandleEntry {
     readonly scope: { readonly display?: string; readonly instance: string; readonly windowId?: string };

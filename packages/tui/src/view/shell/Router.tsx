@@ -1,3 +1,4 @@
+import { Format } from "@portable-devshell/shared";
 import { Box, Text } from "ink";
 
 import { TuiFocusItem } from "../../interaction/focus/Item.js";
@@ -92,7 +93,7 @@ export function TuiScreenRouter(props: TuiScreenRouterProps) {
             (model.statusLine === undefined ? 0 : 1) -
             (model.emptyState === undefined ? 0 : 1),
     );
-    const clampedOffset = clamp(
+    const clampedOffset = Format.clamp(
         scrollOffset,
         0,
         Math.max(0, flow.totalLines - boxViewportRows),
@@ -189,10 +190,6 @@ function renderVisibleBoxLines(
         );
     }
     return visible;
-}
-
-function clamp(value: number, min: number, max: number): number {
-    return Math.min(Math.max(value, min), max);
 }
 
 export function buildFocusGraphForState(

@@ -1,12 +1,12 @@
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
-import { computerCapabilityDescriptor } from "../dist/ComputerCapability.js";
+import { computerCapabilityDescriptor, computerViewerCapabilityDescriptor } from "../dist/ComputerCapability.js";
 
 const source = JSON.parse(await readFile(new URL("../devshell-extension.json", import.meta.url), "utf8"));
 const distManifest = {
     ...source,
     extensions: {
         ...source.extensions,
-        "capability.objects": [computerCapabilityDescriptor],
+        "capability.objects": [computerCapabilityDescriptor, computerViewerCapabilityDescriptor],
     },
 };
 await mkdir(new URL("../dist/", import.meta.url), { recursive: true });

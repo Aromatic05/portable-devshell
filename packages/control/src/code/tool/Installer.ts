@@ -3,6 +3,7 @@ import {
     createRemoteError,
     hasRemoteInstanceAccess,
     type JsonValue,
+    Input,
 } from "@portable-devshell/shared";
 
 import type { ContextApi } from "../../context/Api.js";
@@ -13,10 +14,9 @@ import type {
     ToolCallRegistry,
 } from "../../toolcall/Api.js";
 import type { CodeExecutionPrincipal, CodePort } from "../Api.js";
-import { isAbsoluteWorkerPath } from "../TargetResolver.js";
+import { isAbsoluteWorkerPath } from "../Routing.js";
 import { parseCodeEvalTimeoutMs } from "../Timeout.js";
 import { codeEvalDefinition, codeEvalToolName } from "./Definition.js";
-import { isRecord, readString } from "../../util/Input.js";
 
 export function installCodeTools(
     code: CodePort,
@@ -205,7 +205,7 @@ function readCodeEvalToolInput(
     timeoutMs?: number;
     workspace?: string;
 } {
-    if (!isRecord(input)) {
+    if (!Input.isRecord(input)) {
         throw invalid("code_eval input must be an object.");
     }
     const allowed = new Set([
@@ -284,7 +284,7 @@ function readCodeEvalToolInput(
 }
 
 function expectString(value: JsonValue, field: string): string {
-    return readString(value, `code_eval ${field}`, { nonEmpty: false }, invalid);
+    return Input.string(value, `code_eval ${field}`, { nonEmpty: false }, invalid);
 }
 
 function invalid(message: string): Error {

@@ -1,10 +1,9 @@
-import { randomUUID } from "node:crypto";
-
 import type {
     ExtensionManagedProcess,
     ExtensionProcessCapability,
 } from "@portable-devshell/extension/process";
 
+import { SandboxHandlePool } from "./HandlePool.js";
 import type {
     ExtensionHostToSandboxMessage,
     ExtensionSandboxProcessDescriptor,
@@ -15,15 +14,12 @@ import type {
 
 interface SandboxManagedProcess {
     process: ExtensionManagedProcess;
-    removeMessageListener: () => void;
-    removeStderrListener: () => void;
-    removeStdoutListener: () => void;
+    unsubscribes: readonly (() => void)[];
 }
 
 export class ExtensionSandboxProcessBridge {
-    readonly #acceptanceError: () => Error | undefined;
     readonly #capability: ExtensionProcessCapability;
-    readonly #processes = new Map<string, SandboxManagedProcess>();
+    readonly #pool: SandboxHandlePool<SandboxManagedProcess>;
     readonly #send: (message: ExtensionHostToSandboxMessage) => void;
 
     constructor(options: {
@@ -31,41 +27,34 @@ export class ExtensionSandboxProcessBridge {
         capability: ExtensionProcessCapability;
         send: (message: ExtensionHostToSandboxMessage) => void;
     }) {
-        this.#acceptanceError = options.acceptanceError;
         this.#capability = options.capability;
         this.#send = options.send;
+        this.#pool = new SandboxHandlePool({
+            acceptanceError: options.acceptanceError,
+            closeErrorMessage: "Extension sandbox managed processes failed to close.",
+            label: "Extension sandbox managed process",
+            stoppedErrorMessage: "Extension sandbox stopped accepting managed processes.",
+        });
     }
 
-    async start(
-        input: SandboxProcessStartInput,
-    ): Promise<ExtensionSandboxProcessDescriptor> {
+    async start(input: SandboxProcessStartInput): Promise<ExtensionSandboxProcessDescriptor> {
         const started = await this.#capability.start(input);
-        const acceptanceError = this.#acceptanceError();
+        const acceptanceError = this.#pool.checkAcceptance();
         if (acceptanceError !== undefined) {
             await started.terminate();
             throw acceptanceError;
         }
-        const processId = randomUUID();
-        const registration: SandboxManagedProcess = {
-            process: started,
-            removeMessageListener: started.onMessage((message) => {
-                this.#send({ message, processId, type: "processMessage" });
-            }),
-            removeStderrListener: started.onStderr((chunk) => {
-                this.#send({ chunk, processId, type: "processStderr" });
-            }),
-            removeStdoutListener: started.onStdout((chunk) => {
-                this.#send({ chunk, processId, type: "processStdout" });
-            }),
-        };
-        this.#processes.set(processId, registration);
+        const registration: SandboxManagedProcess = { process: started, unsubscribes: [] };
+        const processId = this.#pool.add(registration);
+        registration.unsubscribes = [
+            started.onMessage((message) => this.#send({ message, processId, type: "processMessage" })),
+            started.onStderr((chunk) => this.#send({ chunk, processId, type: "processStderr" })),
+            started.onStdout((chunk) => this.#send({ chunk, processId, type: "processStdout" })),
+        ];
         void started.closed
             .then((exit) => {
-                if (this.#processes.get(processId) !== registration) return;
-                this.#processes.delete(processId);
-                registration.removeMessageListener();
-                registration.removeStderrListener();
-                registration.removeStdoutListener();
+                if (!this.#pool.deleteIfMatch(processId, registration)) return;
+                for (const off of registration.unsubscribes) off();
                 this.#send({ exit, processId, type: "processClosed" });
             })
             .catch(() => undefined);
@@ -73,27 +62,16 @@ export class ExtensionSandboxProcessBridge {
     }
 
     async send(input: SandboxProcessSendInput): Promise<void> {
-        await this.#require(input.processId).send(input.message);
+        await this.#pool.require(input.processId).process.send(input.message);
     }
 
     async terminate(input: SandboxProcessTerminateInput): Promise<void> {
-        await this.#require(input.processId).terminate(input.signal);
+        await this.#pool.require(input.processId).process.terminate(input.signal);
     }
 
     releaseSubscriptions(): void {
-        for (const registration of this.#processes.values()) {
-            registration.removeMessageListener();
-            registration.removeStderrListener();
-            registration.removeStdoutListener();
-        }
-        this.#processes.clear();
-    }
-
-    #require(id: string): ExtensionManagedProcess {
-        const process = this.#processes.get(id)?.process;
-        if (process !== undefined) return process;
-        throw new Error(
-            `Extension sandbox managed process is unavailable: ${id}.`,
-        );
+        this.#pool.clearWith((registration) => {
+            for (const off of registration.unsubscribes) off();
+        });
     }
 }

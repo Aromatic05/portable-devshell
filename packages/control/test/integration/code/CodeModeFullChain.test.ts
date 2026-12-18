@@ -17,7 +17,7 @@ import { codeEvalToolName } from "../../../src/code/tool/Definition.js";
 import { installCodeTools } from "../../../src/code/tool/Installer.js";
 import { CodeExtensionObjectService } from "../../../src/extension/api/point/code/Service.js";
 import { createExtensionRuntime } from "../../../src/extension/index.js";
-import { InstanceChangeHub } from "../../../src/instance/Change.js";
+import { ObjectRegistry } from "../../../src/object/Public.js";
 import { InstanceRegistry } from "../../../src/instance/Registry.js";
 import { createToolCallRegistry } from "../../../src/toolcall/index.js";
 
@@ -266,7 +266,7 @@ test("Full-chain Code Mode + real mcp extension + external HTTP MCP + code_eval 
         },
     };
     const instances = new InstanceRegistry([fakeInstance as never]);
-    const changes = new InstanceChangeHub();
+    const changes = new ObjectRegistry();
     const toolRegistry = createToolCallRegistry();
     const unbind = toolRegistry.bind({
         changes,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import {
+    loadSessionMessages,
     CONTROL_PROTOCOL_VERSION,
     Endpoint,
     Rpc,
@@ -17,7 +18,6 @@ import { TuiDomainSession } from "../../../src/app/control/Client.ts";
 import { TuiDomainReader } from "../../../src/app/control/Reader.ts";
 import {
     refreshTuiAudit,
-    refreshTuiMessages,
 } from "../../../src/app/control/Refresh.ts";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -35,12 +35,27 @@ function harness() {
             hello: () => ({ protocolVersion: CONTROL_PROTOCOL_VERSION, capabilities: ["request", "stream"] }),
         }),
         new Rpc(server.bind("object"), {
-            invoke: (payload) => {
+            invoke: async (payload) => {
                 const { method, path } = payload as { method: string; path: string };
                 if (path === "/control/server" && method === "status") {
                     return { instanceCount: 2, ok: true };
                 }
-                return {};
+                if (path !== "/extensions/comment/capabilities/message") throw new Error(`Unexpected ${path}`);
+                const { instance } = (payload as { input: { instance: string } }).input;
+                const key = `${instance}:message:${method}`;
+                started.add(key);
+                const id = identities.get(instance)!, lastSeq = seq;
+                const row = {
+                    id,
+                    ctxId: id,
+                    instance,
+                    text: id,
+                    status: "pending",
+                    kind: "comment",
+                    createdAt: "2026-01-01T00:00:00Z",
+                };
+                await blocked.get(key)?.promise;
+                return method === "listContextMessages" ? { messages: [row], lastSeq } : { entries: [row], lastSeq };
             },
         }),
     ];
@@ -95,8 +110,29 @@ function harness() {
         next: async () => await new Promise<never>(() => {}),
         close() {},
     });
-    for (const port of ["process", "approval", "task", "tool", "message"]) {
-        const binding = server.bind(port, "*");
+    for (const port of ["process", "approval", "task", "tool", "object"]) {
+        const binding = server.bind(port, port === "object" ? "@control" : "*");
+        const streams = new Stream(binding);
+        protocols.push(streams);
+        streams.onOpen((stream, method, input, _peer, local) => {
+            assert.equal(method, "subscribe");
+            const payload = port === "object" ? (input as { input: { instance: string; fromSeq: number } }).input
+                : { instance: local.host, fromSeq: (input as { fromSeq: number }).fromSeq };
+            const entry = {
+                instance: payload.instance,
+                port: port === "object" ? "message" : port,
+                cursor: payload.fromSeq,
+                closed: false,
+            };
+            opens.push(entry);
+            stream.onCancel(() => {
+                entry.closed = true;
+            });
+            stream.onClose(() => {
+                entry.closed = true;
+            });
+        });
+        if (port === "object") continue;
         const rpc = new Rpc(binding);
         protocols.push(rpc);
         for (const method of [
@@ -105,8 +141,6 @@ function harness() {
             "readLogs",
             "getGoals",
             "listCalls",
-            "listContextMessages",
-            "listMessageEntries",
         ]) {
             rpc.handle(method, async (_message, context) => {
                 const instance = context.local.host,
@@ -121,15 +155,6 @@ function harness() {
                     daemonState: "running",
                     ready: true,
                     status: "ready",
-                };
-                const row = {
-                    id,
-                    ctxId: id,
-                    instance,
-                    text: id,
-                    status: "pending",
-                    kind: "comment",
-                    createdAt: "2026-01-01T00:00:00Z",
                 };
                 const results: Record<string, unknown> = {
                     refresh: { snapshot, lastSeq },
@@ -146,31 +171,11 @@ function harness() {
                             status: "completed",
                         },
                     ],
-                    listContextMessages: { messages: [row], lastSeq },
-                    listMessageEntries: { entries: [row], lastSeq },
                 };
                 await blocked.get(key)?.promise;
                 return results[method] as JsonValue;
             });
         }
-        const streams = new Stream(binding);
-        protocols.push(streams);
-        streams.onOpen((stream, method, input, _peer, local) => {
-            assert.equal(method, "subscribe");
-            const entry = {
-                instance: local.host,
-                port,
-                cursor: (input as { fromSeq: number }).fromSeq,
-                closed: false,
-            };
-            opens.push(entry);
-            stream.onCancel(() => {
-                entry.closed = true;
-            });
-            stream.onClose(() => {
-                entry.closed = true;
-            });
-        });
     }
     return {
         domains,
@@ -194,10 +199,7 @@ function harness() {
                 domains.goals.load(instance),
                 domains.toolCalls.load(instance),
                 domains.messages.refreshInstance(instance),
-                domains.messageHistory.refreshInstance(instance),
             ]);
-            domains.messages.ensureInstance(instance);
-            domains.messageHistory.ensureInstance(instance);
             await tick();
         },
         close() {
@@ -208,7 +210,7 @@ function harness() {
     };
 }
 for (const missing of [false, true]) {
-    test(`catalog A->${missing ? "missing->" : ""}B releases all six owners and preserves beta and new cursors`, async (t) => {
+    test(`catalog A->${missing ? "missing->" : ""}B releases all five streams and preserves beta and new cursors`, async (t) => {
         const h = harness();
         t.after(() => h.close());
         const d = h.domains;
@@ -223,17 +225,15 @@ for (const missing of [false, true]) {
             d.goals.state.instances.beta,
             d.toolCalls.state.instances.beta,
             d.messages.state.instances.beta,
-            d.messageHistory.state.instances.beta,
         ];
         const oldStreams = h.opens.filter(
             (entry) => entry.instance === "alpha",
         );
-        assert.equal(oldStreams.length, 6);
+        assert.deepEqual(oldStreams.map(({ port }) => port).sort(), ["approval", "message", "process", "task", "tool"]);
         if (missing) {
             h.identities.delete("alpha");
             await d.instances.refresh();
             assert.equal(d.messages.state.instances.alpha, undefined);
-            assert.equal(d.messageHistory.state.instances.alpha, undefined);
         }
         h.identities.set("alpha", "B");
         h.setSeq(2);
@@ -246,10 +246,9 @@ for (const missing of [false, true]) {
         assert.equal(d.goals.state.instances.alpha, undefined);
         assert.equal(d.toolCalls.state.instances.alpha, undefined);
         assert.equal(d.messages.state.instances.alpha, undefined);
-        assert.equal(d.messageHistory.state.instances.alpha, undefined);
         assert.deepEqual(
             oldStreams.map((entry) => entry.closed),
-            Array(6).fill(true),
+            Array(5).fill(true),
         );
         assert.equal(d.runtime("beta"), betaRuntime);
         assert.equal(d.approval("beta"), betaApproval);
@@ -258,7 +257,6 @@ for (const missing of [false, true]) {
                 d.goals.state.instances.beta,
                 d.toolCalls.state.instances.beta,
                 d.messages.state.instances.beta,
-                d.messageHistory.state.instances.beta,
             ],
             beta,
         );
@@ -266,7 +264,7 @@ for (const missing of [false, true]) {
             h.opens
                 .filter((entry) => entry.instance === "beta")
                 .map((entry) => entry.closed),
-            Array(6).fill(false),
+            Array(5).fill(false),
         );
         await h.hydrate("alpha");
         assert.equal(
@@ -282,21 +280,21 @@ for (const missing of [false, true]) {
             "B",
         );
         assert.equal(
-            h.domains.messageHistory.state.instances.alpha?.entries[0]?.id,
+            h.domains.messages.state.instances.alpha?.entries[0]?.id,
             "B",
         );
         assert.deepEqual(
             h.opens
                 .filter((entry) => entry.instance === "alpha" && !entry.closed)
                 .map((entry) => entry.cursor),
-            Array(6).fill(3),
+            Array(5).fill(3),
         );
         const before = h.opens.length;
         await d.instances.refresh();
         assert.equal(h.opens.length, before);
     });
 }
-test("old async reads in all six projections cannot repopulate replacement owners", async (t) => {
+test("old async reads in all projections cannot repopulate replacement owners", async (t) => {
     const h = harness();
     t.after(() => h.close());
     const d = h.domains;
@@ -341,7 +339,7 @@ test("old async reads in all six projections cannot repopulate replacement owner
         ["B"],
     );
     assert.deepEqual(
-        d.messageHistory.state.instances.alpha?.entries.map(({ id }) => id),
+        d.messages.state.instances.alpha?.entries.map(({ id }) => id),
         ["B"],
     );
 });
@@ -382,12 +380,10 @@ test("explicit release clears messages and close unsubscribes the catalog bridge
     await h.hydrate("alpha");
     d.releaseInstance("alpha");
     assert.equal(d.messages.state.instances.alpha, undefined);
-    assert.equal(d.messageHistory.state.instances.alpha, undefined);
     await h.hydrate("alpha");
     d.close();
     await tick();
     assert.deepEqual(d.messages.state.instances, {});
-    assert.deepEqual(d.messageHistory.state.instances, {});
     assert.deepEqual(d.goals.state.instances, {});
     assert.deepEqual(d.toolCalls.state.instances, {});
     const release = t.mock.method(d, "releaseInstance");
@@ -402,14 +398,13 @@ function stubSessionReads(
     t: import("node:test").TestContext,
 ) {
     t.mock.method(d.config, "refresh", async () => {});
-    t.mock.method(d.context, "refresh", async () => {});
+    t.mock.method(d.context, "load", async () => {});
     t.mock.method(d.artifact, "load", async () => {});
     t.mock.method(d.artifact, "refresh", async () => {});
     t.mock.method(d.overview, "refresh", async () => {});
     t.mock.method(d.mcp, "load", async () => {});
     t.mock.method(d.mcp, "refresh", async () => {});
     t.mock.method(d.extension, "refreshCatalogs", async () => {});
-    t.mock.method(d.messageHistory, "load", async () => {});
     t.mock.method(d.messagePreferences, "refresh", async () => {});
     t.mock.method(d.server, "connect", async () => {});
     t.mock.method(d.server, "reconnect", async () => {});
@@ -599,36 +594,36 @@ test("Messages refresh hydrates replacement at its reset cursor and retains beta
     const d = h.domains;
     t.mock.method(d.context, "refresh", async () => {});
     t.mock.method(d.messagePreferences, "refresh", async () => {});
-    await refreshTuiMessages(d);
+    await loadSessionMessages(d);
     await tick();
     const old = h.opens.filter((entry) => entry.instance === "alpha");
-    assert.equal(old.length, 2);
+    assert.equal(old.length, 1);
     h.identities.set("alpha", "B");
     h.setSeq(2);
-    await refreshTuiMessages(d);
+    await loadSessionMessages(d);
     await tick();
     assert.deepEqual(
         old.map((entry) => entry.closed),
-        [true, true],
+        [true],
     );
     assert.deepEqual(
         d.messages.state.instances.alpha?.messages.map(({ id }) => id),
         ["B"],
     );
     assert.deepEqual(
-        d.messageHistory.state.instances.alpha?.entries.map(({ id }) => id),
+        d.messages.state.instances.alpha?.entries.map(({ id }) => id),
         ["B"],
     );
     assert.deepEqual(
         h.opens
             .filter((entry) => entry.instance === "alpha" && !entry.closed)
             .map((entry) => entry.cursor),
-        [3, 3],
+        [3],
     );
     assert.deepEqual(
         h.opens
             .filter((entry) => entry.instance === "beta")
             .map((entry) => entry.closed),
-        [false, false],
+        [false],
     );
 });

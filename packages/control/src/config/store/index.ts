@@ -7,12 +7,9 @@ import {
     createRemoteError, controlErrorCodes, formatConfigPath, normalizeConfigGlobalDraft,
     normalizeConfigInstanceDraft, resolveEffectiveInstanceId, type ControlConfig,
     type ControlGlobalConfig, type ControlInstanceConfig, type ControlInstanceLoadFailure,
+    Errors,
+    Fs,
 } from "@portable-devshell/shared";
-import {
-    atomicWriteFile as writeFileAtomically,
-    isMissing as isFileMissingError,
-    syncDirectory,
-} from "../../util/Fs.js";
 import { ControlConfigValidator } from "../engine/Validator.js";
 import { ControlGlobalTomlDocument } from "./document/Global.js";
 import { ControlInstanceTomlDocument } from "./document/Instance.js";
@@ -142,7 +139,7 @@ export class ControlConfigStore {
             if (!readOnly) await secureFile(paths.configFile);
             return normalizeConfigGlobalDraft(this.#globalDocument.decode(this.#tomlCodec.decode(source)));
         } catch (error) {
-            if (isFileMissingError(error)) return undefined;
+            if (Errors.isEnoent(error)) return undefined;
             throw attachConfigFile(error, paths.configFile);
         }
     }
@@ -186,7 +183,7 @@ export class ControlConfigStore {
         return await withConfigLock(paths.controlHomeDir, async (database) => {
             const recovered = await this.#read(paths, database);
             if (recovered === undefined) throw new Error("Control configuration disappeared during commit reconciliation.");
-            await syncDirectory(paths.controlHomeDir);
+            await Fs.syncDirectory(paths.controlHomeDir);
             return recovered;
         });
     }
@@ -298,7 +295,7 @@ export class ControlConfigStore {
         for (const entry of instanceSources) {
             if (!conflictingFiles.has(entry.fileName)) continue;
             try { await lstat(entry.filePath); } catch (error) {
-                if (isFileMissingError(error)) continue;
+                if (Errors.isEnoent(error)) continue;
                 throw error;
             }
             throw conflictError(
@@ -407,7 +404,7 @@ export class ControlConfigStore {
             entries = await readdir(paths.instancesDir, { encoding: "utf8", withFileTypes: true });
             if (options.secureFiles && process.platform !== "win32") await chmod(paths.instancesDir, 0o700);
         } catch (error) {
-            if (isFileMissingError(error)) return { candidates, dirMissing: true, failures, idCounts, nameCounts };
+            if (Errors.isEnoent(error)) return { candidates, dirMissing: true, failures, idCounts, nameCounts };
             if (options.wrapDirError)
                 throw configLoadError(paths.instancesDir, "read", `Failed to load instance configs from ${paths.instancesDir}.`, error);
             throw error;
@@ -433,7 +430,7 @@ export class ControlConfigStore {
                 nameCounts.set(instance.name, (nameCounts.get(instance.name) ?? 0) + 1);
                 idCounts.set(effectiveId, (idCounts.get(effectiveId) ?? 0) + 1);
             } catch (error) {
-                if (options.ignoreMissingFiles && isFileMissingError(error)) continue;
+                if (options.ignoreMissingFiles && Errors.isEnoent(error)) continue;
                 failures.push({ error, fileName, filePath });
             }
         }
@@ -461,7 +458,7 @@ export class ControlConfigStore {
             }
             if (protectedFiles.has(entry.name)) continue;
             await rm(filePath, { force: true });
-            await syncDirectory(paths.instancesDir);
+            await Fs.syncDirectory(paths.instancesDir);
         }
     }
 
@@ -512,7 +509,7 @@ async function prepareConfigTransaction(
     const backupInstancesDirectory = join(backupDirectory, "instances");
     await secureDirectory(backupInstancesDirectory);
 
-    const globalSource = await readOptionalFile(paths.configFile);
+    const globalSource = await Fs.readOptional(paths.configFile);
     if (globalSource !== undefined) await atomicWriteFile(join(backupDirectory, "config.toml"), globalSource);
     const existingInstances: string[] = [];
     for (const fileName of await listInstanceConfigFiles(paths.instancesDir)) {
@@ -542,7 +539,7 @@ async function prepareConfigTransaction(
 
 async function recoverConfigTransaction(paths: ControlPathHome): Promise<void> {
     const markerFile = join(paths.controlHomeDir, ".config-transaction");
-    const marker = await readOptionalFile(markerFile);
+    const marker = await Fs.readOptional(markerFile);
     if (marker === undefined) return;
     const id = marker.trim();
     if (!/^[0-9a-f-]{36}$/u.test(id))
@@ -566,7 +563,7 @@ async function rollbackConfigTransaction(
         await atomicWriteFile(paths.configFile, await readFile(join(backupDirectory, "config.toml"), "utf8"));
     } else {
         await removeFileIfPresent(paths.configFile);
-        await syncDirectory(paths.controlHomeDir);
+        await Fs.syncDirectory(paths.controlHomeDir);
     }
     const existingSet = new Set(transaction.manifest.existingInstances);
     for (const fileName of new Set([...transaction.manifest.existingInstances, ...transaction.manifest.nextInstances])) {
@@ -577,9 +574,9 @@ async function rollbackConfigTransaction(
             await removeFileIfPresent(target);
         }
     }
-    await syncDirectory(paths.instancesDir);
+    await Fs.syncDirectory(paths.instancesDir);
     await rm(transaction.markerFile, { force: true });
-    await syncDirectory(paths.controlHomeDir);
+    await Fs.syncDirectory(paths.controlHomeDir);
     await rm(transaction.directory, { force: true, recursive: true });
 }
 
@@ -600,7 +597,7 @@ async function commitConfigTransaction(
         await rm(transaction.markerFile, { force: true });
     } catch (error) {
         let marker: string | undefined;
-        try { marker = await readOptionalFile(transaction.markerFile); } catch (probeError) {
+        try { marker = await Fs.readOptional(transaction.markerFile); } catch (probeError) {
             throw new ControlConfigCommitUncertainError([error, probeError], reconcile);
         }
         if (marker === undefined) throw new ControlConfigCommittedDurabilityError(error);
@@ -613,24 +610,24 @@ async function commitConfigTransaction(
         );
     }
     try {
-        await syncDirectory(dirname(transaction.markerFile));
+        await Fs.syncDirectory(dirname(transaction.markerFile));
     } catch (error) {
         throw new ControlConfigCommittedDurabilityError(error);
     }
 }
 
 async function cleanupCommittedConfigBackups(paths: ControlPathHome): Promise<void> {
-    if ((await readOptionalFile(join(paths.controlHomeDir, ".config-transaction"))) !== undefined) return;
+    if ((await Fs.readOptional(join(paths.controlHomeDir, ".config-transaction"))) !== undefined) return;
     let entries: Array<{ isDirectory(): boolean; name: string }>;
     try { entries = await readdir(paths.controlHomeDir, { withFileTypes: true }); } catch (error) {
-        if (isFileMissingError(error)) return;
+        if (Errors.isEnoent(error)) return;
         throw error;
     }
     for (const entry of entries) {
         if (!entry.isDirectory() || !/^\.config-transaction-[0-9a-f-]{36}$/u.test(entry.name)) continue;
         const directory = join(paths.controlHomeDir, entry.name);
-        if ((await readOptionalFile(join(directory, "committed"))) === undefined) continue;
-        await syncDirectory(paths.controlHomeDir);
+        if ((await Fs.readOptional(join(directory, "committed"))) === undefined) continue;
+        await Fs.syncDirectory(paths.controlHomeDir);
         await rm(directory, { recursive: true, force: true });
     }
 }
@@ -662,14 +659,7 @@ async function listInstanceConfigFiles(directory: string): Promise<string[]> {
             .map((e) => e.name)
             .sort((a, b) => a.localeCompare(b));
     } catch (error) {
-        if (isFileMissingError(error)) return [];
-        throw error;
-    }
-}
-
-async function readOptionalFile(filePath: string): Promise<string | undefined> {
-    try { return await readFile(filePath, "utf8"); } catch (error) {
-        if (isFileMissingError(error)) return undefined;
+        if (Errors.isEnoent(error)) return [];
         throw error;
     }
 }
@@ -678,14 +668,14 @@ async function removeFileIfPresent(filePath: string): Promise<void> {
     try {
         if ((await lstat(filePath)).isFile()) await rm(filePath, { force: true });
     } catch (error) {
-        if (!isFileMissingError(error)) throw error;
+        if (!Errors.isEnoent(error)) throw error;
     }
 }
 
 async function atomicWriteFile(filePath: string, source: string): Promise<void> {
     await secureDirectory(dirname(filePath));
     try {
-        await writeFileAtomically(filePath, source);
+        await Fs.atomicWrite(filePath, source);
     } catch (error) {
         throw configLoadError(filePath, "write", `Failed to write control config to ${filePath}.`, error);
     }

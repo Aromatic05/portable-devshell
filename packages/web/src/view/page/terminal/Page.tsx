@@ -1,3 +1,4 @@
+import { Errors, Format } from "@portable-devshell/shared";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
     ContextRecord,
@@ -11,7 +12,6 @@ import {
 } from "../../../app/domain/Context.js";
 import type { WebRoute, WebTerminalTab } from "../../../app/Route.js";
 import { getAndroidHost } from "../../../app/android/Bridge.js";
-import { workspaceFolderName } from "../../Presentation.js";
 import {
     WebTerminalConnection,
     type WebTerminalConnectionState,
@@ -141,7 +141,7 @@ export function TerminalPage({
                 setSessionsError(undefined);
             } catch (error) {
                 if (epoch !== listEpochRef.current) return;
-                setSessionsError(readErrorMessage(error));
+                setSessionsError(Errors.message(error));
             } finally {
                 if (epoch === listEpochRef.current && !silent) {
                     setSessionsLoading(false);
@@ -383,7 +383,7 @@ export function TerminalPage({
             await refreshSessions(selectedInstance, true);
             attachSession(created, "control");
         } catch (error) {
-            setActionError(readErrorMessage(error));
+            setActionError(Errors.message(error));
         } finally {
             setCreating(false);
         }
@@ -428,7 +428,7 @@ export function TerminalPage({
             }
             await refreshSessions(selectedInstance, false);
         } catch (error) {
-            setActionError(readErrorMessage(error));
+            setActionError(Errors.message(error));
         } finally {
             setClosingId(undefined);
         }
@@ -445,7 +445,7 @@ export function TerminalPage({
                 xtermRef.current?.focus();
             }
         } catch (error) {
-            setActionError(readErrorMessage(error));
+            setActionError(Errors.message(error));
         } finally {
             setControlBusy(false);
         }
@@ -480,7 +480,7 @@ export function TerminalPage({
             });
             connectionRef.current?.close();
         } catch (error) {
-            setActionError(readErrorMessage(error));
+            setActionError(Errors.message(error));
         } finally {
             setClosingId(undefined);
         }
@@ -931,7 +931,7 @@ function formatSessionDetail(session: TerminalSessionDescriptor): string {
         session.workspace.length > 0 &&
         session.workspace !== detail
     ) {
-        parts.push(workspaceFolderName(session.workspace));
+        parts.push(Format.workspaceName(session.workspace));
     }
     if (session.pty !== false) {
         parts.push(`${session.cols}×${session.rows}`);
@@ -977,9 +977,5 @@ function isStaleVersionConflict(error: unknown): boolean {
     ) {
         return true;
     }
-    return readErrorMessage(error).toLowerCase().includes("version");
-}
-
-function readErrorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
+    return Errors.message(error).toLowerCase().includes("version");
 }

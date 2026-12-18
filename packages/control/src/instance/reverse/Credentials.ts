@@ -16,10 +16,8 @@ import {
 } from "@portable-devshell/shared";
 
 import type { Instance } from "@portable-devshell/core";
-import type {
-    ReverseEnrollmentCredential,
-    ReverseInstanceLookup,
-} from "./Api.js";
+import type { ObjectRegistry } from "../../object/Api.js";
+import type { ReverseEnrollmentCredential, ReverseInstanceLookup } from "./Api.js";
 import { ReverseCredentialStore } from "./credential/Store.js";
 import { ReverseInviteStore } from "./invite/Store.js";
 import { ReverseMigrationStore } from "./migration/Store.js";
@@ -67,13 +65,11 @@ export class ReverseCredentials {
         lookupInviteInstance?: (
             instance: string,
         ) => Promise<{ provider: string; allocationId?: string } | undefined>;
-        homeDirectory?: string;
         configuredReverseNames?: () => readonly string[];
         projectEnrollment?: (instance: string, state: ReverseEnrollmentState, credentialId?: string) => Promise<void>;
         instanceRegistry: ReverseInstanceLookup;
-        inviteStore?: ReverseInviteStore;
         inviteLandingUrl?: () => string | undefined;
-        migrationStore?: ReverseMigrationStore;
+        objectRegistry: ObjectRegistry;
         publicBaseUrl: string;
     }) {
         this.#credentialStore = options.credentialStore;
@@ -83,12 +79,8 @@ export class ReverseCredentials {
         this.#deleteReverseInstance = options.deleteReverseInstance;
         this.#lookupInviteInstance = options.lookupInviteInstance;
         this.#instanceRegistry = options.instanceRegistry;
-        this.#inviteStore =
-            options.inviteStore ??
-            new ReverseInviteStore(options.homeDirectory);
-        this.#migrationStore =
-            options.migrationStore ??
-            new ReverseMigrationStore(options.homeDirectory);
+        this.#inviteStore = new ReverseInviteStore(options.objectRegistry);
+        this.#migrationStore = new ReverseMigrationStore(options.objectRegistry);
         this.#publicBaseUrl = options.publicBaseUrl;
         this.#inviteLandingUrl = options.inviteLandingUrl;
     }

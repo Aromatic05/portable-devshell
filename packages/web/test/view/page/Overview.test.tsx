@@ -1,12 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
-import { asInstanceName } from "@portable-devshell/shared";
+import { asInstanceName, Format } from "@portable-devshell/shared";
 import { expect, it } from "vitest";
 
-import {
-    formatBytes,
-    formatDuration,
-    formatPercent,
-} from "../../../src/view/Presentation.js";
 import { WorkerDiagnostics } from "../../../src/view/page/Instances.js";
 import { Overview } from "../../../src/view/page/Overview.js";
 import { overviewAlertRoute } from "../../../src/view/ReadModel.js";
@@ -23,13 +18,13 @@ function renderOverview(overview?: unknown) {
 }
 
 it("formats resource boundaries without representing unavailable values as zero", () => {
-    expect(formatBytes(0)).toBe("0 B");
-    expect(formatBytes(1024)).toBe("1 KiB");
-    expect(formatPercent(0)).toBe("0%");
-    expect(formatPercent(undefined)).not.toBe(formatPercent(0));
-    expect(formatDuration(3660)).toBe("1h 1m");
-    expect(formatDuration(90_000)).toBe("1d 1h");
-    expect(formatBytes(undefined)).not.toBe(formatBytes(0));
+    expect(Format.bytes(0)).toBe("0 B");
+    expect(Format.bytes(1024)).toBe("1 KiB");
+    expect(Format.percent(0)).toBe("0%");
+    expect(Format.percent(undefined)).not.toBe(Format.percent(0));
+    expect(Format.duration(3660)).toBe("1h 1m");
+    expect(Format.duration(90_000)).toBe("1d 1h");
+    expect(Format.bytes(undefined)).not.toBe(Format.bytes(0));
 });
 
 it("keeps controller and partial alerts on Overview while routing instance alerts to Instances", () => {

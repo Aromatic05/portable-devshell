@@ -11,15 +11,11 @@ export class ControlPathHome {
     readonly controlHomeDir: string;
     readonly artifactsDir: string;
     readonly configFile: string;
-    readonly contextsFile: string;
     readonly messagePreferencesFile: string;
-    readonly lifecycleCleanupFile: string;
     readonly toolProvenanceFile: string;
     readonly mcpAppLeasesFile: string;
-    readonly environmentsDir: string;
     readonly instancesDir: string;
     readonly oauthDir: string;
-    readonly reverseDir: string;
 
     constructor(
         homeDirectory?: string,
@@ -35,14 +31,9 @@ export class ControlPathHome {
         this.controlHomeDir = join(devshellHome, "control");
         this.artifactsDir = join(this.controlHomeDir, "artifacts");
         this.configFile = join(this.controlHomeDir, "config.toml");
-        this.contextsFile = join(this.controlHomeDir, "contexts.json");
         this.messagePreferencesFile = join(
             this.controlHomeDir,
             "message-preferences.json",
-        );
-        this.lifecycleCleanupFile = join(
-            this.controlHomeDir,
-            "lifecycle-cleanup.json",
         );
         this.toolProvenanceFile = join(
             this.controlHomeDir,
@@ -52,22 +43,12 @@ export class ControlPathHome {
             this.controlHomeDir,
             "workspace-app-leases.json",
         );
-        this.environmentsDir = join(this.controlHomeDir, "environments");
         this.instancesDir = join(this.controlHomeDir, "instances");
         this.oauthDir = join(this.controlHomeDir, "oauth");
-        this.reverseDir = join(this.controlHomeDir, "reverse");
     }
 
     instanceConfigFile(name: string): string {
         return join(this.instancesDir, `${name}.toml`);
-    }
-
-    reverseCredentialFile(name: string): string {
-        return join(this.reverseDir, `${name}.json`);
-    }
-
-    environmentFile(key: string): string {
-        return join(this.environmentsDir, `${key}.toml`);
     }
 }
 

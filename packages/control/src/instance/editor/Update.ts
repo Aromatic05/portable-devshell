@@ -2,7 +2,7 @@ import type { InstanceRegistry } from "../Registry.js";
 import { applyConfigInstancePatch, canRebuildWorker, configInstanceRequiresRestart, createRemoteError, controlErrorCodes, normalizeConfigInstanceDraft, parseConfigInstanceTargetRequest, parseConfigUpdateInstanceRequest, type ConfigUpdateInstanceRequest, type ControlConfig, type JsonValue, runtimeErrorCodes, } from "@portable-devshell/shared";
 
 import type { Instance } from "@portable-devshell/core";
-import { InstanceChangeHub } from "../Change.js";
+import type { ObjectRegistry } from "../../object/Api.js";
 import type { InstanceMcpRuntimePort } from "../Mcp.js";
 import {
     type ConfigEngine,
@@ -36,7 +36,7 @@ export interface InstanceConfigUpdatePlan {
 export class InstanceReconfigurationCoordinator {
     readonly #createRuntimeInstance: InstanceEditorCoordinatorOptions["createRuntimeInstance"];
     readonly #engine: ConfigEngine;
-    readonly #instanceChanges: InstanceChangeHub;
+    readonly #objectRegistry: ObjectRegistry;
     readonly #instanceRegistry: InstanceRegistry;
     readonly #pendingRetirements = new WeakMap<Instance, Promise<void>>();
     readonly #mcp?: InstanceMcpRuntimePort;
@@ -51,7 +51,7 @@ export class InstanceReconfigurationCoordinator {
     ) {
         this.#createRuntimeInstance = options.createRuntimeInstance;
         this.#engine = options.engine;
-        this.#instanceChanges = options.instanceChanges;
+        this.#objectRegistry = options.objectRegistry;
         this.#instanceRegistry = options.instanceRegistry;
         this.#mcp = options.mcp;
         this.#retirement = retirement;
@@ -439,7 +439,7 @@ export class InstanceReconfigurationCoordinator {
             const current = this.#instanceRegistry.get(existing.name);
             if (current !== undefined)
                 await this.#instanceRegistry
-                    .remove(existing.name, current, () => this.#instanceChanges.publish("registry"))
+                    .remove(existing.name, current, () => this.#objectRegistry.notify("instance", "registry"))
                     .catch((error) => failures.push(error));
             if (existing.enabled) {
                 try {
@@ -453,7 +453,7 @@ export class InstanceReconfigurationCoordinator {
             try {
                 const current = this.#instanceRegistry.get(existing.name);
                 if (current !== undefined && current !== descriptor) {
-                    await this.#instanceRegistry.remove(existing.name, current, () => this.#instanceChanges.publish("registry"));
+                    await this.#instanceRegistry.remove(existing.name, current, () => this.#objectRegistry.notify("instance", "registry"));
                 }
                 descriptor.update(existing);
                 if (this.#instanceRegistry.get(existing.name) !== descriptor)
@@ -463,7 +463,7 @@ export class InstanceReconfigurationCoordinator {
                 failures.push(error);
             }
         }
-        this.#instanceChanges.publish("registry");
+        this.#objectRegistry.notify("instance", "registry");
         if (
             preparedDescriptor !== undefined &&
             preparedDescriptor !== restored
@@ -511,7 +511,7 @@ export class InstanceReconfigurationCoordinator {
                 const pending = this.#instanceRegistry.detach(
                     instance.name,
                     descriptor,
-                    () => this.#instanceChanges.publish("registry"),
+                    () => this.#objectRegistry.notify("instance", "registry"),
                 )?.retirement;
                 if (pending !== undefined) this.#pendingRetirements.set(descriptor, pending);
             }
@@ -520,7 +520,7 @@ export class InstanceReconfigurationCoordinator {
         if (descriptor === undefined) {
             if (preparedDescriptor !== undefined) {
                 this.#instanceRegistry.add(preparedDescriptor);
-                this.#instanceChanges.publish("registry");
+                this.#objectRegistry.notify("instance", "registry");
             }
             return;
         }
@@ -532,13 +532,13 @@ export class InstanceReconfigurationCoordinator {
             const pending = this.#instanceRegistry.detach(
                 instance.name,
                 descriptor,
-                () => this.#instanceChanges.publish("registry"),
+                () => this.#objectRegistry.notify("instance", "registry"),
             )?.retirement;
             if (pending !== undefined) this.#pendingRetirements.set(descriptor, pending);
             return;
         }
         descriptor.update(instance);
-        this.#instanceChanges.publish("registry");
+        this.#objectRegistry.notify("instance", "registry");
     }
 
     async syncMcpEndpoint(instanceName: string): Promise<void> {
@@ -648,7 +648,7 @@ export class InstanceReconfigurationCoordinator {
             }
             try {
                 this.#instanceRegistry.add(preparedDescriptor);
-                this.#instanceChanges.publish("registry");
+                this.#objectRegistry.notify("instance", "registry");
                 await this.syncMcpEndpoint(existing.name);
             } catch (error) {
                 failures.push(error);
@@ -657,7 +657,7 @@ export class InstanceReconfigurationCoordinator {
                     preparedDescriptor
                 ) {
                     await this.#instanceRegistry
-                        .remove(existing.name, preparedDescriptor, () => this.#instanceChanges.publish("registry"))
+                        .remove(existing.name, preparedDescriptor, () => this.#objectRegistry.notify("instance", "registry"))
                         .catch((cleanupError) =>
                             failures.push(cleanupError),
                         );

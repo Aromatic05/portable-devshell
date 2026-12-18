@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
     createRemoteError,
     controlErrorCodes,
+    Errors,
 } from "@portable-devshell/shared";
 import type {
     DebugInvocationSummary,
@@ -177,7 +178,7 @@ export class DebugPatchManager {
         await program.start().catch(async (error) => {
             await program.close();
             throw invalidPatch(
-                `Debug patch failed to initialize: ${errorMessage(error)}`,
+                `Debug patch failed to initialize: ${Errors.message(error)}`,
             );
         });
 
@@ -196,7 +197,7 @@ export class DebugPatchManager {
             this.#restoreMethods(active);
             await program.close();
             throw invalidPatch(
-                `Debug patch could not be installed: ${errorMessage(error)}`,
+                `Debug patch could not be installed: ${Errors.message(error)}`,
             );
         }
         this.#active.set(patchId, active);
@@ -369,7 +370,7 @@ export class DebugPatchManager {
     async #fault(patchId: string, error: unknown): Promise<void> {
         const active = this.#active.get(patchId);
         if (active === undefined) return;
-        await this.#deactivate(active, "faulted", errorMessage(error));
+        await this.#deactivate(active, "faulted", Errors.message(error));
     }
 
     async #deactivate(
@@ -465,7 +466,7 @@ function cloneJsonValue(value: unknown): JsonValue {
         return JSON.parse(serialized) as JsonValue;
     } catch (error) {
         throw invalidPatch(
-            `Debug return value must be JSON serializable: ${errorMessage(error)}`,
+            `Debug return value must be JSON serializable: ${Errors.message(error)}`,
         );
     }
 }
@@ -490,10 +491,6 @@ function abortReason(signal: AbortSignal): Error {
     return signal.reason instanceof Error
         ? signal.reason
         : new Error(String(signal.reason ?? "Debug hold aborted."));
-}
-
-function errorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
 }
 
 function matchesScope(
@@ -670,7 +667,7 @@ export class DebugPatchProgram {
             } catch (error) {
                 clearTimeout(timer);
                 this.#pending.delete(id);
-                const failure = toError(error);
+                const failure = Errors.toError(error);
                 reject(failure);
                 this.#fault(failure);
             }
@@ -718,10 +715,6 @@ export class DebugPatchProgram {
         void this.#worker.terminate().catch(() => undefined);
         this.#onFault?.(error);
     }
-}
-
-function toError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
 }
 
 function delay(ms: number): Promise<void> {

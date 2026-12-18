@@ -1,10 +1,10 @@
 import {
     controlErrorCodes, createRemoteError, createToolTransport, hasRemoteInstanceAccess,
-    isControlInstanceAdminOperation, isInstanceControlPermissionsSubsetOf, isInstanceExtensionEnabled,
-    isRemoteAclSubsetOf, isRemoteInstanceAllowed, parseDelegatedInstanceSecurity,
-    resolveInstanceControlPermissions, statelessMcpContextId,
+    isControlInstanceAdminOperation, isInstanceExtensionEnabled,
+    isRemoteInstanceAllowed, resolveInstanceControlPermissions, statelessMcpContextId,
     type ControlInstanceAdminOperation, type ControlInstanceConfig, type Endpoint, type JsonValue,
 } from "@portable-devshell/shared";
+import { validateDelegatedInstanceSecurity } from "../../../../../instance/Public.js";
 import type { Instance } from "@portable-devshell/core";
 import type { CliCommandIo, CliCommandResult, CliModelCommandInvocationContext } from "@portable-devshell/extension/cli";
 
@@ -15,7 +15,6 @@ import { recordAllowAudit, recordErrorAudit } from "../../../../../server/auth/R
 import type { CliExtensionCommandService } from "./index.js";
 
 export interface DowngradedModelCommandRequest { readonly argv: readonly string[]; readonly commandId: string; readonly ctxId: string; readonly entryInstance: string; readonly io?: CliCommandIo; readonly principal: Principal; readonly requestId: string; readonly signal: AbortSignal; readonly stateless: boolean; }
-export const modelCommandAuthorized = (_allowed: readonly string[] | undefined, _command: { id: string; extensionId: string }): boolean => true;
 
 type BrokerDeps = { changes: { onChange(listener: () => void): () => void }; commands: CliExtensionCommandService; configuredInstances?: () => readonly ControlInstanceConfig[]; contexts: ContextApi; endpoint: Endpoint; instances: { list(): readonly Instance[] }; objectCore?: ObjectCoreRuntime };
 type RunOutcome = { readonly denied: { readonly exitCode: number; readonly message: string } } | { readonly result: CliCommandResult };
@@ -198,7 +197,7 @@ export class ModelCommandBroker {
         if (p.commandId === "instance" && isControlInstanceAdminOperation(p.argv[0])) {
             const adminError = await this.#checkDelegatedInstanceAdmin(p.argv[0], p.argv[1], p);
             if (adminError !== undefined) {
-                return deny("/control/instances", p.argv[0], adminError.includes("masked") ? "mask" : adminError.includes("accessible") ? "remote-acl" : "visibility", adminError);
+                return deny("/instances", p.argv[0], adminError.includes("masked") ? "mask" : adminError.includes("accessible") ? "remote-acl" : "visibility", adminError);
             }
         }
         let resolvedMethod: string | undefined;
@@ -300,7 +299,7 @@ export class ModelCommandBroker {
         if (core) {
             const ctxId = scope.stateless ? undefined : scope.ctxId;
             const p = ctxId && !core.registry.getContext(ctxId) ? undefined : this.#modelPrincipal(scope.entryInstance, ctxId ?? "", !ctxId, `cli:${ctxId ?? "stateless"}`);
-            allowed = p ? core.dispatcher.explain(p, "/control/instances", adminOp).allowed : false;
+            allowed = p ? core.dispatcher.explain(p, "/instances", adminOp).allowed : false;
         }
         if (!(allowed ?? scope.entryControlInstances.includes(adminOp))) {
             return `Instance administration (${adminOp}) is not mounted on ${scope.entryInstance}; configure [security.control].instances or use Owner authority.`;
@@ -361,13 +360,10 @@ function validateDelegatedCreateDraftSecurity(
     let parsed: unknown;
     try { parsed = JSON.parse(rawDraft); } catch { return undefined; }
     if (typeof parsed !== "object" || !parsed || Array.isArray(parsed)) return undefined;
-    let sec;
-    try { sec = parseDelegatedInstanceSecurity((parsed as Record<string, unknown>).security); }
-    catch (err) { return err instanceof Error ? err.message : "Invalid delegated instance security configuration."; }
-    if (!isRemoteAclSubsetOf(sec.remote, entryRemoteAcl)) return `Created instance security.remote cannot exceed ${entryInstance}'s remote ACL.`;
-    const child = { ...(sec.controlInstances === undefined ? {} : { control: { instances: sec.controlInstances } }), ...(sec.remote === undefined ? {} : { remote: sec.remote }) };
-    const parent = { control: { instances: entryControlInstances }, ...(entryRemoteAcl === undefined ? {} : { remote: entryRemoteAcl }) };
-    return isInstanceControlPermissionsSubsetOf(child, parent) ? undefined : `Created instance security.control.instances cannot exceed ${entryInstance}'s mounted instance administration permissions.`;
+    return validateDelegatedInstanceSecurity((parsed as Record<string, unknown>).security, entryInstance, {
+        controlInstances: entryControlInstances,
+        ...(entryRemoteAcl === undefined ? {} : { remoteAcl: entryRemoteAcl }),
+    })?.message;
 }
 
 const taskIdFromResult = (v: JsonValue | undefined): string | undefined =>

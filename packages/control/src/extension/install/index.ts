@@ -20,6 +20,8 @@ import {
     controlErrorCodes,
     type ExtensionRemoveResult,
     type ExtensionRuntimeRecord,
+    Errors,
+    Fs,
 } from "@portable-devshell/shared";
 
 import {
@@ -31,8 +33,7 @@ import {
     type ExtensionInstallLimits,
 } from "./Policy.js";
 import type { ExtensionPathLayout } from "../state/Layout.js";
-import { ExtensionRegistryStore } from "../state/Store.js";
-import { assertPlainDirectory as checkPlainDirectory, isMissing } from "../../util/Fs.js";
+import type { ExtensionRegistrySnapshot } from "../state/Model.js";
 
 export const BUILTIN_EXTENSION_IDS = new Set([
     "access",
@@ -54,6 +55,7 @@ export interface ExtensionInstallHost {
     enable(id: string): Promise<void>;
     forget(id: string): Promise<void>;
     list(): Promise<ExtensionRuntimeRecord[]>;
+    readPersistedRegistry(): Promise<ExtensionRegistrySnapshot>;
     selectGeneration(id: string, generation: string): Promise<void>;
     waitForDrain(id: string): Promise<void>;
 }
@@ -117,7 +119,7 @@ export class ExtensionInstallService {
             );
         }
         await mkdir(this.#paths.codeRoot, { mode: 0o700, recursive: true });
-        await checkPlainDirectory(
+        await Fs.assertPlainDirectory(
             this.#paths.codeRoot,
             "Extension code root",
             extensionInstallError,
@@ -201,7 +203,7 @@ export class ExtensionInstallService {
                 generation,
             );
             await mkdir(extensionDirectory, { mode: 0o700, recursive: true });
-            await checkPlainDirectory(
+            await Fs.assertPlainDirectory(
                 extensionDirectory,
                 `Extension directory for ${manifest.id}`,
                 extensionInstallError,
@@ -209,7 +211,7 @@ export class ExtensionInstallService {
 
             const existing = await lstat(installedDirectory).catch(
                 (error: unknown) => {
-                    if (isMissing(error)) return undefined;
+                    if (Errors.isEnoent(error)) return undefined;
                     throw error;
                 },
             );
@@ -256,8 +258,7 @@ export class ExtensionInstallService {
                     // Keep referenced code even though publication reported failure.
                     let entry;
                     try {
-                        const registry = new ExtensionRegistryStore(this.#paths.registryFile);
-                        entry = (await registry.read()).extensions[manifest.id];
+                        entry = (await this.#host.readPersistedRegistry()).extensions[manifest.id];
                     } catch (readError) {
                         throw new AggregateError(
                             [error, readError],

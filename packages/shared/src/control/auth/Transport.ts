@@ -1,4 +1,4 @@
-import { bindObjectPath } from "../../client/Object.js";
+import { createObjectTransport } from "../../client/Object.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import type { AuthExplainRequest, AuthExplainResult, AuthStatus, OAuthApprovalDecision, OAuthApprovalRequest } from "./Model.js";
 
@@ -9,16 +9,7 @@ export interface AuthTransport {
     status(signal?: AbortSignal): Promise<AuthStatus>;
 }
 
-export function createAuthTransport(endpoint: Endpoint): AuthTransport {
-    const obj = bindObjectPath(endpoint, "/control/auth");
-    return {
-        decideApproval: (approvalId, decision) => obj.invoke("decideApproval", { approvalId, decision }),
-        explain: (input, signal) => obj.invoke(
-            "explain",
-            { ...(input.as === undefined ? {} : { as: input.as }), method: input.method, path: input.path },
-            { signal },
-        ),
-        listApprovals: (signal) => obj.invoke("listApprovals", undefined, { signal }),
-        status: (signal) => obj.invoke("status", undefined, { signal }),
-    };
-}
+export const createAuthTransport = (endpoint: Endpoint): AuthTransport =>
+    createObjectTransport(endpoint, "/control/auth", {
+        decideApproval: ["approvalId", "decision"], explain: "passthrough", listApprovals: "none", status: "none",
+    });

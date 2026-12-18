@@ -1,9 +1,8 @@
-import { mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { realpath } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 
 import {
     asInstanceName,
-    ControlPathHome,
     controlErrorCodes,
     createRemoteError,
     hashWorkspaceEnvKey,
@@ -21,221 +20,187 @@ import {
     type WorkspaceEnvValidationIssue,
     type WorkspaceEnvValidationResult,
 } from "@portable-devshell/shared";
-import { parse as parseToml, stringify as stringifyToml, type TomlTableWithoutBigInt } from "smol-toml";
-import { atomicWriteFile, isMissing } from "../../util/Fs.js";
+import type { ObjectRegistry, StateNode } from "../../object/Api.js";
+import { openRegistryState } from "../../object/Public.js";
+
+const WORKSPACE_ENVS_PATH = "/instances/workspace-envs";
 
 export class WorkspaceEnvStore {
-    readonly #paths: ControlPathHome;
     readonly #isLocalInstance: (instance: string) => boolean;
-    #operationQueue: Promise<unknown> = Promise.resolve();
+    readonly #state: StateNode<Record<string, WorkspaceEnvDocument>>;
 
-    constructor(homeDirectory: string | undefined, isLocalInstance: (instance: string) => boolean) {
-        this.#paths = new ControlPathHome(homeDirectory);
+    constructor(
+        isLocalInstance: (instance: string) => boolean,
+        objectRegistry: ObjectRegistry,
+    ) {
         this.#isLocalInstance = isLocalInstance;
+        this.#state = openRegistryState(
+            objectRegistry,
+            WORKSPACE_ENVS_PATH,
+            "instances.workspaceEnvs",
+            {},
+        );
     }
 
-    get directory(): string {
-        return this.#paths.environmentsDir;
+
+    #toRecord(key: string, document: WorkspaceEnvDocument): WorkspaceEnvRecord {
+        return { ...document, filePath: `${WORKSPACE_ENVS_PATH}/${key}`, key };
     }
 
     async list(): Promise<WorkspaceEnvRecord[]> {
-        return await this.#exclusive(async () => await this.#listUnlocked());
+        return Object.entries(this.#state.get())
+            .map(([key, doc]) => this.#toRecord(key, doc))
+            .sort((left, right) =>
+                left.instance.localeCompare(right.instance) || left.workspace.localeCompare(right.workspace));
     }
 
-    async resolve(
-        instance: string,
-        workspace: string,
-    ): Promise<WorkspaceEnvRecord | undefined> {
-        return await this.#exclusive(async () => {
-            const name = asInstanceName(instance.trim());
-            const keyPath = await this.#canonicalWorkspacePath(name, workspace);
-            return await this.#resolveUnlocked(name, keyPath);
-        });
+    async resolve(instance: string, workspace: string): Promise<WorkspaceEnvRecord | undefined> {
+        const name = asInstanceName(instance.trim());
+        const keyPath = await this.#canonicalWorkspacePath(name, workspace);
+        const docs = this.#state.get();
+        const directKey = hashWorkspaceEnvKey(name, keyPath);
+        if (docs[directKey]) return this.#toRecord(directKey, docs[directKey]);
+        for (const [key, doc] of Object.entries(docs)) {
+            const candidate = this.#toRecord(key, doc);
+            if (candidate.instance !== name && resolveWorkspaceEnvPeers(candidate, name, keyPath).length > 0) {
+                return candidate;
+            }
+        }
+        return undefined;
     }
 
     async set(input: WorkspaceEnvSetInput): Promise<WorkspaceEnvRecord> {
-        return await this.#exclusive(async () => {
-            const instance = asInstanceName(input.instance.trim());
-            const workspace = await this.#canonicalWorkspacePath(instance, input.workspace);
-            const key = hashWorkspaceEnvKey(instance, workspace);
-            const filePath = this.#paths.environmentFile(key);
-            const existing = await this.#readFileIfPresent(key, filePath);
-
-            const mergedByInstance = new Map<string, WorkspaceEnvTarget>();
-            for (const entry of existing?.environments ?? []) {
-                mergedByInstance.set(entry.instance, entry);
-            }
-            for (const target of input.environments) {
-                const targetInstance = asInstanceName(target.instance.trim());
-                if (targetInstance === instance) {
-                    throw createRemoteError({
-                        code: controlErrorCodes.invalidTarget,
-                        message: `Target instance ${targetInstance} cannot be the same as entry instance ${instance}.`,
-                        retryable: false,
-                    });
-                }
-                const targetWorkspace = await this.#canonicalWorkspacePath(
-                    targetInstance,
-                    target.workspace,
-                    { field: `environments[${targetInstance}].workspace` },
-                );
-                const previous = mergedByInstance.get(targetInstance);
-                const targetDescription =
-                    target.description !== undefined
-                        ? normalizeWorkspaceEnvDescription(
-                              target.description,
-                              `environments[${targetInstance}].description`,
-                          )
-                        : previous?.description;
-                mergedByInstance.set(targetInstance, {
-                    ...(targetDescription === undefined ? {} : { description: targetDescription }),
-                    instance: targetInstance,
-                    workspace: targetWorkspace,
+        const instance = asInstanceName(input.instance.trim());
+        const workspace = await this.#canonicalWorkspacePath(instance, input.workspace);
+        const key = hashWorkspaceEnvKey(instance, workspace);
+        const preparedTargets: Array<{ description?: string; instance: string; workspace: string }> = [];
+        for (const target of input.environments) {
+            const targetInstance = asInstanceName(target.instance.trim());
+            if (targetInstance === instance) {
+                throw createRemoteError({
+                    code: controlErrorCodes.invalidTarget,
+                    message: `Target instance ${targetInstance} cannot be the same as entry instance ${instance}.`,
+                    retryable: false,
                 });
             }
+            const targetWorkspace = await this.#canonicalWorkspacePath(
+                targetInstance,
+                target.workspace,
+                { field: `environments[${targetInstance}].workspace` },
+            );
+            preparedTargets.push({
+                ...(target.description !== undefined
+                    ? { description: normalizeWorkspaceEnvDescription(target.description, `environments[${targetInstance}].description`) }
+                    : {}),
+                instance: targetInstance,
+                workspace: targetWorkspace,
+            });
+        }
+        const normalizedDescription = input.description === null
+            ? null
+            : input.description !== undefined
+              ? normalizeWorkspaceEnvDescription(input.description, "description")
+              : undefined;
 
-            const description =
-                input.description === null
-                    ? undefined
-                    : input.description !== undefined
-                      ? normalizeWorkspaceEnvDescription(input.description, "description")
-                      : existing?.description;
-
-            const document = parseWorkspaceEnvDocument({
+        let saved!: WorkspaceEnvDocument;
+        await this.#state.update((docs) => {
+            const existing = docs[key];
+            const merged = new Map<string, WorkspaceEnvTarget>(
+                (existing?.environments ?? []).map((entry) => [entry.instance, entry]),
+            );
+            for (const target of preparedTargets) {
+                const desc = target.description ?? merged.get(target.instance)?.description;
+                merged.set(target.instance, {
+                    ...(desc === undefined ? {} : { description: desc }),
+                    instance: target.instance,
+                    workspace: target.workspace,
+                });
+            }
+            const description = normalizedDescription === null
+                ? undefined
+                : normalizedDescription ?? existing?.description;
+            saved = parseWorkspaceEnvDocument({
                 ...(description === undefined ? {} : { description }),
-                environments: [...mergedByInstance.values()],
+                environments: [...merged.values()],
                 instance,
                 version: WORKSPACE_ENV_VERSION,
                 workspace,
             });
-            await this.#writeUnlocked(filePath, document);
-            return {
-                ...document,
-                filePath,
-                key,
-            };
+            return { ...docs, [key]: saved };
         });
+        return this.#toRecord(key, saved);
     }
 
-    async unset(
-        input: WorkspaceEnvUnsetInput,
-    ): Promise<{ deleted: boolean; record: WorkspaceEnvRecord | null }> {
-        return await this.#exclusive(async () => {
-            const instance = asInstanceName(input.instance.trim());
-            const workspace = await this.#canonicalWorkspacePath(instance, input.workspace);
-            const targetInstance = asInstanceName(input.targetInstance.trim());
-            const key = hashWorkspaceEnvKey(instance, workspace);
-            const filePath = this.#paths.environmentFile(key);
-            const existing = await this.#readFileIfPresent(key, filePath);
-            if (existing === undefined) {
-                return { deleted: false, record: null };
-            }
-            const remaining = existing.environments.filter(
-                (entry) => entry.instance !== targetInstance,
-            );
+    async unset(input: WorkspaceEnvUnsetInput): Promise<{ deleted: boolean; record: WorkspaceEnvRecord | null }> {
+        const instance = asInstanceName(input.instance.trim());
+        const workspace = await this.#canonicalWorkspacePath(instance, input.workspace);
+        const targetInstance = asInstanceName(input.targetInstance.trim());
+        const key = hashWorkspaceEnvKey(instance, workspace);
+        let result: { deleted: boolean; record: WorkspaceEnvRecord | null } = { deleted: false, record: null };
+        await this.#state.update((docs) => {
+            const existing = docs[key];
+            if (!existing) return docs;
+            const remaining = existing.environments.filter((entry) => entry.instance !== targetInstance);
             if (remaining.length === existing.environments.length) {
-                return { deleted: false, record: existing };
+                result = { deleted: false, record: this.#toRecord(key, existing) };
+                return docs;
             }
+            const next = { ...docs };
             if (remaining.length === 0) {
-                await rm(filePath, { force: true });
-                return { deleted: true, record: null };
+                delete next[key];
+                result = { deleted: true, record: null };
+                return next;
             }
-            const document = parseWorkspaceEnvDocument({
-                ...(existing.description === undefined
-                    ? {}
-                    : { description: existing.description }),
+            const updated = parseWorkspaceEnvDocument({
+                ...(existing.description === undefined ? {} : { description: existing.description }),
                 environments: remaining,
                 instance: existing.instance,
                 version: WORKSPACE_ENV_VERSION,
                 workspace: existing.workspace,
             });
-            await this.#writeUnlocked(filePath, document);
-            return {
-                deleted: false,
-                record: {
-                    ...document,
-                    filePath,
-                    key,
-                },
-            };
+            next[key] = updated;
+            result = { deleted: false, record: this.#toRecord(key, updated) };
+            return next;
         });
+        return result;
     }
 
-    async delete(
-        input: WorkspaceEnvLookupInput,
-    ): Promise<{ deleted: boolean; key: string }> {
-        return await this.#exclusive(async () => {
-            const instance = asInstanceName(input.instance.trim());
-            const workspace = await this.#canonicalWorkspacePath(instance, input.workspace, { allowMissing: true });
-            const key = hashWorkspaceEnvKey(instance, workspace);
-            const filePath = this.#paths.environmentFile(key);
-            const existing = await this.#readFileIfPresent(key, filePath);
-            if (existing === undefined) {
-                return { deleted: false, key };
-            }
-            await rm(filePath, { force: true });
-            return { deleted: true, key };
+    async delete(input: WorkspaceEnvLookupInput): Promise<{ deleted: boolean; key: string }> {
+        const instance = asInstanceName(input.instance.trim());
+        const workspace = await this.#canonicalWorkspacePath(instance, input.workspace, { allowMissing: true });
+        const key = hashWorkspaceEnvKey(instance, workspace);
+        let deleted = false;
+        await this.#state.update((docs) => {
+            if (!(key in docs)) return docs;
+            const next = { ...docs };
+            delete next[key];
+            deleted = true;
+            return next;
         });
+        return { deleted, key };
     }
 
-    async validate(
-        input: WorkspaceEnvLookupInput,
-        knownInstances: ReadonlySet<string>,
-    ): Promise<WorkspaceEnvValidationResult> {
-        return await this.#exclusive(async () => {
-            const instance = asInstanceName(input.instance.trim());
-            const workspace = await this.#canonicalWorkspacePath(instance, input.workspace);
-            const key = hashWorkspaceEnvKey(instance, workspace);
-            const filePath = this.#paths.environmentFile(key);
-            let record: WorkspaceEnvRecord | undefined;
-            try {
-                record = await this.#resolveUnlocked(instance, workspace);
-            } catch (error) {
-                return {
-                    issues: [
-                        {
-                            code: "env.parseError",
-                            message:
-                                error instanceof Error ? error.message : String(error),
-                        },
-                    ],
-                    ok: false,
-                };
-            }
-            if (record === undefined) {
-                return {
-                    issues: [
-                        {
-                            code: "env.notFound",
-                            message: `No workspace env file found for ${instance}:${workspace} (${filePath}).`,
-                        },
-                    ],
-                    ok: false,
-                };
-            }
-            const issues: WorkspaceEnvValidationIssue[] = [];
-            if (!knownInstances.has(record.instance)) {
-                issues.push({
-                    code: "env.unknownInstance",
-                    instance: record.instance,
-                    message: `Entry instance ${record.instance} is not registered in Control.`,
-                });
-            }
-            for (const target of record.environments) {
-                if (!knownInstances.has(target.instance)) {
-                    issues.push({
-                        code: "env.unknownInstance",
-                        instance: target.instance,
-                        message: `Target instance ${target.instance} is not registered in Control.`,
-                    });
-                }
-            }
+    async validate(input: WorkspaceEnvLookupInput, knownInstances: ReadonlySet<string>): Promise<WorkspaceEnvValidationResult> {
+        const instance = asInstanceName(input.instance.trim());
+        const workspace = await this.#canonicalWorkspacePath(instance, input.workspace);
+        const key = hashWorkspaceEnvKey(instance, workspace);
+        const record = await this.resolve(instance, workspace);
+        if (!record) {
             return {
-                issues,
-                ok: issues.length === 0,
-                record,
+                issues: [{ code: "env.notFound", message: `No workspace env found for ${instance}:${workspace} (${key}).` }],
+                ok: false,
             };
-        });
+        }
+        const issues: WorkspaceEnvValidationIssue[] = [];
+        if (!knownInstances.has(record.instance)) {
+            issues.push({ code: "env.unknownInstance", instance: record.instance, message: `Entry instance ${record.instance} is not registered in Control.` });
+        }
+        for (const target of record.environments) {
+            if (!knownInstances.has(target.instance)) {
+                issues.push({ code: "env.unknownInstance", instance: target.instance, message: `Target instance ${target.instance} is not registered in Control.` });
+            }
+        }
+        return { issues, ok: issues.length === 0, record };
     }
 
     async #canonicalWorkspacePath(
@@ -244,7 +209,6 @@ export class WorkspaceEnvStore {
         { allowMissing = false, field = "workspace" }: { allowMissing?: boolean; field?: string } = {},
     ): Promise<string> {
         const workspace = normalizeWorkspaceEnvPath(input, field);
-        // Only a local Worker shares Control's filesystem.
         if (!this.#isLocalInstance(instance)) return workspace;
         if (!isAbsolute(workspace)) {
             throw createRemoteError({
@@ -257,128 +221,8 @@ export class WorkspaceEnvStore {
             return normalizeWorkspaceEnvPath(await realpath(workspace), field);
         } catch (error) {
             const code = (error as NodeJS.ErrnoException).code;
-            // Deleting a declaration only needs its stored identity, not a live directory.
             if (allowMissing && (code === "ENOENT" || code === "ENOTDIR")) return workspace;
             throw error;
-        }
-    }
-
-    async #resolveUnlocked(
-        instance: string,
-        workspace: string,
-    ): Promise<WorkspaceEnvRecord | undefined> {
-        const key = hashWorkspaceEnvKey(instance, workspace);
-        const directPath = this.#paths.environmentFile(key);
-        const direct = await this.#readFileIfPresent(key, directPath);
-        if (direct !== undefined) {
-            return direct;
-        }
-        const readErrors: unknown[] = [];
-        const records = await this.#listUnlocked((error) => readErrors.push(error));
-        for (const candidate of records) {
-            if (
-                candidate.instance !== instance &&
-                resolveWorkspaceEnvPeers(candidate, instance, workspace).length > 0
-            ) {
-                return candidate;
-            }
-        }
-        // Without reading every candidate, no match does not prove absence.
-        if (readErrors.length > 0) {
-            throw new AggregateError(readErrors, "Could not read all workspace env declarations.");
-        }
-        return undefined;
-    }
-
-    async #listUnlocked(onReadError?: (error: unknown) => void): Promise<WorkspaceEnvRecord[]> {
-        let entries;
-        try {
-            entries = await readdir(this.#paths.environmentsDir, {
-                withFileTypes: true,
-            });
-        } catch (error) {
-            if (isMissing(error)) return [];
-            throw error;
-        }
-        const records: WorkspaceEnvRecord[] = [];
-        for (const entry of entries) {
-            if (!entry.isFile() || !entry.name.endsWith(".toml")) continue;
-            const key = entry.name.slice(0, -".toml".length);
-            const filePath = join(this.#paths.environmentsDir, entry.name);
-            try {
-                const record = await this.#readFileIfPresent(key, filePath);
-                if (record !== undefined) records.push(record);
-            } catch (error) {
-                onReadError?.(error);
-            }
-        }
-        records.sort((left, right) => {
-            const byInstance = left.instance.localeCompare(right.instance);
-            return byInstance !== 0
-                ? byInstance
-                : left.workspace.localeCompare(right.workspace);
-        });
-        return records;
-    }
-
-    async #readFileIfPresent(
-        key: string,
-        filePath: string,
-    ): Promise<WorkspaceEnvRecord | undefined> {
-        let source: string;
-        try {
-            source = await readFile(filePath, "utf8");
-        } catch (error) {
-            if (isMissing(error)) return undefined;
-            throw error;
-        }
-        const parsed = parseToml(source);
-        const document = parseWorkspaceEnvDocument(parsed);
-        return {
-            ...document,
-            filePath,
-            key,
-        };
-    }
-
-    async #writeUnlocked(
-        filePath: string,
-        document: WorkspaceEnvDocument,
-    ): Promise<void> {
-        await mkdir(this.#paths.environmentsDir, {
-            ...(process.platform === "win32" ? {} : { mode: 0o700 }),
-            recursive: true,
-        });
-        const tomlObject: Record<string, unknown> = {
-            version: document.version,
-            instance: document.instance,
-            workspace: document.workspace,
-            ...(document.description === undefined
-                ? {}
-                : { description: document.description }),
-            environments: document.environments.map((entry) => ({
-                instance: entry.instance,
-                workspace: entry.workspace,
-                ...(entry.description === undefined
-                    ? {}
-                    : { description: entry.description }),
-            })),
-        };
-        const content = `${stringifyToml(tomlObject as TomlTableWithoutBigInt).trimEnd()}\n`;
-        await atomicWriteFile(filePath, content, { syncDir: false });
-    }
-
-    async #exclusive<T>(operation: () => Promise<T>): Promise<T> {
-        const previous = this.#operationQueue;
-        let release!: () => void;
-        this.#operationQueue = new Promise<void>((resolve) => {
-            release = resolve;
-        });
-        await previous;
-        try {
-            return await operation();
-        } finally {
-            release();
         }
     }
 }

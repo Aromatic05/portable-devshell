@@ -1,3 +1,4 @@
+import { Errors } from "@portable-devshell/shared";
 import type { WriteStream } from "node:tty";
 
 import type { TuiDomainSession } from "../app/control/Client.js";
@@ -123,7 +124,7 @@ export class TuiTerminalController {
         } catch (error) {
             this.#instance = instance;
             this.#options.terminal.setError(
-                readErrorMessage(error),
+                Errors.message(error),
                 this.#columns,
                 this.#rows,
             );
@@ -263,7 +264,7 @@ export class TuiTerminalController {
             );
             this.#options.sharedTerminals.setMode("observe");
         } catch (error) {
-            this.#options.sharedTerminals.setError(readErrorMessage(error));
+            this.#options.sharedTerminals.setError(Errors.message(error));
         }
     }
 
@@ -285,7 +286,7 @@ export class TuiTerminalController {
             this.#options.sharedTerminals.setMode("control");
             this.#options.terminal.resize(this.#columns, this.#rows);
         } catch (error) {
-            this.#options.sharedTerminals.setError(readErrorMessage(error));
+            this.#options.sharedTerminals.setError(Errors.message(error));
         }
     }
 
@@ -596,10 +597,6 @@ export class TuiTerminalController {
             );
         }
     }
-}
-
-function readErrorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
 }
 
 function listScroll(

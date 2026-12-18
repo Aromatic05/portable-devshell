@@ -2,6 +2,7 @@ import {
     toRemoteErrorBody,
     type RemoteErrorBody,
     type JsonValue,
+    Errors,
 } from "@portable-devshell/shared";
 
 export interface CliRenderErrorOptions {
@@ -205,7 +206,7 @@ export type CliExitCode = (typeof cliExitCodes)[keyof typeof cliExitCodes];
 
 export class CliExitMapper {
     map(error: unknown): CliExitCode {
-        const code = readErrorCode(error);
+        const code = Errors.code(error);
 
         switch (code) {
             case "control.notRunning":
@@ -218,13 +219,4 @@ export class CliExitMapper {
                 return cliExitCodes.failure;
         }
     }
-}
-
-function readErrorCode(error: unknown): string | undefined {
-    return typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        typeof error.code === "string"
-        ? error.code
-        : undefined;
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -9,6 +9,9 @@ import { ContextRegistry } from "../../../src/context/registry/index.ts";
 import { ContextCleanupService } from "../../../src/context/service/Cleanup.ts";
 import { ContextEnvironmentService } from "../../../src/context/service/Scope.ts";
 import { ContextService } from "../../../src/context/service/index.ts";
+
+const liveContexts = (registry: ContextRegistry) =>
+    Object.values(registry.objectRegistry.getState<{ live: Record<string, { ctxId: string }> }>("/contexts/state")!.get().live);
 
 test("idle Context GC releases resources but a normal tool call restores its workspace", async (t) => {
     const directory = await createTestTempDirectory("context-idle-recover");
@@ -87,7 +90,7 @@ test("idle Context GC releases resources but a normal tool call restores its wor
 
     now = 1_101;
     await cleanup.reconcile();
-    assert.equal(JSON.parse(await readFile(filePath, "utf8")).contexts.length, 0);
+    assert.equal(liveContexts(registry).length, 0);
     assert.deepEqual(retired, []);
     assert.deepEqual(released.sort(), [
         `reference:worker-a:${created.ctxId}`, "alerts:worker-a:/workspace",
@@ -103,7 +106,7 @@ test("idle Context GC releases resources but a normal tool call restores its wor
         touch: true,
     }), /temporarily unavailable/u);
     assert.equal(released.filter((entry) => entry === `reference:worker-a:${created.ctxId}`).length, 2);
-    assert.equal(JSON.parse(await readFile(filePath, "utf8")).contexts.length, 0);
+    assert.equal(liveContexts(registry).length, 0);
     assert.equal((await registry.lookup(created.ctxId, { principal: "owner" })).status, "expired");
 
     const restored = await service.resolve({
@@ -113,7 +116,7 @@ test("idle Context GC releases resources but a normal tool call restores its wor
         touch: true,
     });
     assert.equal(restored.status, "active");
-    assert.equal(JSON.parse(await readFile(filePath, "utf8")).contexts[0]?.ctxId, created.ctxId);
+    assert.equal(liveContexts(registry)[0]?.ctxId, created.ctxId);
     assert.equal(restored.environments[0]?.workspace, "/workspace");
     assert.deepEqual(acquired, [`worker-a:${created.ctxId}`, `worker-a:${created.ctxId}`]);
     assert.deepEqual(prepared, ["worker-a:/workspace", "worker-a:/workspace"]);
@@ -158,8 +161,7 @@ test("disk GC retains Context authority and workspace across restart", async () 
         assert.equal((await registry.listCleanupPending()).length, 1);
         await registry.settleCleanup(context.ctxId);
 
-        const document = JSON.parse(await readFile(filePath, "utf8"));
-        assert.equal(document.contexts.length, 0, "collected Context records must leave contexts.json");
+        assert.equal(liveContexts(registry).length, 0, "collected Context records must leave live contexts state");
         assert.equal((await registry.list())[0]?.ctxId, context.ctxId);
         registry.close();
 
@@ -295,7 +297,7 @@ test("failed recovery release keeps retryable Worker cleanup debt", async (t) =>
     });
     now = 1_101;
     await cleanup.reconcile();
-    assert.equal(JSON.parse(await readFile(filePath, "utf8")).contexts.length, 0);
+    assert.equal(liveContexts(registry).length, 0);
 
     releaseUnavailable = true;
     await assert.rejects(
@@ -310,7 +312,7 @@ test("failed recovery release keeps retryable Worker cleanup debt", async (t) =>
     releaseUnavailable = false;
     await cleanup.reconcile();
     assert.deepEqual(await registry.listEnvironmentCleanup(), []);
-    assert.equal(JSON.parse(await readFile(filePath, "utf8")).contexts.length, 0);
+    assert.equal(liveContexts(registry).length, 0);
     assert.equal((await registry.lookup(created.ctxId, { principal: "owner" })).status, "expired");
     assert.equal(releases, 3);
 });
@@ -344,11 +346,11 @@ test("Archive preserves autoRemote across archive and renew, and read-only/no-op
     now = 1_101;
     await registry.listCleanupPending();
     await registry.settleCleanup(created.ctxId);
-    assert.equal(JSON.parse(await readFile(filePath, "utf8")).contexts.length, 0);
+    assert.equal(liveContexts(registry).length, 0);
 
-    const revisionAfterArchive = registry.changes.revision;
+    const revisionAfterArchive = registry.objectRegistry.revision;
     const changes: number[] = [];
-    const unsubscribe = registry.changes.onChange((change) => changes.push(change.revision));
+    const unsubscribe = registry.objectRegistry.onChange((change) => changes.push(change.revision));
     t.after(unsubscribe);
 
     // Read-only calls should read autoRemote from archive without bumping revision or warming contexts.json.
@@ -357,14 +359,14 @@ test("Archive preserves autoRemote across archive and renew, and read-only/no-op
     assert.equal((await registry.list())[0]?.autoRemote, true);
     assert.equal((await registry.resolveEnvironment(created.ctxId, "alpha"))?.workspace, "/project");
     await registry.assertInstanceAvailable(created.ctxId, "alpha");
-    assert.equal(registry.changes.revision, revisionAfterArchive);
+    assert.equal(registry.objectRegistry.revision, revisionAfterArchive);
     assert.deepEqual(changes, []);
 
     // No-op mutating calls on archived records must not warm them back into live contexts.
     await registry.detachEnvironment(created.ctxId, "non-existent");
     await registry.maskRemoteInstance(created.ctxId, maskedRef.handle);
-    assert.equal(JSON.parse(await readFile(filePath, "utf8")).contexts.length, 0);
-    assert.equal(registry.changes.revision, revisionAfterArchive);
+    assert.equal(liveContexts(registry).length, 0);
+    assert.equal(registry.objectRegistry.revision, revisionAfterArchive);
 
     registry.close();
 

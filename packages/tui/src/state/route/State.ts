@@ -264,7 +264,7 @@ function isTuiRouteResourceValid(
             ),
         );
         const messageEntries =
-            domains.messageHistory.instances[resolved]?.entries ?? [];
+            domains.messages.instances[resolved]?.entries ?? [];
         return (
             registered ||
             messageEntries.some((entry) => entry.ctxId === route.ctxId)

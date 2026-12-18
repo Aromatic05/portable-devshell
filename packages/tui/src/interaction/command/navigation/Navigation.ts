@@ -1,4 +1,4 @@
-import { statelessMcpContextId } from "@portable-devshell/shared";
+import { statelessMcpContextId, Errors } from "@portable-devshell/shared";
 import type { TuiUiIntent } from "../../../state/Interaction.js";
 import type { TuiAppStore } from "../../../state/store/App.js";
 import type { TuiPageId } from "../../../state/Ui.js";
@@ -490,7 +490,7 @@ export class TuiCommandDispatcherNavigation {
             } catch (error) {
                 this.#store.setScreenStatus(
                     target.page,
-                    `Comment failed: ${readErrorMessage(error)}`,
+                    `Comment failed: ${Errors.message(error)}`,
                 );
             } finally {
                 this.#pendingMessages.delete(key);
@@ -546,13 +546,9 @@ export class TuiCommandDispatcherNavigation {
         } catch (error) {
             this.#store.setScreenStatus(
                 state.ui.selectedPage,
-                `Reload failed: ${readErrorMessage(error)}`,
+                `Reload failed: ${Errors.message(error)}`,
             );
             return false;
         }
     }
-}
-
-function readErrorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
 }

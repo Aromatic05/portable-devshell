@@ -1,3 +1,4 @@
+import { Http } from "@portable-devshell/shared";
 import type { ControlConfig } from "@portable-devshell/shared";
 
 import type { ConfigRuntimeChangeSet } from "../config/Api.js";
@@ -126,17 +127,7 @@ function endpointIsIndependent(
     other: { listenHost: string; listenPort: number },
     otherEnabled: boolean,
 ): boolean {
-    return !otherEnabled || !sameEndpoint(endpoint, other);
-}
-
-function sameEndpoint(
-    left: { listenHost: string; listenPort: number },
-    right: { listenHost: string; listenPort: number },
-): boolean {
-    return (
-        left.listenHost === right.listenHost &&
-        left.listenPort === right.listenPort
-    );
+    return !otherEnabled || !Http.sameEndpoint(endpoint, other);
 }
 
 function isCandidateOnlyNetworkChange(

@@ -1,3 +1,4 @@
+import { Input } from "../../util/Input.js";
 import type { z } from "zod";
 import type { JsonValue } from "../../types/Json.js";
 import type { ApprovalPolicy } from "./Policy.js";
@@ -255,8 +256,7 @@ export type ConfigInstanceTargetRequest = z.infer<typeof ConfigInstanceTargetReq
 
 const configInstanceRestartPaths = ["alerts", "env", "provider", "ssh", "container", "dockerBinary", "podmanBinary", "logs", "tools"] as const;
 type RestartConfig = ControlInstanceConfig | Readonly<Record<string, JsonValue>>;
-const isJsonRecord = (v: JsonValue | undefined): v is Record<string, JsonValue> => typeof v === "object" && v !== null && !Array.isArray(v);
-const securityMode = (c: RestartConfig) => (isJsonRecord(c.security as JsonValue | undefined) ? (c.security as Record<string, JsonValue>).mode : undefined);
+const securityMode = (c: RestartConfig) => (Input.isRecord(c.security as JsonValue | undefined) ? (c.security as Record<string, JsonValue>).mode : undefined);
 
 export function configInstanceRequiresRestart(previous: RestartConfig, next: RestartConfig): boolean {
     return securityMode(previous) !== securityMode(next) ||
@@ -269,7 +269,7 @@ export function configInstanceChangedPaths(previous: Readonly<Record<string, Jso
         const path = prefix ? `${prefix}.${key}` : key;
         const before = previous[key];
         const after = next[key];
-        if (isJsonRecord(before) && isJsonRecord(after)) return configInstanceChangedPaths(before, after, path);
+        if (Input.isRecord(before) && Input.isRecord(after)) return configInstanceChangedPaths(before, after, path);
         return JSON.stringify(before) === JSON.stringify(after) ? [] : [path];
     });
 }

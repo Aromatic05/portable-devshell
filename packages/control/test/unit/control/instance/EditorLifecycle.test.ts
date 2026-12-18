@@ -9,7 +9,7 @@ import {
 } from "@portable-devshell/shared";
 import { ConfigEngine } from "../../../../src/config/engine/index.ts";
 import { ConfigBatchEditor } from "../../../../src/config/editor/Batch.ts";
-import { InstanceChangeHub } from "../../../../src/instance/Change.ts";
+import { ObjectRegistry } from "../../../../src/object/Public.ts";
 import { InstanceEditorCoordinator } from "../../../../src/instance/editor/index.ts";
 import { InstanceCreateCoordinator } from "../../../../src/instance/editor/create/index.ts";
 import {
@@ -152,9 +152,9 @@ test("batch Instance cleanup runs outside the global configuration lock", async 
         runtimePreflight: { async assertAvailable() {} },
         setConfig: (next) => { config = next; },
     });
-    const changes = new InstanceChangeHub();
+    const objectRegistry = new ObjectRegistry();
     const editor = new InstanceEditorCoordinator({
-        ...testRuntimeHooks(), engine, instanceChanges: changes, instanceRegistry: registry,
+        ...testRuntimeHooks(), engine, instanceRegistry: registry, objectRegistry,
     });
     const batch = new ConfigBatchEditor(engine, editor);
     let enter!: () => void;
@@ -266,7 +266,7 @@ test("concurrent debt recovery joins deletion and never retires newly created sa
     };
     const original = createTestInstance(config.instances[0]!);
     const registry = new InstanceRegistry([original]);
-    const changes = new InstanceChangeHub();
+    const objectRegistry = new ObjectRegistry();
     const engine = new ConfigEngine({
         configStore: { async write(next) { config = next; } },
         getConfig: () => config,
@@ -274,10 +274,10 @@ test("concurrent debt recovery joins deletion and never retires newly created sa
         setConfig: (next) => { config = next; },
     });
     const editor = new InstanceEditorCoordinator({
-        ...hooks, engine, instanceChanges: changes, instanceRegistry: registry,
+        ...hooks, engine, instanceRegistry: registry, objectRegistry,
     });
     const creator = new InstanceCreateCoordinator({
-        ...hooks, engine, instanceChanges: changes, instanceRegistry: registry,
+        ...hooks, engine, instanceRegistry: registry, objectRegistry,
         assertCleanupSettled: (instance, reconcile) =>
             editor.assertInstanceCleanupSettled(instance, reconcile),
     });
@@ -325,7 +325,7 @@ test("failed delete persistence releases the instance cleanup reservation", asyn
     let failPersist = true;
     const descriptor = createTestInstance(config.instances[0]!);
     const registry = new InstanceRegistry([descriptor]);
-    const changes = new InstanceChangeHub();
+    const objectRegistry = new ObjectRegistry();
     const engine = new ConfigEngine({
         configStore: {
             async write(next) {
@@ -339,7 +339,7 @@ test("failed delete persistence releases the instance cleanup reservation", asyn
     });
     const hooks = testRuntimeHooks();
     const editor = new InstanceEditorCoordinator({
-        ...hooks, engine, instanceChanges: changes, instanceRegistry: registry,
+        ...hooks, engine, instanceRegistry: registry, objectRegistry,
     });
     await assert.rejects(
         editor.deleteInstance({ instanceName: "demo-local" }),
@@ -628,7 +628,7 @@ function createCoordinator(input: {
     return new InstanceEditorCoordinator({
         ...input.hooks,
         engine,
-        instanceChanges: new InstanceChangeHub(),
+        objectRegistry: new ObjectRegistry(),
         instanceRegistry: input.registry,
         isPreviousLifecycleRecoveryPending: input.isPreviousLifecycleRecoveryPending,
     });
@@ -675,7 +675,7 @@ test("failed disable persistence preserves admission and revision and permits a 
     let failWrite = true;
     const descriptor = createTestInstance(config.instances[0]!);
     const registry = new InstanceRegistry([descriptor]);
-    const changes = new InstanceChangeHub();
+    const objectRegistry = new ObjectRegistry();
     const engine = new ConfigEngine({
         configStore: { async write() { if (failWrite) throw new Error("disk write rejected"); } },
         getConfig: () => config,
@@ -683,14 +683,14 @@ test("failed disable persistence preserves admission and revision and permits a 
         runtimePreflight: { async assertAvailable() {} },
     });
     const coordinator = new InstanceEditorCoordinator({
-        ...testRuntimeHooks(), engine, instanceChanges: changes, instanceRegistry: registry,
+        ...testRuntimeHooks(), engine, instanceRegistry: registry, objectRegistry,
     });
     let retirements = 0;
     coordinator.registerInstanceDisableRetirement(async () => { retirements += 1; });
     await assert.rejects(coordinator.disableInstance({ instanceName: "demo-local" }), /disk write rejected/u);
     assert.equal(config.instances[0]!.enabled, true);
     assert.equal(registry.get("demo-local"), descriptor);
-    assert.equal(changes.revision, 0);
+    assert.equal(objectRegistry.revision, 0);
     assert.equal(retirements, 0);
     const lease = descriptor.lifecycle.acquireLease();
     lease.release();
@@ -702,5 +702,6 @@ test("failed disable persistence preserves admission and revision and permits a 
     assert.equal(config.instances[0]!.enabled, false);
     assert.equal(registry.get("demo-local"), undefined);
     assert.equal(retirements, 1);
-    assert.ok(changes.revision > 0);
+    assert.ok(objectRegistry.revision > 0);
+    objectRegistry.dispose();
 });

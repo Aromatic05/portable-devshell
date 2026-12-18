@@ -415,13 +415,7 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
             // ignore on filesystems that do not support chmod
         }
         const generated = randomBytes(MASTER_KEY_BYTES);
-        const tmp = `${this.#keyPath}.${randomUUID()}`;
-        try {
-            writeFileSync(tmp, generated, { mode: 0o600, flag: "wx" });
-            renameSync(tmp, this.#keyPath);
-        } finally {
-            rmSync(tmp, { force: true });
-        }
+        writePrivateAtomicSync(this.#keyPath, generated);
         this.#masterKey = generated;
         return generated;
     }
@@ -431,26 +425,10 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
         const entries: Record<string, Record<string, StoredVaultEntry>> = {};
         for (const [scope, bucket] of this.#scopes) {
             if (bucket.size === 0) continue;
-            const serialized: Record<string, StoredVaultEntry> = {};
-            for (const [key, entry] of bucket) {
-                serialized[key] = entry;
-            }
-            entries[scope] = serialized;
+            entries[scope] = Object.fromEntries(bucket);
         }
-        const doc: VaultFileDocument = {
-            entries,
-            version: VAULT_SCHEMA_VERSION,
-        };
-        const tmp = `${this.#vaultPath}.${randomUUID()}`;
-        try {
-            writeFileSync(tmp, JSON.stringify(doc, null, 2), {
-                mode: 0o600,
-                flag: "wx",
-            });
-            renameSync(tmp, this.#vaultPath);
-        } finally {
-            rmSync(tmp, { force: true });
-        }
+        const doc: VaultFileDocument = { entries, version: VAULT_SCHEMA_VERSION };
+        writePrivateAtomicSync(this.#vaultPath, JSON.stringify(doc, null, 2));
     }
 
     #pruneExpiredAll(now: number): boolean {
@@ -495,5 +473,15 @@ function decodeStrictUtf8(bytes: Uint8Array): string | undefined {
         return STRICT_UTF8_DECODER.decode(bytes);
     } catch {
         return undefined;
+    }
+}
+
+function writePrivateAtomicSync(filePath: string, content: Buffer | string): void {
+    const tmp = `${filePath}.${randomUUID()}`;
+    try {
+        writeFileSync(tmp, content, { mode: 0o600, flag: "wx" });
+        renameSync(tmp, filePath);
+    } finally {
+        rmSync(tmp, { force: true });
     }
 }

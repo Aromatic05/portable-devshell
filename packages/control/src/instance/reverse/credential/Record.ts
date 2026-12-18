@@ -16,20 +16,6 @@ export interface ReverseCredentialRecord {
     version: 1;
 }
 
-export function parseCredentialRecord(raw: string): ReverseCredentialRecord {
-    const value = JSON.parse(raw) as Partial<ReverseCredentialRecord>;
-    if (
-        value.version !== 1 ||
-        typeof value.instance !== "string" ||
-        (value.enrollmentState !== "pending" &&
-            value.enrollmentState !== "enrolled" &&
-            value.enrollmentState !== "revoked")
-    ) {
-        throw new Error("Invalid reverse credential record.");
-    }
-    return value as ReverseCredentialRecord;
-}
-
 export function normalizeDeviceCode(value: string): string {
     return value.replaceAll("-", "").trim().toUpperCase();
 }

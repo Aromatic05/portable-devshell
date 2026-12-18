@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ControlStreamBinding } from "@portable-devshell/extension/control";
+import type { CodeObjectBinding } from "@portable-devshell/extension/code";
 import type { ExtensionPointSandboxBridge } from "../../../../src/extension/registration/PointRegistry.ts";
 import { ExtensionWorkerProcessControl } from "../../../../src/extension/api/cap/worker/Process.ts";
 import { ExtensionSandboxWorkerProcessBridge } from "../../../../src/extension/sandbox/bridge/WorkerProcesses.ts";
-import { controlStreamsExtensionPointDefinition, controlStreamsSandboxCodec } from "../../../../src/extension/api/point/control/Stream.ts";
+import { capabilityObjectsExtensionPointDefinition, capabilityObjectsSandboxCodec } from "../../../../src/extension/api/point/capability/index.ts";
 
 test("owned worker process resolves resource paths, transfers bytes and releases its instance lease", async () => {
     let leases = 0;
@@ -75,27 +75,30 @@ test("owned worker process resolves resource paths, transfers bytes and releases
     await bridge.close(id);
 });
 
-test("control stream sandbox preserves binary frame bytes", async () => {
+test("capability object stream sandbox preserves binary frame bytes", async () => {
     const validation = { codeDirectory: "/browser", extensionId: "browser", id: "browser-frames" };
     const frame = Uint8Array.of(255, 216, 0, 128, 255, 217);
-    const binding: ControlStreamBinding = async stream => { await stream.write(frame); };
+    const binding: CodeObjectBinding = {
+        invoke: async () => null,
+        subscribe: async (stream) => { await stream.write(frame); },
+    };
     const bridge: ExtensionPointSandboxBridge = {
         async invokeBinding(_pointId, _id, input, options) {
-            return controlStreamsSandboxCodec.invokeBinding(binding, input, options!.signal!, {
+            return capabilityObjectsSandboxCodec.invokeBinding(binding, input, options!.signal!, {
                 ...validation,
                 requestInterface: (operation, value) => options!.interfacePort!.request(operation, value),
             });
         },
     };
-    const proxy = controlStreamsExtensionPointDefinition.createSandboxBinding!(
-        controlStreamsSandboxCodec.describeBinding(binding, validation), validation, bridge,
-    ) as ControlStreamBinding;
+    const proxy = capabilityObjectsExtensionPointDefinition.createSandboxBinding!(
+        capabilityObjectsSandboxCodec.describeBinding(binding, validation), validation, bridge,
+    ) as CodeObjectBinding;
     const received: Uint8Array[] = [];
-    await proxy({
+    await proxy.subscribe!({
         send: async () => { throw new Error("Expected a binary frame."); },
         write: async bytes => { received.push(new Uint8Array(bytes)); },
         close: async () => {},
-    }, {}, { destination: "@control", peer: "web", requestId: "frame", signal: new AbortController().signal });
+    }, {}, { audience: "native", localOwner: true, parentCallId: "parent", peer: "web", requestId: "frame", signal: new AbortController().signal });
     assert.deepEqual(received, [frame]);
 });
 

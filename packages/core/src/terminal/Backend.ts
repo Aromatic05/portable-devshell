@@ -1,8 +1,9 @@
 import { StringDecoder } from "node:string_decoder";
 import {
-    STREAM_GAP_CODE,
     TRANSPORT_RPC_RESULT_UNCERTAIN_CODE,
     type TerminalInspectResult,
+    Errors,
+    isStreamGapError,
 } from "@portable-devshell/shared";
 import type {
     WorkerTerminalPort,
@@ -479,7 +480,7 @@ class WorkerTerminalProcess implements TerminalProcess {
             });
         });
         this.#resumeTail = current.catch((error: unknown) => {
-            if (epoch === this.#connectionEpoch) this.#fail(asError(error));
+            if (epoch === this.#connectionEpoch) this.#fail(Errors.toError(error));
         });
     }
 
@@ -799,15 +800,6 @@ function isControlLeaseLost(error: unknown): boolean {
     );
 }
 
-function isStreamGapError(error: unknown): boolean {
-    return (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        (error as { code?: unknown }).code === STREAM_GAP_CODE
-    );
-}
-
 function isTemporaryAttachError(error: unknown): boolean {
     const { code, retryable } = (error ?? {}) as {
         code?: unknown;
@@ -820,8 +812,4 @@ function isTemporaryAttachError(error: unknown): boolean {
         code === "process.hostFailed" ||
         code === "terminal.bridgeFailed"
     );
-}
-
-function asError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
 }

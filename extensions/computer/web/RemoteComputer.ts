@@ -34,7 +34,8 @@ export class RemoteComputer {
                 signal,
             ),
     });
-    private readonly port = createPortClient(this.server.endpoint, "@control", "computer");
+    private readonly port = createPortClient(this.server.endpoint, "@control", "object");
+    private readonly viewerPath = "/extensions/computer/capabilities/computer-viewer";
     private subscription?: AbortController;
     private peerConnection?: RTCPeerConnection;
     private webrtcViewer?: { instance: string; viewerId: string };
@@ -48,7 +49,7 @@ export class RemoteComputer {
 
     async request<T>(op: string, payload?: Record<string, unknown>): Promise<T> {
         await this.connect();
-        return this.port.request<T>("request", { op, ...payload });
+        return this.port.request<T>("invoke", { path: this.viewerPath, method: "request", input: { op, ...payload } });
     }
 
     stop(): void {
@@ -110,7 +111,7 @@ export class RemoteComputer {
             onLinkChange?.("relay");
             let stream: Awaited<ReturnType<typeof this.port.open>> | undefined;
             try {
-                stream = await this.port.open("frames", { instance }, currentRelay.signal);
+                stream = await this.port.open("subscribe", { path: this.viewerPath, input: { instance } }, currentRelay.signal);
                 const decoder = new WireDecoder();
                 while (!currentRelay.signal.aborted && !controller.signal.aborted) {
                     const data = await stream.read();

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { join } from "node:path";
 import { inspect } from "node:util";
 import type { TestContext } from "node:test";
 import { ControlPathHome, Endpoint, LocalChannel, createInstanceTransport, createServerTransport, normalizeConfigInstanceDraft, toConfigInstanceDraft } from "@portable-devshell/shared";
 import { Control } from "../../../src/Control.ts";
 import { ControlFactory } from "../../../src/Factory.ts";
 import { ControlConfigStore } from "../../../src/config/store/index.ts";
+import { ObjectRegistry } from "../../../src/object/Public.ts";
 import { resolveTestWorkerBinary, workerPathEnvironmentName } from "../../../../../test/TestPlatformSupport.ts";
 import { staleWorkerFixture } from "./Round5WorkerFixture.ts";
 
@@ -28,11 +28,17 @@ export async function controlDebtFixture(t: TestContext, home: string) {
     const worker = await staleWorkerFixture(home);
     const store = new ControlConfigStore();
     await store.readOrCreate(home);
-    const file = new ControlPathHome(home).lifecycleCleanupFile;
-    await mkdir(dirname(file), { recursive: true });
     const generationId = "round5-stale-generation";
-    await writeFile(file, JSON.stringify([{ generationId, createdAt: "2026-10-20T00:00:00.000Z", operation: "delete",
-        instance: toConfigInstanceDraft(normalizeConfigInstanceDraft({ name: "round5-delete", provider: "local", mcp: { enabled: false } })) }]));
+    const seedRegistry = new ObjectRegistry(join(new ControlPathHome(home).controlHomeDir, "control.sqlite3"));
+    await seedRegistry.state<Record<string, unknown>>("/instances/cleanup-debt", "instances.cleanupDebt", {}, "sqlite").update(() => ({
+        [generationId]: {
+            createdAt: "2026-10-20T00:00:00.000Z",
+            generationId,
+            instance: toConfigInstanceDraft(normalizeConfigInstanceDraft({ name: "round5-delete", provider: "local", mcp: { enabled: false } })),
+            operation: "delete",
+        },
+    }));
+    seedRegistry.dispose();
     const warnings: string[] = [];
     t.mock.method(console, "warn", (...args: unknown[]) => { warnings.push(inspect(args, { depth: 12 })); });
     const control = new Control({ configStore: store, factory: new ControlFactory({ builtinExtensionSources: [] }), homeDirectory: home, xdgRuntimeDir: home });

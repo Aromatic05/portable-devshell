@@ -8,8 +8,14 @@ import type { MessageStream } from "../transport/packet/Stream.js";
 import { STREAM_QUEUE_MAX_MESSAGES } from "../transport/packet/Queue.js";
 import type { InstanceName } from "../types/Instance.js";
 import type { JsonValue } from "../types/Json.js";
+import { Errors } from "../util/Errors.js";
+import { Input } from "../util/Input.js";
 
 export const STREAM_GAP_CODE = "stream.gap";
+
+export function isStreamGapError(error: unknown): boolean {
+    return Errors.code(error) === STREAM_GAP_CODE;
+}
 
 export interface StreamGap {
     /** Sequence the subscription asked to resume from. */
@@ -112,7 +118,7 @@ export class EventStreamReader<Event> implements EventStreamPort<Event> {
                 }
             }
             if (envelope.name === "seed") {
-                const payload = record(envelope.payload);
+                const payload = Input.asRecord(envelope.payload);
                 const events = Array.isArray(payload?.events) ? payload.events : [];
                 if (events.length > STREAM_QUEUE_MAX_MESSAGES) {
                     const error = {
@@ -174,7 +180,7 @@ export function readStreamGap(error: unknown): StreamGap | undefined {
 export function readStreamGapPayload(
     payload: JsonValue | undefined,
 ): StreamGap | undefined {
-    const value = record(payload);
+    const value = Input.asRecord(payload);
     const fromSeq = readNumber(value, "requestedFromSeq");
     const lastSeq = readNumber(value, "latestSeq");
     const nextSeq = readNumber(value, "oldestAvailableSeq");
@@ -196,12 +202,6 @@ function streamError(error: {
             ? {}
             : { retryable: error.retryable }),
     });
-}
-
-function record(value: unknown): Record<string, JsonValue> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? (value as Record<string, JsonValue>)
-        : undefined;
 }
 
 function readNumber(
@@ -267,6 +267,15 @@ export class EventSubscription<Event> {
         if (this.#active) return;
         this.#active = true;
         void this.#run(++this.#runGeneration);
+    }
+
+    wake(fromSeq?: number): void {
+        if (!this.#active || this.#retryTimer === undefined) return;
+        clearTimeout(this.#retryTimer);
+        this.#retryTimer = undefined;
+        this.#attempt = 0;
+        if (fromSeq !== undefined) this.#cursor = Math.max(1, fromSeq);
+        void this.#run(this.#runGeneration);
     }
 
     stop(): void {
@@ -438,7 +447,7 @@ export class InstanceEventSubscription<
 function readInstanceEventRecord(
     value: JsonValue | undefined,
 ): InstanceEventRecord {
-    const event = record(value);
+    const event = Input.asRecord(value);
     if (
         event === undefined ||
         typeof event.at !== "string" ||

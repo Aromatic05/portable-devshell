@@ -1,224 +1,87 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { controlErrorCodes, createRemoteError, type ReverseMigrationDirective } from "@portable-devshell/shared";
+import type { ObjectRegistry, StateNode } from "../../../object/Api.js";
+import { openRegistryState } from "../../../object/Public.js";
 
-import {
-    ControlPathHome,
-    controlErrorCodes,
-    createRemoteError,
-    type ReverseMigrationDirective,
-} from "@portable-devshell/shared";
-
-import {
-    createReverseCredentialFileSecurity,
-    type ReverseCredentialFileSecurity,
-} from "../credential/FileSecurity.js";
-import { atomicWriteJson, isMissing } from "../../../util/Fs.js";
-
-interface StoredMigrationFile {
-    directive: ReverseMigrationDirective;
-    version: 1;
-}
+const STATE_PATH = "/network/reverse/migration";
 
 export class ReverseMigrationStore {
-    readonly #filePath: string;
-    readonly #fileSecurity: ReverseCredentialFileSecurity;
-    #operationQueue: Promise<unknown> = Promise.resolve();
+    readonly #state: StateNode<ReverseMigrationDirective | null>;
 
-    constructor(
-        homeDirectory?: string,
-        fileSecurity: ReverseCredentialFileSecurity = createReverseCredentialFileSecurity(),
-    ) {
-        this.#fileSecurity = fileSecurity;
-        const paths = new ControlPathHome(homeDirectory);
-        this.#filePath = join(paths.reverseDir, "migration.json");
+    constructor(objectRegistry: ObjectRegistry) {
+        this.#state = openRegistryState(
+            objectRegistry,
+            STATE_PATH,
+            "network.reverse.migration",
+            null,
+        );
     }
 
-    async getDirective(): Promise<ReverseMigrationDirective | null> {
-        return await this.#exclusive(async () => await this.#read());
+
+    async getDirective(): Promise<ReverseMigrationDirective | null> { return this.#state.get(); }
+
+    async startMigration(input: { controllerUrl: string; spkiSha256?: string; targetInstances?: readonly string[] }): Promise<ReverseMigrationDirective> {
+        const url = validateTargetControllerUrl(input.controllerUrl);
+        const spki = input.spkiSha256?.trim() || undefined;
+        const directive: ReverseMigrationDirective = {
+            completedInstances: [],
+            controllerUrl: url,
+            createdAt: new Date().toISOString(),
+            failedInstances: {},
+            migrationId: randomUUID(),
+            ...(input.targetInstances === undefined ? {} : { targetInstances: [...new Set(input.targetInstances)].sort() }),
+            ...(spki === undefined ? {} : { spkiSha256: spki }),
+        };
+        await this.#state.update(() => directive);
+        return structuredClone(directive);
     }
 
-    async startMigration(input: {
-        controllerUrl: string;
-        spkiSha256?: string;
-        targetInstances?: readonly string[];
-    }): Promise<ReverseMigrationDirective> {
-        return await this.#exclusive(async () => {
-            const url = validateTargetControllerUrl(input.controllerUrl);
-            const spki = normalizeSpki(input.spkiSha256);
-            const directive: ReverseMigrationDirective = {
-                completedInstances: [],
-                controllerUrl: url,
-                createdAt: new Date().toISOString(),
-                failedInstances: {},
-                migrationId: randomUUID(),
-                ...(input.targetInstances === undefined
-                    ? {}
-                    : {
-                          targetInstances: [
-                              ...new Set(input.targetInstances),
-                          ].sort(),
-                      }),
-                ...(spki === undefined ? {} : { spkiSha256: spki }),
-            };
-            await this.#write(directive);
-            return structuredClone(directive);
+    async cancelMigration(): Promise<{ cancelled: boolean; migrationId?: string }> {
+        let result: { cancelled: boolean; migrationId?: string } = { cancelled: false };
+        await this.#state.update((current) => {
+            if (current === null) return null;
+            result = { cancelled: true, migrationId: current.migrationId };
+            return null;
         });
+        return result;
     }
 
-    async cancelMigration(): Promise<{
-        cancelled: boolean;
-        migrationId?: string;
-    }> {
-        return await this.#exclusive(async () => {
-            const existing = await this.#read();
-            if (existing === null) return { cancelled: false };
-            await rm(this.#filePath, { force: true });
-            return { cancelled: true, migrationId: existing.migrationId };
-        });
-    }
-
-    async recordInstanceOutcome(
-        migrationId: string,
-        instance: string,
-        ok: boolean,
-        error?: string,
-    ): Promise<ReverseMigrationDirective | null> {
-        return await this.#exclusive(async () => {
-            const current = await this.#read();
-            if (
-                current === null ||
-                current.migrationId !== migrationId ||
-                (current.targetInstances !== undefined &&
-                    !current.targetInstances.includes(instance))
-            ) {
+    async recordInstanceOutcome(migrationId: string, instance: string, ok: boolean, error?: string): Promise<ReverseMigrationDirective | null> {
+        let updated: ReverseMigrationDirective | null = null;
+        await this.#state.update((current) => {
+            if (current === null || current.migrationId !== migrationId || (current.targetInstances !== undefined && !current.targetInstances.includes(instance))) {
+                updated = current;
                 return current;
             }
-            // A delayed failure from an earlier attempt must not undo a confirmed receipt.
-            if (current.completedInstances.includes(instance)) return current;
+            if (current.completedInstances.includes(instance)) { updated = current; return current; }
             const completed = new Set(current.completedInstances);
             const failed = { ...current.failedInstances };
-            if (ok) {
-                completed.add(instance);
-                delete failed[instance];
-            } else {
-                failed[instance] = (error ?? "migration failed").slice(0, 240);
-            }
-            const next: ReverseMigrationDirective = {
-                ...current,
-                completedInstances: [...completed].sort(),
-                failedInstances: failed,
-            };
-            await this.#write(next);
-            return structuredClone(next);
+            if (ok) { completed.add(instance); delete failed[instance]; }
+            else failed[instance] = (error ?? "migration failed").slice(0, 240);
+            updated = { ...current, completedInstances: [...completed].sort(), failedInstances: failed };
+            return updated;
         });
+        return updated === null ? null : structuredClone(updated);
     }
 
-    /**
-     * Server-side commit arbitration: runs on the exact same serialized queue as
-     * startMigration and cancelMigration. Returns true iff migrationId is still
-     * the active directive and targets this Instance. Completion is recorded
-     * only by the Worker's acknowledgement after persisting its new address.
-     */
-    async commitInstance(
-        migrationId: string,
-        instance: string,
-    ): Promise<boolean> {
-        return await this.#exclusive(async () => {
-            const current = await this.#read();
-            return (
-                current !== null &&
-                current.migrationId === migrationId &&
-                (current.targetInstances === undefined ||
-                    current.targetInstances.includes(instance))
-            );
+    async commitInstance(migrationId: string, instance: string): Promise<boolean> {
+        let ok = false;
+        await this.#state.update((current) => {
+            ok = current !== null && current.migrationId === migrationId && (current.targetInstances === undefined || current.targetInstances.includes(instance));
+            return current;
         });
-    }
-
-    async #read(): Promise<ReverseMigrationDirective | null> {
-        try {
-            const raw = await readFile(this.#filePath, "utf8");
-            const parsed = JSON.parse(raw) as Partial<StoredMigrationFile>;
-            if (
-                parsed.version !== 1 ||
-                parsed.directive === undefined ||
-                typeof parsed.directive.migrationId !== "string" ||
-                typeof parsed.directive.controllerUrl !== "string" ||
-                typeof parsed.directive.createdAt !== "string" ||
-                !Array.isArray(parsed.directive.completedInstances) ||
-                (parsed.directive.targetInstances !== undefined &&
-                    (!Array.isArray(parsed.directive.targetInstances) ||
-                        parsed.directive.targetInstances.some(
-                            (name) => typeof name !== "string",
-                        ))) ||
-                typeof parsed.directive.failedInstances !== "object" ||
-                parsed.directive.failedInstances === null
-            ) {
-                return null;
-            }
-            return parsed.directive;
-        } catch (error) {
-            if (isMissing(error)) return null;
-            throw error;
-        }
-    }
-
-    async #write(directive: ReverseMigrationDirective): Promise<void> {
-        const dir = dirname(this.#filePath);
-        await mkdir(dir, { mode: 0o700, recursive: true });
-        await this.#fileSecurity.secureDirectory(dir);
-        const payload: StoredMigrationFile = { directive, version: 1 };
-        await atomicWriteJson(this.#filePath, payload, {
-            beforeRename: (temp) => this.#fileSecurity.secureFile(temp),
-            spaces: 2,
-            syncDir: false,
-            trailingNewline: false,
-        });
-    }
-
-    async #exclusive<T>(operation: () => Promise<T>): Promise<T> {
-        const next = this.#operationQueue.then(operation, operation);
-        this.#operationQueue = next.then(
-            () => undefined,
-            () => undefined,
-        );
-        return await next;
+        return ok;
     }
 }
 
 function validateTargetControllerUrl(raw: string): string {
     const trimmed = raw.trim().replace(/\/+$/u, "");
     let parsed: URL;
-    try {
-        parsed = new URL(trimmed);
-    } catch {
-        throw createRemoteError({
-            code: controlErrorCodes.configValidationFailed,
-            message: "Migration target controllerUrl must be a valid URL.",
-            retryable: false,
-        });
-    }
-    const isLoopback =
-        parsed.hostname === "127.0.0.1" ||
-        parsed.hostname === "localhost" ||
-        parsed.hostname === "::1" ||
-        parsed.hostname === "[::1]";
-    if (
-        parsed.protocol !== "https:" &&
-        !(parsed.protocol === "http:" && isLoopback)
-    ) {
-        throw createRemoteError({
-            code: controlErrorCodes.configValidationFailed,
-            message:
-                "Migration target controllerUrl must use https:// (or http:// for loopback).",
-            retryable: false,
-        });
+    try { parsed = new URL(trimmed); }
+    catch { throw createRemoteError({ code: controlErrorCodes.configValidationFailed, message: "Migration target controllerUrl must be a valid URL.", retryable: false }); }
+    const isLoopback = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "::1" || parsed.hostname === "[::1]";
+    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopback)) {
+        throw createRemoteError({ code: controlErrorCodes.configValidationFailed, message: "Migration target controllerUrl must use https:// (or http:// for loopback).", retryable: false });
     }
     return trimmed;
-}
-
-function normalizeSpki(value: string | undefined): string | undefined {
-    if (value === undefined) return undefined;
-    const trimmed = value.trim();
-    return trimmed.length === 0 ? undefined : trimmed;
 }

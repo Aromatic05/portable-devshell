@@ -944,7 +944,7 @@ import {
             },
         ]);
         assert.equal(
-            harness.domains.messageHistory.state.instances.alpha?.entries?.length,
+            harness.domains.messages.state.instances.alpha?.entries?.length,
             1,
         );
         harness.domains.setMessages("alpha", [

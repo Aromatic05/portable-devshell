@@ -1,7 +1,8 @@
 import {
-    isInstanceControlPermissionsSubsetOf, isRemoteAclSubsetOf, isRemoteInstanceAllowed,
-    parseDelegatedInstanceSecurity, statelessMcpContextId, type ControlInstanceAdminOperation,
+    isRemoteInstanceAllowed, statelessMcpContextId, type ControlInstanceAdminOperation,
+    Input,
 } from "@portable-devshell/shared";
+import { validateDelegatedInstanceSecurity } from "../../../instance/Public.js";
 import type { ExtensionConfig, ExtensionJsonValue } from "@portable-devshell/extension";
 import type {
     ExtensionArtifactCapability, ExtensionArtifactDirectoryCommitInput, ExtensionArtifactShareInput,
@@ -17,7 +18,7 @@ import type {
     ExtensionInstanceManageCapability, ExtensionInstanceObserveCapability,
 } from "@portable-devshell/extension/instance";
 import type { ExtensionSecretCapability } from "@portable-devshell/extension/secret";
-import type { ExtensionServiceCallContext, ExtensionServiceCapability } from "@portable-devshell/extension/service";
+import type { ExtensionObjectCallContext, ExtensionObjectCapability } from "@portable-devshell/extension/object";
 import type { ToolCallHistoryCapability } from "@portable-devshell/extension/toolcall";
 import type { ExtensionWorkerProcessStartInput } from "@portable-devshell/extension/worker";
 
@@ -33,7 +34,7 @@ import type {
     SandboxAssetProjectInput, SandboxCapabilityOp, SandboxCapabilityOutput, SandboxConfigUpdateInput,
     SandboxDatabaseExecuteInput, SandboxInstanceEventPublishInput, SandboxInstanceReadLogsInput,
     SandboxInstanceWatchInput, SandboxProcessSendInput, SandboxProcessStartInput,
-    SandboxProcessTerminateInput, SandboxServiceCallInput, SandboxToolCallHistoryReadInput,
+    SandboxProcessTerminateInput, SandboxObjectHasInput, SandboxObjectInvokeInput, SandboxToolCallHistoryReadInput,
     SandboxWorkerCallInput, SandboxWorkerOpenInput,
 } from "./Protocol.js";
 import type { ExtensionSandboxWorkerProcessBridge } from "./WorkerProcesses.js";
@@ -66,7 +67,7 @@ export interface SandboxCapabilityDispatcherOptions {
     resolveInvocationToken?: (token: string) => ResolvedSandboxInvocationToken | undefined;
     secrets?: ExtensionSecretCapability;
     send: (message: ExtensionHostToSandboxMessage) => void;
-    services?: ExtensionServiceCapability;
+    objects?: ExtensionObjectCapability;
     sessions: ExtensionSandboxWorkerSessions;
     toolCallHistory: ToolCallHistoryCapability;
     workerProcesses: ExtensionSandboxWorkerProcessBridge;
@@ -217,7 +218,7 @@ export class SandboxCapabilityDispatcher {
             const sourcePolicy = assertModelArtifactTarget(scope, source, true);
             const targetPolicy = target === undefined ? undefined : assertModelArtifactTarget(scope, target, true);
             if (authority !== source) throw new Error(`Model ${label} cannot override authorityInstance to ${authority}.`);
-            return compact({
+            return Input.compact({
                 createdByContextId: scope.effectiveContextId,
                 ownerInstanceId: sourcePolicy.instanceId,
                 targetInstanceId: targetPolicy?.instanceId,
@@ -227,7 +228,7 @@ export class SandboxCapabilityDispatcher {
         const scopedArtifacts = options.artifacts as ScopedArtifactCapability;
         const db = () => requireCap(options.database, "Database capability");
         const secrets = () => requireCap(options.secrets, "secrets capability");
-        const services = () => requireCap(options.services, "services capability");
+        const objects = () => requireCap(options.objects, "objects capability");
 
         const byField = <R>(field: string, fn: (value: string) => R | Promise<R>) =>
             async (_ctx: CapabilityDispatchContext, input: unknown) => await fn(readStringField(input, field));
@@ -344,7 +345,7 @@ export class SandboxCapabilityDispatcher {
             "assets.listBundles": () => options.assets.listBundles(),
             "assets.projectBundle": bySpec<SandboxAssetProjectInput, Awaited<ReturnType<ExtensionAssetCapability["projectBundle"]>>>(
                 "assets.projectBundle", ASSET_PROJECT_SPEC,
-                (v, { signal }) => options.assets.projectBundle({ ...compact({ overwrite: v.overwrite }), generation: v.generation, signal, target: { ...v.target } }),
+                (v, { signal }) => options.assets.projectBundle({ ...Input.compact({ overwrite: v.overwrite }), generation: v.generation, signal, target: { ...v.target } }),
             ),
             "assets.removeBundle": byField("generation", async (g) => { await options.assets.removeBundle(g); }),
             "assets.resolveBundle": byField("generation", (g) => options.assets.resolveBundle(g)),
@@ -365,7 +366,7 @@ export class SandboxCapabilityDispatcher {
             ),
             "database.execute": bySpec<SandboxDatabaseExecuteInput, ReturnType<ExtensionDatabaseCapabilityControl["execute"]>>(
                 "database.execute", DB_EXECUTE_SPEC,
-                (p) => db().execute(p.id, { ...compact({ parameters: p.parameters }), mode: p.mode, sql: p.sql } as ExtensionSqlCommand, p.transaction),
+                (p) => db().execute(p.id, { ...Input.compact({ parameters: p.parameters }), mode: p.mode, sql: p.sql } as ExtensionSqlCommand, p.transaction),
             ),
             "database.open": byField("name", (n) => db().openHandle(n)),
 
@@ -422,17 +423,15 @@ export class SandboxCapabilityDispatcher {
             "secrets.has": byField("key", (k) => secrets().has(k)),
             "secrets.list": () => secrets().list(),
 
-            "services.call": async (ctx, input) => {
-                assertNotAborted(ctx, "services.call");
-                const v = parseSpec<SandboxServiceCallInput>(input, "services.call", SERVICE_CALL_SPEC);
-                const context: ExtensionServiceCallContext = enforceScope
-                    ? buildAuthoritativeServiceCallContext(ctx.scope, v.context, ctx.signal, options.resolveInstancePolicy, options.isInstanceMasked)
+            "objects.has": bySpec<SandboxObjectHasInput, boolean>("objects.has", { method: "ne?", path: "ne" }, (v) => objects().has(v.path, v.method)),
+            "objects.invoke": async (ctx, input) => {
+                assertNotAborted(ctx, "objects.invoke");
+                const v = parseSpec<SandboxObjectInvokeInput>(input, "objects.invoke", OBJECT_INVOKE_SPEC);
+                const context: ExtensionObjectCallContext = enforceScope
+                    ? buildAuthoritativeObjectCallContext(ctx.scope, v.path, v.context, ctx.signal, options.resolveInstancePolicy, options.isInstanceMasked)
                     : { ...(v.context ?? {}), localOwner: false, signal: ctx.signal };
-                return await services().call({ ...compact({ input: v.input }), context, operation: v.operation, serviceId: v.serviceId });
+                return await objects().invoke({ ...Input.compact({ input: v.input }), context, method: v.method, path: v.path });
             },
-            "services.has": byField("serviceId", (id) => services().has(id)),
-            "services.list": (_ctx, input) =>
-                services().list(input === undefined ? undefined : parseSpec<{ extensionId?: string }>(input, "services.list", { extensionId: "ne?" }).extensionId),
 
             "toolCallHistory.listInstances": () => options.toolCallHistory.listInstances(),
             "toolCallHistory.read": bySpec<SandboxToolCallHistoryReadInput, Awaited<ReturnType<ToolCallHistoryCapability["read"]>>>(
@@ -554,11 +553,6 @@ type FieldSpec =
     | { readonly optional?: true; readonly parse: (value: unknown, field: string) => unknown };
 type RecordSpec = Readonly<Record<string, FieldSpec>>;
 
-const compact = <T extends Record<string, unknown>>(entries: T): { [K in keyof T]?: Exclude<T[K], undefined> } => {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(entries)) if (v !== undefined) out[k] = v;
-    return out as { [K in keyof T]?: Exclude<T[K], undefined> };
-};
 const requireRecord = (input: unknown, label: string): Record<string, unknown> => {
     if (typeof input !== "object" || input === null || Array.isArray(input)) {
         throw new TypeError(`Extension sandbox capability ${label} input must be an object.`);
@@ -665,24 +659,30 @@ const WORKER_PROC_START_SPEC: RecordSpec = {
     cwd: nested("cwd", RESOURCE_PATH_SPEC, true), executable: nested("executable", RESOURCE_PATH_SPEC), instance: "ne",
 };
 // Never trust sandbox-reported `localOwner`; `allowedExtensions` is accepted strictly as voluntary attenuation.
-const SERVICE_CALL_SPEC: RecordSpec = {
-    context: nested("services.call.context", { allowedExtensions: "strArr?", ctxId: "str?", instance: "str?", requestId: "str?", workspace: "str?" }, true),
-    input: "any?", operation: "ne", serviceId: "ne",
+const OBJECT_INVOKE_SPEC: RecordSpec = {
+    context: nested("objects.invoke.context", { allowedExtensions: "strArr?", ctxId: "str?", instance: "str?", requestId: "str?", workspace: "str?" }, true),
+    input: "any?", method: "ne", path: "ne",
 };
 
-function buildAuthoritativeServiceCallContext(
+function buildAuthoritativeObjectCallContext(
     scope: ExtensionPointSandboxInvocationScope | undefined,
-    hint: SandboxServiceCallInput["context"],
+    path: string,
+    hint: SandboxObjectInvokeInput["context"],
     signal: AbortSignal,
     resolveInstancePolicy?: (entryInstance: string) => SandboxInstanceControlPolicy | undefined,
     isInstanceMasked?: (ctxId: string, instance: string) => boolean,
-): ExtensionServiceCallContext {
+): ExtensionObjectCallContext {
+    const pathInstance = /^\/instances\/([^/]+)(?:\/|$)/u.exec(path.trim())?.[1];
     if (scope === undefined) {
+        if (pathInstance !== undefined) throw new Error(`Target instance ${pathInstance} is not accessible from this space.`);
         // Background / non-invocation callback: never carries Owner, Context, or targeting authority.
         return {
-            ...compact({ allowedExtensions: hint?.allowedExtensions === undefined ? undefined : [...hint.allowedExtensions], requestId: hint?.requestId }),
+            ...Input.compact({ allowedExtensions: hint?.allowedExtensions === undefined ? undefined : [...hint.allowedExtensions], requestId: hint?.requestId }),
             localOwner: false, signal,
         };
+    }
+    if (pathInstance !== undefined && hint?.instance !== undefined && pathInstance !== hint.instance) {
+        throw new Error(`Object path instance ${pathInstance} does not match context instance ${hint.instance}.`);
     }
     const allowedExtensions = scope.allowedExtensions === undefined
         ? (hint?.allowedExtensions === undefined ? undefined : [...hint.allowedExtensions])
@@ -691,21 +691,22 @@ function buildAuthoritativeServiceCallContext(
           : scope.allowedExtensions.filter((id) => hint.allowedExtensions!.includes(id));
     const resolvedCtxId = scope.localOwner ? (scope.ctxId ?? hint?.ctxId) : scope.ctxId;
     const entryInstance = scope.entryInstance ?? scope.instance;
+    const requestedInstance = hint?.instance ?? pathInstance;
     let resolvedInstance = scope.instance;
-    if (hint?.instance !== undefined) {
+    if (requestedInstance !== undefined) {
         if (!scope.localOwner) {
             const policy = entryInstance === undefined ? undefined : resolveInstancePolicy?.(entryInstance);
-            if (entryInstance === undefined || (hint.instance !== entryInstance && (policy === undefined || !isRemoteInstanceAllowed(entryInstance, hint.instance, policy.remoteAcl)))) {
-                throw new Error(`Target instance ${hint.instance} is not accessible from ${entryInstance ?? "this space"}.`);
+            if (entryInstance === undefined || (requestedInstance !== entryInstance && (policy === undefined || !isRemoteInstanceAllowed(entryInstance, requestedInstance, policy.remoteAcl)))) {
+                throw new Error(`Target instance ${requestedInstance} is not accessible from ${entryInstance ?? "this space"}.`);
             }
         }
-        resolvedInstance = hint.instance;
+        resolvedInstance = requestedInstance;
     }
     if (!scope.localOwner && resolvedCtxId !== undefined && resolvedInstance !== undefined && isInstanceMasked?.(resolvedCtxId, resolvedInstance) === true) {
         throw new Error(`Instance ${resolvedInstance} is masked in this Context.`);
     }
     return {
-        ...compact({
+        ...Input.compact({
             allowedExtensions, ctxId: resolvedCtxId,
             entryInstance: !scope.localOwner ? entryInstance : undefined,
             instance: resolvedInstance,
@@ -718,14 +719,6 @@ function buildAuthoritativeServiceCallContext(
 
 function assertDraftSecurityWithinEntry(draft: ExtensionJsonValue, entryInstance: string, policy: SandboxInstanceControlPolicy): void {
     if (typeof draft !== "object" || draft === null || Array.isArray(draft)) return;
-    const { controlInstances, remote } = parseDelegatedInstanceSecurity((draft as Record<string, unknown>).security);
-    if (!isRemoteAclSubsetOf(remote, policy.remoteAcl)) {
-        throw new Error(`Created instance security.remote cannot exceed ${entryInstance}'s remote ACL.`);
-    }
-    if (!isInstanceControlPermissionsSubsetOf(
-        { ...(controlInstances === undefined ? {} : { control: { instances: controlInstances } }), ...(remote === undefined ? {} : { remote }) },
-        { control: { instances: policy.controlInstances }, ...(policy.remoteAcl === undefined ? {} : { remote: policy.remoteAcl }) },
-    )) {
-        throw new Error(`Created instance security.control.instances cannot exceed ${entryInstance}'s mounted instance administration permissions.`);
-    }
+    const violation = validateDelegatedInstanceSecurity((draft as Record<string, unknown>).security, entryInstance, policy);
+    if (violation !== undefined) throw new Error(violation.message);
 }

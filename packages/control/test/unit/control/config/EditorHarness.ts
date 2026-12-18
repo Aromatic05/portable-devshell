@@ -1,10 +1,10 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { ConfigEditorCoordinator } from "../../../../src/config/editor/index.ts";
 import { ConfigEngine } from "../../../../src/config/engine/index.ts";
 import type { ConfigEngineOptions } from "../../../../src/config/engine/Api.ts";
 import { HttpEndpointPreflight } from "../../../../src/config/engine/Http.ts";
-import { InstanceChangeHub } from "../../../../src/instance/Change.ts";
+import { ObjectRegistry } from "../../../../src/object/Public.ts";
 import { InstanceRegistry } from "../../../../src/instance/Registry.ts";
 import {
     InstanceEditorCoordinator as ProductionInstanceEditorCoordinator,
@@ -54,17 +54,19 @@ export async function captureWarnings(operation: () => Promise<unknown>): Promis
 }
 
 export class TestInstanceEditorCoordinator extends ProductionInstanceEditorCoordinator {
-    readonly changes: InstanceChangeHub;
-    constructor(options: Pick<InstanceEditorCoordinatorOptions, "engine" | "instanceRegistry"> & Partial<InstanceEditorCoordinatorOptions>) {
-        const changes = options.instanceChanges ?? new InstanceChangeHub();
-        super({ ...testRuntimeHooks(), instanceChanges: changes, ...options });
-        this.changes = changes;
+    readonly objectRegistry: ObjectRegistry;
+    constructor(options: Pick<InstanceEditorCoordinatorOptions, "engine" | "instanceRegistry"> & Partial<InstanceEditorCoordinatorOptions> & { cleanupDebtFile?: string }) {
+        const { cleanupDebtFile, ...rest } = options;
+        const objectRegistry = rest.objectRegistry
+            ?? (cleanupDebtFile ? new ObjectRegistry(join(dirname(cleanupDebtFile), "control.sqlite3")) : new ObjectRegistry());
+        super({ ...testRuntimeHooks(), objectRegistry, ...rest });
+        this.objectRegistry = objectRegistry;
     }
 }
 
 export type EditorHarnessOptions = Partial<
-    Pick<ConfigEngineOptions, "changeHub" | "configStore" | "runtimeApply" | "runtimePreflight"> &
-    Pick<InstanceEditorCoordinatorOptions, "cleanupDebtFile" | "createRuntimeInstance" | "detachContextInstance" | "mcp" | "reconcileContextInstanceCleanup">
+    Pick<ConfigEngineOptions, "configStore" | "onConfigChange" | "runtimeApply" | "runtimePreflight"> &
+    Pick<InstanceEditorCoordinatorOptions, "createRuntimeInstance" | "detachContextInstance" | "mcp" | "reconcileContextInstanceCleanup"> & { cleanupDebtFile?: string }
 > & {
     config?: ControlConfig;
     instances?: Instance[];
@@ -84,7 +86,7 @@ export function createEditorHarness(options: EditorHarnessOptions = {}) {
         getConfig: () => config,
         runtimePreflight: options.runtimePreflight ?? (options.noopPreflight ? { async assertAvailable() {} } : new HttpEndpointPreflight()),
         setConfig: (nextConfig) => { config = nextConfig; },
-        ...(options.changeHub ? { changeHub: options.changeHub } : {}),
+        ...(options.onConfigChange ? { onConfigChange: options.onConfigChange } : {}),
         ...(options.runtimeApply ? { runtimeApply: options.runtimeApply } : {}),
     });
     const instances = new TestInstanceEditorCoordinator({

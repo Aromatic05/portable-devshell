@@ -6,21 +6,17 @@ import {
     toConfigView,
     type ControlConfig,
     type JsonValue,
+    KeyedMutex,
 } from "@portable-devshell/shared";
 
 import { ControlConfigValidator } from "./Validator.js";
 import { coupledRuntimeChanges } from "./RuntimeChanges.js";
-import {
-    ControlConfigMutationLock,
-    type ControlConfigMutationRunner,
-} from "./Lock.js";
 import { buildApplyResult, type ConfigApplyChange } from "./Result.js";
 import {
     ConfigRegistry,
     createCoreConfigRegistry,
     type ConfigDomainDefinition,
 } from "../domain/Registry.js";
-import { ConfigChangeHub } from "../change/Config.js";
 import { diffConfigPaths } from "../Path.js";
 import {
     ControlConfigCommitUncertainError,
@@ -30,11 +26,12 @@ import {
 import type {
     ConfigEngineOptions,
     ConfigRuntimeChangeSet,
+    ControlConfigMutationRunner,
     ControlConfigWriter,
 } from "./Api.js";
 
 export class ConfigEngine {
-    readonly #changeHub?: ConfigChangeHub;
+    readonly #onConfigChange?: (paths: readonly string[]) => void;
     readonly #configStore: ControlConfigWriter;
     readonly #getConfig: () => ControlConfig;
     readonly #getRestartControlRequired: () => boolean;
@@ -53,7 +50,7 @@ export class ConfigEngine {
     #reconciliationTimer?: ReturnType<typeof setTimeout>;
 
     constructor(options: ConfigEngineOptions) {
-        this.#changeHub = options.changeHub;
+        this.#onConfigChange = options.onConfigChange;
         this.#configStore = options.configStore;
         this.#getConfig = options.getConfig;
         this.#getRestartControlRequired =
@@ -61,8 +58,10 @@ export class ConfigEngine {
         this.#homeDirectory = options.homeDirectory;
         this.#markRestartControlRequired =
             options.markRestartControlRequired ?? (() => undefined);
-        this.#mutationRunner =
-            options.mutationRunner ?? new ControlConfigMutationLock();
+        const fallbackLock = options.mutationRunner ? undefined : new KeyedMutex();
+        this.#mutationRunner = options.mutationRunner ?? {
+            runExclusive: (operation) => fallbackLock!.run("config.toml", operation),
+        };
         this.#registry = options.registry ?? createCoreConfigRegistry();
         this.#runtimeApply = options.runtimeApply;
         this.#runtimePreflight =
@@ -247,12 +246,13 @@ export class ConfigEngine {
         previous: ControlConfig,
         next: ControlConfig,
     ): void {
-        this.#changeHub?.publish([
+        const unique = [...new Set([
             ...diffConfigPaths(previous.control, next.control, "control"),
             ...diffConfigPaths(previous.instances, next.instances, "instances"),
             ...diffConfigPaths(previous.mcp, next.mcp, "mcp"),
             ...diffConfigPaths(previous.web, next.web, "web"),
-        ]);
+        ])].sort();
+        if (unique.length > 0) this.#onConfigChange?.(unique);
     }
 
     readInput<T>(read: () => T): T {

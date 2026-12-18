@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import type { OAuthApprovalRequest } from "@portable-devshell/shared";
 
 import type { BoxModel } from "../../../../layout/Box.js";
@@ -211,17 +212,11 @@ function oauthApprovalConfig(reader: TuiDomainReader): {
     mode: "token" | "tui";
     tokenConfigured: boolean;
 } {
-    const mcp = asRecord(reader.config.view?.mcp);
-    const oauth2 = asRecord(mcp?.oauth2);
+    const mcp = Input.asRecord(reader.config.view?.mcp);
+    const oauth2 = Input.asRecord(mcp?.oauth2);
     const mode = oauth2?.approval === "token" ? "token" : "tui";
     return {
         mode,
         tokenConfigured: mode === "token" && typeof oauth2?.token === "string",
     };
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? (value as Record<string, unknown>)
-        : undefined;
 }

@@ -1,9 +1,9 @@
 import { StringDecoder } from "node:string_decoder";
 import {
-    STREAM_GAP_CODE,
     type TerminalAttachment,
     type TerminalSessionDescriptor,
     type TerminalTransport,
+    isStreamGapError,
 } from "@portable-devshell/shared";
 
 const CTRL_RBRACKET = 0x1d;
@@ -355,11 +355,4 @@ export async function attachControlTerminal(
             );
         }
     }
-}
-
-function isStreamGapError(error: Error): boolean {
-    return (
-        "code" in error &&
-        (error as { code?: unknown }).code === STREAM_GAP_CODE
-    );
 }

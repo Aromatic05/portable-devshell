@@ -1,3 +1,4 @@
+import { Errors, Input } from "@portable-devshell/shared";
 import type {
     ArtifactSourceDescriptor,
     ArtifactViewImageResult,
@@ -350,7 +351,7 @@ export class TuiCommandDispatcherAudit {
                 overlay.imageSessionId === sessionId &&
                 session.requestToken === token
             ) {
-                const message = readErrorMessage(error);
+                const message = Errors.message(error);
                 this.#store.replaceTopOverlay({
                     ...overlay,
                     body: `${session.baseBody}\n\nImage preview${multi ? ` [${index + 1}/${count}]` : ""} unavailable: ${message}`,
@@ -411,13 +412,13 @@ function readFileReadStoredImageRequests(
     record: ToolCallRecord,
     defaultInstance: string,
 ): Extract<TuiArtifactViewImageRequest, { imageRef: string }>[] {
-    if (!isRecord(record.output) || !Array.isArray(record.output.files)) {
+    if (!Input.isRecord(record.output) || !Array.isArray(record.output.files)) {
         return [];
     }
     const requests: Extract<TuiArtifactViewImageRequest, { imageRef: string }>[] =
         [];
     for (const fileValue of record.output.files) {
-        if (!isRecord(fileValue) || !Array.isArray(fileValue.images)) continue;
+        if (!Input.isRecord(fileValue) || !Array.isArray(fileValue.images)) continue;
         const path =
             typeof fileValue.path === "string" && fileValue.path.length > 0
                 ? fileValue.path
@@ -425,7 +426,7 @@ function readFileReadStoredImageRequests(
         const totalInFile = fileValue.images.length;
         for (let index = 0; index < totalInFile; index += 1) {
             const imageValue = fileValue.images[index];
-            if (!isRecord(imageValue)) continue;
+            if (!Input.isRecord(imageValue)) continue;
             const imageRef =
                 typeof imageValue.imageRef === "string" &&
                 imageValue.imageRef.length > 0
@@ -484,7 +485,7 @@ function formatFileReadImageName(
 function readStoredArtifactViewImageRequest(
     value: JsonValue | undefined,
 ): Extract<TuiArtifactViewImageRequest, { imageRef: string }> | undefined {
-    if (!isRecord(value)) return undefined;
+    if (!Input.isRecord(value)) return undefined;
     const imageRef =
         typeof value.imageRef === "string" && value.imageRef.length > 0
             ? value.imageRef
@@ -505,7 +506,7 @@ function readArtifactSourceDescriptor(
     const source = readArtifactViewImageRequest(value);
     if (source === undefined || source.instance === undefined) return undefined;
     const type =
-        isRecord(value) &&
+        Input.isRecord(value) &&
         (value.type === "artifact" ||
             value.type === "file" ||
             value.type === "directory")
@@ -521,7 +522,7 @@ function readArtifactSourceDescriptor(
 function readArtifactViewImageSource(
     value: JsonValue | undefined,
 ): TuiArtifactViewImageSourceRequest | undefined {
-    if (!isRecord(value)) return undefined;
+    if (!Input.isRecord(value)) return undefined;
     return readArtifactViewImageRequest(value.source);
 }
 
@@ -554,14 +555,4 @@ function readArtifactViewImageRequest(
               ...(workspace === undefined ? {} : { workspace }),
           }
         : { handle, ...(instance === undefined ? {} : { instance }) };
-}
-
-function isRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readErrorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
 }

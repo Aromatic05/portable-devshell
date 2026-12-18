@@ -1,3 +1,4 @@
+import { Errors, Fs } from "@portable-devshell/shared";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { join, sep } from "node:path";
@@ -10,7 +11,6 @@ import type {
     ExtensionSqlRow,
     ExtensionSqlValue,
 } from "@portable-devshell/extension/database";
-import { assertPlainDirectory, isMissing } from "../../../../util/Fs.js";
 
 type Handle = {
     allowTransaction: boolean;
@@ -261,7 +261,7 @@ export class ExtensionDatabaseCapabilityControl implements ExtensionDatabaseCapa
                     if (error.code !== "EEXIST") throw error;
                 },
             );
-            await assertPlainDirectory(
+            await Fs.assertPlainDirectory(
                 directory,
                 "Extension database directory",
                 (msg) => new Error(msg),
@@ -273,7 +273,7 @@ export class ExtensionDatabaseCapabilityControl implements ExtensionDatabaseCapa
             );
         const file = join(parent, parts.at(-1)! + ".sqlite3");
         const existing = await lstat(file).catch((error: unknown) => {
-            if (isMissing(error)) return undefined;
+            if (Errors.isEnoent(error)) return undefined;
             throw error;
         });
         if (
@@ -285,6 +285,9 @@ export class ExtensionDatabaseCapabilityControl implements ExtensionDatabaseCapa
     }
 }
 
+const isSafeFiniteNumber = (value: unknown): value is number =>
+    typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER;
+
 function checkedValues(
     input: readonly ExtensionSqlValue[] | undefined,
 ): SQLInputValue[] {
@@ -292,16 +295,8 @@ function checkedValues(
     if (!Array.isArray(input) || input.length > 4096)
         throw new TypeError("Database parameters must be a bounded array.");
     return input.map((value) => {
-        if (value === null || typeof value === "string") return value;
-        if (
-            typeof value === "number" &&
-            Number.isFinite(value) &&
-            Math.abs(value) <= Number.MAX_SAFE_INTEGER
-        )
-            return value;
-        throw new TypeError(
-            "Database parameter must be a finite safe-range number, string, or null.",
-        );
+        if (value === null || typeof value === "string" || isSafeFiniteNumber(value)) return value;
+        throw new TypeError("Database parameter must be a finite safe-range number, string, or null.");
     });
 }
 
@@ -311,18 +306,8 @@ function readRow(input: unknown): ExtensionSqlRow | null {
         throw new TypeError("Invalid SQLite row.");
     const row: ExtensionSqlRow = {};
     for (const [key, value] of Object.entries(input)) {
-        if (value === null || typeof value === "string") row[key] = value;
-        else if (
-            typeof value === "number" &&
-            Number.isFinite(value) &&
-            Math.abs(value) <= Number.MAX_SAFE_INTEGER
-        )
-            row[key] = value;
-        else if (
-            typeof value === "bigint" &&
-            Number.isSafeInteger(Number(value))
-        )
-            row[key] = Number(value);
+        if (value === null || typeof value === "string" || isSafeFiniteNumber(value)) row[key] = value;
+        else if (typeof value === "bigint" && Number.isSafeInteger(Number(value))) row[key] = Number(value);
         else throw new TypeError(`Unsupported SQLite result in column ${key}.`);
     }
     return row;
@@ -337,82 +322,39 @@ function connectionFacade(
     const direct = (command: ExtensionSqlCommand, transaction?: string) =>
         runtime.execute(id, command, transaction);
     const serial = <T>(job: () => Promise<T>): Promise<T> => {
-        if (closed)
-            return Promise.reject(new Error("Database connection is closed."));
+        if (closed) return Promise.reject(new Error("Database connection is closed."));
         const result = tail.then(job);
         tail = result.catch(() => undefined);
         return result;
     };
+    const cmd = (mode: "all" | "get" | "run", sql: string, parameters?: readonly ExtensionSqlValue[]): ExtensionSqlCommand =>
+        parameters === undefined ? { mode, sql } : { mode, parameters, sql };
     const queries = (token?: string): ExtensionDatabaseConnection => ({
-        all: async <T extends ExtensionSqlRow>(
-            sql: string,
-            parameters?: readonly ExtensionSqlValue[],
-        ) =>
-            direct(
-                {
-                    mode: "all",
-                    sql,
-                    ...(parameters === undefined ? {} : { parameters }),
-                },
-                token,
-            ) as T[],
-        close: async () => {
-            throw new Error(
-                "Cannot close a transaction-bound database connection.",
-            );
-        },
-        exec: async (sql: string) => {
-            direct({ mode: "exec", sql }, token);
-        },
-        get: async <T extends ExtensionSqlRow>(
-            sql: string,
-            parameters?: readonly ExtensionSqlValue[],
-        ) =>
-            (direct(
-                {
-                    mode: "get",
-                    sql,
-                    ...(parameters === undefined ? {} : { parameters }),
-                },
-                token,
-            ) as T | null) ?? undefined,
+        all: async <T extends ExtensionSqlRow>(sql: string, parameters?: readonly ExtensionSqlValue[]) =>
+            direct(cmd("all", sql, parameters), token) as T[],
+        close: async () => { throw new Error("Cannot close a transaction-bound database connection."); },
+        exec: async (sql: string) => { direct({ mode: "exec", sql }, token); },
+        get: async <T extends ExtensionSqlRow>(sql: string, parameters?: readonly ExtensionSqlValue[]) =>
+            (direct(cmd("get", sql, parameters), token) as T | null) ?? undefined,
         run: async (sql: string, parameters?: readonly ExtensionSqlValue[]) =>
-            (
-                direct(
-                    {
-                        mode: "run",
-                        sql,
-                        ...(parameters === undefined ? {} : { parameters }),
-                    },
-                    token,
-                ) as { changes: number }
-            ).changes,
-        transaction: async () => {
-            throw new Error("Nested database transactions are not supported.");
-        },
+            (direct(cmd("run", sql, parameters), token) as { changes: number }).changes,
+        transaction: async () => { throw new Error("Nested database transactions are not supported."); },
     });
     const base = queries();
     return {
-        all: async <T extends ExtensionSqlRow>(
-            sql: string,
-            params?: readonly ExtensionSqlValue[],
-        ) => serial(async () => base.all<T>(sql, params)),
+        all: <T extends ExtensionSqlRow>(sql: string, params?: readonly ExtensionSqlValue[]) =>
+            serial(() => base.all<T>(sql, params)),
         close: async () => {
             if (closed) return;
             closed = true;
             await tail;
             runtime.closeHandle(id);
         },
-        exec: async (sql: string) => serial(async () => base.exec(sql)),
-        get: async <T extends ExtensionSqlRow>(
-            sql: string,
-            params?: readonly ExtensionSqlValue[],
-        ) => serial(async () => base.get<T>(sql, params)),
-        run: async (sql: string, params?: readonly ExtensionSqlValue[]) =>
-            serial(async () => base.run(sql, params)),
-        transaction: async <T>(
-            operation: (database: ExtensionDatabaseConnection) => Promise<T>,
-        ) =>
+        exec: (sql: string) => serial(() => base.exec(sql)),
+        get: <T extends ExtensionSqlRow>(sql: string, params?: readonly ExtensionSqlValue[]) =>
+            serial(() => base.get<T>(sql, params)),
+        run: (sql: string, params?: readonly ExtensionSqlValue[]) => serial(() => base.run(sql, params)),
+        transaction: <T>(operation: (database: ExtensionDatabaseConnection) => Promise<T>) =>
             serial(async () => {
                 const token = runtime.begin(id);
                 let result: T;

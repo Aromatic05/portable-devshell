@@ -1,3 +1,4 @@
+import { Errors } from "../../util/Errors.js";
 import type { Channel } from "../endpoint/channel/Channel.js";
 import { TRANSPORT_PROTOCOL_INVALID_FRAME_CODE } from "../Error.js";
 import {
@@ -113,7 +114,7 @@ export class FrameProtocol implements FrameStreamHost {
             return stream;
         } catch (error) {
             if (this.#stream === stream) this.#stream = undefined;
-            stream.fail(normalizeError(error));
+            stream.fail(Errors.toError(error));
             throw error;
         }
     }
@@ -137,7 +138,7 @@ export class FrameProtocol implements FrameStreamHost {
         try {
             this.#channel.close(error);
         } catch (cause) {
-            error ??= normalizeError(cause);
+            error ??= Errors.toError(cause);
         }
         this.#finish(error);
     }
@@ -256,7 +257,7 @@ export class FrameProtocol implements FrameStreamHost {
             for (const frame of this.#frames.push(data))
                 this.#acceptFrame(frame);
         } catch (error) {
-            this.#connectionError(normalizeError(error).message);
+            this.#connectionError(Errors.toError(error).message);
         }
     }
 
@@ -281,7 +282,7 @@ export class FrameProtocol implements FrameStreamHost {
                 try {
                     stream.markRemoteFinished();
                 } catch (error) {
-                    throw this.#connectionError(normalizeError(error).message);
+                    throw this.#connectionError(Errors.toError(error).message);
                 }
                 return;
             }
@@ -307,7 +308,7 @@ export class FrameProtocol implements FrameStreamHost {
                     stream.spendReceiveCredit(frame.data.byteLength);
                     stream.addIncoming(frame.data);
                 } catch (error) {
-                    throw this.#connectionError(normalizeError(error).message);
+                    throw this.#connectionError(Errors.toError(error).message);
                 }
                 break;
             case "window":
@@ -320,7 +321,7 @@ export class FrameProtocol implements FrameStreamHost {
                 try {
                     stream.markRemoteFinished();
                 } catch (error) {
-                    throw this.#connectionError(normalizeError(error).message);
+                    throw this.#connectionError(Errors.toError(error).message);
                 }
                 this.#cleanupIfClosed(stream);
                 break;
@@ -373,7 +374,7 @@ export class FrameProtocol implements FrameStreamHost {
         });
         this.#writeTail = write.catch(() => undefined);
         return write.catch((error) => {
-            const normalized = normalizeError(error);
+            const normalized = Errors.toError(error);
             this.#finish(normalized);
             throw normalized;
         });
@@ -484,10 +485,6 @@ function protocolError(message: string): Error {
         code: TRANSPORT_PROTOCOL_INVALID_FRAME_CODE,
         retryable: false,
     });
-}
-
-function normalizeError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
 }
 
 export {

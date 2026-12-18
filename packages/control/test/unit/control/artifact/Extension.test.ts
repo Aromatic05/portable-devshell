@@ -10,6 +10,8 @@ import {
     type JsonValue,
 } from "@portable-devshell/shared";
 
+import { ObjectRegistry } from "../../../../src/object/Public.ts";
+
 import { createArtifactRuntime } from "../../../../src/artifact/index.ts";
 import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
 
@@ -79,7 +81,9 @@ async function harness(t: test.TestContext) {
     await writeFile(join(source, "SKILL.md"), "# Review\n", "utf8");
     const target = new MemoryArtifactReceiver();
     const config = createDefaultControlConfig();
+    const objectRegistry = new ObjectRegistry();
     const runtime = createArtifactRuntime({
+        objectRegistry,
         config: () => config,
         controlPaths: new ControlPathHome(home),
         homeDirectory: home,
@@ -93,7 +97,8 @@ async function harness(t: test.TestContext) {
     });
     await runtime.start();
     t.after(async () => {
-        await runtime.stop().catch(() => undefined);
+        await runtime.stop();
+        objectRegistry.dispose();
         await rm(root, { force: true, recursive: true });
     });
     return { runtime, source, target };
@@ -147,9 +152,11 @@ test("Artifact startup can be retried after initialization is repaired", async (
     const home = join(root, "home");
     const artifacts = join(home, ".devshell", "control", "artifacts");
     await mkdir(join(artifacts, "shares"), { recursive: true });
-    await writeFile(join(artifacts, "transfers"), "blocked", "utf8");
+    await writeFile(join(artifacts, "images"), "blocked", "utf8");
     const config = createDefaultControlConfig();
+    const objectRegistry = new ObjectRegistry();
     const runtime = createArtifactRuntime({
+        objectRegistry,
         config: () => config,
         controlPaths: new ControlPathHome(home),
         homeDirectory: home,
@@ -160,13 +167,14 @@ test("Artifact startup can be retried after initialization is repaired", async (
         } as never,
     });
     t.after(async () => {
-        await runtime.stop().catch(() => undefined);
+        await runtime.stop();
+        objectRegistry.dispose();
         await rm(root, { force: true, recursive: true });
     });
 
     await assert.rejects(runtime.start());
     await runtime.stop();
-    await rm(join(artifacts, "transfers"));
+    await rm(join(artifacts, "images"));
     await runtime.start();
     assert.ok(runtime.service);
 });

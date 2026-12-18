@@ -71,6 +71,7 @@ class ArtifactRuntimeState implements ArtifactRuntime {
                     );
                 return configured?.name;
             },
+            objectRegistry: options.objectRegistry,
             shareUrl: (token) => artifactShareUrl(this.#shareHttpBaseUrl, token),
             storageDir: this.#controlPaths.artifactsDir,
         });

@@ -49,7 +49,7 @@ function port(): DebugApi {
 
 test("debug routes accept only local-owner CLI connections", async () => {
     const spec = createDebugControlObject(port());
-    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/debug" };
+    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/debug/patches" };
 
     assert.deepEqual(
         await spec.handler(
@@ -90,7 +90,7 @@ test("debug load forwards source only after local ownership is established", asy
         return patch();
     };
     const spec = createDebugControlObject(service);
-    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/debug" };
+    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/debug/patches" };
 
     await spec.handler(
         handle,

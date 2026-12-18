@@ -1,6 +1,5 @@
-import { statelessMcpContextId } from "@portable-devshell/shared";
+import { statelessMcpContextId, Format } from "@portable-devshell/shared";
 import type { TuiAppState } from "../../../../../state/store/Model.js";
-import { workspaceFolderName } from "../../../../presentation/Workspace.js";
 import { currentTuiRoute } from "../../../../../state/route/State.js";
 import type { TuiSidebarContextEntry } from "../../../../../state/Ui.js";
 import type { TuiDomainReader } from "../../../../../app/control/Reader.js";
@@ -22,7 +21,7 @@ export function selectTuiAuditSidebarEntries(
             ? "Stateless"
             : context.workspace === undefined
               ? context.label
-              : workspaceFolderName(context.workspace),
+              : Format.workspaceName(context.workspace),
     );
     const labelCounts = new Map<string, number>();
     for (const label of baseLabels) {

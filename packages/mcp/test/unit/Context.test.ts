@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
 import { ContextRegistry as McpContextRegistry } from "../../../control/src/context/registry/index.ts";
+import { ObjectRegistry } from "../../../control/src/object/Public.ts";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
+
+const readPersistedState = (registry: McpContextRegistry) =>
+    registry.objectRegistry.getState<{ live: Record<string, Record<string, unknown>> }>("/contexts/state")!.get();
 
 test("McpContextRegistry persists active contexts and renews their sliding expiry", async () => {
     const root = await createTestTempDirectory("context");
@@ -66,7 +70,7 @@ test("McpContextRegistry persists active contexts and renews their sliding expir
             )?.workspace,
             "/remote-workspace",
         );
-        assert.match(await readFile(filePath, "utf8"), /ctx-persisted/u);
+        assert.match(JSON.stringify(readPersistedState(reloaded)), /ctx-persisted/u);
     } finally {
         await rm(root, { force: true, recursive: true });
     }
@@ -170,17 +174,9 @@ test("McpContextRegistry keeps remote handles private and makes masking durable 
         assert.equal("maskedInstances" in publicRecord, false);
         assert.equal("remoteInstanceHandles" in publicRecord, false);
 
-        const persisted = JSON.parse(await readFile(filePath, "utf8")) as {
-            contexts?: Array<{
-                maskedInstances?: string[];
-                remoteInstanceHandles?: Array<{
-                    handle: string;
-                    instance: string;
-                }>;
-            }>;
-        };
-        assert.deepEqual(persisted.contexts?.[0]?.maskedInstances, ["beta"]);
-        assert.deepEqual(persisted.contexts?.[0]?.remoteInstanceHandles, [
+        const persisted = Object.values(readPersistedState(registry).live);
+        assert.deepEqual(persisted[0]?.maskedInstances, ["beta"]);
+        assert.deepEqual(persisted[0]?.remoteInstanceHandles, [
             { handle: currentReference!.handle!, instance: "alpha" },
             { handle: first!.handle!, instance: "beta" },
         ]);
@@ -239,7 +235,7 @@ test("McpContextRegistry batches sliding lease persistence until the durable lea
             "1970-01-01T00:01:10.000Z",
         );
         assert.equal(
-            JSON.parse(await readFile(filePath, "utf8")).contexts[0].expiresAt,
+            Object.values(readPersistedState(registry).live)[0]?.expiresAt,
             "1970-01-01T00:01:00.000Z",
         );
 
@@ -248,7 +244,7 @@ test("McpContextRegistry batches sliding lease persistence until the durable lea
             principal: "subject",
         });
         assert.equal(
-            JSON.parse(await readFile(filePath, "utf8")).contexts[0].expiresAt,
+            Object.values(readPersistedState(registry).live)[0]?.expiresAt,
             "1970-01-01T00:01:31.000Z",
         );
     } finally {
@@ -404,95 +400,13 @@ test("McpContextRegistry keeps external bindings private and does not retire the
             }))?.ctxId,
             current.ctxId,
         );
-        assert.match(await readFile(filePath, "utf8"), /test\/session/u);
-        assert.match(await readFile(filePath, "utf8"), /chat-session-1/u);
+        assert.match(JSON.stringify(readPersistedState(reloaded)), /test\/session/u);
+        assert.match(JSON.stringify(readPersistedState(reloaded)), /chat-session-1/u);
         assert.equal(
             (await reloaded.list()).some(
                 (record) => "externalBindings" in record,
             ),
             false,
-        );
-    } finally {
-        await rm(root, { force: true, recursive: true });
-    }
-});
-
-test("McpContextRegistry rejects legacy persisted external selectors that lack canonical bindings", async () => {
-    const root = await createTestTempDirectory(
-        "context-legacy-openai-selector",
-    );
-    const filePath = join(root, "contexts.json");
-    try {
-        await writeFile(
-            filePath,
-            JSON.stringify({
-                contexts: [
-                    {
-                        createdAt: "2026-08-19T00:00:00.000Z",
-                        ctxId: "ctx-legacy-session",
-                        environments: [
-                            { instance: "demo-local", workspace: "/workspace" },
-                        ],
-                        expiresAt: "2026-08-21T00:00:00.000Z",
-                        instance: "demo-local",
-                        lastAccessedAt: "2026-08-19T00:00:00.000Z",
-                        openAiSessionId: "chat-session-legacy",
-                        principal: "subject-1",
-                        status: "active",
-                        workspace: "/workspace",
-                    },
-                ],
-                version: 1,
-            }),
-        );
-        const registry = new McpContextRegistry({
-            filePath,
-            now: () => Date.parse("2026-08-20T00:00:00.000Z"),
-        });
-        await assert.rejects(
-            registry.initialize(),
-            /legacy external identity without canonical externalBindings/u,
-        );
-    } finally {
-        await rm(root, { force: true, recursive: true });
-    }
-});
-
-test("McpContextRegistry fails closed for malformed legacy external selectors", async () => {
-    const root = await createTestTempDirectory(
-        "context-malformed-legacy-binding",
-    );
-    const filePath = join(root, "contexts.json");
-    try {
-        await writeFile(
-            filePath,
-            JSON.stringify({
-                contexts: [
-                    {
-                        createdAt: "2026-08-19T00:00:00.000Z",
-                        ctxId: "ctx-malformed-session",
-                        environments: [
-                            { instance: "demo-local", workspace: "/workspace" },
-                        ],
-                        expiresAt: "2026-08-21T00:00:00.000Z",
-                        externalSelector: { kind: "openai/session", value: "" },
-                        instance: "demo-local",
-                        lastAccessedAt: "2026-08-19T00:00:00.000Z",
-                        principal: "subject-1",
-                        status: "active",
-                        workspace: "/workspace",
-                    },
-                ],
-                version: 1,
-            }),
-        );
-        const registry = new McpContextRegistry({
-            filePath,
-            now: () => Date.parse("2026-08-20T00:00:00.000Z"),
-        });
-        await assert.rejects(
-            registry.initialize(),
-            /legacy external identity without canonical externalBindings/u,
         );
     } finally {
         await rm(root, { force: true, recursive: true });
@@ -513,7 +427,7 @@ test("McpContextRegistry rolls back in-memory mutations when persistence fails",
             idFactory: () => "ctx-create-failure",
         });
         await createRegistry.initialize();
-        await mkdir(createPath);
+        createRegistry.objectRegistry.dispose();
 
         await assert.rejects(createRegistry.create(binding));
         assert.deepEqual(await createRegistry.list(), []);
@@ -525,8 +439,7 @@ test("McpContextRegistry rolls back in-memory mutations when persistence fails",
         });
         await updateRegistry.initialize();
         await updateRegistry.create(binding);
-        await rm(updatePath, { force: true });
-        await mkdir(updatePath);
+        updateRegistry.objectRegistry.dispose();
 
         await assert.rejects(updateRegistry.disable("ctx-update-failure"));
         const listed = await updateRegistry.list();
@@ -561,8 +474,7 @@ test("McpContextRegistry rolls back in-memory mutations when persistence fails",
             ],
             principal: "local",
         });
-        await rm(atomicPath, { force: true });
-        await mkdir(atomicPath);
+        atomicRegistry.objectRegistry.dispose();
 
         await assert.rejects(
             atomicRegistry.attachEnvironment(
@@ -1040,65 +952,49 @@ test("McpContextRegistry fails closed on malformed persisted environment cleanup
     );
     const filePath = join(root, "contexts.json");
     try {
-        await writeFile(
-            filePath,
-            JSON.stringify({
-                contexts: [
-                    {
-                        createdAt: "2026-08-20T00:00:00.000Z",
-                        ctxId: "ctx-cleanup-invalid",
-                        environments: [
-                            { instance: "alpha", workspace: "/alpha" },
-                        ],
-                        expiresAt: "2026-08-21T00:00:00.000Z",
-                        instance: "alpha",
-                        lastAccessedAt: "2026-08-20T00:00:00.000Z",
-                        pendingEnvironmentCleanup: {
-                            instance: "beta",
-                            kind: "instance_reference",
-                        },
-                        principal: "local",
-                        status: "active",
-                        workspace: "/alpha",
-                    },
-                ],
-                version: 1,
-            }),
-        );
+        const seed1 = new ObjectRegistry(join(root, "control.sqlite3"));
+        await seed1.state<Record<string, unknown>>("/contexts/state", "contexts.state", { archived: {}, live: {} }, "sqlite").update(() => ({
+            archived: {},
+            live: {
+                "ctx-cleanup-invalid": {
+                    createdAt: "2026-08-20T00:00:00.000Z",
+                    ctxId: "ctx-cleanup-invalid",
+                    environments: [{ instance: "alpha", workspace: "/alpha" }],
+                    expiresAt: "2026-08-21T00:00:00.000Z",
+                    lastAccessedAt: "2026-08-20T00:00:00.000Z",
+                    pendingEnvironmentCleanup: { instance: "beta", kind: "instance_reference" },
+                    principal: "local",
+                    status: "active",
+                },
+            },
+        }));
+        seed1.dispose();
 
         const registry = new McpContextRegistry({ filePath });
         await assert.rejects(registry.initialize());
+        registry.close();
 
-        await writeFile(
-            filePath,
-            JSON.stringify({
-                contexts: [
-                    {
-                        createdAt: "2026-08-20T00:00:00.000Z",
-                        ctxId: "ctx-cleanup-invalid-record",
-                        environments: [
-                            { instance: "alpha", workspace: "/alpha" },
-                        ],
-                        expiresAt: "2026-08-21T00:00:00.000Z",
-                        instance: "alpha",
-                        lastAccessedAt: "2026-08-20T00:00:00.000Z",
-                        pendingEnvironmentCleanup: [
-                            {
-                                instance: "beta",
-                                kind: "instance_reference",
-                            },
-                        ],
-                        principal: 7,
-                        status: "active",
-                        workspace: "/alpha",
-                    },
-                ],
-                version: 1,
-            }),
-        );
+        const seed2 = new ObjectRegistry(join(root, "control.sqlite3"));
+        await seed2.state<Record<string, unknown>>("/contexts/state", "contexts.state", { archived: {}, live: {} }, "sqlite").update(() => ({
+            archived: {},
+            live: {
+                "ctx-cleanup-invalid-record": {
+                    createdAt: "2026-08-20T00:00:00.000Z",
+                    ctxId: "ctx-cleanup-invalid-record",
+                    environments: [{ instance: "alpha", workspace: "/alpha" }],
+                    expiresAt: "2026-08-21T00:00:00.000Z",
+                    lastAccessedAt: "2026-08-20T00:00:00.000Z",
+                    pendingEnvironmentCleanup: [{ instance: "beta", kind: "instance_reference" }],
+                    principal: 7,
+                    status: "active",
+                },
+            },
+        }));
+        seed2.dispose();
 
         const malformedRecord = new McpContextRegistry({ filePath });
         await assert.rejects(malformedRecord.initialize());
+        malformedRecord.close();
     } finally {
         await rm(root, { force: true, recursive: true });
     }

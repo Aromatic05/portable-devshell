@@ -2,8 +2,7 @@ import { lstat, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { inspectAuditDatabase, migrateAuditDatabase } from "@portable-devshell/core";
-import { ControlPathHome } from "@portable-devshell/shared";
-import { isMissing } from "../util/Fs.js";
+import { ControlPathHome, Errors } from "@portable-devshell/shared";
 
 /**
  * Discover all persisted Instance audit databases, including disabled Instances.
@@ -22,7 +21,7 @@ export async function inspectAuditMigration(
     const deferredFiles: string[] = [];
     for (const entry of await readdir(root, { withFileTypes: true }).catch(
         (error: unknown) => {
-            if (isMissing(error)) return [];
+            if (Errors.isEnoent(error)) return [];
             throw error;
         },
     )) {
@@ -80,7 +79,7 @@ export async function migrateAuditState(
 
 async function lstatIfExists(path: string): Promise<Awaited<ReturnType<typeof lstat>> | undefined> {
     return await lstat(path).catch((error: unknown) => {
-        if (isMissing(error)) return undefined;
+        if (Errors.isEnoent(error)) return undefined;
         throw error;
     });
 }

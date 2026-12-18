@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { ContextViewModel } from "../../src/workspace/context/ViewModel.ts";
-import type { ContextChangeEvent, ContextSnapshot } from "../../src/workspace/context/Revision.ts";
+import type { ContextChangeEvent, ContextSnapshot } from "../../src/workspace/context/Transport.ts";
 import { createContextTransport, type ContextTransport } from "../../src/workspace/context/Transport.ts";
 import type { EventStreamPort, StreamMessage } from "../../src/client/Stream.ts";
 import type { ContextRecord } from "../../src/workspace/context/Model.ts";

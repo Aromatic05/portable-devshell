@@ -1,3 +1,4 @@
+import { CliArgs } from "../Args.js";
 import {
     generateOAuth2ApprovalToken,
     type ConfigView,
@@ -12,11 +13,11 @@ export function parseOAuthCommand(argv: readonly string[]): CliParsedCommand {
         case "help":
         case "--help":
         case "-h":
-            return expectNoExtra(argv, { kind: "help", topic: "oauth" });
+            return CliArgs.expectNoExtra(argv, { kind: "help", topic: "oauth" });
         case "status":
-            return expectNoExtra(argv, { kind: "oauth.status" });
+            return CliArgs.expectNoExtra(argv, { kind: "oauth.status" });
         case "list":
-            return expectNoExtra(argv, { kind: "oauth.list" });
+            return CliArgs.expectNoExtra(argv, { kind: "oauth.list" });
         case "approval":
             return parseOAuthApprovalCommand(argv.slice(1));
         case "approve":
@@ -26,7 +27,7 @@ export function parseOAuthCommand(argv: readonly string[]): CliParsedCommand {
                     `oauth ${argv[0]} requires <approvalId>`,
                 );
             return {
-                approvalId: required(argv[1], "approvalId is required"),
+                approvalId: CliArgs.required(argv[1], "approvalId is required"),
                 decision: argv[0],
                 kind: "oauth.decide",
             };
@@ -42,11 +43,11 @@ function parseOAuthApprovalCommand(argv: readonly string[]): CliParsedCommand {
         case "status":
             return expectNoExtraOrEmpty(argv, { kind: "oauth.approval.status" });
         case "tui":
-            return expectNoExtra(argv, { kind: "oauth.approval.tui" });
+            return CliArgs.expectNoExtra(argv, { kind: "oauth.approval.tui" });
         case "token":
-            return expectNoExtra(argv, { kind: "oauth.approval.token" });
+            return CliArgs.expectNoExtra(argv, { kind: "oauth.approval.token" });
         case "rotate":
-            return expectNoExtra(argv, { kind: "oauth.approval.rotate" });
+            return CliArgs.expectNoExtra(argv, { kind: "oauth.approval.rotate" });
         default:
             throw CliRenderError.usage(
                 `${`Unknown oauth approval command: ${argv[0] ?? ""}`.trim()}\n\n${renderCliTopicUsage("oauth")}`,
@@ -59,19 +60,6 @@ function expectNoExtraOrEmpty<T extends CliParsedCommand>(
     value: T,
 ): T {
     if (argv.length > 1)
-        throw CliRenderError.usage(`Unexpected arguments for ${argv[0]}`);
-    return value;
-}
-
-function required(value: string | undefined, message: string): string {
-    if (value) return value;
-    throw CliRenderError.usage(message);
-}
-function expectNoExtra<T extends CliParsedCommand>(
-    argv: readonly string[],
-    value: T,
-): T {
-    if (argv.length !== 1)
         throw CliRenderError.usage(`Unexpected arguments for ${argv[0]}`);
     return value;
 }

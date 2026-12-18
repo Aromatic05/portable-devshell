@@ -1,8 +1,7 @@
-import { contextErrorCodes, controlErrorCodes, createRemoteError, isRemoteInstanceAllowed, runtimeErrorCodes, toRemoteErrorBody, type EnvironmentTransport, type InstanceRuntimeTransport, type JsonValue, type ContextEnvironment, type ContextEnvironmentCleanup, type ProcessTransport, } from "@portable-devshell/shared";
+import { contextErrorCodes, controlErrorCodes, createRemoteError, isRemoteInstanceAllowed, runtimeErrorCodes, toRemoteErrorBody, type EnvironmentTransport, type InstanceRuntimeTransport, type JsonValue, type ContextEnvironment, type ContextEnvironmentCleanup, type ProcessTransport, KeyedMutex, KeyedReadWriteLock, } from "@portable-devshell/shared";
 import type {
     ContextCleanupLedgerPort, ContextEnvironmentPort, ContextRecordPort, PreparedEnvironmentFacts, PrepareLocalOptions, } from "../Api.js";
 import { ContextCleanupService } from "./Cleanup.js";
-import { KeyedMutex, KeyedReadWriteLock } from "./KeyedLock.js";
 
 const DEFAULT_AUTO_REMOTE_TOUCH_TTL_MS = 30_000;
 const MAX_AUTO_REMOTE_TOUCH_CACHE_ENTRIES = 1_024;

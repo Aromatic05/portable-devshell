@@ -90,7 +90,7 @@ export class TuiTestDomains {
     readonly context = new TestDomainSource({
         contexts: [] as any[],
     });
-    readonly messageHistory = Object.assign(
+    readonly messages = Object.assign(
         new TestDomainSource({
             context: undefined as any,
             failures: {} as Record<string, Error>,
@@ -99,9 +99,9 @@ export class TuiTestDomains {
         {
             loadContext: async (instance: string, ctxId: string) => {
                 const entries = (
-                    this.messageHistory.state.instances[instance]?.entries ?? []
+                    this.messages.state.instances[instance]?.entries ?? []
                 ).filter((entry: any) => entry.ctxId === ctxId);
-                this.messageHistory.patch({
+                this.messages.patch({
                     context: {
                         ctxId,
                         entries,
@@ -113,10 +113,10 @@ export class TuiTestDomains {
             },
             clearContext: (instance: string, ctxId: string) => {
                 if (
-                    this.messageHistory.state.context?.instance === instance &&
-                    this.messageHistory.state.context.ctxId === ctxId
+                    this.messages.state.context?.instance === instance &&
+                    this.messages.state.context.ctxId === ctxId
                 )
-                    this.messageHistory.patch({ context: undefined });
+                    this.messages.patch({ context: undefined });
             },
             loadOlderContext: async () => 0,
         },
@@ -124,10 +124,6 @@ export class TuiTestDomains {
     readonly messagePreferences = new TestDomainSource({
         loading: false,
         preferences: createEmptyMessagePreferences(),
-    });
-    readonly messages = new TestDomainSource({
-        failures: {} as Record<string, Error>,
-        instances: {} as Record<string, any>,
     });
     readonly goals = new TestDomainSource({
         instances: {} as Record<string, any>,
@@ -165,8 +161,8 @@ export class TuiTestDomains {
             instances: this.instances,
             artifact: this.artifact,
             context: this.context,
-            messageHistory: this.messageHistory,
             messagePreferences: this.messagePreferences,
+            instanceSignal: () => new AbortController().signal,
             messages: this.messages,
             goals: this.goals,
             toolCalls: this.toolCalls,
@@ -235,14 +231,15 @@ export class TuiTestDomains {
     }
 
     setMessageHistory(instance: string, entries: readonly any[]): void {
-        const current = this.messageHistory.state.instances[instance] ?? {
+        const current = this.messages.state.instances[instance] ?? {
             entries: [],
+            messages: [],
             lastSeq: 0,
             status: "stopped",
         };
-        this.messageHistory.patch({
+        this.messages.patch({
             instances: {
-                ...this.messageHistory.state.instances,
+                ...this.messages.state.instances,
                 [instance]: { ...current, entries: [...entries] },
             },
         });
@@ -254,6 +251,7 @@ export class TuiTestDomains {
 
     setMessages(instance: string, messages: readonly any[]): void {
         const current = this.messages.state.instances[instance] ?? {
+            entries: [],
             lastSeq: 0,
             messages: [],
             status: "stopped",
@@ -577,17 +575,6 @@ export class TuiDomainHarness {
                 renew: async (ctxId: string) => ({ ctxId }),
             },
         );
-        const messageHistory = Object.assign(
-            new TestDomainSource({
-                failures: {} as Record<string, Error>,
-                instances: {} as Record<string, any>,
-            }),
-            {
-                close: () => undefined,
-                load: async () => undefined,
-                refreshInstance: async () => 0,
-            },
-        );
         const messagePreferences = Object.assign(
             new TestDomainSource({
                 loading: false,
@@ -898,7 +885,7 @@ export class TuiDomainHarness {
             toolTransport,
             reverse,
             context,
-            messageHistory,
+            instanceSignal: () => new AbortController().signal,
             messagePreferences,
             messages,
             goals,
@@ -919,7 +906,6 @@ export class TuiDomainHarness {
                     overview.refresh(),
                     mcp.load(),
                     extension.refreshCatalogs(),
-                    messageHistory.load(),
                     messagePreferences.refresh(),
                 ]);
                 overview.start();

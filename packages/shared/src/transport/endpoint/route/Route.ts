@@ -1,3 +1,4 @@
+import { Errors } from "../../../util/Errors.js";
 import type {
     Envelope,
     EnvelopeCodec,
@@ -395,7 +396,7 @@ export class Route {
                     !(envelope.source.host === host && envelope.dest.host === this.#localHost &&
                         isPeerLivenessPing(envelope))))) return;
             void this.#dispatch(envelope, codec, channel).catch((error) => {
-                if (!isSecurePacket(envelope.packet)) codec.close(normalizeError(error));
+                if (!isSecurePacket(envelope.packet)) codec.close(Errors.toError(error));
             });
         });
         const offClose = codec.onClose(detach);
@@ -604,7 +605,7 @@ export class Route {
                             retryable: false,
                         },
                     },
-                }).catch((error) => codec.close(normalizeError(error)));
+                }).catch((error) => codec.close(Errors.toError(error)));
                 return;
             }
             const canBindHost =
@@ -655,10 +656,10 @@ export class Route {
                     source: envelope.dest,
                     dest: envelope.source,
                     packet: { protocol: "rpc", type: "reply", id: packet.id, message: { promoted: true } },
-                }).catch((error) => codec.close(normalizeError(error)));
+                }).catch((error) => codec.close(Errors.toError(error)));
             } else {
                 void this.#dispatch(envelope, codec, channel).catch((error) =>
-                    codec.close(normalizeError(error)),
+                    codec.close(Errors.toError(error)),
                 );
             }
         });
@@ -684,7 +685,7 @@ export class Route {
                     (packet.type !== "reply" && packet.type !== "error")) return;
             }
             void this.#dispatch(envelope, codec, channel).catch((error) => {
-                if (!isSecurePacket(envelope.packet)) codec.close(normalizeError(error));
+                if (!isSecurePacket(envelope.packet)) codec.close(Errors.toError(error));
             });
         });
         const offClose = codec.onClose((error) => {
@@ -938,8 +939,4 @@ function deliver(callback: () => Promise<void> | void, deferred: boolean): Promi
         return;
     }
     return callback();
-}
-
-function normalizeError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
 }

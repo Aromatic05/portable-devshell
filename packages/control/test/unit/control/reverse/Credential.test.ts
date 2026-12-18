@@ -1,18 +1,22 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { rm, stat, writeFile } from "node:fs/promises";
+import { stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import test from "node:test";
-import { promisify } from "node:util";
+import test, { type TestContext } from "node:test";
+
+import { ControlPathHome } from "@portable-devshell/shared";
 
 import { ReverseCredentialStore } from "../../../../src/instance/reverse/credential/Store.ts";
+import { createTestObjectRegistry } from "../../../support/ObjectRegistry.ts";
 import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
 
-const execFileAsync = promisify(execFile);
+function openStore(t: TestContext, home: string) {
+    const database = join(new ControlPathHome(home).controlHomeDir, "control.sqlite3");
+    return new ReverseCredentialStore(createTestObjectRegistry(t, database));
+}
 
-test("reverse device code is single-use and device token is stored in user-only files", async () => {
+test("reverse device code is single-use and device token is stored in user-only files", async (t) => {
     const home = await createTestTempDirectory("devshell-reverse");
-    const store = new ReverseCredentialStore(home);
+    const store = openStore(t, home);
     const code = await store.createDeviceCode("remote-test");
 
     assert.match(code.deviceCode, /^[A-Z2-9]{5}-[A-Z2-9]{5}$/u);
@@ -31,82 +35,16 @@ test("reverse device code is single-use and device token is stored in user-only 
     );
 
     const record = await stat(
-        join(home, ".devshell", "control", "reverse", "remote-test.json"),
+        join(home, ".devshell", "control", "control.sqlite3"),
     );
     if (process.platform !== "win32") {
         assert.equal(record.mode & 0o777, 0o600);
     }
 });
 
-test("reverse credential writes fail closed when file security cannot be established", async () => {
-    const home = await createTestTempDirectory(
-        "devshell-reverse-security-failure",
-    );
-    const credentialPath = join(
-        home,
-        ".devshell",
-        "control",
-        "reverse",
-        "remote-test.json",
-    );
-    const store = new ReverseCredentialStore(home, {
-        async secureDirectory() {
-            throw new Error("injected credential security failure");
-        },
-        async secureFile() {},
-    });
-
-    await assert.rejects(
-        store.createDeviceCode("remote-test"),
-        /injected credential security failure/u,
-    );
-    await assert.rejects(
-        stat(credentialPath),
-        (error: unknown) =>
-            typeof error === "object" &&
-            error !== null &&
-            "code" in error &&
-            error.code === "ENOENT",
-    );
-});
-
-test(
-    "reverse credentials use owner-only Windows DACLs",
-    {
-        skip:
-            process.platform === "win32"
-                ? false
-                : "requires Windows DACL semantics",
-    },
-    async () => {
-        const home = await createTestTempDirectory(
-            "devshell-reverse-windows-acl",
-        );
-        const store = new ReverseCredentialStore(home);
-        await store.createDeviceCode("remote-test");
-
-        const directoryPath = join(home, ".devshell", "control", "reverse");
-        const credentialPath = join(directoryPath, "remote-test.json");
-        const directoryAcl = await readWindowsAcl(directoryPath);
-        const fileAcl = await readWindowsAcl(credentialPath);
-
-        assertOwnerOnlyAcl(directoryAcl);
-        assertOwnerOnlyAcl(fileAcl);
-        assert.match(
-            directoryAcl.rules[0]?.inheritance ?? "",
-            /ContainerInherit/u,
-        );
-        assert.match(
-            directoryAcl.rules[0]?.inheritance ?? "",
-            /ObjectInherit/u,
-        );
-        assert.equal(fileAcl.rules[0]?.inheritance, "None");
-    },
-);
-
-test("issuing a replacement code keeps the old token valid until the code is consumed", async () => {
+test("issuing a replacement code keeps the old token valid until the code is consumed", async (t) => {
     const home = await createTestTempDirectory("devshell-reverse");
-    const store = new ReverseCredentialStore(home);
+    const store = openStore(t, home);
     const firstCode = await store.createDeviceCode("remote-test");
     const first = await store.consumeDeviceCode(firstCode.deviceCode);
 
@@ -139,7 +77,7 @@ test("issuing a replacement code keeps the old token valid until the code is con
         await store.withAuthenticatedToken(
             "remote-test",
             replacement.deviceToken,
-            async () => {
+            async (t) => {
                 events.push("connected");
             },
         ),
@@ -149,9 +87,9 @@ test("issuing a replacement code keeps the old token valid until the code is con
     assert.equal(await store.authenticate("remote-test", rotated), false);
 });
 
-test("slow reverse activation does not lock out another instance's credential updates", async () => {
+test("slow reverse activation does not lock out another instance's credential updates", async (t) => {
     const home = await createTestTempDirectory("reverse-activation-lock");
-    const store = new ReverseCredentialStore(home);
+    const store = openStore(t, home);
     const code = await store.createDeviceCode("slow-worker");
     const { deviceToken } = await store.consumeDeviceCode(code.deviceCode);
     let started!: () => void;
@@ -169,14 +107,16 @@ test("slow reverse activation does not lock out another instance's credential up
     assert.equal(await activation, true);
 });
 
-test("a malformed unrelated credential file does not block enrollment", async () => {
+test("a malformed unrelated credential file does not block enrollment", async (t) => {
     const home = await createTestTempDirectory("devshell-reverse-corrupt");
-    const store = new ReverseCredentialStore(home);
-    const code = await store.createDeviceCode("remote-test");
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(join(home, ".devshell", "control", "reverse"), { recursive: true });
     await writeFile(
         join(home, ".devshell", "control", "reverse", "unrelated.json"),
         "{broken",
     );
+    const store = openStore(t, home);
+    const code = await store.createDeviceCode("remote-test");
     const enrolled = await store.consumeDeviceCode(code.deviceCode);
     assert.equal(enrolled.instance, "remote-test");
     assert.equal(
@@ -185,9 +125,9 @@ test("a malformed unrelated credential file does not block enrollment", async ()
     );
 });
 
-test("revoked rollover credentials cannot revive after generating a new code", async () => {
+test("revoked rollover credentials cannot revive after generating a new code", async (t) => {
     const home = await createTestTempDirectory("devshell-reverse-revocation");
-    const store = new ReverseCredentialStore(home);
+    const store = openStore(t, home);
     const original = await store.createDeviceCode("remote-test");
     const first = await store.consumeDeviceCode(original.deviceCode);
     const code = await store.createDeviceCode("remote-test");
@@ -212,9 +152,9 @@ test("revoked rollover credentials cannot revive after generating a new code", a
     );
 });
 
-test("token rotation and revocation invalidate the previous credential", async () => {
+test("token rotation and revocation invalidate the previous credential", async (t) => {
     const home = await createTestTempDirectory("devshell-reverse");
-    const store = new ReverseCredentialStore(home);
+    const store = openStore(t, home);
     const code = await store.createDeviceCode("remote-test");
     const first = await store.consumeDeviceCode(code.deviceCode);
     const rotated = await store.rotateToken("remote-test");
@@ -229,9 +169,9 @@ test("token rotation and revocation invalidate the previous credential", async (
     assert.equal(await store.authenticate("remote-test", rotated), false);
 });
 
-test("retiring a reverse instance invalidates both its device token and pending enrollment code", async () => {
+test("retiring a reverse instance invalidates both its device token and pending enrollment code", async (t) => {
     const home = await createTestTempDirectory("devshell-reverse-retire");
-    const store = new ReverseCredentialStore(home);
+    const store = openStore(t, home);
     assert.equal(await store.retire("missing-instance"), false);
 
     const firstCode = await store.createDeviceCode("remote-test");
@@ -254,32 +194,20 @@ test("retiring a reverse instance invalidates both its device token and pending 
     assert.equal(await store.enrollmentState("remote-test"), "revoked");
 });
 
-test("failed replacement preparation leaves the previous reverse credential active", async () => {
-    const home = await createTestTempDirectory(
-        "devshell-reverse-atomic-replace",
-    );
-    const initialStore = new ReverseCredentialStore(home);
-    const code = await initialStore.createDeviceCode("remote-test");
-    const initial = await initialStore.consumeDeviceCode(code.deviceCode);
-    let secureFileCalls = 0;
-    const failingStore = new ReverseCredentialStore(home, {
-        async secureDirectory() {},
-        async secureFile() {
-            secureFileCalls += 1;
-            if (secureFileCalls === 2) {
-                throw new Error("injected replacement preparation failure");
-            }
-        },
-    });
-
-    await assert.rejects(
-        failingStore.rotateToken("remote-test"),
-        /injected replacement preparation failure/u,
-    );
-    assert.equal(
-        await initialStore.authenticate("remote-test", initial.deviceToken),
-        true,
-    );
+test("failed replacement does not revoke the previous reverse credential", async (t) => {
+    const home = await createTestTempDirectory("devshell-reverse-atomic-replace");
+    const database = join(new ControlPathHome(home).controlHomeDir, "control.sqlite3");
+    const registry = createTestObjectRegistry(t, database);
+    const store = new ReverseCredentialStore(registry);
+    const code = await store.createDeviceCode("remote-test");
+    const initial = await store.consumeDeviceCode(code.deviceCode);
+    const node = registry.getState("/network/reverse/credentials")!;
+    const origUpdate = node.update.bind(node);
+    (node as { update: typeof node.update }).update = async () => { throw new Error("injected persist failure"); };
+    await assert.rejects(store.rotateToken("remote-test"), /injected persist failure/u);
+    (node as { update: typeof node.update }).update = origUpdate;
+    assert.equal(await store.authenticate("remote-test", initial.deviceToken), true);
+    assert.equal(await openStore(t, home).authenticate("remote-test", initial.deviceToken), true);
 });
 
 function hasCode(error: unknown, code: string): boolean {
@@ -291,66 +219,9 @@ function hasCode(error: unknown, code: string): boolean {
     );
 }
 
-interface WindowsAclSnapshot {
-    currentSid: string;
-    ownerSid: string;
-    protected: boolean;
-    rules: Array<{
-        identitySid: string;
-        inheritance: string;
-        inherited: boolean;
-        rights: string;
-        type: string;
-    }>;
-}
-
-async function readWindowsAcl(path: string): Promise<WindowsAclSnapshot> {
-    const script = [
-        "$path = $env:PORTABLE_DEVSHELL_TEST_ACL_PATH",
-        "$acl = if ([System.IO.Directory]::Exists($path)) { [System.IO.Directory]::GetAccessControl($path) } else { [System.IO.File]::GetAccessControl($path) }",
-        "$sidType = [System.Security.Principal.SecurityIdentifier]",
-        "$rules = @($acl.Access | ForEach-Object {",
-        "  [pscustomobject]@{",
-        "    identitySid = $_.IdentityReference.Translate($sidType).Value",
-        "    inheritance = $_.InheritanceFlags.ToString()",
-        "    inherited = $_.IsInherited",
-        "    rights = $_.FileSystemRights.ToString()",
-        "    type = $_.AccessControlType.ToString()",
-        "  }",
-        "})",
-        "[pscustomobject]@{",
-        "  currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-        "  ownerSid = $acl.GetOwner($sidType).Value",
-        "  protected = $acl.AreAccessRulesProtected",
-        "  rules = $rules",
-        "} | ConvertTo-Json -Depth 4 -Compress",
-    ].join("\n");
-    const { stdout } = await execFileAsync(
-        "powershell.exe",
-        ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
-        {
-            env: { ...process.env, PORTABLE_DEVSHELL_TEST_ACL_PATH: path },
-            windowsHide: true,
-        },
-    );
-    return JSON.parse(stdout) as WindowsAclSnapshot;
-}
-
-function assertOwnerOnlyAcl(snapshot: WindowsAclSnapshot): void {
-    assert.equal(snapshot.protected, true);
-    assert.equal(snapshot.ownerSid, snapshot.currentSid);
-    assert.equal(snapshot.rules.length, 1);
-    assert.equal(snapshot.rules[0]?.identitySid, snapshot.currentSid);
-    assert.equal(snapshot.rules[0]?.type, "Allow");
-    assert.match(snapshot.rules[0]?.rights ?? "", /FullControl/u);
-    assert.equal(snapshot.rules[0]?.inherited, false);
-}
-
-
 test("failed replacement activation preserves rollover credentials until a successful retry", async (t) => {
     const home = await createTestTempDirectory("reverse-activation-retry");
-    t.after(() => rm(home, { recursive: true, force: true }));
-    const store = new ReverseCredentialStore(home);
+    const store = openStore(t, home);
     const firstCode = await store.createDeviceCode("remote-retry");
     const first = await store.consumeDeviceCode(firstCode.deviceCode);
     const replacementCode = await store.createDeviceCode("remote-retry");
@@ -359,7 +230,7 @@ test("failed replacement activation preserves rollover credentials until a succe
         assert.equal(replacing, true);
         throw new Error("worker handshake failed");
     }), /worker handshake failed/u);
-    const reopened = new ReverseCredentialStore(home);
+    const reopened = openStore(t, home);
     assert.equal(await reopened.authenticate("remote-retry", first.deviceToken), true);
     assert.equal(await reopened.authenticate("remote-retry", replacement.deviceToken), true);
     assert.equal(await store.withAuthenticatedToken("remote-retry", replacement.deviceToken, async (replacing) => {

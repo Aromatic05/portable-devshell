@@ -1,9 +1,9 @@
 import {
     controlErrorCodes, createProcessTransport, createRemoteError,
-    isInstanceControlPermissionsSubsetOf, isRemoteAclSubsetOf, isRemoteInstanceAllowed,
-    parseDelegatedInstanceSecurity, resolveInstanceControlPermissions,
+    isRemoteInstanceAllowed, resolveInstanceControlPermissions,
     type ControlInstanceAdminOperation, type JsonValue,
 } from "@portable-devshell/shared";
+import { validateDelegatedInstanceSecurity } from "../../../instance/Public.js";
 
 import type { Principal } from "../../../object/Api.js";
 import type { CodeExecutionPrincipal, CodeMethodInvocationContext } from "../../Api.js";
@@ -237,7 +237,7 @@ function checkDelegatedAdmin(
             ...(ctx.stateless === true ? { stateless: true } : {}),
         },
     };
-    return { allowed: core.dispatcher.explain(objectPrincipal, "/control/instances", operation).allowed, policy };
+    return { allowed: core.dispatcher.explain(objectPrincipal, "/instances", operation).allowed, policy };
 }
 
 const isAdminVisible = (p: CodeExecutionPrincipal, deps: ControlNamespaceDeps, op: ControlInstanceAdminOperation) =>
@@ -266,23 +266,9 @@ function assertAdminOp(
 function assertAdminCreate(ctx: CodeMethodInvocationContext, deps: ControlNamespaceDeps, draft: Record<string, JsonValue>): void {
     const policy = assertAdminOp(ctx, deps, "create");
     if (policy === undefined) return;
-    let parsed: ReturnType<typeof parseDelegatedInstanceSecurity>;
-    try { parsed = parseDelegatedInstanceSecurity(draft.security); } catch (err) {
-        throw remoteError(controlErrorCodes.invalidTarget, err instanceof Error ? err.message : "Invalid delegated instance security configuration.", { entryInstance: policy.entryName, field: "security" });
-    }
-    if (!isRemoteAclSubsetOf(parsed.remote, policy.remoteAcl)) {
-        throw remoteError(controlErrorCodes.ownerAccessDenied, `Created instance security.remote cannot exceed ${policy.entryName ?? "entry"}'s remote ACL.`, { entryInstance: policy.entryName, field: "security.remote" });
-    }
-    const child = {
-        ...(parsed.controlInstances === undefined ? {} : { control: { instances: parsed.controlInstances } }),
-        ...(parsed.remote === undefined ? {} : { remote: parsed.remote }),
-    };
-    const parent = {
-        control: { instances: policy.controlInstances },
-        ...(policy.remoteAcl === undefined ? {} : { remote: policy.remoteAcl }),
-    };
-    if (!isInstanceControlPermissionsSubsetOf(child, parent)) {
-        throw remoteError(controlErrorCodes.ownerAccessDenied, `Created instance security.control.instances cannot exceed ${policy.entryName ?? "entry"}'s mounted instance administration permissions.`, { entryInstance: policy.entryName, field: "security.control.instances" });
+    const violation = validateDelegatedInstanceSecurity(draft.security, policy.entryName, policy);
+    if (violation !== undefined) {
+        throw remoteError(controlErrorCodes[violation.code], violation.message, { entryInstance: policy.entryName, field: violation.field });
     }
 }
 

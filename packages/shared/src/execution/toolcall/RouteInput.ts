@@ -1,3 +1,4 @@
+import { Input } from "../../util/Input.js";
 import { createRemoteError } from "../../transport/Error.js";
 import { controlErrorCodes } from "../../types/Error.js";
 import type { JsonValue } from "../../types/Json.js";
@@ -23,7 +24,7 @@ export function readToolCall(payload?: JsonValue): {
     workspace: string;
 } {
     if (
-        !isRecord(payload) ||
+        !Input.isRecord(payload) ||
         typeof payload.toolName !== "string" ||
         payload.toolName.length === 0
     ) {
@@ -84,7 +85,7 @@ export function readToolSessionOpen(payload?: JsonValue): {
     workspace: string;
 } {
     if (
-        !isRecord(payload) ||
+        !Input.isRecord(payload) ||
         typeof payload.workspace !== "string" ||
         payload.workspace.trim().length === 0
     ) {
@@ -94,7 +95,7 @@ export function readToolSessionOpen(payload?: JsonValue): {
 }
 
 export function readToolCallQuery(payload?: JsonValue): ToolCallQuery {
-    if (!isRecord(payload)) {
+    if (!Input.isRecord(payload)) {
         return { limit: DEFAULT_TOOL_CALL_READ_LIMIT };
     }
     if (payload.after !== undefined && typeof payload.after !== "string") {
@@ -251,12 +252,6 @@ function readToolCallLimit(value: JsonValue | undefined): number {
 
 function readToolCallBytes(value: JsonValue): number {
     return Math.min(Math.max(value as number, 1), MAX_TOOL_CALL_RESPONSE_BYTES);
-}
-
-function isRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function invalid(message: string) {

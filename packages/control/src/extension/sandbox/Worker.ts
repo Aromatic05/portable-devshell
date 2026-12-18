@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import { parentPort, workerData, type MessagePort } from "node:worker_threads";
 
 import type {
@@ -23,7 +24,6 @@ import {
     type ExtensionSandboxWorkerData,
 } from "./bridge/Protocol.js";
 import { hardenSandboxRuntime } from "./Hardening.js";
-import { registrationKey } from "../../util/Input.js";
 import {
     createSandboxWorkerCapabilityClients,
     type SandboxWorkerCapabilityClients,
@@ -212,7 +212,7 @@ function createLogger(): ExtensionLogger {
 }
 
 function registerBinding(pointId: string, id: string, binding: unknown): void {
-    const key = registrationKey(pointId, id);
+    const key = Input.registrationKey(pointId, id);
     if (registrations.has(key)) {
         throw new TypeError(
             `Extension ${data.context.id} registered ${pointId}/${id} more than once.`,
@@ -269,7 +269,7 @@ function pointInvocationContext(
 }
 
 function requireRegistration(pointId: string, id: string): unknown {
-    const binding = registrations.get(registrationKey(pointId, id))?.binding;
+    const binding = registrations.get(Input.registrationKey(pointId, id))?.binding;
     if (binding !== undefined) return binding;
     throw new Error(`Extension registration is unavailable: ${pointId}/${id}.`);
 }

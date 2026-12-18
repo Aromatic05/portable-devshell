@@ -10,7 +10,7 @@ import type {
 import type { ObjectCoreRuntime } from "../object/Api.js";
 import type { ToolCallRegistry } from "../toolcall/Api.js";
 import type { CodeObjectProvider, CodeRuntime, QuickJsEngineLimits } from "./Api.js";
-import { ControlNativeCodeObjectProvider } from "./registry/ControlNativeProvider.js";
+import { createControlCodeObjectProvider } from "./registry/ControlProvider.js";
 import { ToolCallCodeObjectProvider } from "./registry/ToolCallProvider.js";
 import { CodeService } from "./Service.js";
 
@@ -36,7 +36,7 @@ export function createCodeRuntime(
             endpoint: options.endpoint,
             toolRegistry: options.toolRegistry,
         }),
-        new ControlNativeCodeObjectProvider({
+        createControlCodeObjectProvider({
             config: options.config,
             contexts: options.contexts,
             endpoint: options.endpoint,

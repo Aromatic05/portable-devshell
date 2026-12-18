@@ -6,11 +6,10 @@ import test from "node:test";
 import {
     Endpoint,
     LocalChannel,
-    PEER_CONTROL_PORT,
     Rpc,
     type SignedPeerCredential,
+    bindObjectPath,
     createInstanceTransport,
-    createPortClient,
     createProcessTransport,
     createServerTransport,
     createTerminalTransport,
@@ -91,17 +90,13 @@ test(
         });
         await createProcessTransport(ownerClient, "alpha-local").start();
 
-        const peerPort = createPortClient(
-            ownerClient,
-            "@control",
-            PEER_CONTROL_PORT,
-        );
+        const peerPort = bindObjectPath(ownerClient, "/network/peers");
         const workerHost = "alpha-local-worker";
 
         // Wait until Worker is online in PeerCoordinator.
         await waitUntil(
             async () => {
-                const info = (await peerPort.request("discover", {
+                const info = (await peerPort.invoke("discover", {
                     targetHost: workerHost,
                 })) as { online?: boolean };
                 return info.online === true;
@@ -167,7 +162,7 @@ test(
             allowedPorts: ["terminal"],
             metadata: { terminalId: opened.terminalId, generation: opened.generation, takeover: false },
         };
-        const issued = await peerPort.request("authorize", request) as SignedPeerCredential & {
+        const issued = await peerPort.invoke("authorize", request) as SignedPeerCredential & {
             terminalScope: { terminalId: string; generation: number; allowTakeover: boolean; seqOffset: number };
         };
         const scope = issued.terminalScope;
@@ -187,17 +182,13 @@ test(
         const cliClient = openClient("local-cli-admin");
         t.after(() => cliClient.close());
         await createServerTransport(cliClient, { clientKind: "cli" }).hello();
-        const cliPeerPort = createPortClient(
-            cliClient,
-            "@control",
-            PEER_CONTROL_PORT,
-        );
-        const allGrants = (await cliPeerPort.request("grants", {})) as {
+        const cliPeerPort = bindObjectPath(cliClient, "/network/peers");
+        const allGrants = (await cliPeerPort.invoke("grants", {})) as {
             grants: Array<{ kind: "link" | "credential"; grantId: string }>;
         };
         assert.ok(Array.isArray(allGrants.grants));
         assert.ok(allGrants.grants.some((g) => g.kind === "credential"));
-        const hostRevoke = (await cliPeerPort.request("revoke", {
+        const hostRevoke = (await cliPeerPort.invoke("revoke", {
             host: workerHost,
             reason: "admin cleanup",
         })) as { revoked: boolean; count: number };
@@ -209,7 +200,7 @@ test(
         await instances.disableInstance("alpha-local");
         await waitUntil(
             async () => {
-                const info = (await peerPort.request("discover", {
+                const info = (await peerPort.invoke("discover", {
                     targetHost: workerHost,
                 })) as { online?: boolean };
                 return info.online === false;
@@ -219,7 +210,7 @@ test(
         );
 
         await assert.rejects(
-            () => peerPort.request("authorize", request),
+            () => peerPort.invoke("authorize", request),
             /unavailable/i,
         );
     },

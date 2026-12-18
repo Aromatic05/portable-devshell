@@ -5,6 +5,7 @@ import {
     type ToolCallHooks,
     type ToolCallRewriteInput,
     type WaitDetachInput,
+    Input,
 } from "@portable-devshell/shared";
 import type { WaitApi } from "../Api.js";
 import { WAIT_HANDOFF_MS, WAIT_SYNC_MS } from "./index.js";
@@ -35,8 +36,8 @@ export async function rewriteWaitToolCall(
         return rewriteInbound(value);
     if (input.direction !== "outbound" || value.kind !== "result" || value.context.contextMode === "stateless")
         return value;
-    const output = record(value.payload);
-    const targetId = record(output?.task)?.id;
+    const output = Input.asRecord(value.payload);
+    const targetId = Input.asRecord(output?.task)?.id;
     if (output === undefined || typeof targetId !== "string" || !isHandoff(value.toolName, output))
         return value;
 
@@ -66,14 +67,14 @@ export async function rewriteWaitToolCall(
 
 export function isWaitHandoffCandidate(value: ToolCallHookValue): boolean {
     if (value.kind !== "call" || value.context.contextMode === "stateless") return false;
-    const input = record(value.payload);
+    const input = Input.asRecord(value.payload);
     const waitMs = milliseconds(input?.waitMs) ?? 0;
     return value.toolName === "bash_run" ? waitMs >= WAIT_HANDOFF_MS
         : value.toolName === "task_input" && input?.untilExit === true && waitMs >= WAIT_SYNC_MS;
 }
 
 function rewriteInbound(value: ToolCallHookValue): ToolCallHookValue {
-    const input = record(value.payload);
+    const input = Input.asRecord(value.payload);
     if (input === undefined) return value;
     if (value.toolName === "bash_run") {
         const requested = milliseconds(input.waitMs);
@@ -122,11 +123,5 @@ function detachInput(
 function milliseconds(value: JsonValue | undefined): number | undefined {
     return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
         ? value
-        : undefined;
-}
-
-function record(value: unknown): Record<string, JsonValue> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? (value as Record<string, JsonValue>)
         : undefined;
 }

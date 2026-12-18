@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { readFile, rm, stat } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
+import type { JsonValue } from "@portable-devshell/shared";
 import { ConfigDomainController } from "../../../../src/config/domain/index.ts";
-import { ConfigDomainStore } from "../../../../src/config/domain/Store.ts";
 import { ConfigRegistry } from "../../../../src/config/domain/Registry.ts";
-import { ControlConfigMutationLock } from "../../../../src/config/engine/Lock.ts";
+import { ObjectRegistry } from "../../../../src/object/Public.ts";
 import { setConfigPathValue } from "../../../../src/config/Path.ts";
 import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
 
@@ -71,14 +71,25 @@ test("Config path writes never traverse inherited objects", () => {
 
 test("Config domain controller reads defaults, persists atomically, validates writes, and fences stale generations", async () => {
     const directory = await createTestTempDirectory("config-domain");
-    const filePath = join(directory, "config.json");
+    const dbPath = join(directory, "control.sqlite3");
+    const objectRegistry = new ObjectRegistry(dbPath);
+    const state = objectRegistry.state<Readonly<Record<string, JsonValue>> | null>(
+        "/config/extensions/example",
+        "config.extension",
+        null,
+        "sqlite",
+    );
+    const store = {
+        read: () => state.get() ?? undefined,
+        write: async (value: Readonly<Record<string, JsonValue>>) => { await state.update(() => value); },
+    };
     const registry = new ConfigRegistry([definition("gen-a")]);
-    const mutationRunner = new ControlConfigMutationLock();
+    const mutationRunner = { runExclusive: <T>(op: () => Promise<T>) => objectRegistry.withResourceLock("config.toml", op) };
     const controller = new ConfigDomainController({
         definition: definition("gen-a"),
         mutationRunner,
         registry,
-        store: new ConfigDomainStore(filePath),
+        store,
     });
 
     try {
@@ -87,12 +98,10 @@ test("Config domain controller reads defaults, persists atomically, validates wr
             await controller.write({ enabled: true, name: "saved" }),
             { enabled: true, name: "saved" },
         );
-        assert.deepEqual(JSON.parse(await readFile(filePath, "utf8")), {
+        assert.deepEqual(state.get(), {
             enabled: true,
             name: "saved",
         });
-        if (process.platform !== "win32")
-            assert.equal((await stat(filePath)).mode & 0o777, 0o600);
 
         await assert.rejects(
             async () => await controller.write({ enabled: "yes" } as never),
@@ -113,13 +122,14 @@ test("Config domain controller reads defaults, persists atomically, validates wr
             definition: definition("gen-b"),
             mutationRunner,
             registry,
-            store: new ConfigDomainStore(filePath),
+            store,
         });
         assert.deepEqual(await replacement.read(), {
             enabled: true,
             name: "saved",
         });
     } finally {
+        objectRegistry.dispose();
         await rm(directory, { force: true, recursive: true });
     }
 });

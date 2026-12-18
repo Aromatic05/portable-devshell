@@ -6,13 +6,12 @@ import {
     type MessageEntry,
     type MessagePreferencesPatch,
     type MessagePreferencesSnapshot,
-    type MessageHistoryViewModelState,
     type InstanceListEntry,
     type ContextRecord,
     type MessageViewModelState,
+    Format,
 } from "@portable-devshell/shared";
 
-import { workspaceFolderName } from "../../../Presentation.js";
 
 export interface WebMessageEntry {
     error?: string;
@@ -46,7 +45,6 @@ const emptyMessageEntries = Object.freeze(
  */
 export interface WebMessageProjection {
     contexts: readonly ContextRecord[];
-    message: MessageHistoryViewModelState;
     instances: readonly InstanceListEntry[];
     messages: MessageViewModelState;
 }
@@ -95,8 +93,8 @@ function projectWebMessageSessions(
         sessions.set(key, {
             ctxId,
             instance,
-            latestAt: laterTimestamp(current?.latestAt, patch.latestAt),
-            startedAt: earlierTimestamp(current?.startedAt, patch.startedAt),
+            latestAt: Format.later(current?.latestAt, patch.latestAt),
+            startedAt: Format.earlier(current?.startedAt, patch.startedAt),
             status: patch.status ?? current?.status,
             workspace: patch.workspace ?? current?.workspace,
         });
@@ -113,7 +111,7 @@ function projectWebMessageSessions(
         }
     }
     for (const { name } of input.instances) {
-        for (const entry of input.message.instances[name]?.entries ?? []) {
+        for (const entry of input.messages.instances[name]?.entries ?? []) {
             touch(name, entry.ctxId, {
                 latestAt: entry.createdAt,
                 startedAt: entry.createdAt,
@@ -171,10 +169,10 @@ export function selectWebMessageEntries(
     instance: string,
     ctxId: string,
 ): WebMessageEntry[] {
-    const context = input.message.context;
+    const context = input.messages.context;
     const source = context?.instance === instance && context.ctxId === ctxId
         ? context.entries
-        : input.message.instances[instance]?.entries ?? emptyMessageEntries;
+        : input.messages.instances[instance]?.entries ?? emptyMessageEntries;
     return source
         .filter((entry) => entry.ctxId === ctxId)
         .map((entry): WebMessageEntry => ({
@@ -217,24 +215,6 @@ function isWebMessageSessionActive(
     return Date.parse(session.latestAt) >= now - activeSessionWindowMs;
 }
 
-function laterTimestamp(
-    left: string | undefined,
-    right: string | undefined,
-): string {
-    if (left === undefined) return right ?? "";
-    if (right === undefined) return left;
-    return left.localeCompare(right) >= 0 ? left : right;
-}
-
-function earlierTimestamp(
-    left: string | undefined,
-    right: string | undefined,
-): string {
-    if (left === undefined) return right ?? "";
-    if (right === undefined) return left;
-    return left.localeCompare(right) <= 0 ? left : right;
-}
-
 function messageSummary(text: string): string | undefined {
     const compact = parseContextMessageDirective(text)
         .body.replace(/\s+/gu, " ")
@@ -269,7 +249,7 @@ export function groupMessageSessionsByWorkspace(
             label:
                 session.workspace === undefined
                     ? session.instance
-                    : workspaceFolderName(session.workspace),
+                    : Format.workspaceName(session.workspace),
             sessions: [],
             ...(session.workspace === undefined
                 ? {}

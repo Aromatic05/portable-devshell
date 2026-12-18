@@ -3,6 +3,8 @@ import {
     canRebuildWorker,
     configInstanceChangedPaths,
     configInstanceRequiresRestart,
+    Errors,
+    Input,
 } from "@portable-devshell/shared";
 import type {
     ConfigDraft,
@@ -10,11 +12,13 @@ import type {
     JsonValue,
 } from "@portable-devshell/shared";
 
+import { ObjectField, type FieldSpec } from "../component/ObjectField.js";
 import { ListInput } from "../component/ListInput.js";
 import { useDomainSnapshot, useWebDomains } from "../../app/domain/Context.js";
 import { useUnsavedChangesGuard } from "../../app/UnsavedChanges.js";
 import type { WebStore } from "../../state/Store.js";
 import {
+    configInstances,
     buildInstancePatch,
     formatRemoteInstanceList,
     parseRemoteInstanceList,
@@ -260,7 +264,7 @@ export function Config({
             setEditor({ baselineText: text, text });
             setFeedback({ kind: "success", text: "Reloaded from Control." });
         } catch (error) {
-            if (requestEpoch === epoch.current) setFeedback({ kind: "error", text: readError(error) });
+            if (requestEpoch === epoch.current) setFeedback({ kind: "error", text: Errors.message(error) });
         } finally {
             if (requestEpoch === epoch.current) { working.current = false; setBusy(false); }
         }
@@ -296,6 +300,12 @@ export function Config({
         );
     }
 
+    const locked = !interactive || parsed.value === undefined;
+    const provider = readPath(parsed.value, "provider") ?? "local";
+    const field = (path: string, label: string, spec?: Omit<FieldSpec, "label">) => (
+        <ObjectField key={path} spec={{ label, ...spec }} value={readPath(parsed.value, path)}
+            disabled={locked} change={(value) => updateDraft(path, value)} />
+    );
     const rawRemote = readPath(parsed.value, "security.remote");
     const derivedRemoteMode = remoteAccessMode(rawRemote);
     const effectiveRemoteMode =
@@ -335,241 +345,32 @@ export function Config({
                     <article className="card">
                         <h3>General</h3>
                         <div className="form-grid">
-                            <Check
-                                checked={booleanValue(
-                                    parsed.value,
-                                    "enabled",
-                                    true,
-                                )}
-                                disabled={
-                                    !interactive || parsed.value === undefined
-                                }
-                                label="Instance enabled"
-                                onChange={(value) =>
-                                    updateDraft("enabled", value)
-                                }
-                            />
-                            <Field label="Provider">
-                                <select
-                                    disabled={
-                                        !interactive ||
-                                        parsed.value === undefined
-                                    }
-                                    onChange={(event) =>
-                                        updateDraft(
-                                            "provider",
-                                            event.target.value,
-                                        )
-                                    }
-                                    value={stringValue(
-                                        parsed.value,
-                                        "provider",
-                                        "local",
-                                    )}
-                                >
-                                    {[
-                                        "local",
-                                        "ssh",
-                                        "docker",
-                                        "podman",
-                                        "reverse",
-                                    ].map((provider) => (
-                                        <option key={provider} value={provider}>
-                                            {provider}
-                                        </option>
-                                    ))}
-                                </select>
-                            </Field>
-                            <Field label="Description" wide>
-                                <input
-                                    disabled={
-                                        !interactive ||
-                                        parsed.value === undefined
-                                    }
-                                    maxLength={256}
-                                    onChange={(event) =>
-                                        updateDraft(
-                                            "description",
-                                            optionalText(event.target.value),
-                                        )
-                                    }
-                                    placeholder="Optional instance description"
-                                    value={stringValue(
-                                        parsed.value,
-                                        "description",
-                                        "",
-                                    )}
-                                />
-                            </Field>
-                            <Field label="Tags" wide>
-                                <ListInput
-                                    disabled={
-                                        !interactive ||
-                                        parsed.value === undefined
-                                    }
-                                    onChange={(raw) =>
-                                        updateDraft("tags", parseTagList(raw))
-                                    }
-                                    value={stringListValue(
-                                        parsed.value,
-                                        "tags",
-                                    )}
-                                />
-                            </Field>
-                            {stringValue(parsed.value, "provider", "local") ===
-                            "ssh" ? (
-                                <Field label="SSH command" wide>
-                                    <input
-                                        disabled={
-                                            !interactive ||
-                                            parsed.value === undefined
-                                        }
-                                        onChange={(event) =>
-                                            updateDraft(
-                                                "ssh.command",
-                                                event.target.value,
-                                            )
-                                        }
-                                        value={stringValue(
-                                            parsed.value,
-                                            "ssh.command",
-                                            "",
-                                        )}
-                                    />
-                                </Field>
-                            ) : null}
-                            {stringValue(parsed.value, "provider", "local") ===
-                            "docker" ? (
-                                <Field label="Docker binary">
-                                    <input
-                                        disabled={
-                                            !interactive ||
-                                            parsed.value === undefined
-                                        }
-                                        onChange={(event) =>
-                                            updateDraft(
-                                                "dockerBinary",
-                                                optionalText(
-                                                    event.target.value,
-                                                ),
-                                            )
-                                        }
-                                        value={stringValue(
-                                            parsed.value,
-                                            "dockerBinary",
-                                            "",
-                                        )}
-                                    />
-                                </Field>
-                            ) : null}
-                            {stringValue(parsed.value, "provider", "local") ===
-                            "podman" ? (
-                                <Field label="Podman binary">
-                                    <input
-                                        disabled={
-                                            !interactive ||
-                                            parsed.value === undefined
-                                        }
-                                        onChange={(event) =>
-                                            updateDraft(
-                                                "podmanBinary",
-                                                optionalText(
-                                                    event.target.value,
-                                                ),
-                                            )
-                                        }
-                                        value={stringValue(
-                                            parsed.value,
-                                            "podmanBinary",
-                                            "",
-                                        )}
-                                    />
-                                </Field>
-                            ) : null}
+                            {field("enabled", "Instance enabled", { type: "boolean", initial: true })}
+                            {field("provider", "Provider", { options: ["local", "ssh", "docker", "podman", "reverse"], initial: "local" })}
+                            {field("description", "Description", { wide: true, maxLength: 256, placeholder: "Optional instance description" })}
+                            <label className="form-field wide">
+                                <span>Tags</span>
+                                <ListInput disabled={locked} value={stringListValue(parsed.value, "tags")}
+                                    onChange={(raw) => updateDraft("tags", parseTagList(raw))} />
+                            </label>
+                            {provider === "ssh" && field("ssh.command", "SSH command", { wide: true, required: true })}
+                            {provider === "docker" && field("dockerBinary", "Docker binary")}
+                            {provider === "podman" && field("podmanBinary", "Podman binary")}
                         </div>
                     </article>
-
                     <article className="card">
                         <h3>MCP & Workspace</h3>
                         <div className="form-grid">
-                            <Check
-                                checked={booleanValue(
-                                    parsed.value,
-                                    "mcp.enabled",
-                                    true,
-                                )}
-                                disabled={
-                                    !interactive || parsed.value === undefined
-                                }
-                                label="MCP enabled"
-                                onChange={(value) =>
-                                    updateDraft("mcp.enabled", value)
-                                }
-                            />
-                            <Field label="MCP path">
-                                <input
-                                    disabled
-                                    value={stringValue(
-                                        parsed.value,
-                                        "mcp.path",
-                                        `/${selectedName}/mcp`,
-                                    )}
-                                />
-                            </Field>
-                            <Check
-                                checked={booleanValue(
-                                    parsed.value,
-                                    "workspace.enabled",
-                                    false,
-                                )}
-                                disabled={
-                                    !interactive || parsed.value === undefined
-                                }
-                                label="Workspace enabled"
-                                onChange={(value) =>
-                                    updateDraft("workspace.enabled", value)
-                                }
-                            />
-                            <Check
-                                checked={booleanValue(
-                                    parsed.value,
-                                    "workspace.inlineToolCalls",
-                                    false,
-                                )}
-                                disabled={!interactive || parsed.value === undefined}
-                                label="Inline ToolCall UI (optional)"
-                                onChange={(value) =>
-                                    updateDraft("workspace.inlineToolCalls", value)
-                                }
-                            />
+                            {field("mcp.enabled", "MCP enabled", { type: "boolean", initial: true })}
+                            {field("mcp.path", "MCP path", { readOnly: true, initial: `/${selectedName}/mcp` })}
+                            {field("workspace.enabled", "Workspace enabled", { type: "boolean" })}
+                            {field("workspace.inlineToolCalls", "Inline ToolCall UI (optional)", { type: "boolean" })}
                         </div>
                     </article>
-
                     <article className="card">
                         <h3>Security</h3>
                         <div className="form-grid">
-                            <Field label="Security mode">
-                                <select
-                                    disabled={
-                                        !interactive ||
-                                        parsed.value === undefined
-                                    }
-                                    onChange={(event) =>
-                                        updateDraft(
-                                            "security.mode",
-                                            event.target.value,
-                                        )
-                                    }
-                                    value={stringValue(
-                                        parsed.value,
-                                        "security.mode",
-                                        "disabled",
-                                    )}
-                                >
-                                    <option value="disabled">disabled</option>
-                                    <option value="workspace">workspace</option>
-                                </select>
-                            </Field>
+                            {field("security.mode", "Security mode", { options: ["disabled", "workspace"], initial: "disabled" })}
                             <Field label="Remote instance access">
                                 <select
                                     disabled={
@@ -633,30 +434,9 @@ export function Config({
                                     />
                                 </Field>
                             ) : null}
-                            <Field label="Approval mode">
-                                <select
-                                    disabled={
-                                        !interactive ||
-                                        parsed.value === undefined
-                                    }
-                                    onChange={(event) =>
-                                        updateDraft(
-                                            "approvalPolicy.mode",
-                                            event.target.value,
-                                        )
-                                    }
-                                    value={stringValue(
-                                        parsed.value,
-                                        "approvalPolicy.mode",
-                                        "disabled",
-                                    )}
-                                >
-                                    <option value="disabled">disabled</option>
-                                    <option value="allow">allow</option>
-                                    <option value="ask">ask</option>
-                                    <option value="deny">deny</option>
-                                </select>
-                            </Field>
+                            {field("approvalPolicy.mode", "Approval mode", {
+                                options: ["disabled", "allow", "ask", "deny"], initial: "disabled",
+                            })}
                         </div>
                     </article>
 
@@ -669,136 +449,16 @@ export function Config({
                                 </span>
                             </summary>
                             <div className="form-grid">
-                                <NumberField
-                                    disabled={
-                                        !interactive ||
-                                        parsed.value === undefined
-                                    }
-                                    label="Log retention days"
-                                    onChange={(value) =>
-                                        updateDraft("logs.retentionDays", value)
-                                    }
-                                    value={numberValue(
-                                        parsed.value,
-                                        "logs.retentionDays",
-                                    )}
-                                />
-                                <NumberField
-                                    disabled={
-                                        !interactive ||
-                                        parsed.value === undefined
-                                    }
-                                    label="Log max bytes"
-                                    onChange={(value) =>
-                                        updateDraft("logs.maxBytes", value)
-                                    }
-                                    value={numberValue(
-                                        parsed.value,
-                                        "logs.maxBytes",
-                                    )}
-                                />
-                                <NumberField
-                                    disabled={
-                                        !interactive ||
-                                        parsed.value === undefined
-                                    }
-                                    label="Log event buffer size"
-                                    onChange={(value) =>
-                                        updateDraft(
-                                            "logs.eventBufferSize",
-                                            value,
-                                        )
-                                    }
-                                    value={numberValue(
-                                        parsed.value,
-                                        "logs.eventBufferSize",
-                                    )}
-                                />
-                                <NumberField
-                                    disabled={
-                                        !interactive ||
-                                        parsed.value === undefined
-                                    }
-                                    label="Max running tools"
-                                    onChange={(value) =>
-                                        updateDraft(
-                                            "tools.scheduler.maxRunning",
-                                            value,
-                                        )
-                                    }
-                                    value={numberValue(
-                                        parsed.value,
-                                        "tools.scheduler.maxRunning",
-                                    )}
-                                />
-                                <NumberField
-                                    disabled={
-                                        !interactive ||
-                                        parsed.value === undefined
-                                    }
-                                    label="Max running per session"
-                                    onChange={(value) =>
-                                        updateDraft(
-                                            "tools.scheduler.maxRunningPerSession",
-                                            value,
-                                        )
-                                    }
-                                    value={numberValue(
-                                        parsed.value,
-                                        "tools.scheduler.maxRunningPerSession",
-                                    )}
-                                />
-                                <NumberField
-                                    disabled={
-                                        !interactive ||
-                                        parsed.value === undefined
-                                    }
-                                    label="Queue depth"
-                                    onChange={(value) =>
-                                        updateDraft(
-                                            "tools.scheduler.queueDepth",
-                                            value,
-                                        )
-                                    }
-                                    value={numberValue(
-                                        parsed.value,
-                                        "tools.scheduler.queueDepth",
-                                    )}
-                                />
-                                <NumberField
-                                    disabled={
-                                        !interactive ||
-                                        parsed.value === undefined
-                                    }
-                                    label="Queue depth per session"
-                                    onChange={(value) =>
-                                        updateDraft(
-                                            "tools.scheduler.queueDepthPerSession",
-                                            value,
-                                        )
-                                    }
-                                    value={numberValue(
-                                        parsed.value,
-                                        "tools.scheduler.queueDepthPerSession",
-                                    )}
-                                />
-                                <NumberField
-                                    disabled={
-                                        !interactive ||
-                                        parsed.value === undefined
-                                    }
-                                    label="Queue timeout ms"
-                                    onChange={(value) =>
-                                        updateDraft(
-                                            "tools.scheduler.queueTimeoutMs",
-                                            value,
-                                        )
-                                    }
-                                    value={numberValue(
-                                        parsed.value,
-                                        "tools.scheduler.queueTimeoutMs",
-                                    )}
-                                />
+                                {Object.entries({
+                                    "logs.retentionDays": "Log retention days",
+                                    "logs.maxBytes": "Log max bytes",
+                                    "logs.eventBufferSize": "Log event buffer size",
+                                    "tools.scheduler.maxRunning": "Max running tools",
+                                    "tools.scheduler.maxRunningPerSession": "Max running per session",
+                                    "tools.scheduler.queueDepth": "Queue depth",
+                                    "tools.scheduler.queueDepthPerSession": "Queue depth per session",
+                                    "tools.scheduler.queueTimeoutMs": "Queue timeout ms",
+                                }).map(([key, label]) => field(key, label, { type: "number", min: 0 }))}
                             </div>
                         </details>
                     </article>
@@ -923,19 +583,6 @@ export function Config({
     );
 }
 
-function configInstances(
-    view: ConfigView | undefined,
-): Array<Record<string, JsonValue> & { name: string }> {
-    const values = view?.instances;
-    if (!Array.isArray(values)) return [];
-    return values.flatMap((value) => {
-        const record = asRecord(value);
-        return record !== undefined && typeof record.name === "string"
-            ? [{ ...record, name: record.name }]
-            : [];
-    });
-}
-
 function editableInstance(
     value: (Record<string, JsonValue> & { name: string }) | undefined,
 ): Record<string, JsonValue> | undefined {
@@ -957,7 +604,7 @@ function parseInstance(raw: string): {
             return { error: "Instance configuration requires provider." };
         return { value: record };
     } catch (error) {
-        return { error: `Invalid JSON: ${readError(error)}` };
+        return { error: `Invalid JSON: ${Errors.message(error)}` };
     }
 }
 
@@ -967,33 +614,15 @@ function fullValidationDraft(
     next: Record<string, JsonValue>,
 ): ConfigDraft {
     const cleanNext = stripViewOnlyInstanceFields(next);
-    const instances = Array.isArray(configView?.instances)
-        ? configView.instances.flatMap((entry) => {
-              const record = asRecord(entry);
-              if (record === undefined || typeof record.name !== "string")
-                  return [];
-              return [
-                  (record.name === selected
-                      ? cleanNext
-                      : editableInstance({
-                            ...record,
-                            name: record.name,
-                        })!) as never,
-              ];
-          })
+    const instances = configView?.instances
+        ? configInstances(configView).map((entry) => (entry.name === selected ? cleanNext : stripViewOnlyInstanceFields(entry)) as never)
         : [cleanNext as never];
     return {
-        control: asRecord(configView?.control) as ConfigDraft["control"],
+        control: Input.asRecord(configView?.control) as ConfigDraft["control"],
         instances,
-        mcp: asRecord(configView?.mcp) as ConfigDraft["mcp"],
-        web: asRecord(configView?.web) as ConfigDraft["web"],
+        mcp: Input.asRecord(configView?.mcp) as ConfigDraft["mcp"],
+        web: Input.asRecord(configView?.web) as ConfigDraft["web"],
     };
-}
-
-function asRecord(value: unknown): Record<string, JsonValue> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? (value as Record<string, JsonValue>)
-        : undefined;
 }
 
 function stringify(value: Record<string, JsonValue> | undefined): string {
@@ -1006,7 +635,7 @@ function readPath(
 ): JsonValue | undefined {
     let current: JsonValue | undefined = value;
     for (const segment of path.split(".")) {
-        const record = asRecord(current);
+        const record: Record<string, JsonValue> | undefined = Input.asRecord(current);
         if (record === undefined) return undefined;
         current = record[segment];
     }
@@ -1022,7 +651,7 @@ function setPath(
     const segments = path.split(".");
     let current = root;
     for (const segment of segments.slice(0, -1)) {
-        const existing = asRecord(current[segment]);
+        const existing = Input.asRecord(current[segment]);
         const child = existing === undefined ? {} : { ...existing };
         current[segment] = child;
         current = child;
@@ -1031,24 +660,6 @@ function setPath(
     if (next === undefined) delete current[leaf];
     else current[leaf] = next;
     return root;
-}
-
-function booleanValue(
-    value: Record<string, JsonValue> | undefined,
-    path: string,
-    fallback: boolean,
-): boolean {
-    const current = readPath(value, path);
-    return typeof current === "boolean" ? current : fallback;
-}
-
-function stringValue(
-    value: Record<string, JsonValue> | undefined,
-    path: string,
-    fallback: string,
-): string {
-    const current = readPath(value, path);
-    return typeof current === "string" ? current : fallback;
 }
 
 function stringListValue(
@@ -1061,18 +672,6 @@ function stringListValue(
               .filter((item): item is string => typeof item === "string")
               .join(", ")
         : "";
-}
-
-function numberValue(
-    value: Record<string, JsonValue> | undefined,
-    path: string,
-): number | undefined {
-    const current = readPath(value, path);
-    return typeof current === "number" ? current : undefined;
-}
-
-function optionalText(value: string): string | undefined {
-    return value.trim().length === 0 ? undefined : value;
 }
 
 function Field({
@@ -1090,59 +689,4 @@ function Field({
             {children}
         </label>
     );
-}
-
-function Check({
-    checked,
-    disabled,
-    label,
-    onChange,
-}: {
-    checked: boolean;
-    disabled: boolean;
-    label: string;
-    onChange(value: boolean): void;
-}) {
-    return (
-        <label className="check-field">
-            <input
-                checked={checked}
-                disabled={disabled}
-                onChange={(event) => onChange(event.target.checked)}
-                type="checkbox"
-            />
-            <span>{label}</span>
-        </label>
-    );
-}
-
-function NumberField({
-    disabled,
-    label,
-    onChange,
-    value,
-}: {
-    disabled: boolean;
-    label: string;
-    onChange(value: number | undefined): void;
-    value: number | undefined;
-}) {
-    return (
-        <Field label={label}>
-            <input
-                disabled={disabled}
-                min={0}
-                onChange={(event) => {
-                    const raw = event.target.value;
-                    onChange(raw.length === 0 ? undefined : Number(raw));
-                }}
-                type="number"
-                value={value ?? ""}
-            />
-        </Field>
-    );
-}
-
-function readError(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
 }

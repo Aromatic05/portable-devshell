@@ -1,11 +1,10 @@
 import type { ExtensionContext, ExtensionJsonValue } from "@portable-devshell/extension";
 import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
+import type { CodeObjectInvocationContext, CodeObjectStream } from "@portable-devshell/extension/code";
 import {
     ContextScopeTracker,
-    routeCtxId,
     type ExtensionContextEnvironmentRetiredEvent,
 } from "@portable-devshell/extension/context";
-import { routes, streams } from "@portable-devshell/extension/control";
 import type { ExtensionInstanceGenerationRetiredEvent } from "@portable-devshell/extension/instance";
 import { entries as skillEntries } from "@portable-devshell/extension/skill";
 import { applications } from "@portable-devshell/extension/web";
@@ -77,10 +76,12 @@ export async function activate(context: ExtensionContext): Promise<void> {
     context.register(applications, "computer", { source: { kind: "files", directory: "web" } });
     context.register(skillEntries, "devshell-computer", { directory: "skills/devshell-computer" });
 
-    context.register(routes, "computer-request", async (request, invocation) => {
-        if (invocation.peer !== "web") throw new Error("Computer Viewer requests require WebUI.");
-        const ctxId = routeCtxId(invocation);
-        const body = payload(request.payload);
+    context.register(capabilityObjects, "computer-viewer", {
+        async invoke(method: string, input: ExtensionJsonValue, invocation: CodeObjectInvocationContext) {
+            if (method !== "request") throw new Error(`Unknown Computer Viewer method: ${method}`);
+            if (invocation.peer !== "web") throw new Error("Computer Viewer requests require WebUI.");
+            const ctxId = invocation.ctxId;
+            const body = payload(input);
         if (body.op === "runtimes") {
             const instanceObserve = requireCapability(context.capabilities.instanceObserve, "instanceObserve");
             const [runtimes, instances] = await Promise.all([store.runtimes(), instanceObserve.list()]);
@@ -169,17 +170,17 @@ export async function activate(context: ExtensionContext): Promise<void> {
             return null;
         }
         throw new Error(`Unknown Computer Viewer operation: ${String(body.op)}`);
-    });
-
-    context.register(streams, "computer-frames", async (stream, request, invocation) => {
-        if (invocation.peer !== "web") throw new Error("Computer frame stream requires WebUI.");
-        const ctxId = routeCtxId(invocation);
-        const instance = requireString(payload(request.payload).instance, "instance");
-        await scopeTracker.run(instance, ctxId, invocation.signal, async (signal) => {
-            scopeTracker.attachSession(instance, instance, ctxId);
-            const session = await computer.session(instance, signal);
-            for await (const frame of session.frames(signal)) await stream.write(frame);
-        });
+        },
+        async subscribe(stream: CodeObjectStream, input: ExtensionJsonValue, invocation: CodeObjectInvocationContext) {
+            if (invocation.peer !== "web") throw new Error("Computer frame stream requires WebUI.");
+            const ctxId = invocation.ctxId;
+            const instance = requireString(payload(input).instance, "instance");
+            await scopeTracker.run(instance, ctxId, invocation.signal, async (signal) => {
+                scopeTracker.attachSession(instance, instance, ctxId);
+                const session = await computer.session(instance, signal);
+                for await (const frame of session.frames(signal)) await stream.write(frame);
+            });
+        },
     });
 }
 

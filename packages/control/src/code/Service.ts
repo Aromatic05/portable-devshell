@@ -3,6 +3,7 @@ import {
     controlErrorCodes, createProcessTransport, createRemoteError,
     type CodeDescribeRequest, type CodeDescribeResult, type CodeEvalRequest, type CodeEvalResult,
     type ControlConfig, type Endpoint, type JsonValue,
+    Input,
 } from "@portable-devshell/shared";
 
 import { resolveDefaultLocalInstance } from "../extension/Public.js";
@@ -16,9 +17,8 @@ import { buildBootstrapCatalog } from "./model/Bridge.js";
 import { QuickJsEngine, type QuickJsHostBridge } from "./runtime/Engine.js";
 import { emitCodeModeLarkGrammar } from "./schema/LarkGrammarEmitter.js";
 import { validateMethodInput } from "./schema/Validate.js";
-import { TargetResolver } from "./TargetResolver.js";
+import { createCodeTargetRouting, type CodeTargetRouting } from "./Routing.js";
 import { resolveCodeEvalTimeoutMs } from "./Timeout.js";
-import { isRecord } from "../util/Input.js";
 
 const opt = <T extends Record<string, unknown>>(o: T): { [K in keyof T]?: Exclude<T[K], undefined> } => {
     const out: Record<string, unknown> = {};
@@ -27,7 +27,7 @@ const opt = <T extends Record<string, unknown>>(o: T): { [K in keyof T]?: Exclud
 };
 
 const hasStringWorkspace = (v: unknown): boolean =>
-    isRecord(v) && typeof v.workspace === "string";
+    Input.isRecord(v) && typeof v.workspace === "string";
 
 export class CodeService implements CodeRuntime {
     readonly #catalog: DescriptorCatalog;
@@ -36,7 +36,7 @@ export class CodeService implements CodeRuntime {
     readonly #endpoint?: Endpoint;
     readonly #engine: QuickJsEngine;
     readonly #instances?: InstanceRegistry;
-    readonly #targets: TargetResolver;
+    readonly #targets: CodeTargetRouting;
 
     constructor(options: CodeServiceOptions = {}) {
         this.#catalog = new DescriptorCatalog(options.providers);
@@ -44,7 +44,7 @@ export class CodeService implements CodeRuntime {
         this.#endpoint = options.endpoint;
         this.#engine = new QuickJsEngine(options.limits);
         this.#instances = options.instances;
-        this.#targets = new TargetResolver(opt({ config: options.config, contexts: options.contexts, instances: options.instances }));
+        this.#targets = createCodeTargetRouting(opt({ config: options.config, contexts: options.contexts, instances: options.instances }));
     }
 
     registerProvider(provider: CodeObjectProvider): () => void {
@@ -98,9 +98,9 @@ export class CodeService implements CodeRuntime {
         const startedAt = Date.now();
         const observedTasks = new Map<string, { taskId: string; cursor?: string; status?: string }>();
         const recordObservedTask = (value: JsonValue | undefined) => {
-            if (!isRecord(value)) return;
+            if (!Input.isRecord(value)) return;
             const rawTask = value.task;
-            const taskObj = isRecord(rawTask) ? rawTask : undefined;
+            const taskObj = Input.isRecord(rawTask) ? rawTask : undefined;
             const taskId = typeof rawTask === "string" ? rawTask : typeof taskObj?.id === "string" ? taskObj.id : typeof value.taskId === "string" ? value.taskId : undefined;
             if (!taskId) return;
             const prev = observedTasks.get(taskId);

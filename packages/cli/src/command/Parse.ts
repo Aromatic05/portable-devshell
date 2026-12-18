@@ -1,3 +1,4 @@
+import { CliArgs } from "./Args.js";
 import { isValidInstanceName } from "@portable-devshell/shared";
 
 import { CliRenderError } from "../app/Failure.js";
@@ -221,19 +222,19 @@ export class CliParser {
         if (trailing !== undefined) return trailing;
         const head = argv[0]!;
         const simple = SIMPLE_COMMANDS.get(head);
-        if (simple !== undefined) return expectNoExtra(argv, simple);
+        if (simple !== undefined) return CliArgs.expectNoExtra(argv, simple);
         const subparser = SUBCOMMAND_PARSERS.get(head);
         if (subparser !== undefined) return subparser(argv.slice(1));
         if (head === "start") return parseStartCommand(argv);
         if (head === "restart") {
             return argv.length === 2 && argv[1] === "--no-sandbox"
                 ? { kind: "control.restart", noSandbox: true }
-                : expectNoExtra(argv, { kind: "control.restart" });
+                : CliArgs.expectNoExtra(argv, { kind: "control.restart" });
         }
         if (head === "status") {
             return argv.length === 2 && argv[1] === "--memory"
                 ? { kind: "control.status", memory: true }
-                : expectNoExtra(argv, { kind: "control.status" });
+                : CliArgs.expectNoExtra(argv, { kind: "control.status" });
         }
         if (head === "update") return parseUpdateCommand(argv);
         return parseExtensionCliCommand(argv);
@@ -282,9 +283,4 @@ function parseStartCommand(argv: readonly string[]): CliParsedCommand {
         ...(noInstances === undefined ? {} : { noInstances }),
         ...(noSandbox === undefined ? {} : { noSandbox }),
     };
-}
-
-function expectNoExtra<T extends CliParsedCommand>(argv: readonly string[], value: T): T {
-    if (argv.length !== 1) throw CliRenderError.usage(`Unexpected arguments for ${argv[0]}`);
-    return value;
 }

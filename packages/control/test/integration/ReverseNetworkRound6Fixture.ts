@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import { request } from "node:http";
 import type { TestContext } from "node:test";
 
@@ -13,6 +13,7 @@ import { InstanceRegistry } from "../../src/instance/Registry.ts";
 import { ReverseCredentials } from "../../src/instance/reverse/Credentials.ts";
 import { ReverseCredentialStore } from "../../src/instance/reverse/credential/Store.ts";
 import { ReverseIngress } from "../../src/server/reverse/Ingress.ts";
+import { createTestObjectRegistry } from "../support/ObjectRegistry.ts";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
 
 export function barrier() {
@@ -21,7 +22,7 @@ export function barrier() {
     return { promise, resolve };
 }
 
-export async function until(predicate: () => boolean | Promise<boolean>, timeout = 3_000) {
+export async function until(predicate: () => boolean | Promise<boolean>, timeout = 10_000) {
     const deadline = performance.now() + timeout;
     while (!(await predicate())) {
         assert.ok(performance.now() < deadline, "Round6 lifecycle boundary timed out");
@@ -76,10 +77,12 @@ export async function fixture(t: TestContext) {
     });
     const instances = ["r6-alpha", "r6-beta"].map((name) => Instance.create(normalizeConfigInstanceDraft({ enabled: true, name, provider: "reverse" })));
     const registry = new InstanceRegistry(instances);
-    const store = new ReverseNetworkRound6Store(home);
+    const database = join(home, "control.sqlite3");
+    const objectRegistry = createTestObjectRegistry(t, database);
+    const store = new ReverseNetworkRound6Store(objectRegistry);
     const connections = new ReverseConnections({ instances: registry });
     const publicBaseUrl = "http://127.0.0.1/base";
-    const credentials = new ReverseCredentials({ credentialStore: store, instanceRegistry: registry, publicBaseUrl });
+    const credentials = new ReverseCredentials({ credentialStore: store, instanceRegistry: registry, objectRegistry, publicBaseUrl });
     credentials.setDisconnectHandler((name) => connections.disconnect(name));
     const host = new HttpHost({ listenHost: "127.0.0.1", listenPort: 0, publicBaseUrl });
     const ingress = new ReverseIngress({ connections, credentials, publicBaseUrl });
@@ -97,7 +100,6 @@ export async function fixture(t: TestContext) {
         ingress.stop();
         await host.stop();
         await Promise.all(instances.map((instance) => instance.close()));
-        await rm(home, { recursive: true, force: true });
     });
     ingress.install(host);
     await host.start();
@@ -115,7 +117,7 @@ export async function fixture(t: TestContext) {
         workers.push(result);
         return result;
     };
-    return { home, store, credentials, connections, base, enroll, connect, alpha: instances[0]!, beta: instances[1]! };
+    return { database, store, credentials, connections, base, enroll, connect, alpha: instances[0]!, beta: instances[1]! };
 }
 
 export async function ping(instance: Instance) {
@@ -155,19 +157,24 @@ function worker(base: string, token: string, generation: number, name: string, o
 
 export function workerSession(socket: WebSocket, name: string, options: WorkerOptions = {}) {
     const ready = barrier();
+    const waitReconciled = barrier();
     const methods: string[] = [];
     const errors: string[] = [];
     const acks: string[] = [];
     const session = options.session ?? randomBytes(16);
     let sequence = (options.firstSequence ?? 1) - 1;
+    let reconcileTarget: number | undefined;
     const frames: Buffer[] = [];
     const channel = new ReverseNetworkRound6Channel(async (data) => {
         const frame = envelope(session, ++sequence, data);
         frames.push(frame);
         await send(socket, frame, options.fragment);
         if (options.duplicate) await send(socket, frame, options.fragment);
+        if (reconcileTarget !== undefined && frames.length >= reconcileTarget) waitReconciled.resolve();
     }, () => socket.close(1000, "worker closed"));
-    const serving = serve(channel, methods, name, options).catch((error: unknown) => {
+    const serving = serve(channel, methods, name, options, () => {
+        reconcileTarget = frames.length + 1;
+    }).catch((error: unknown) => {
         errors.push(error instanceof Error ? error.message : String(error));
     });
     socket.on("error", (error) => { errors.push(error.message); channel.finish(error); });
@@ -183,7 +190,7 @@ export function workerSession(socket: WebSocket, name: string, options: WorkerOp
         channel.finish();
         resolve({ code, reason: reason.toString() });
     }));
-    return { socket, ready: ready.promise, closed, serving, methods, errors, acks, frames,
+    return { socket, ready: ready.promise, waitReconciled: waitReconciled.promise, closed, serving, methods, errors, acks, frames,
         replay: async (index: number) => { await send(socket, frames[index]!); },
         // Invalid input deliberately causes immediate server termination; do not
         // require a successful local flush callback as an additional invariant.

@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { InstanceConfigViewModel, MessageHistoryViewModel, MessageViewModel } from "@portable-devshell/shared";
+import { InstanceConfigViewModel, MessageViewModel } from "@portable-devshell/shared";
 
 import { WebDomainSession } from "../../src/app/domain/Session.js";
 
@@ -11,7 +11,6 @@ function mockDomainReads(session: WebDomainSession): void {
     Object.assign(session.artifact, { load: async () => {}, refresh: async () => {} });
     Object.assign(session.config, { get: async () => {}, refresh: async () => {} });
     Object.assign(session.extension, { refreshCatalogs: async () => {} });
-    Object.assign(session.messageHistory, { load: async () => {} });
     Object.assign(session.messagePreferences, { refresh: async () => {} });
     Object.assign(session.overview, { refresh: async () => {} });
     Object.assign(session.mcp, { load: async () => {}, refresh: async () => {} });
@@ -23,7 +22,7 @@ it("a disposed domain Session never starts pollers when its pending initial load
     const blocked = new Promise<void>((resolve) => { release = resolve; });
     mockDomainReads(session);
     Object.assign(session.server, { connect: async () => {} });
-    Object.assign(session.config, { get: async () => await blocked });
+    Object.assign(session.config, { refresh: async () => await blocked });
     const authStart = vi.spyOn(session.mcp, "start");
     const overviewStart = vi.spyOn(session.overview, "start");
     const old = session.load();
@@ -52,7 +51,7 @@ it("a successful reconnect after an offline bootstrap arms Auth and Overview pol
     } finally { session.close(); }
 });
 
-it("single-Instance release clears both Message projections and closes their old streams", async () => {
+it("single-Instance release clears both Message views and closes their shared stream", async () => {
     const session = create();
     let closed = 0;
     let generation = 0;
@@ -63,22 +62,20 @@ it("single-Instance release clears both Message projections and closes their old
         async subscribe() { return { next: async () => await new Promise<never>(() => {}), close() { closed++; } }; },
     };
     const messages = new MessageViewModel({ transport: transport as never });
-    const history = new MessageHistoryViewModel({ transport: transport as never });
-    Object.assign(session, { messages, messageHistory: history });
+    Object.assign(session, { messages });
     try {
-        await Promise.all([messages.load(["alpha"]), history.load(["alpha"])]);
+        await messages.load(["alpha"]);
         await new Promise((resolve) => setTimeout(resolve, 0));
         expect(messages.state.instances.alpha?.messages).toHaveLength(1);
-        expect(history.state.instances.alpha?.entries).toHaveLength(1);
+        expect(messages.state.instances.alpha?.entries).toHaveLength(1);
         session.releaseInstance("alpha");
         expect(messages.state.instances.alpha).toBeUndefined();
-        expect(history.state.instances.alpha).toBeUndefined();
-        expect(closed).toBe(2);
+        expect(closed).toBe(1);
         generation = 1;
-        await Promise.all([messages.load(["alpha"]), history.load(["alpha"])]);
+        await messages.load(["alpha"]);
         expect(messages.state.instances.alpha?.messages).toEqual([]);
-        expect(history.state.instances.alpha?.entries).toEqual([]);
-        expect(history.state.instances.alpha?.lastSeq).toBe(0);
+        expect(messages.state.instances.alpha?.entries).toEqual([]);
+        expect(messages.state.instances.alpha?.lastSeq).toBe(0);
     } finally { session.close(); }
 });
 

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ContextRegistry } from "../../../control/src/context/registry/index.ts";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
@@ -34,7 +33,8 @@ test("round3 Context denied touches cannot extend the owner's durable lease or e
     const registry = new ContextRegistry({ filePath, now: () => now, ttlMs: 1000 });
     await registry.initialize();
     const owner = await registry.create({ principal: "owner", environments: [{ instance: "demo" }] });
-    const durable = await readFile(filePath, "utf8");
+    const readState = () => JSON.stringify(registry.objectRegistry.getState("/contexts/state")!.get());
+    const durable = readState();
     now = 1750;
     const denied = await Promise.allSettled(Array.from({ length: 6 }, () => registry.validateAndTouch(owner.ctxId, { principal: "attacker" })));
     assert.equal(denied.length, 6);
@@ -42,11 +42,11 @@ test("round3 Context denied touches cannot extend the owner's durable lease or e
         assert.equal(result.status, "rejected");
         assert.equal((result as PromiseRejectedResult).reason.code, "mcp.contextInvalid");
     }
-    assert.equal(await readFile(filePath, "utf8"), durable);
+    assert.equal(readState(), durable);
     assert.equal((await registry.lookup(owner.ctxId, { principal: "owner" })).lastAccessedAt, owner.lastAccessedAt);
     now = 2000;
     await assert.rejects(registry.validateAndTouch(owner.ctxId, { principal: "attacker" }), { code: "mcp.contextInvalid" });
-    assert.equal(await readFile(filePath, "utf8"), durable);
+    assert.equal(readState(), durable);
     assert.equal((await registry.validateAndTouch(owner.ctxId, { principal: "owner" })).status, "active");
     const reloaded = new ContextRegistry({ filePath, now: () => now, ttlMs: 1000 });
     await reloaded.initialize();

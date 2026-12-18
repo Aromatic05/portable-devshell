@@ -2,18 +2,17 @@ import type { InstanceRegistry } from "../Registry.js";
 import type { Instance } from "@portable-devshell/core";
 import type { ControlConfig } from "@portable-devshell/shared";
 
-import { InstanceChangeHub } from "../Change.js";
+import type { ObjectRegistry } from "../../object/Api.js";
 import type { ConfigEngine } from "../../config/engine/index.js";
 import type { InstanceMcpRuntimePort } from "../Mcp.js";
 
 export interface InstanceEditorCoordinatorOptions {
-    cleanupDebtFile?: string;
     createRuntimeInstance(
         config: ControlConfig["instances"][number],
     ): Instance;
     detachContextInstance?: (instance: string) => Promise<void>;
     engine: ConfigEngine;
-    instanceChanges: InstanceChangeHub;
+    objectRegistry: ObjectRegistry;
     instanceRegistry: InstanceRegistry;
     /** Old Control lifecycle retirement may still own a same-name resource. */
     isPreviousLifecycleRecoveryPending?: (instance: string) => boolean;

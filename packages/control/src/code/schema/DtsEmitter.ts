@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import type { JsonValue } from "@portable-devshell/shared";
 import { Check, type XSchema } from "typebox/schema";
 
@@ -5,7 +6,6 @@ import type {
     CodeMethodDescriptor,
     CodeObjectDescriptor,
 } from "../Api.js";
-import { isRecord } from "../../util/Input.js";
 
 const MAX_TYPE_DEPTH = 6;
 
@@ -80,8 +80,8 @@ export function schemaToTsType(
         if (rest !== false && max > prefix.length) slots.push(`...${element(rest)}[]`);
         return `[${slots.join(", ")}]`;
     }
-    if (type === "object" || isRecord(schema.properties) || Array.isArray(schema.required)) {
-        const properties = isRecord(schema.properties) ? schema.properties : {};
+    if (type === "object" || Input.isRecord(schema.properties) || Array.isArray(schema.required)) {
+        const properties = Input.isRecord(schema.properties) ? schema.properties : {};
         const required = new Set(
             Array.isArray(schema.required)
                 ? schema.required.filter((entry): entry is string => typeof entry === "string")
@@ -92,7 +92,7 @@ export function schemaToTsType(
             if (!Object.hasOwn(properties, key)) entries.push([key, true]);
         }
         if (entries.length === 0) {
-            if (isRecord(schema.additionalProperties)) {
+            if (Input.isRecord(schema.additionalProperties)) {
                 return `Record<string, ${schemaToTsType(schema.additionalProperties, depth + 1, rootSchema, seenRefs)}>`;
             }
             return "Record<string, unknown>";
@@ -358,7 +358,7 @@ export function resolveJsonPointer(
         .map((segment) => segment.replace(/~1/gu, "/").replace(/~0/gu, "~"));
     let current: JsonValue | undefined = root;
     for (const segment of segments) {
-        if (!isRecord(current)) return undefined;
+        if (!Input.isRecord(current)) return undefined;
         current = current[segment];
         if (current === undefined) return undefined;
     }
@@ -372,7 +372,7 @@ function collectPropertyDescriptions(
     depth = 0,
     seenRefs: ReadonlySet<string> = new Set(),
 ): string[] {
-    if (depth >= 3 || !isRecord(schema)) return [];
+    if (depth >= 3 || !Input.isRecord(schema)) return [];
     if (typeof schema.$ref === "string") {
         if (seenRefs.has(schema.$ref)) return [];
         const resolved = resolveJsonPointer(rootSchema, schema.$ref);
@@ -382,18 +382,18 @@ function collectPropertyDescriptions(
         return collectPropertyDescriptions(resolved, rootSchema, prefix, depth, nextSeen);
     }
     const results: string[] = [];
-    if (isRecord(schema.properties)) {
+    if (Input.isRecord(schema.properties)) {
         for (const [key, rawProp] of Object.entries(schema.properties)) {
             const fieldPath = prefix.length === 0 ? key : `${prefix}.${key}`;
             let prop = rawProp;
-            let propDesc = isRecord(prop) && typeof prop.description === "string"
+            let propDesc = Input.isRecord(prop) && typeof prop.description === "string"
                 ? prop.description.trim()
                 : undefined;
-            if (isRecord(prop) && typeof prop.$ref === "string" && !seenRefs.has(prop.$ref)) {
+            if (Input.isRecord(prop) && typeof prop.$ref === "string" && !seenRefs.has(prop.$ref)) {
                 const resolved = resolveJsonPointer(rootSchema, prop.$ref);
                 if (resolved !== undefined) {
                     prop = resolved;
-                    if (propDesc === undefined && isRecord(resolved) && typeof resolved.description === "string") {
+                    if (propDesc === undefined && Input.isRecord(resolved) && typeof resolved.description === "string") {
                         propDesc = resolved.description.trim();
                     }
                 }
@@ -401,7 +401,7 @@ function collectPropertyDescriptions(
             if (propDesc !== undefined && propDesc.length > 0) {
                 results.push(`${fieldPath}: ${propDesc.replace(/\r?\n+/gu, " ")}`);
             }
-            if (isRecord(prop)) {
+            if (Input.isRecord(prop)) {
                 if (prop.type === "array" && prop.items !== undefined) {
                     results.push(
                         ...collectPropertyDescriptions(
@@ -412,7 +412,7 @@ function collectPropertyDescriptions(
                             seenRefs,
                         ),
                     );
-                } else if (isRecord(prop.properties) || typeof prop.$ref === "string") {
+                } else if (Input.isRecord(prop.properties) || typeof prop.$ref === "string") {
                     results.push(
                         ...collectPropertyDescriptions(
                             prop,

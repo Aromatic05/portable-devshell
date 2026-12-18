@@ -10,7 +10,6 @@ import { createServerHandshakePort } from "../../../../control/src/server/Route.
 import { createAuthControlObject } from "../../../../control/src/server/auth/Route.ts";
 import { type McpOAuthApprovalService } from "@portable-devshell/mcp";
 import {
-    routeModule,
     type ControlHostDefinition,
     type JsonValue,
     type MessageStream,
@@ -128,18 +127,12 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                         // Endpoint. Missing Artifact subscription routes used
                         // to race startup with the OAuth keyboard workflow and
                         // leak a foreign route failure into its confirmation.
-                        routeModule(
-                            "artifact",
-                            {
-                                snapshot: () => ({ lastSeq: 0, shares: [], transfers: [] }),
-                            },
-                            { subscribe: emptySubscription },
-                        ),
                         createMockObjectPort({
+                            "/artifacts:snapshot": () => ({ lastSeq: 0, shares: [], transfers: [] }),
                             "/control/server:status": () => ({ instanceCount: 0, ok: true, pid: process.pid }),
                             "/control/server:ping": () => ({ pong: true }),
-                            "/control/config:snapshot": () => ({ revision: 1, view: configView }),
-                            "/control/instances:snapshotInstances": () => ({
+                            "/config:snapshot": () => ({ revision: 1, view: configView }),
+                            "/instances:snapshotInstances": () => ({
                                 instances: [{ enabled: true, homeDirectory: "/workspace/demo", mcpEnabled: true, name: "demo" }],
                                 revision: 1,
                             }),

@@ -37,7 +37,7 @@ test("module CLI clients perform control rpc over unix socket", async (t) => {
             new Rpc(endpoint.bind("object", "@control"), {
                 invoke: (payload) => {
                     const { method, path } = payload as { method: string; path: string };
-                    if (path === "/control/instances" && method === "listInstances") {
+                    if (path === "/instances" && method === "listInstances") {
                         methods.push("instance.listInstances");
                         return [
                             {

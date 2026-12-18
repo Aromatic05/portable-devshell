@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path";
 
 import {
-    controlErrorCodes, createRemoteError, hasRemoteInstanceAccess, isLocalHostControlSubject,
+    Errors, Input, controlErrorCodes, hasRemoteInstanceAccess, isLocalHostControlSubject,
     isOwnerControlSubject, routeModule, statelessMcpContextId, toRemoteErrorBody,
     type CodeDescribeRequest, type CodeEvalRequest, type ControlPortContext, type ControlPortDefinition, type JsonValue,
 } from "@portable-devshell/shared";
@@ -11,8 +11,7 @@ import type { InstanceRegistry } from "../instance/Api.js";
 import type { AuthDecision, AuthDecisionLayer, ObjectCoreRuntime, Principal } from "../object/Api.js";
 import { ownerPrincipalFromControlSubject } from "../object/Public.js";
 import {
-    assertOnlyKeys, fallbackAuditPrincipal, readOptionalString, readRecord,
-    recordAllowAudit, recordErrorAudit, requireCli, resolveDowngradedOwnerSpace,
+    fallbackAuditPrincipal, recordAllowAudit, recordErrorAudit, requireCli, resolveDowngradedOwnerSpace,
 } from "../server/auth/Route.js";
 import type { CodeExecutionPrincipal, CodePort } from "./Api.js";
 import { parseCodeEvalTimeoutMs } from "./Timeout.js";
@@ -22,7 +21,6 @@ export interface CodeRouteModuleOptions {
     readonly instances?: Pick<InstanceRegistry, "get">;
     readonly objectCore?: ObjectCoreRuntime;
     readonly resolveContextEntryInstance?: (ctxId: string) => string | undefined;
-    readonly syncObjectCore?: () => void;
 }
 
 const CODE_CLI_ONLY = "Code Mode route access is currently restricted to CLI clients.";
@@ -96,11 +94,10 @@ export function createCodeRouteModule(port: CodePort, options: CodeRouteModuleOp
                 } catch (error) {
                     recordErrorAudit(options.objectCore, auditPrincipal, auditPath, "eval", error);
                     await logTail.catch(() => undefined);
-                    const body = toRemoteErrorBody(error) ?? createRemoteError({
-                        code: controlErrorCodes.codeEvalFailed,
-                        message: error instanceof Error ? error.message : "Code execution failed.",
-                        retryable: false,
-                    }).toBody();
+                    const body = toRemoteErrorBody(error) ?? Errors.remote(
+                        controlErrorCodes.codeEvalFailed,
+                        error instanceof Error ? error.message : "Code execution failed.",
+                    ).toBody();
                     await stream.cancel(body);
                 } finally {
                     offCancel();
@@ -119,7 +116,7 @@ async function buildDowngradedCodePrincipal(
     );
     const denyDecision: (path: string, decision: AuthDecision) => never = (path, decision) => {
         core.dispatcher.recordAudit(objectPrincipal, path, method, decision);
-        throw createRemoteError({ code: controlErrorCodes.codeAccessDenied, message: decision.reason, retryable: false });
+        throw Errors.remote(controlErrorCodes.codeAccessDenied, decision.reason);
     };
     const deny: (inst: string, layer: AuthDecisionLayer, reason: string, targetUuid?: string) => never = (inst, layer, reason, targetUuid) => {
         const path = `/instances/${inst}/code`;
@@ -211,35 +208,35 @@ function auditCall<T>(
     }
 }
 
+const codeInput = Input.parser(controlErrorCodes.codeEvalInvalid);
+
 function readDescribeRequest(payload: JsonValue | undefined): CodeDescribeRequest {
     if (payload === undefined) return {};
-    const code = controlErrorCodes.codeEvalInvalid;
-    const record = readRecord(payload, "code.describe", code);
-    assertOnlyKeys(record, ["asSpace", "filter", "instance", "target"], "code.describe", code);
+    const record = codeInput.record(payload, "code.describe");
+    codeInput.onlyKeys(record, ["asSpace", "filter", "instance", "target"], "code.describe");
     const out: Record<string, string> = {};
     for (const [key, nonEmpty] of [["asSpace", true], ["filter", false], ["instance", false], ["target", false]] as const) {
-        const val = readOptionalString(record[key], `code.describe ${key}`, code, nonEmpty);
+        const val = codeInput.optionalString(record[key], `code.describe ${key}`, { nonEmpty, trim: nonEmpty });
         if (val !== undefined) out[key] = val;
     }
     return out as CodeDescribeRequest;
 }
 
 function readEvalRequest(payload: JsonValue | undefined, context: ControlPortContext): CodeEvalRequest {
-    const code = controlErrorCodes.codeEvalInvalid;
-    const record = readRecord(payload, "code.eval", code);
-    assertOnlyKeys(record, ["asSpace", "filename", "instance", "source", "timeoutMs", "workingDirectory", "workspace"], "code.eval", code);
-    if (typeof record.source !== "string") throw createRemoteError({ code, message: "code.eval requires a string source.", retryable: false });
+    const record = codeInput.record(payload, "code.eval");
+    codeInput.onlyKeys(record, ["asSpace", "filename", "instance", "source", "timeoutMs", "workingDirectory", "workspace"], "code.eval");
+    if (typeof record.source !== "string") throw codeInput.fail("code.eval requires a string source.");
     const out: Record<string, unknown> = { source: record.source };
     for (const [key, nonEmpty] of [["asSpace", true], ["filename", false], ["instance", false], ["workspace", false], ["workingDirectory", false]] as const) {
-        const val = readOptionalString(record[key], `code.eval ${key}`, code, nonEmpty);
+        const val = codeInput.optionalString(record[key], `code.eval ${key}`, { nonEmpty, trim: nonEmpty });
         if (val !== undefined) out[key] = val;
     }
     if (typeof out.workingDirectory === "string") {
         if (!(context.peer === "cli" && isLocalHostControlSubject(context.subject))) {
-            throw createRemoteError({ code: controlErrorCodes.codeAccessDenied, message: "code.eval workingDirectory is restricted to the local owner CLI.", retryable: false });
+            throw Errors.remote(controlErrorCodes.codeAccessDenied, "code.eval workingDirectory is restricted to the local owner CLI.");
         }
         if (!isAbsolute(out.workingDirectory)) {
-            throw createRemoteError({ code, message: "code.eval workingDirectory must be an absolute path.", retryable: false });
+            throw codeInput.fail("code.eval workingDirectory must be an absolute path.");
         }
     }
     const timeoutMs = parseCodeEvalTimeoutMs(record.timeoutMs, { label: "code.eval" });

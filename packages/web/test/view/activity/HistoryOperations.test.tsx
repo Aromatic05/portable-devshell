@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { asInstanceName, MessageHistoryViewModel, ToolCallViewModel } from "@portable-devshell/shared";
+import { asInstanceName, MessageViewModel, ToolCallViewModel } from "@portable-devshell/shared";
 import type { MessageListResult } from "../../../../shared/src/workspace/message/Model.js";
 import type { MessageTransport } from "../../../../shared/src/workspace/message/Transport.js";
 import type { ToolTransport } from "../../../../shared/src/execution/toolcall/Transport.js";
@@ -22,8 +22,8 @@ afterEach(() => vi.restoreAllMocks());
 async function exportSetup(list: MessageTransport["listMessageEntries"]) {
     const domains = new WebTestDomains();
     domains.setInstances([{ name: "alpha" }]);
-    const history = new MessageHistoryViewModel({ transport: { listMessageEntries: list } as MessageTransport });
-    Object.assign(domains.domains, { messageHistory: history });
+    const history = new MessageViewModel({ transport: { listMessageEntries: list } as MessageTransport });
+    Object.assign(domains.domains, { messages: history });
     const store = new WebStore(domains.domains);
     vi.spyOn(store, "refreshMessages").mockResolvedValue(undefined);
     const view = (ctxId = "ctx") => withWebDomains(domains, <Messages store={store} navigate={() => undefined} route={{ ...route, ctxId }} />);

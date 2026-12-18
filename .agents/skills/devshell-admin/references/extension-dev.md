@@ -93,8 +93,8 @@ In source repositories, keep `devshell-extension.json` formatted with 2-space in
 
 ### Common Capabilities & Extension Points
 
-- **Capabilities** (host-managed authority): `artifacts`, `assets`, `config.core`, `context.observe`, `database` (Host-managed SQLite; requires Node >= 24.12.0), `instance.events.publish`, `instance.manage`, `instance.observe`, `processes`, `secrets` (scoped to `extension:<id>`), `services` (typed cross-extension RPC), `toolcall.history`, `worker.delegate`, `worker.execute`, `worker.process`.
-- **Extension Points** (contributions): `capability.objects` (unified CLI, model shim, Code Mode & opt-in MCP tools), `skill.entries`, `toolcall.review`, `toolcall.rewrite`, `execution.environment`, `execution.sandbox`, `services.provides`, `control.routes`, `control.streams`, `web.applications`, `web.pages`, `tui.pages`.
+- **Capabilities** (host-managed authority): `artifacts`, `assets`, `config.core`, `context.observe`, `database` (Host-managed SQLite; requires Node >= 24.12.0), `instance.events.publish`, `instance.manage`, `instance.observe`, `objects` (typed cross-extension RPC), `processes`, `secrets` (scoped to `extension:<id>`), `toolcall.history`, `worker.delegate`, `worker.execute`, `worker.process`.
+- **Extension Points** (contributions): `capability.objects` (unified CLI, model shim, Code Mode, opt-in MCP tools & optional object streams), `skill.entries`, `toolcall.review`, `toolcall.rewrite`, `execution.environment`, `execution.sandbox`, `web.applications`, `web.pages`, `tui.pages`.
 - **Activation**: Prefer `"lazy"` (optionally with `idleTimeoutMs`) unless the extension genuinely needs a live background process on startup (`"eager"`).
 
 ### Entrypoint (`index.js`)

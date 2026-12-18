@@ -3,7 +3,6 @@ import {
     type ChildProcess,
     type SpawnOptions,
 } from "node:child_process";
-import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, parse } from "node:path";
 
@@ -13,6 +12,7 @@ import {
     type Channel,
     type CommandResult,
     type RemoteError,
+    Fs,
 } from "@portable-devshell/shared";
 
 import { type ProviderCommandContext, type SpawnFunction } from "./Command.js";
@@ -185,7 +185,7 @@ export function resolveStableWorkerProcessWorkingDirectory(
         rootWorkingDirectory(),
     );
     for (const candidate of candidates) {
-        if (candidate !== undefined && isExistingDirectory(candidate)) {
+        if (candidate !== undefined && Fs.isDirectory(candidate)) {
             return candidate;
         }
     }
@@ -248,12 +248,4 @@ function safeHomeDirectory(): string | undefined {
 
 function rootWorkingDirectory(): string {
     return parse(process.execPath).root || "/";
-}
-
-function isExistingDirectory(path: string): boolean {
-    try {
-        return statSync(path).isDirectory();
-    } catch {
-        return false;
-    }
 }

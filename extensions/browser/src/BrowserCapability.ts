@@ -69,6 +69,7 @@ export const browserCapability = defineCapabilityObject({
         { audiences: ["native"], cli: { aliases: ["runtime list"], optionalInstance: true }, input: strictObj({ instance: optStr }), name: "runtimeList", summary: "List installed Browser runtimes across instances.", visibility: "owner" },
         { audiences: ["native"], cli: { aliases: ["runtime install"], optionalInstance: true, positionals: ["target", "directory"] }, input: strictObj({ directory: optStr, target: optStr }), mutating: true, name: "runtimeInstall", summary: "Install a Browser runtime bundle onto an instance.", visibility: "owner" },
         { audiences: ["native"], cli: { aliases: ["runtime use"], optionalInstance: true, positionals: ["target", "generation"] }, input: strictObj({ generation: optStr, target: optStr }), mutating: true, name: "runtimeUse", summary: "Activate an installed Browser runtime generation on an instance.", visibility: "owner" },
+        { input: strictObj({ profile: optStr, timeoutMs: Type.Optional(Type.Integer({ maximum: 60000, minimum: 1000 })), url: nonEmpty, waitMs: Type.Optional(Type.Integer({ maximum: 30000, minimum: 0 })) }), name: "renderExtract", summary: "Render a JS-heavy HTTP(S) page in an isolated temporary tab and return HTML and metadata." },
     ],
     requiresWorkspace: false,
     scopeLevel: "instance",
@@ -76,6 +77,32 @@ export const browserCapability = defineCapabilityObject({
 });
 
 export const browserCapabilityDescriptor = browserCapability.descriptor;
+
+export const browserViewerCapability = defineCapabilityObject({
+    id: "browser-viewer",
+    methods: [
+        {
+            audiences: ["native"],
+            input: Type.Record(Type.String(), Type.Any()),
+            mutating: true,
+            name: "request",
+            summary: "Browser Viewer WebUI RPC request.",
+            visibility: "owner",
+        },
+        {
+            audiences: ["native"],
+            input: Type.Record(Type.String(), Type.Any()),
+            name: "subscribe",
+            summary: "Browser Viewer WebUI frame stream.",
+            visibility: "owner",
+        },
+    ],
+    requiresWorkspace: false,
+    scopeLevel: "control",
+    summary: "Browser Viewer WebUI RPC and frame stream.",
+});
+
+export const browserViewerCapabilityDescriptor = browserViewerCapability.descriptor;
 
 const ownerDenied = (message: string) =>
     new ExtensionError({ code: "control.ownerAccessDenied", message, retryable: false });
@@ -353,6 +380,25 @@ export function createBrowserCapabilityBinding(
                     browser, scopes, { instance: requireInstance(ctx), profile: "default" },
                     ["profile", "list"], ctx.workspace, ctx.signal, ctx.ctxId,
                 );
+            },
+            renderExtract: async (args, ctx) => {
+                ctx.signal.throwIfAborted();
+                const target = targetOf(args, ctx);
+                const url = reqStr(args, "url");
+                const waitMs = typeof args.waitMs === "number" ? args.waitMs : undefined;
+                const timeoutMs = typeof args.timeoutMs === "number" ? args.timeoutMs : undefined;
+                return await scopes.run(target.instance, ctx.ctxId, ctx.signal, async (signal) => {
+                    scopes.attachSession(identity(target), target.instance, ctx.ctxId);
+                    return await browser.renderExtract(
+                        target,
+                        {
+                            url,
+                            ...(timeoutMs === undefined ? {} : { timeoutMs }),
+                            ...(waitMs === undefined ? {} : { waitMs }),
+                        },
+                        signal,
+                    );
+                });
             },
             runtimeInstall: async (args, ctx) => {
                 ctx.signal.throwIfAborted();

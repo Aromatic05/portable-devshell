@@ -1,9 +1,11 @@
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
 import {
     ControlPathHome,
+    Protocol,
     toConfigView,
     WORKER_PROTOCOL_RANGE,
     type ConfigView,
@@ -15,9 +17,8 @@ import { FRAME_PROTOCOL_RANGE } from "@portable-devshell/shared/transport/frame"
 import { ControlConfigStore } from "../config/store/index.js";
 import { ExtensionHostModuleResolver } from "../extension/discovery/ModuleResolver.js";
 import { ExtensionPathLayout } from "../extension/state/Layout.js";
-import { ExtensionRegistryStore } from "../extension/state/Store.js";
+import { emptyExtensionRegistry, parseExtensionRegistry } from "../extension/state/Model.js";
 import { inspectAuditMigration, migrateAuditState } from "./Audit.js";
-import { inspectContextMigration, migrateContextState } from "./Context.js";
 
 export interface ControlMigrationResult {
     changed: boolean;
@@ -71,23 +72,17 @@ export async function migrateControlState(
     options: ControlMigrationOptions = {},
 ): Promise<ControlMigrationResult> {
     await inspectAuditMigration(options.homeDirectory, options.environment);
-    await inspectContextMigration(options.homeDirectory, options.environment);
     const config = await new ControlConfigStore().migrate(
         options.homeDirectory,
-    );
-    const contextChanged = await migrateContextState(
-        options.homeDirectory,
-        options.environment,
     );
     const auditChanged = await migrateAuditState(
         options.homeDirectory,
         options.environment,
     );
     return {
-        changed: config.changed || contextChanged || auditChanged,
+        changed: config.changed || auditChanged,
         domains: [
             ...(config.changed ? ["config"] : []),
-            ...(contextChanged ? ["context"] : []),
             ...(auditChanged ? ["audit"] : []),
         ],
     };
@@ -167,10 +162,6 @@ export async function preflightControlUpdate(
         options.homeDirectory,
         options.environment,
     );
-    const context = await inspectContextMigration(
-        options.homeDirectory,
-        options.environment,
-    );
     const protocols = await inspectProtocolCompatibility(
         options.currentApplicationDirectory,
     );
@@ -178,9 +169,18 @@ export async function preflightControlUpdate(
         environment: options.environment,
         homeDirectory: options.homeDirectory,
     });
-    const registry = await new ExtensionRegistryStore(
-        paths.registryFile,
-    ).read();
+    const controlHome = new ControlPathHome(options.homeDirectory, options.environment).controlHomeDir;
+    const dbPath = join(controlHome, "control.sqlite3");
+    let registry = emptyExtensionRegistry();
+    if (await access(dbPath).then(() => true, () => false)) {
+        const db = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+            const row = db.prepare("SELECT value_json FROM state_nodes WHERE path = '/extensions/registry'").get() as { value_json?: string } | undefined;
+            if (row?.value_json !== undefined) registry = parseExtensionRegistry(JSON.parse(row.value_json));
+        } finally {
+            db.close();
+        }
+    }
     const resolver = new ExtensionHostModuleResolver(import.meta.url);
     let checkedGenerations = 0;
     try {
@@ -227,10 +227,9 @@ export async function preflightControlUpdate(
     } finally {
         resolver.dispose();
     }
-    const required = config.changed || context.required || audit.required;
+    const required = config.changed || audit.required;
     const domains = [
         ...(config.changed ? ["config"] : []),
-        ...(context.required ? ["context"] : []),
         ...(audit.required ? ["audit"] : []),
     ];
     const rollbackBlockers: ControlUpdateRollbackBlocker[] = required
@@ -422,7 +421,7 @@ function validateProtocolRange(
 ): ControlUpdateProtocolRange {
     const minimum = parseProtocolVersion(range.min);
     const maximum = parseProtocolVersion(range.max);
-    if (compareProtocolVersionParts(minimum, maximum) > 0) {
+    if (Protocol.compareVersion(minimum, maximum) > 0) {
         throw new Error(`${label} protocol range min must not exceed max.`);
     }
     return { max: range.max, min: range.min };
@@ -439,35 +438,13 @@ function protocolRangesOverlap(
 }
 
 function compareProtocolVersions(left: string, right: string): number {
-    return compareProtocolVersionParts(
-        parseProtocolVersion(left),
-        parseProtocolVersion(right),
-    );
-}
-
-function compareProtocolVersionParts(
-    left: readonly [number, number, number],
-    right: readonly [number, number, number],
-): number {
-    for (let index = 0; index < left.length; index += 1) {
-        const difference = left[index]! - right[index]!;
-        if (difference !== 0) return difference;
-    }
-    return 0;
+    return Protocol.compareVersion(parseProtocolVersion(left), parseProtocolVersion(right));
 }
 
 function parseProtocolVersion(
     value: string,
 ): readonly [number, number, number] {
-    const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u.exec(value);
-    if (match === null) throw new Error(`Invalid protocol version ${value}.`);
-    const version = [
-        Number(match[1]),
-        Number(match[2]),
-        Number(match[3]),
-    ] as const;
-    if (!version.every(Number.isSafeInteger)) {
-        throw new Error(`Invalid protocol version ${value}.`);
-    }
+    const version = Protocol.parseVersion(value);
+    if (version === undefined) throw new Error(`Invalid protocol version ${value}.`);
     return version;
 }

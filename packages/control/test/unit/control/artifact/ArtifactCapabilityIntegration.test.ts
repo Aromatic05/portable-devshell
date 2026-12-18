@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,6 +12,8 @@ import { CliExtensionCommandService } from "../../../../src/extension/api/point/
 import { CodeExtensionObjectService } from "../../../../src/extension/api/point/code/Service.js";
 import { createExtensionRuntime } from "../../../../src/extension/index.js";
 import { InstanceRegistry } from "../../../../src/instance/Registry.js";
+import { createTestObjectRegistry } from "../../../support/ObjectRegistry.ts";
+import { ObjectRegistry } from "../../../../src/object/Public.js";
 
 const ARTIFACT_DIST_DIR = fileURLToPath(new URL("../../../../../../extensions/artifact/dist/builtin", import.meta.url));
 const shareUrl = (tok: string) => `http://127.0.0.1:9999/shares/${tok}`;
@@ -52,17 +54,25 @@ test("Artifact capability end-to-end: stateless same-entry isolation, disabled m
         ["box-a", { disabledExtensions: [], id: uuidA, name: "box-a", remoteAcl: ["box-b"], worker: makeWorker("hello-from-a") }],
         ["box-b", { disabledExtensions: [], id: uuidB, name: "box-b", remoteAcl: ["box-a"], worker: makeWorker("hello-from-b") }],
     ]);
+    const objectRegistry = new ObjectRegistry();
     const artifactService = new ArtifactService({
+        objectRegistry,
         resolveEndpoint: (n) => boxes.get(n)?.worker, resolveInstanceId: (n) => boxes.get(n)?.id,
         resolveInstanceName: (id) => [...boxes.values()].find((b) => b.id === id)?.name, shareUrl, storageDir: join(home, "artifacts"),
     });
     await artifactService.initialize();
     const extensions = createExtensionRuntime({
+        objectRegistry,
         artifactFactory: ({ allowed, extensionId }) => new ExtensionArtifactCapabilityControl({ allowed, extensionId, service: artifactService }),
         instanceRuntime: () => { throw new Error("unused"); }, instances: new InstanceRegistry([]), pathOptions: { homeDirectory: home }, readToolCalls: async () => [],
         resolveInstancePolicy: (n) => { const b = boxes.get(n); return b ? { controlInstances: [], disabledExtensions: b.disabledExtensions, instanceId: b.id, remoteAcl: b.remoteAcl } : undefined; },
     });
-    t.after(async () => { await extensions.stop().catch(() => undefined); await artifactService.stop().catch(() => undefined); await rm(home, { force: true, recursive: true }).catch(() => undefined); });
+    t.after(async () => {
+        await extensions.stop();
+        await artifactService.stop();
+        objectRegistry.dispose();
+        await rm(home, { force: true, recursive: true });
+    });
     await extensions.start();
     await extensions.installBuiltin("artifact", ARTIFACT_DIST_DIR);
 
@@ -131,7 +141,8 @@ test("Artifact capability end-to-end: stateless same-entry isolation, disabled m
 
 test("Artifact lifecycle regressions: queued transfer target rename, persistent legacy UUID migration, unbound share & recovery isolation", async (t) => {
     const home = await mkdtemp(join(tmpdir(), "devshell-artifact-lifecycle-"));
-    t.after(async () => { await rm(home, { force: true, recursive: true }).catch(() => undefined); });
+    t.after(() => rm(home, { force: true, recursive: true }));
+    const openRegistry = (dir: string) => new ObjectRegistry(join(dir, "control.sqlite3"));
     const srcWorker = makeWorker("payload-bytes");
 
     // 1. Queued transfer target rename resolves live target by UUID during execution
@@ -143,6 +154,7 @@ test("Artifact lifecycle regressions: queued transfer target rename, persistent 
         writeArtifactReceive: async ({ bytes, offsetBytes, receiveId }) => { received.push(bytes); return { nextOffsetBytes: offsetBytes + bytes.byteLength, receivedBytes: bytes.byteLength, receiveId }; },
     });
     const xferSvc = new ArtifactService({
+        objectRegistry: createTestObjectRegistry(t),
         resolveEndpoint: (n) => (n === "box-a" ? srcWorker : n === targetName ? dstWorker : undefined),
         resolveInstanceId: (n) => (n === "box-a" ? srcUuid : n === targetName ? dstUuid : undefined),
         resolveInstanceName: (id) => (id === srcUuid ? "box-a" : id === dstUuid ? targetName : undefined),
@@ -157,33 +169,41 @@ test("Artifact lifecycle regressions: queued transfer target rename, persistent 
     assert.deepEqual([completed.status, completed.target.instance], ["completed", "box-c"]);
     await xferSvc.stop();
 
-    // 2. Legacy share without UUID migrates & persists once without drifting across restarts
+    // 2. Stored share without UUID binds & persists once without drifting across restarts
     const writeLegacyShare = async (dir: string, id: string, instance: string, token: string) => {
-        const init = new ArtifactService({ resolveEndpoint: () => srcWorker, resolveInstanceId: () => undefined, shareUrl, storageDir: dir });
-        await init.initialize(); await init.stop();
-        const file = join(dir, "shares", `${id}.json`);
-        await writeFile(file, JSON.stringify({ authorityInstance: instance, payloadClosed: false, payloadId: `p-${id}`, result: { blake3: "b3", bytes: 5, downloadCount: 0, downloadName: "a.txt", expiresAtMs: Date.now() + 60_000, mediaType: "text/plain", shareId: id, source: { instance, path: "./a.txt", workspace: "/ws" }, state: "active", url: shareUrl(token) }, sourceInstance: instance, token, version: 1 }), "utf8");
-        return file;
+        const reg = openRegistry(dir);
+        await reg.state<Record<string, unknown>>("/artifacts/state", "artifacts.state", { shares: {}, transfers: {} }, "sqlite").update(() => ({
+            shares: {
+                [id]: { authorityInstance: instance, payloadClosed: false, payloadId: `p-${id}`, result: { blake3: "b3", bytes: 5, downloadCount: 0, downloadName: "a.txt", expiresAtMs: Date.now() + 60_000, mediaType: "text/plain", shareId: id, source: { instance, path: "./a.txt", workspace: "/ws" }, state: "active", url: shareUrl(token) }, sourceInstance: instance, token, version: 1 },
+            },
+            transfers: {},
+        }));
+        reg.dispose();
     };
     const u1 = "11111111-1111-4111-8111-111111111111", u9 = "99999999-9999-4999-8999-999999999999";
-    const legacyDir = join(home, "legacy"), legacyFile = await writeLegacyShare(legacyDir, "legacy-s1", "box-a", "tok");
+    const legacyDir = join(home, "legacy");
+    await writeLegacyShare(legacyDir, "legacy-s1", "box-a", "tok");
     for (const [bootUuid, expected] of [[u1, u1], [u9, u1]] as const) {
-        const boot = new ArtifactService({ resolveEndpoint: () => srcWorker, resolveInstanceId: (n) => (n === "box-a" ? bootUuid : undefined), shareUrl, storageDir: legacyDir });
+        const bootRegistry = openRegistry(legacyDir);
+        const boot = new ArtifactService({ objectRegistry: bootRegistry, resolveEndpoint: () => srcWorker, resolveInstanceId: (n) => (n === "box-a" ? bootUuid : undefined), shareUrl, storageDir: legacyDir });
         await boot.initialize();
         assert.equal(boot.listShares()[0]?.ownerInstanceId, expected);
         await boot.stop();
+        bootRegistry.dispose();
     }
-    assert.equal((JSON.parse(await readFile(legacyFile, "utf8")) as { ownerInstanceId?: string }).ownerInstanceId, u1);
 
     // 3. Unbound legacy share never rebinds to a recreated same-name instance
     const unboundDir = join(home, "unbound");
     await writeLegacyShare(unboundDir, "unbound-s1", "ghost-box", "tok-ghost");
-    const mig = new ArtifactService({ resolveEndpoint: () => srcWorker, resolveInstanceId: () => undefined, shareUrl, storageDir: unboundDir });
+    const migRegistry = openRegistry(unboundDir);
+    const mig = new ArtifactService({ objectRegistry: migRegistry, resolveEndpoint: () => srcWorker, resolveInstanceId: () => undefined, shareUrl, storageDir: unboundDir });
     await mig.initialize(); await mig.stop();
+    migRegistry.dispose();
     const ghostCalls: string[] = [];
     const ghostWorker = makeWorker("new-ghost", { closeArtifactPayload: async (id) => { ghostCalls.push(`close:${id}`); }, readArtifactPayload: async ({ payloadId }) => { ghostCalls.push(`read:${payloadId}`); throw new Error("nope"); } });
     const u7 = "77777777-7777-4777-8777-777777777777";
-    const afterGhost = new ArtifactService({ resolveEndpoint: (n) => (n === "ghost-box" ? ghostWorker : undefined), resolveInstanceId: (n) => (n === "ghost-box" ? u7 : undefined), resolveInstanceName: (id) => (id === u7 ? "ghost-box" : undefined), shareUrl, storageDir: unboundDir });
+    const afterGhostRegistry = openRegistry(unboundDir);
+    const afterGhost = new ArtifactService({ objectRegistry: afterGhostRegistry, resolveEndpoint: (n) => (n === "ghost-box" ? ghostWorker : undefined), resolveInstanceId: (n) => (n === "ghost-box" ? u7 : undefined), resolveInstanceName: (id) => (id === u7 ? "ghost-box" : undefined), shareUrl, storageDir: unboundDir });
     await afterGhost.initialize();
     const ghostAccess = await afterGhost.beginShareDownload("tok-ghost");
     await assert.rejects(afterGhost.readSharePayload(ghostAccess, 0, 1024), /not found/iu);
@@ -191,15 +211,23 @@ test("Artifact lifecycle regressions: queued transfer target rename, persistent 
     await afterGhost.revokeShare("unbound-s1");
     assert.deepEqual(ghostCalls, []);
     await afterGhost.stop();
+    afterGhostRegistry.dispose();
 
     // 4. Interrupted transfer recovery cleanup NEVER calls closeArtifactPayload on recreated same-name instance
     const cleanupDir = join(home, "cleanup");
-    const initC = new ArtifactService({ resolveEndpoint: () => undefined, resolveInstanceId: () => undefined, shareUrl, storageDir: cleanupDir });
-    await initC.initialize(); await initC.stop();
-    await writeFile(join(cleanupDir, "transfers", "xfer-old.json"), JSON.stringify({ cancelRequested: false, defaultInstance: "src-box", ownerInstanceId: u1, payloadId: "old-payload", record: { createdAt: "2026-01-01T00:00:00.000Z", ownerInstanceId: u1, source: { instance: "src-box", path: "./a", workspace: "/ws" }, status: "transferring", target: { instance: "dst-box", path: "./b", workspace: "/ws" }, targetInstanceId: "22222222-2222-4222-8222-222222222222", transferId: "xfer-old", transferredBytes: 0, updatedAt: "2026-01-01T00:00:00.000Z" }, request: { instance: "src-box", operation: "start", sourcePath: "./a", sourceWorkspace: "/ws", targetInstance: "dst-box", targetPath: "./b", targetWorkspace: "/ws" }, targetInstanceId: "22222222-2222-4222-8222-222222222222", version: 1 }), "utf8");
+    const cleanupSeed = openRegistry(cleanupDir);
+    await cleanupSeed.state<Record<string, unknown>>("/artifacts/state", "artifacts.state", { shares: {}, transfers: {} }, "sqlite").update(() => ({
+        shares: {},
+        transfers: {
+            "xfer-old": { cancelRequested: false, defaultInstance: "src-box", ownerInstanceId: u1, payloadId: "old-payload", record: { createdAt: "2026-01-01T00:00:00.000Z", ownerInstanceId: u1, source: { instance: "src-box", path: "./a", workspace: "/ws" }, status: "transferring", target: { instance: "dst-box", path: "./b", workspace: "/ws" }, targetInstanceId: "22222222-2222-4222-8222-222222222222", transferId: "xfer-old", transferredBytes: 0, updatedAt: "2026-01-01T00:00:00.000Z" }, request: { instance: "src-box", operation: "start", sourcePath: "./a", sourceWorkspace: "/ws", targetInstance: "dst-box", targetPath: "./b", targetWorkspace: "/ws" }, targetInstanceId: "22222222-2222-4222-8222-222222222222", version: 1 },
+        },
+    }));
+    cleanupSeed.dispose();
     const closes: string[] = [];
-    const cleanupSvc = new ArtifactService({ resolveEndpoint: (n) => (n === "src-box" ? makeWorker("new", { closeArtifactPayload: async (id) => { closes.push(id); } }) : undefined), resolveInstanceId: (n) => (n === "src-box" ? u9 : undefined), resolveInstanceName: (id) => (id === u9 ? "src-box" : undefined), shareUrl, storageDir: cleanupDir });
+    const cleanupSvcRegistry = openRegistry(cleanupDir);
+    const cleanupSvc = new ArtifactService({ objectRegistry: cleanupSvcRegistry, resolveEndpoint: (n) => (n === "src-box" ? makeWorker("new", { closeArtifactPayload: async (id) => { closes.push(id); } }) : undefined), resolveInstanceId: (n) => (n === "src-box" ? u9 : undefined), resolveInstanceName: (id) => (id === u9 ? "src-box" : undefined), shareUrl, storageDir: cleanupDir });
     await cleanupSvc.initialize();
     assert.deepEqual([cleanupSvc.getTransfer("xfer-old").status, closes], ["interrupted", []]);
     await cleanupSvc.stop();
+    cleanupSvcRegistry.dispose();
 });

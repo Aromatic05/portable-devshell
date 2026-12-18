@@ -6,6 +6,7 @@ import {
     type JsonValue,
     type ContextExternalBinding,
     type ContextRecord,
+    Input,
 } from "@portable-devshell/shared";
 
 import { getMcpModePolicy, type McpModePolicy } from "../ModePolicy.js";
@@ -108,7 +109,7 @@ class UnifiedContextSelector implements McpContextSelector {
 }
 
 export function stripMcpContextId(value: JsonValue): JsonValue {
-    if (!isRecord(value) || !("ctxId" in value)) return value;
+    if (!Input.isRecord(value) || !("ctxId" in value)) return value;
     const { ctxId: _ctxId, ...visible } = value;
     return visible;
 }
@@ -126,7 +127,7 @@ export function readOptionalMcpContextInput(input: JsonValue): {
     ctxId?: string;
     input: JsonValue;
 } {
-    if (!isRecord(input) || input.ctxId === undefined) return { input };
+    if (!Input.isRecord(input) || input.ctxId === undefined) return { input };
     if (typeof input.ctxId !== "string" || input.ctxId.trim().length === 0) {
         throw createRemoteError({
             code: contextErrorCodes.invalid,
@@ -145,10 +146,4 @@ function missingExplicitContext() {
             "No Context is referenced by this request. Call environ_info with workspace or provide ctxId.",
         retryable: false,
     });
-}
-
-function isRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -1,5 +1,7 @@
 import {
     CONTROL_PROTOCOL_VERSION,
+    Errors,
+    Protocol,
     TRANSPORT_PROTOCOL_VERSION_UNSUPPORTED_CODE,
     controlErrorCodes,
     createRemoteError,
@@ -30,11 +32,11 @@ export function negotiateControlProtocol(
         });
     }
     if (
-        compareProtocolVersion(
+        Protocol.compareVersion(
             request.protocolRange.min,
             CONTROL_PROTOCOL_VERSION,
         ) > 0 ||
-        compareProtocolVersion(
+        Protocol.compareVersion(
             request.protocolRange.max,
             CONTROL_PROTOCOL_VERSION,
         ) < 0
@@ -100,45 +102,17 @@ function readProtocolRange(value: JsonValue): { max: string; min: string } {
         throw invalidHello(
             "server.hello protocolRange min and max must be semantic versions.",
         );
-    parseProtocolVersion(min);
-    parseProtocolVersion(max);
-    if (compareProtocolVersion(min, max) > 0)
-        throw invalidHello(
+    if (Protocol.parseVersion(min) === undefined)
+        throw Errors.invalidTarget(`Invalid Control protocol version ${min}.`);
+    if (Protocol.parseVersion(max) === undefined)
+        throw Errors.invalidTarget(`Invalid Control protocol version ${max}.`);
+    if (Protocol.compareVersion(min, max) > 0)
+        throw Errors.invalidTarget(
             "server.hello protocolRange min must not exceed max.",
         );
     return { max, min };
 }
 
-function compareProtocolVersion(left: string, right: string): number {
-    const leftVersion = parseProtocolVersion(left);
-    const rightVersion = parseProtocolVersion(right);
-    if (leftVersion.major !== rightVersion.major)
-        return leftVersion.major - rightVersion.major;
-    if (leftVersion.minor !== rightVersion.minor)
-        return leftVersion.minor - rightVersion.minor;
-    return leftVersion.patch - rightVersion.patch;
-}
-
-function parseProtocolVersion(value: string): {
-    major: number;
-    minor: number;
-    patch: number;
-} {
-    const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u.exec(value);
-    if (match === null)
-        throw invalidHello(`Invalid Control protocol version ${value}.`);
-    const major = Number(match[1]);
-    const minor = Number(match[2]);
-    const patch = Number(match[3]);
-    if (![major, minor, patch].every(Number.isSafeInteger))
-        throw invalidHello(`Invalid Control protocol version ${value}.`);
-    return { major, minor, patch };
-}
-
 function invalidHello(message: string): Error {
-    return createRemoteError({
-        code: controlErrorCodes.invalidTarget,
-        message,
-        retryable: false,
-    });
+    return Errors.invalidTarget(message);
 }

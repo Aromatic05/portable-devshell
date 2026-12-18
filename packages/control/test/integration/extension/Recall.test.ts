@@ -19,7 +19,8 @@ import { ExtensionLoader } from "../../../src/extension/discovery/Loader.ts";
 import { ExtensionHost } from "../../../src/extension/host/index.ts";
 import { ExtensionInstallService } from "../../../src/extension/install/index.ts";
 import { ExtensionPathLayout } from "../../../src/extension/state/Layout.ts";
-import { ExtensionRegistryStore } from "../../../src/extension/state/Store.ts";
+import { createExtensionRegistryPort } from "../../../src/extension/state/Model.ts";
+import { ObjectRegistry } from "../../../src/object/Public.ts";
 import { Instance } from "@portable-devshell/core/instance";
 import type { WorkerInstance } from "../../../../core/src/instance/runtime/index.ts";
 import { InstanceRegistry } from "../../../src/instance/Registry.ts";
@@ -89,7 +90,9 @@ test("builtin Recall reads real SQLite ToolCall audit with Control provenance th
         homeDirectory: join(root, "home"),
         runtimeRoot: join(root, "runtime"),
     });
+    const objectRegistry = new ObjectRegistry();
     const host = new ExtensionHost({
+        objectRegistry,
         loader: new ExtensionLoader({
             contextObserveFactory: ({ allowed, extensionId }) =>
                 new ExtensionContextObserveCapabilityControl({
@@ -104,7 +107,7 @@ test("builtin Recall reads real SQLite ToolCall audit with Control provenance th
             points: createControlExtensionPointRegistry(),
             toolCallDecorator: provenance,
         }),
-        registry: new ExtensionRegistryStore(paths.registryFile),
+        registry: createExtensionRegistryPort(objectRegistry),
     });
     await host.start();
     t.after(async () => {

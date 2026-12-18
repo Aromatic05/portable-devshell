@@ -1,5 +1,5 @@
+import { Input } from "@portable-devshell/shared";
 import type { JsonValue } from "@portable-devshell/shared";
-import { isRecord } from "../util/Input.js";
 
 const segmentPattern = /^[A-Za-z][A-Za-z0-9_-]*$/u;
 const domainPattern = /^[a-z][a-z0-9-]*$/u;
@@ -82,7 +82,7 @@ export function diffConfigPaths(
     prefix: string,
 ): string[] {
     if (deepEqual(previous, next)) return [];
-    if (!isRecord(previous) || !isRecord(next)) return [prefix];
+    if (!Input.isRecord(previous) || !Input.isRecord(next)) return [prefix];
     const paths: string[] = [];
     const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
     for (const key of [...keys].sort()) {
@@ -101,7 +101,7 @@ function deepEqual(left: unknown, right: unknown): boolean {
             left.every((entry, index) => deepEqual(entry, right[index]))
         );
     }
-    if (isRecord(left) && isRecord(right)) {
+    if (Input.isRecord(left) && Input.isRecord(right)) {
         const leftKeys = Object.keys(left).sort();
         const rightKeys = Object.keys(right).sort();
         return (

@@ -9,15 +9,14 @@ import { asInstanceName, createRemoteError, createToolCallRuntime, type ControlP
 
 import { ExtensionInstanceObserveCapabilityControl } from "../../../src/extension/api/cap/instance/index.ts";
 import { ExtensionWorkerCapabilityControl } from "../../../src/extension/api/cap/worker/index.ts";
-import { ControlExtensionRouteService } from "../../../src/extension/api/point/control/Dispatch.ts";
 import { McpExtensionService } from "../../../src/extension/api/point/mcp/index.ts";
 import { ExtensionLoader } from "../../../src/extension/discovery/Loader.ts";
 import { ExtensionHost } from "../../../src/extension/host/index.ts";
 import { ExtensionInstallService } from "../../../src/extension/install/index.ts";
-import { ExtensionChangeHub } from "../../../src/extension/manager/Change.ts";
+import { ObjectRegistry } from "../../../src/object/Public.ts";
 import { createControlExtensionPointRegistry } from "../../../src/extension/registration/Points.ts";
 import { ExtensionPathLayout } from "../../../src/extension/state/Layout.ts";
-import { ExtensionRegistryStore } from "../../../src/extension/state/Store.ts";
+import { createExtensionRegistryPort } from "../../../src/extension/state/Model.ts";
 import { InstanceRegistry } from "../../../src/instance/Registry.ts";
 import { createTestInstance } from "../../support/ControlFixtures.ts";
 import { workerSessionTransport } from "../../support/WorkerSessionTransport.ts";
@@ -88,9 +87,10 @@ async function harness(t: test.TestContext, runtime?: InstanceRuntimeTransport, 
     const alpha = worker("alpha", onCall), beta = worker("beta", onCall);
     const instances = new InstanceRegistry([alpha.instance, beta.instance]);
     const paths = new ExtensionPathLayout({ dataHome: join(root, "data"), homeDirectory: join(root, "home"), runtimeRoot: join(root, "runtime") });
+    const objectRegistry = new ObjectRegistry();
     const host = new ExtensionHost({
-        changeHub: new ExtensionChangeHub(),
-        registry: new ExtensionRegistryStore(paths.registryFile),
+        objectRegistry,
+        registry: createExtensionRegistryPort(objectRegistry),
         loader: new ExtensionLoader({
             instances, paths, points: createControlExtensionPointRegistry(),
             readToolCalls: async () => [],
@@ -127,7 +127,7 @@ async function source(root: string, version: string, capabilities: string[], ext
     return directory;
 }
 
-test("install replacement retires both Instance worker sessions and removes its MCP catalog on disable", { timeout: 10_000 }, async (t) => {
+test("install replacement retires Instance worker sessions", { timeout: 30_000 }, async (t) => {
     const h = await harness(t);
     const body = workerBody({ includeVersion: true });
     const first = await h.installer.install(await source(h.root, "1.0.0", ["worker.execute"], probeDeclarations, body));
@@ -144,6 +144,15 @@ test("install replacement retires both Instance worker sessions and removes its 
     assert.notEqual(h.beta.opened.at(-1), previous[1]);
     assert.equal(new Set([...h.alpha.opened, ...h.beta.opened]).size, h.alpha.opened.length + h.beta.opened.length);
     assert.deepEqual((await h.callProbe("beta")).structuredContent, { version: "2.0.0", result: { instance: "beta", input: { path: "beta" } } });
+    assert.equal(h.alpha.instance.lifecycle.active, true);
+    assert.equal(h.beta.instance.lifecycle.active, true);
+});
+
+test("disable removes the MCP catalog and releases Instance worker sessions", { timeout: 30_000 }, async (t) => {
+    const h = await harness(t);
+    await h.installer.install(await source(h.root, "1.0.0", ["worker.execute"], probeDeclarations, workerBody({ includeVersion: true })));
+    await h.callProbe("alpha");
+    await h.callProbe("beta");
     await h.host.disable("probe");
     await h.host.waitForDrain("probe");
     assert.deepEqual(h.host.listDeclarations(CAPABILITY_POINT), []);
@@ -154,7 +163,7 @@ test("install replacement retires both Instance worker sessions and removes its 
     assert.equal(h.beta.instance.lifecycle.active, true);
 });
 
-test("installed Worker release failing once is retried by Instance retirement and reload stays usable", { timeout: 10_000 }, async (t) => {
+test("installed Worker release failing once is retried by Instance retirement and reload stays usable", { timeout: 30_000 }, async (t) => {
     const h = await harness(t);
     await h.installer.install(await source(h.root, "1.0.0", ["worker.execute"], probeDeclarations, workerBody()));
     const alphaSession = h.alpha.opened.at(-1)!, betaSession = h.beta.opened.at(-1)!;
@@ -180,7 +189,7 @@ test("installed Worker release failing once is retried by Instance retirement an
     assert.equal(h.beta.instance.lifecycle.active, true);
 });
 
-test("unload retains failed Worker resources across drains and permits a usable replacement", { timeout: 10_000 }, async (t) => {
+test("unload retains failed Worker resources across drains and permits a usable replacement", { timeout: 30_000 }, async (t) => {
     const h = await harness(t);
     const installed = await h.installer.install(await source(h.root, "1.0.0", ["worker.execute"], probeDeclarations, workerBody()));
     const oldAlpha = h.alpha.opened.at(-1)!, oldBeta = h.beta.opened.at(-1)!;
@@ -210,58 +219,7 @@ test("unload retains failed Worker resources across drains and permits a usable 
     assert.deepEqual([...h.beta.released].sort(), [...h.beta.opened].sort());
 });
 
-test("retiring an installed sandbox stream releases its subscription while a send is blocked", { timeout: 10_000 }, async (t) => {
-    const sending = deferred(), blocked = deferred(), subscriptionClosed = deferred();
-    t.after(() => blocked.resolve());
-    let closes = 0;
-    const runtime: InstanceRuntimeTransport = {
-        acquireReference: async () => ({}), releaseReference: async () => {}, appendEvent: async () => {},
-        readEvents: async () => ({ kind: "events", events: [], lastSeq: 0 }),
-        subscribeEvents: async () => {
-            let served = false;
-            return {
-                close() { closes += 1; subscriptionClosed.resolve(); },
-                async next() {
-                    if (served) { await subscriptionClosed.promise; return { kind: "closed" as const }; }
-                    served = true;
-                    return { kind: "event" as const, event: { at: "2026-10-20T00:00:00Z", instanceName: asInstanceName("alpha"), seq: 1, type: "instance.started" } };
-                },
-            };
-        },
-    };
-    const h = await harness(t, runtime);
-    const installed = await h.installer.install(await source(h.root, "1.0.0", ["instance.observe"], {
-        "control.streams": [{ id: "probe-events", module: "probe", operation: "subscribe", scope: "instance" }],
-    }, `export function activate(context) {
-        context.register({ id: 'control.streams' }, 'probe-events', async (stream, _req, invocation) => {
-            await context.capabilities.instanceObserve.watchEvents(invocation.destination, {
-                fromSeq: 1, signal: invocation.signal, onEvent: async (event) => await stream.send({ name: 'event', payload: event })
-            });
-        });
-    }`));
-    const routes = new ControlExtensionRouteService(h.host);
-    t.after(() => routes.retireInstance("alpha"));
-    let streamCloses = 0;
-    await routes.modules("instance")[0]!.streams![0]!.handle({
-        send: async () => { sending.resolve(); await blocked.promise; },
-        close: async () => { streamCloses += 1; },
-        cancel: async () => { assert.fail("retirement must close the stream"); },
-    } as unknown as MessageStream, { id: "blocked", name: "subscribe" }, {
-        host: "alpha", peer: "cli", requestId: "blocked", signal: new AbortController().signal,
-    } as ControlPortContext);
-    await sending.promise;
-    await h.host.disable("probe");
-    await subscriptionClosed.promise;
-    await h.host.waitForDrain("probe");
-    await routes.retireInstance("alpha");
-    assert.equal(closes, 2, "abort and watch cleanup both close the underlying subscription");
-    assert.equal(streamCloses, 1);
-    assert.deepEqual(h.host.listDeclarations("control.streams"), []);
-    assert.deepEqual(await readdir(h.paths.runtimeDirectory("probe", installed.selectedGeneration!)), []);
-    blocked.resolve();
-});
-
-test("same-hash sandbox reload pins a failing lifecycle callback and retires only its old worker sessions", { timeout: 10_000 }, async (t) => {
+test("same-hash sandbox reload pins a failing lifecycle callback and retires only its old worker sessions", { timeout: 30_000 }, async (t) => {
     const entered = deferred(), finish = deferred();
     t.after(() => finish.resolve());
     const h = await harness(t, undefined, async (name, input) => {

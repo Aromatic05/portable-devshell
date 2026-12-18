@@ -1,3 +1,4 @@
+import { Input } from "@portable-devshell/shared";
 import { randomUUID } from "node:crypto";
 
 import type {
@@ -41,7 +42,7 @@ export class GoalState {
 
     normalizeDocument(value: unknown): GoalDocument {
         if (
-            !isRecord(value) ||
+            !Input.isRecord(value) ||
             value.version !== 1 ||
             !Array.isArray(value.goals)
         ) {
@@ -623,7 +624,7 @@ function updateGoal(
 }
 
 function normalizeStoredGoal(value: unknown): GoalRecord {
-    if (!isRecord(value)) throw new Error("goal state must be an object");
+    if (!Input.isRecord(value)) throw new Error("goal state must be an object");
     if (Object.hasOwn(value, "lastContinuationAt"))
         throw new Error("goal state contains unsupported lastContinuationAt");
     const storedStatus = normalizeGoalStatus(value.status);
@@ -935,8 +936,4 @@ function positiveInteger(value: unknown, field: string): number {
     if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
         throw new Error(`${field} must be a positive integer.`);
     return value;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }

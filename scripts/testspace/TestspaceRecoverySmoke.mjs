@@ -127,7 +127,7 @@ export async function runTestspaceRecoverySmoke({ endpoint, runtimeDirectory, wo
             } finally {
                 replay.close();
             }
-            // InstanceChangeHub retains 256 revisions. Real persisted Config
+            // ObjectRegistry retains 256 revisions. Real persisted Config
             // commits exceed that boundary without a fake producer or sleeps.
             for (let index = 4; index <= 260; index += 1)
                 await transport.updateInstance({ instanceName: name,

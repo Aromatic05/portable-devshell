@@ -1,11 +1,12 @@
 import {
-    STREAM_GAP_CODE,
     type Endpoint,
     type PeerLinkManager,
     type TerminalAttachment,
     type TerminalSessionDescriptor,
     type TerminalStreamMessage,
     type TerminalTransport,
+    Errors,
+    isStreamGapError,
 } from "@portable-devshell/shared";
 
 import type {
@@ -364,7 +365,7 @@ class TuiControlTerminalPty implements TuiTerminalPty {
         this.#terminalId = options.terminalId;
         this.#writeIdentity = options.writeIdentity;
         this.#ready = this.#connect().catch((error: unknown) => {
-            this.#fail(asError(error), false);
+            this.#fail(Errors.toError(error), false);
             throw error;
         });
         void this.#ready.catch(() => undefined);
@@ -442,7 +443,7 @@ class TuiControlTerminalPty implements TuiTerminalPty {
             if (pending !== undefined) {
                 clearTimeout(pending.timer);
                 this.#pending.delete(clientSeq);
-                pending.reject(asError(error));
+                pending.reject(Errors.toError(error));
             }
             throw error;
         }
@@ -502,7 +503,7 @@ class TuiControlTerminalPty implements TuiTerminalPty {
         this.#stream = stream;
         void this.#consume(stream).catch((error: unknown) => {
             if (!this.#closed)
-                this.#fail(asError(error), this.#pending.size > 0);
+                this.#fail(Errors.toError(error), this.#pending.size > 0);
         });
     }
 
@@ -562,13 +563,13 @@ class TuiControlTerminalPty implements TuiTerminalPty {
                     if (pending !== undefined) {
                         clearTimeout(pending.timer);
                         this.#pending.delete(clientSeq);
-                        pending.reject(asError(error));
+                        pending.reject(Errors.toError(error));
                     }
                     throw error;
                 }
             })
             .catch((error: unknown) => {
-                if (!this.#closed) this.#fail(asError(error), true);
+                if (!this.#closed) this.#fail(Errors.toError(error), true);
             });
     }
 
@@ -748,15 +749,4 @@ class TuiControlTerminalPty implements TuiTerminalPty {
         this.#exited = true;
         for (const listener of [...this.#exitListeners]) listener(exit);
     }
-}
-
-function isStreamGapError(error: Error): boolean {
-    return (
-        "code" in error &&
-        (error as { code?: unknown }).code === STREAM_GAP_CODE
-    );
-}
-
-function asError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
 }

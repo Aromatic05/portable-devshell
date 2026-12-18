@@ -1,7 +1,7 @@
-import { isRemoteInstanceAllowed, isValidInstanceUuid, type JsonValue } from "@portable-devshell/shared";
+import { isRemoteInstanceAllowed, isValidInstanceUuid, type JsonValue, Input } from "@portable-devshell/shared";
 import type { ObjectRegistry, ObjectRegistryChangeEvent } from "./Registry.js";
 import {
-    ObjectError, compact, defineOwn, freezeCompact, intersectCapabilityPermissions, isValidSegment, own,
+    ObjectError, defineOwn, freezeCompact, intersectCapabilityPermissions, isValidSegment, own,
     type AuthDecisionLayer, type BundlePermission, type CapabilityPermission, type ContextObjectRecord,
     type DevObject, type EffectiveSpace, type InstanceObjectRecord, type ObjectErrorCode, type ObjectRef,
 } from "./Types.js";
@@ -120,7 +120,11 @@ export class SpaceProjection {
 
     #projectRoot(space: Extract<EffectiveSpace, { kind: "root" }>): ProjectedSpaceView {
         const controlObjects = new Map<string, ProjectedControlMount>();
-        for (const obj of this.#registry.listControlObjects()) if (obj.status === "active") controlObjects.set(obj.objectId, { object: obj });
+        for (const obj of this.#registry.listControlObjects()) {
+            if (obj.status === "active" || obj.status === "error") {
+                controlObjects.set(obj.objectId, { object: obj });
+            }
+        }
         const ctxMaint = hasMaintenanceMethod(this.#registry.getDefinition("context"));
         const contexts = new Map<string, ProjectedContextMount>();
         for (const ctx of this.#registry.listContexts()) {
@@ -134,7 +138,7 @@ export class SpaceProjection {
     #projectContext(space: Extract<EffectiveSpace, { kind: "context" }>): ProjectedSpaceView {
         const contextRecord = this.#registry.getContext(space.ctxId);
         const refState = this.#refsByContext.get(space.ctxId);
-        const maskedInstanceIds = new Set<string>(refState?.masks ?? []);
+        const maskedInstanceIds = new Set<string>([...(refState?.masks ?? []), ...(contextRecord?.maskedInstanceIds ?? [])]);
         const normalizedEntryId = space.entryInstanceId.trim().toLowerCase();
         const entryInstance = (contextRecord?.status === "active" && contextRecord.entryInstanceId === normalizedEntryId) || (contextRecord === undefined && space.stateless === true && space.ctxId === `stateless-${normalizedEntryId}`)
             ? this.#registry.getInstanceById(normalizedEntryId) : undefined;
@@ -147,16 +151,18 @@ export class SpaceProjection {
         if (contextActive && entryInstance !== undefined) {
             for (const objectId of Object.keys(entryInstance.controlMounts ?? {})) {
                 if (objectId === "contexts") continue;
-                const live = this.#registry.getControlObject(objectId);
+                const live = this.#registry.getControlObject(objectId) ?? this.#registry.getControlObject(`/${objectId}`);
                 const ruleMethods = own(entryInstance.controlMounts, objectId);
                 if (live?.status !== "active" || ruleMethods === undefined) continue;
                 const rulePerm: CapabilityPermission = Object.freeze({ allowedMethods: Object.freeze([...ruleMethods]) });
-                const storedControl = refState?.bindControls.get(objectId);
+                const storedControl = refState?.bindControls.get(objectId) ?? refState?.bindControls.get(live.objectId);
                 const effectivePerm = storedControl ? intersectCapabilityPermissions(rulePerm, storedControl.ref.permission) : rulePerm;
-                if (effectivePerm && effectivePerm.allowedMethods?.length !== 0) controlObjects.set(objectId, compact<ProjectedControlMount>({ controlRefId: storedControl?.refId, object: live, permission: effectivePerm }));
+                if (effectivePerm && effectivePerm.allowedMethods?.length !== 0) {
+                    controlObjects.set(live.objectId, Input.compact<ProjectedControlMount>({ controlRefId: storedControl?.refId, object: live, permission: effectivePerm }));
+                }
             }
         }
-        return compact<ProjectedSpaceView>({
+        return Input.compact<ProjectedSpaceView>({
             authoritativeStateless, contextActive, controlObjects, contexts: new Map(), epoch: this.#registry.policyEpoch, ...instances,
             maskedInstanceIds, selfContext: !authoritativeStateless && contextActive ? contextRecord : undefined, space, spaceKey: `context:${space.ctxId}:${normalizedEntryId}`,
         });
@@ -181,7 +187,7 @@ export class SpaceProjection {
                 const capInactive = !ctx && (inactive || cap.status !== "active");
                 if (ctx ? (cap.status !== "active" || !isCapabilityAllowedByBundle(cap.objectId, bundlePermission)) : (cap.status === "removed" || (capInactive && !hasMaintenanceMethod(this.#registry.getDefinition(cap.definitionId))))) continue;
                 const storedCap = ctx?.refState?.bindCapabilities.get(`${instance.id}:${cap.objectId}`);
-                capabilities.set(cap.objectId, compact<ProjectedCapabilityMount>({ capability: cap, capabilityRefId: storedCap?.refId, disabledMaintenanceFacet: capInactive, path: `/instances/${instance.name}/${cap.objectId}`, permission: storedCap?.ref.permission }));
+                capabilities.set(cap.objectId, Input.compact<ProjectedCapabilityMount>({ capability: cap, capabilityRefId: storedCap?.refId, disabledMaintenanceFacet: capInactive, path: `/instances/${instance.name}/${cap.objectId}`, permission: storedCap?.ref.permission }));
             }
             const aliases: string[] = [];
             if (ctx) {
@@ -189,7 +195,7 @@ export class SpaceProjection {
                 const userAlias = storedBundle?.ref.alias;
                 if (userAlias && userAlias !== "current" && userAlias !== instance.name && !allNames!.has(userAlias)) aliases.push(userAlias);
             }
-            const mount = compact<ProjectedInstanceMount>({
+            const mount = Input.compact<ProjectedInstanceMount>({
                 aliases, bundleDisabledMaintenanceFacet: inactive && bundleMaint, bundleMountable: !inactive || bundleMaint,
                 bundlePermission, bundleRefId: storedBundle?.refId, capabilities, instance, path: `/instances/${instance.name}`,
                 workspace: ctx && !ctx.authoritativeStateless ? storedBundle?.ref.workspace : undefined,
@@ -251,7 +257,7 @@ export class SpaceProjection {
         if (event.kind === "control" || (event.kind === "policy" && event.ctxId === undefined)) { this.#cache.clear(); return; }
         if (event.kind === "policy") { this.#invalidateContextCache(event.ctxId!); return; }
         this.#cache.delete("root");
-        if (event.kind === "definition") return;
+        if (event.kind === "definition") { this.#cache.clear(); return; }
         if (event.kind === "context") {
             if (event.ctxId !== undefined) { if (event.removed) this.#clearContextInternal(event.ctxId); this.#invalidateContextCache(event.ctxId); }
             else this.#invalidateAllContextCaches();

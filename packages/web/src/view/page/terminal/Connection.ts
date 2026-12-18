@@ -1,9 +1,10 @@
 import {
-    STREAM_GAP_CODE,
     type TerminalAttachment,
     type TerminalSessionDescriptor,
     type TerminalStreamMessage,
     type TerminalTransport,
+    Errors,
+    isStreamGapError,
 } from "@portable-devshell/shared";
 
 type TerminalExitEvent = Extract<
@@ -97,7 +98,7 @@ export class WebTerminalConnection {
         };
         this.#ready = this.#connect(options.terminalId).catch((error: unknown) => {
             if (!this.#closed) {
-                this.#fail(asError(error), false);
+                this.#fail(Errors.toError(error), false);
             }
         });
     }
@@ -182,7 +183,7 @@ export class WebTerminalConnection {
                 });
             }
         } catch (error) {
-            this.#settlePending(clientSeq, asError(error));
+            this.#settlePending(clientSeq, Errors.toError(error));
             throw error;
         }
     }
@@ -301,7 +302,7 @@ export class WebTerminalConnection {
         });
         void this.#consume(stream).catch((error: unknown) => {
             if (!this.#closed) {
-                this.#fail(asError(error), this.#pending.size > 0);
+                this.#fail(Errors.toError(error), this.#pending.size > 0);
             }
         });
     }
@@ -340,13 +341,13 @@ export class WebTerminalConnection {
                     }
                     await acknowledged;
                 } catch (error) {
-                    this.#settlePending(clientSeq, asError(error));
+                    this.#settlePending(clientSeq, Errors.toError(error));
                     throw error;
                 }
             })
             .catch((error: unknown) => {
                 if (!this.#closed && this.#state.status === "connected") {
-                    this.#fail(asError(error), true);
+                    this.#fail(Errors.toError(error), true);
                 }
             });
     }
@@ -554,7 +555,7 @@ export class WebTerminalConnection {
                 await this.#attachStream(identity, true);
                 return;
             } catch (error) {
-                failure = asError(error);
+                failure = Errors.toError(error);
                 if (!isTransientDisconnectError(failure)) throw failure;
             }
         }
@@ -606,13 +607,6 @@ export class WebTerminalConnection {
     }
 }
 
-function isStreamGapError(error: Error): boolean {
-    return (
-        "code" in error &&
-        (error as { code?: unknown }).code === STREAM_GAP_CODE
-    );
-}
-
 function isTransientDisconnectError(error: Error): boolean {
     if (isStreamGapError(error)) return false;
     const message = error.message.toLowerCase();
@@ -638,8 +632,4 @@ function isTransientDisconnectError(error: Error): boolean {
         message.includes("reset") ||
         message.includes("aborted")
     );
-}
-
-function asError(error: unknown): Error {
-    return error instanceof Error ? error : new Error(String(error));
 }

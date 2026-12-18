@@ -1,3 +1,4 @@
+import { Errors } from "../../util/Errors.js";
 import {
     appendFile,
     mkdir,
@@ -167,7 +168,7 @@ export class ToolCallProvenanceStore implements ToolCallProvenanceApi {
         try {
             source = await readFile(this.#filePath, "utf8");
         } catch (error) {
-            if (isEnoent(error)) {
+            if (Errors.isEnoent(error)) {
                 this.#initialized = true;
                 return;
             }
@@ -228,7 +229,7 @@ export class ToolCallProvenanceStore implements ToolCallProvenanceApi {
         try {
             size = (await stat(this.#filePath)).size;
         } catch (error) {
-            if (isEnoent(error)) return;
+            if (Errors.isEnoent(error)) return;
             throw error;
         }
         if (size <= this.#hotMaxBytes) return;
@@ -256,7 +257,7 @@ export class ToolCallProvenanceStore implements ToolCallProvenanceApi {
         try {
             fileSize = (await stat(this.#filePath)).size;
         } catch (error) {
-            if (isEnoent(error)) return;
+            if (Errors.isEnoent(error)) return;
             throw error;
         }
         if (fileSize === 0) return;
@@ -287,15 +288,6 @@ function positiveInteger(value: number, name: string): number {
     if (!Number.isSafeInteger(value) || value < 1)
         throw new TypeError(`${name} must be a positive safe integer.`);
     return value;
-}
-
-function isEnoent(error: unknown): boolean {
-    return (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "ENOENT"
-    );
 }
 
 export interface StoredToolCallProvenance extends ToolCallProvenanceRecord {
@@ -382,7 +374,7 @@ export class ToolCallProvenanceArchive {
                 .filter((name) => name.endsWith(".jsonl.zst"))
                 .sort();
         } catch (error) {
-            if (isEnoent(error)) return;
+            if (Errors.isEnoent(error)) return;
             throw error;
         }
 
@@ -484,7 +476,7 @@ export class ToolCallProvenanceArchive {
             const records = this.#retained(await readArchive(entry.path));
             if (records.length === 0) {
                 await unlink(entry.path).catch((error) => {
-                    if (!isEnoent(error)) throw error;
+                    if (!Errors.isEnoent(error)) throw error;
                 });
                 this.#entries.delete(entry.path);
                 continue;
@@ -507,7 +499,7 @@ export class ToolCallProvenanceArchive {
         for (const entry of oldest) {
             if (bytes <= this.#coldMaxBytes) break;
             await unlink(entry.path).catch((error) => {
-                if (!isEnoent(error)) throw error;
+                if (!Errors.isEnoent(error)) throw error;
             });
             this.#entries.delete(entry.path);
             bytes -= entry.bytes;

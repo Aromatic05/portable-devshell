@@ -1,6 +1,6 @@
+import { Format } from "@portable-devshell/shared";
 import type { GoalSnapshot } from "@portable-devshell/shared";
 import type { BoxModel } from "../../../layout/Box.js";
-import { workspaceFolderName } from "../../presentation/Workspace.js";
 import type { TuiAppState } from "../../../state/store/Model.js";
 import type { TuiDomainReader } from "../../../app/control/Reader.js";
 import { compactSummary, formatField, makeBox } from "../Support.js";
@@ -12,14 +12,14 @@ function goalBox(state: TuiAppState, instance: string, goal: GoalSnapshot): BoxM
             formatField("Objective", goal.objective),
             formatField("Revision", String(goal.revision)),
             formatField("Status", goal.status),
-            formatField("Workspace", workspaceFolderName(goal.workspace)),
+            formatField("Workspace", Format.workspaceName(goal.workspace)),
             ...(goal.note === undefined ? [] : [formatField("Note", goal.note)]),
         ],
         id: `goal:${goal.goalId}`,
         searchText: `${goal.goalId} ${goal.objective} ${goal.status} ${goal.workspace ?? ""}`,
         status: goal.status === "blocked" ? "warning" : goal.status === "active" ? "running" :
             goal.status === "completed" ? "ready" : "disabled",
-        summaryLines: [compactSummary(["status", goal.status], ["workspace", workspaceFolderName(goal.workspace)])],
+        summaryLines: [compactSummary(["status", goal.status], ["workspace", Format.workspaceName(goal.workspace)])],
         title: `Goal · ${goal.objective}`,
     });
 }

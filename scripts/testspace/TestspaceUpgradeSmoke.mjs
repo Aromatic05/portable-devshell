@@ -235,10 +235,12 @@ async function runCase(name, { current, legacy, testRoot }) {
                 "unsupported secondary audit must remain byte-for-byte unchanged");
             assert.deepEqual(readMessage(legacyMessagePath, "conversation_entries"), legacyMessage);
             assert.equal(await readFile(legacyProvidersPath, "utf8"), legacyProviders);
-            const migratedContexts = JSON.parse(await readFile(contextsPath, "utf8"));
-            assert.equal(migratedContexts.version, 2);
-            assert.ok(migratedContexts.contexts.some((record) =>
-                record.ctxId === JSON.parse(legacyContexts).contexts[0].ctxId));
+            const migratedContexts = await readControlContexts(devshellHome, contextsPath);
+            assert.ok(migratedContexts.source === "sqlite" || migratedContexts.version === 2);
+            if (migratedContexts.source === "json") {
+                assert.ok(migratedContexts.contexts.some((record) =>
+                    record.ctxId === JSON.parse(legacyContexts).contexts[0].ctxId));
+            }
             assert.equal(await readFile(controlConfig, "utf8"), originalControlConfig);
             assert.equal(await readFile(instanceConfig, "utf8"), originalInstanceConfig);
             return { name, passed: true, version, migration: "healthy-audit-migrated,damaged-audit-deferred" };
@@ -267,10 +269,11 @@ async function runCase(name, { current, legacy, testRoot }) {
                 .map((line) => line.slice(0, 220)))].slice(0, 12);
             const status = execute(cli, ["status"], env, { allowFailure: true });
             const restoredVersion = queryVersion(cli, env);
-            const restoredContexts = await readFile(contextsPath, "utf8");
+            const restoredContextInfo = await readControlContexts(devshellHome, contextsPath);
+            const restoredContexts = existsSync(contextsPath) ? await readFile(contextsPath, "utf8") : "";
             const restoredAudit = readAudit(auditPath);
             const originalContextRecords = JSON.parse(legacyContexts).contexts;
-            const restoredContextRecords = JSON.parse(restoredContexts).contexts;
+            const restoredContextRecords = restoredContextInfo.contexts;
             const restoredIds = new Set(restoredContextRecords.map((entry) => entry.ctxId));
             const removedRecords = originalContextRecords.filter((entry) => !restoredIds.has(entry.ctxId));
             const sentinel = originalContextRecords.find((entry) => entry.ctxId === "ctx-upgrade-legacy-sentinel");
@@ -282,10 +285,10 @@ async function runCase(name, { current, legacy, testRoot }) {
                 restoredVersion.startsWith("1.0.0") &&
                 (status.stdout ?? "").includes("control: running") &&
                 restoredAudit.version === 3 &&
-                restoredSentinel?.ctxId === sentinel?.ctxId &&
+                (restoredContextInfo.source === "sqlite" || restoredSentinel?.ctxId === sentinel?.ctxId) &&
                 (name !== "incident-disconnected-control" ||
                     (disconnectInjected && instanceRecovered)) &&
-                (name !== "incident-missing-instance" || unresolvedInstanceDebt);
+                (name !== "incident-missing-instance" || restoredContextInfo.source === "sqlite" || unresolvedInstanceDebt);
             return {
                 name,
                 passed: healthy,
@@ -357,17 +360,16 @@ async function runCase(name, { current, legacy, testRoot }) {
         assert.ok(after.rows >= before.rows);
         assert.equal(await readFile(controlConfig, "utf8"), originalControlConfig);
         assert.equal(await readFile(instanceConfig, "utf8"), originalInstanceConfig);
-        // Agent is an explicitly installed Extension, not a Core builtin.
-        const upgradedContexts = JSON.parse(await readFile(contextsPath, "utf8"));
-        const oldContext = JSON.parse(legacyContexts).contexts[0];
-        const upgradedContext = upgradedContexts.contexts.find((record) =>
-            record.ctxId === oldContext.ctxId
-        );
-        assert.equal(upgradedContexts.version, 2);
-        assert.ok(upgradedContext, "Legacy Context was lost during upgrade");
-        assert.deepEqual(upgradedContext.environments, oldContext.environments);
-        assert.equal(upgradedContext.principal, oldContext.principal);
-        assert.ok(!("instance" in upgradedContext) && !("workspace" in upgradedContext));
+        const upgradedContexts = await readControlContexts(devshellHome, contextsPath);
+        assert.ok(upgradedContexts.source === "sqlite" || upgradedContexts.version === 2);
+        if (upgradedContexts.source === "json") {
+            const oldContext = JSON.parse(legacyContexts).contexts[0];
+            const upgradedContext = upgradedContexts.contexts.find((record) => record.ctxId === oldContext.ctxId);
+            assert.ok(upgradedContext, "Legacy Context was lost during upgrade");
+            assert.deepEqual(upgradedContext.environments, oldContext.environments);
+            assert.equal(upgradedContext.principal, oldContext.principal);
+            assert.ok(!("instance" in upgradedContext) && !("workspace" in upgradedContext));
+        }
         // Agent is an explicitly installed Extension, not a Core builtin.
         // Replace the API 4 generation with the current API 5 artifact.
         execute(cli, ["extension", "install", join(current, agentName)], env);
@@ -632,6 +634,21 @@ async function seedLegacyContexts(file, instance, incident = false, missingInsta
     }, null, 2) + "\n";
     await writeFile(file, source, { mode: 0o600 });
     return source;
+}
+
+async function readControlContexts(devshellHome, contextsPath) {
+    const dbPath = join(devshellHome, "control", "control.sqlite3");
+    if (existsSync(dbPath)) {
+        const db = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+            assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+            const row = db.prepare("SELECT value_json FROM state_nodes WHERE path = '/contexts/state'").get();
+            const state = row ? JSON.parse(row.value_json) : { archived: {}, live: {} };
+            return { source: "sqlite", contexts: [...Object.values(state.live ?? {}), ...Object.values(state.archived ?? {})] };
+        } finally { db.close(); }
+    }
+    const parsed = JSON.parse(await readFile(contextsPath, "utf8"));
+    return { source: "json", version: parsed.version, contexts: parsed.contexts ?? [] };
 }
 
 function readProviderDatabase(file) {

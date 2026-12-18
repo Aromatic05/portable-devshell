@@ -1085,22 +1085,29 @@ test("recovery real SQLite close drains queued audit writes before another lifet
 
 test("recovery real instance history defines an exact 256 revision gap boundary and resume cursor", async () => {
     const { tsImport } = await import("tsx/esm/api");
-    const { InstanceChangeHub } = await tsImport("../packages/control/src/instance/Change.ts", {
+    const { ObjectRegistry } = await tsImport("../packages/control/src/object/Registry.ts", {
         parentURL: import.meta.url, tsconfig: fileURLToPath(new URL("../tsconfig.test.json", import.meta.url)),
     });
-    const hub = new InstanceChangeHub();
-    for (let revision = 1; revision <= 256; revision += 1) hub.publish("config");
-    assert.equal(hub.replay(1).kind, "replay");
-    assert.equal(hub.replay(1).changes.length, 256);
-    hub.publish("config");
-    assert.deepEqual(hub.replay(1), { kind: "gap", gap: {
-        lastRevision: 257, oldestAvailableRevision: 2, requestedFromRevision: 1,
-    } });
-    assert.deepEqual(hub.replay(257), { kind: "replay", lastRevision: 257,
-        changes: [{ kind: "config", revision: 257 }] });
-    assert.deepEqual(hub.replay(258), { kind: "replay", lastRevision: 257, changes: [] });
-    hub.publish("config");
-    assert.deepEqual(hub.replay(258).changes, [{ kind: "config", revision: 258 }]);
+    const registry = new ObjectRegistry();
+    try {
+        for (let revision = 1; revision <= 256; revision += 1) registry.notify("config");
+        assert.equal(registry.readChangesSince(1).kind, "events");
+        assert.equal(registry.readChangesSince(1).changes.length, 256);
+        registry.notify("config");
+        assert.deepEqual(registry.readChangesSince(1), {
+            changes: [], kind: "gap", latestRevision: 257, oldestAvailableRevision: 2,
+        });
+        assert.deepEqual(registry.readChangesSince(257), {
+            changes: [{ epoch: 1, kind: "config", revision: 257 }], kind: "events", latestRevision: 257, oldestAvailableRevision: 2,
+        });
+        assert.deepEqual(registry.readChangesSince(258), {
+            changes: [], kind: "events", latestRevision: 257, oldestAvailableRevision: 2,
+        });
+        registry.notify("config");
+        assert.deepEqual(registry.readChangesSince(258).changes, [{ epoch: 1, kind: "config", revision: 258 }]);
+    } finally {
+        registry.dispose();
+    }
 });
 
 test("recovery runtime dispatch requires running owned state and exposes the manual command", async () => {

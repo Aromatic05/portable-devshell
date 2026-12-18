@@ -1,10 +1,7 @@
+import { KeyedMutex, KeyedReadWriteLock } from "@portable-devshell/shared";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-    KeyedMutex,
-    KeyedReadWriteLock,
-} from "../../../src/context/service/KeyedLock.ts";
 
 test("KeyedMutex serializes operations per key, runs distinct keys concurrently, and recovers after rejection", async () => {
     const mutex = new KeyedMutex();

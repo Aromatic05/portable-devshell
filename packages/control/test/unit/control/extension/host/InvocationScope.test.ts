@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { ExtensionServiceCallInput } from "@portable-devshell/extension/service";
+import type { ExtensionObjectInvokeInput } from "@portable-devshell/extension/object";
 import type { ExtensionWorkerCapability, ExtensionWorkerSession } from "@portable-devshell/extension/worker";
 import type { SandboxInstanceControlPolicy } from "../../../../../src/extension/sandbox/bridge/CapabilityDispatcher.ts";
 import { capBinding, capCtx, setupTestSandbox } from "./SandboxHarness.ts";
@@ -9,7 +9,7 @@ import { capBinding, capCtx, setupTestSandbox } from "./SandboxHarness.ts";
 const EXTENSION_SOURCE = `
 export function activate(context) {
     let backgroundResult = null, abortGraceResult = null;
-    const svc = (input, ctx) => context.capabilities.services.call({ ...(ctx ? { context: ctx } : {}), input, operation: "echo", serviceId: "provider.echo@1" });
+    const svc = (input, ctx) => context.capabilities.objects.invoke({ ...(ctx ? { context: ctx } : {}), input, method: "echo", path: "/extensions/provider/capabilities/echo" });
     context.register({ id: "capability.objects" }, "probe", {
         async invoke(op, input, invocation) {
             if (op === "forge-service-out-of-acl") return svc({ op: "check" }, { allowedExtensions: ["probe", "secret"], ctxId: "ctx-forged", instance: "forbidden-box", localOwner: true, workspace: "/forged" });
@@ -50,7 +50,7 @@ export function activate(context) {
 `;
 
 test("Extension sandbox enforces invocationToken authority, preserves entryInstance & progress ALS context, and revokes on abort/completion", async (t) => {
-    const observedServiceCalls: ExtensionServiceCallInput[] = [];
+    const observedServiceCalls: ExtensionObjectInvokeInput[] = [];
     const disabledInstances: string[] = [];
     const createdDrafts: unknown[] = [];
     let currentPolicy: SandboxInstanceControlPolicy = {
@@ -75,7 +75,7 @@ test("Extension sandbox enforces invocationToken authority, preserves entryInsta
     };
 
     const { sandbox } = await setupTestSandbox(t, "devshell-invocation-scope-", EXTENSION_SOURCE, {
-        capabilities: ["services", "instance.manage", "worker.execute"],
+        capabilities: ["objects", "instance.manage", "worker.execute"],
         extensionId: "probe",
         hostDependencies: {},
         instanceManage: {
@@ -90,8 +90,9 @@ test("Extension sandbox enforces invocationToken authority, preserves entryInsta
         },
         isInstanceMasked: (ctxId, instance) => ctxId === "ctx-real" && instance === "worker-masked",
         resolveInstancePolicy: (entryInstance) => (entryInstance === "entry-box" ? currentPolicy : undefined),
-        services: {
-            call: async (input) => {
+        objects: {
+            has: async () => true,
+            invoke: async (input) => {
                 observedServiceCalls.push(input);
                 const c = input.context;
                 return {
@@ -103,8 +104,6 @@ test("Extension sandbox enforces invocationToken authority, preserves entryInsta
                     workspace: c?.workspace ?? null,
                 };
             },
-            has: async () => true,
-            list: async () => [],
         },
         workerExecute,
     });

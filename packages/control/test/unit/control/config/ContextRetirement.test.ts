@@ -10,7 +10,7 @@ import {
 } from "@portable-devshell/shared";
 import { createContextRuntime } from "../../../../src/context/index.ts";
 import { ConfigEngine } from "../../../../src/config/engine/index.ts";
-import { InstanceChangeHub } from "../../../../src/instance/Change.ts";
+import { ObjectRegistry } from "../../../../src/object/Public.ts";
 import { InstanceEditorCoordinator } from "../../../../src/instance/editor/index.ts";
 import { InstanceRegistry } from "../../../../src/instance/Registry.ts";
 import {
@@ -136,9 +136,7 @@ for (const descriptorState of ["present", "missing"] as const) {
                 currentConfig = nextConfig;
             },
         });
-        const cleanupDebtFile = join(home, "instance-cleanup.json");
         const coordinator = new InstanceEditorCoordinator({
-            cleanupDebtFile,
             createRuntimeInstance: (runtimeConfig) => {
                 factoryCalls += 1;
                 return createTestInstance(runtimeConfig, workerOverrides());
@@ -147,7 +145,7 @@ for (const descriptorState of ["present", "missing"] as const) {
                 await contexts.api.detachInstance(instance);
             },
             engine,
-            instanceChanges: new InstanceChangeHub(),
+            objectRegistry: new ObjectRegistry(),
             instanceRegistry: instances,
             reconcileContextInstanceCleanup: async (instance, target) =>
                 await contexts.api.cleanup.reconcileInstance(instance, target),
@@ -192,10 +190,7 @@ for (const descriptorState of ["present", "missing"] as const) {
         await coordinator.reconcileCleanupDebt();
 
         assert.deepEqual(await contexts.api.registry.listEnvironmentCleanup(), []);
-        assert.deepEqual(
-            JSON.parse(await readFile(cleanupDebtFile, "utf8")),
-            [],
-        );
+        assert.deepEqual(await coordinator.listCleanupDebts(), []);
         assert.equal(releaseAttempts, 2);
         assert.equal(factoryCalls, descriptorState === "missing" ? 1 : 0);
         assert.ok(

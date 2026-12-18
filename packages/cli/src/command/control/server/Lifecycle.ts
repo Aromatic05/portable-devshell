@@ -1,3 +1,4 @@
+import { Errors } from "@portable-devshell/shared";
 import type { ControlInstanceLoadFailure } from "@portable-devshell/shared";
 
 import { CliRenderError } from "../../../app/Failure.js";
@@ -45,8 +46,6 @@ export interface CliLifecycleManagerLike {
 const formatMiB = (bytes: number): string => `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 const formatFailures = (entries: readonly CliControlInstanceStartFailure[]): string =>
     entries.map((entry) => `${entry.instance} (${entry.message})`).join("; ");
-const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-
 export function renderControlStatus(status: CliRenderedControlStatus): string {
     if (!status.running) return "control: stopped\n";
     const lines = ["control: running"];
@@ -176,7 +175,7 @@ async function runPostStartBatch(
                 throw new Error("Control instance list did not report instance provider metadata; upgrade Control or pass --no-instances.");
             names = enabled.filter((e) => e.provider === "local").map((e) => e.name).sort((a, b) => a.localeCompare(b));
         } catch (error) {
-            const message = errorMessage(error);
+            const message = Errors.message(error);
             context.stderr?.write(`warning: could not auto-start local instances: ${message}\n`);
             return { ...base, instanceDiscoveryError: message };
         }
@@ -220,7 +219,7 @@ async function startInstancesBatch(
                 await runtime.start(undefined, { signal: controller.signal });
                 return { started: name };
             } catch (error) {
-                const message = errorMessage(error);
+                const message = Errors.message(error);
                 context.stderr?.write(`warning: failed to start ${label} ${name}: ${message}\n`);
                 return { failed: { instance: name, message } };
             } finally {

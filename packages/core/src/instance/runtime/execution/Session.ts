@@ -1,5 +1,5 @@
 import type { WorkerCommandSessionOpen, WorkerCommandSessionClose, WorkerCommandSessionOutput, WorkerCommandSessionCompletion } from "../../Api.js";
-import { Endpoint, Event, type JsonValue } from "@portable-devshell/shared";
+import { Endpoint, Event, type JsonValue, Input } from "@portable-devshell/shared";
 
 import type { WorkerProtocolClient } from "../../transport/packet/Client.js";
 
@@ -90,7 +90,7 @@ export class WorkerCommandSessionBridge {
 }
 
 function readOpen(value: JsonValue): WorkerCommandSessionOpen | undefined {
-    if (!isRecord(value)) return undefined;
+    if (!Input.isRecord(value)) return undefined;
     if (
         typeof value.sessionId !== "string" ||
         value.sessionId.length === 0 ||
@@ -126,15 +126,11 @@ function readOpen(value: JsonValue): WorkerCommandSessionOpen | undefined {
 
 function readClose(value: JsonValue): WorkerCommandSessionClose | undefined {
     if (
-        !isRecord(value) ||
+        !Input.isRecord(value) ||
         typeof value.sessionId !== "string" ||
         value.sessionId.length === 0
     ) {
         return undefined;
     }
     return Object.freeze({ sessionId: value.sessionId });
-}
-
-function isRecord(value: JsonValue): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }
