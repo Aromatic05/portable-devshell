@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::journal::OutputChannel;
 
@@ -44,19 +44,7 @@ struct Capture {
     truncated: bool,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CaptureBounds {
-    pub source_bytes: usize,
-    pub stored_bytes: usize,
-    pub truncated: bool,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-pub(crate) struct CaptureSnapshot {
-    pub stdout: CaptureBounds,
-    pub stderr: CaptureBounds,
-}
+pub(crate) use devshell_worker_core::process_host::{CaptureBounds, CaptureSnapshot};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -4,11 +4,7 @@ use std::io::{self, Read, Write};
 use prost::Message;
 use serde_json::Value;
 
-mod wire {
-    #![allow(dead_code)]
-
-    include!(concat!(env!("OUT_DIR"), "/devshell.transport.rs"));
-}
+use devshell_transport::wire::generated as wire;
 
 const FRAME_PROTOCOL_VERSION: u8 = 1;
 const FRAME_OPEN: u8 = 1;

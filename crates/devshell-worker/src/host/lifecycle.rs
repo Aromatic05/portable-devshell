@@ -3,4 +3,7 @@ pub mod android;
 pub mod enroll;
 pub mod install;
 pub mod service;
+pub mod start;
+pub mod status;
+pub mod stop;
 pub mod update;

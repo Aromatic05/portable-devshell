@@ -771,23 +771,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "devshell-worker"
+name = "devshell-tools"
 version = "1.4.0"
 dependencies = [
- "assert_cmd",
  "base64",
  "blake3",
- "cap-primitives",
- "cap-std",
- "clap",
- "crossterm",
+ "devshell-worker-core",
  "diffy",
- "dimpl",
  "encoding_rs",
- "filetime",
- "getrandom 0.4.3",
  "globset",
- "hpke",
  "ignore",
  "image",
  "libc",
@@ -795,23 +787,71 @@ dependencies = [
  "lru",
  "memchr",
  "nix 0.30.1",
- "portable-pty",
+ "regex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "devshell-transport"
+version = "1.4.0"
+dependencies = [
+ "base64",
+ "blake3",
+ "devshell-worker-core",
+ "dimpl",
+ "getrandom 0.4.3",
+ "hpke",
+ "libc",
+ "nix 0.30.1",
  "prost",
  "prost-build",
  "protoc-bin-vendored",
  "rcgen",
- "regex",
  "ring",
- "roxmltree",
  "rustls",
  "rustls-pki-types",
- "same-file",
- "schemars",
- "semver",
  "serde",
  "serde_json",
  "socket2",
  "str0m",
+ "tempfile",
+ "tungstenite",
+ "ureq",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "devshell-worker"
+version = "1.4.0"
+dependencies = [
+ "assert_cmd",
+ "base64",
+ "blake3",
+ "clap",
+ "crossterm",
+ "devshell-tools",
+ "devshell-transport",
+ "devshell-worker-core",
+ "getrandom 0.4.3",
+ "image",
+ "libc",
+ "lopdf",
+ "nix 0.30.1",
+ "portable-pty",
+ "prost",
+ "regex",
+ "ring",
+ "roxmltree",
+ "semver",
+ "serde",
+ "serde_json",
  "tar",
  "tempfile",
  "toml",
@@ -822,6 +862,27 @@ dependencies = [
  "vt100",
  "windows-sys 0.61.2",
  "zstd",
+]
+
+[[package]]
+name = "devshell-worker-core"
+version = "1.4.0"
+dependencies = [
+ "base64",
+ "blake3",
+ "cap-primitives",
+ "cap-std",
+ "filetime",
+ "libc",
+ "nix 0.30.1",
+ "ring",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -2,11 +2,13 @@ mod capability;
 mod cli;
 mod daemon;
 mod host;
-mod instance;
+pub(crate) use devshell_worker_core::instance;
 #[cfg(test)]
 mod testing;
-mod tool;
-mod transport;
+#[cfg(test)]
+mod transport_tests;
+pub(crate) use devshell_tools as tool;
+pub(crate) use devshell_transport as transport;
 
 use instance::InstanceName;
 

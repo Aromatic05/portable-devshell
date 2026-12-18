@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::cli::instance::lifecycle::{start, stop};
+use crate::host::lifecycle::{start, stop};
 use crate::daemon::log::append_log;
 use crate::daemon::process::lifecycle::shutdown;
 use crate::daemon::process::{self, DaemonState};

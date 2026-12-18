@@ -6,7 +6,7 @@ use ureq::Agent;
 use url::Url;
 
 use crate::capability::rpc::path::protocol_path;
-use crate::cli::instance::observe::status::local_hostname;
+use super::status::local_hostname;
 use crate::daemon::process::{self, DaemonState};
 use crate::host::lifecycle::install::{install_current_binary, start_installed_worker};
 use crate::host::lifecycle::service::{self, ServiceStatus};
@@ -365,7 +365,7 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
         // then re-acquire for the config write.
         let preflight_held = held_lock.take();
         drop(preflight_held);
-        crate::cli::instance::lifecycle::stop::stop_instance(&instance)?;
+        crate::host::lifecycle::stop::stop_instance(&instance)?;
         // Keep persisted user config, logs and artifacts across re-enrollment.
         crate::capability::process::client::retire(&instance, &paths, &socket_paths)?;
         let _lock = InstanceLock::acquire(&paths)?;
@@ -522,7 +522,7 @@ fn rollback_invite_runtime(enrollment: &EnrollmentResponse) -> Result<(), String
     super::service::supervisor::mark_stopped_by_user(&paths);
     match process::daemon_state(&paths, &sockets) {
         DaemonState::Running => {
-            crate::cli::instance::lifecycle::stop::stop_running_daemon(&paths, &sockets)?;
+            crate::host::lifecycle::stop::stop_running_daemon(&paths, &sockets)?;
         }
         DaemonState::Stale => {
             crate::daemon::process::lifecycle::shutdown::stop_stale_daemon(
@@ -798,42 +798,4 @@ fn is_loopback(host: Option<&str>) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{enrollment_endpoint, validate_controller_url, validate_proxy_url};
-
-    #[test]
-    fn replacement_requires_explicit_consent_only_for_a_running_worker() {
-        assert!(super::require_runtime_replacement(false, false, "fixture").is_ok());
-        assert!(super::require_runtime_replacement(true, true, "fixture").is_ok());
-        let error = super::require_runtime_replacement(true, false, "fixture").unwrap_err();
-        assert!(error.contains("terminates its managed processes"));
-        assert!(error.contains("--replace-running"));
-        assert!(error.contains("new Device Code"));
-    }
-
-    #[test]
-    fn enrollment_endpoint_preserves_base_path() {
-        assert_eq!(
-            enrollment_endpoint("https://example.test/base")
-                .unwrap()
-                .as_str(),
-            "https://example.test/base/reverse/v1/enroll"
-        );
-    }
-
-    #[test]
-    fn rejects_public_plain_http() {
-        assert!(validate_controller_url("http://example.test").is_err());
-        assert!(validate_controller_url("http://127.0.0.1:17890").is_ok());
-    }
-
-    #[test]
-    fn reverse_proxy_url_accepts_only_supported_anonymous_proxy_schemes() {
-        assert!(validate_proxy_url("http://127.0.0.1:8080").is_ok());
-        assert!(validate_proxy_url("socks5://127.0.0.1:1080").is_ok());
-        assert!(validate_proxy_url("socks5h://proxy.example:1080").is_ok());
-        assert!(validate_proxy_url("https://proxy.example:8443").is_err());
-        assert!(validate_proxy_url("socks5://user:secret@127.0.0.1:1080").is_err());
-        assert!(validate_proxy_url("http://proxy.example").is_ok());
-    }
-}
+mod tests;
