@@ -1,9 +1,7 @@
-import { constants } from "node:fs";
-import { open, realpath, stat } from "node:fs/promises";
-import { resolve, sep, extname } from "node:path";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createNetServer, type AddressInfo, type Server as NetServer, type Socket } from "node:net";
 import { STATUS_CODES } from "node:http";
+import { applyStaticSecurityHeaders, serveContainedStaticFile } from "./Static.js";
 import type {
     ControlHttpLease,
     ControlHttpTlsMux,
@@ -24,35 +22,6 @@ type Route = {
     order?: number;
 };
 const methods = new Set<HttpMethod>(["delete", "get", "head", "options", "post"]);
-const mime: Record<string, string> = {
-    ".html": "text/html; charset=utf-8",
-    ".css": "text/css; charset=utf-8",
-    ".js": "text/javascript; charset=utf-8",
-    ".json": "application/json; charset=utf-8",
-    ".svg": "image/svg+xml",
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".txt": "text/plain; charset=utf-8",
-    ".webmanifest": "application/manifest+json; charset=utf-8",
-    ".wasm": "application/wasm",
-    ".mjs": "text/javascript; charset=utf-8",
-    ".map": "application/json; charset=utf-8",
-    ".ico": "image/x-icon",
-    ".jpeg": "image/jpeg",
-    ".gif": "image/gif",
-    ".webp": "image/webp",
-    ".avif": "image/avif",
-    ".woff": "font/woff",
-    ".woff2": "font/woff2",
-    ".ttf": "font/ttf",
-    ".otf": "font/otf",
-    ".pdf": "application/pdf",
-    ".xml": "application/xml",
-};
-
-function within(root: string, path: string): boolean {
-    return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
-}
 
 function matches(path: string, target: string, prefix: boolean): boolean {
     if (target === "*" || (prefix && target === "/")) return true;
@@ -329,12 +298,7 @@ export class Host {
         route: Route,
         requestPath: string,
     ): Promise<void> {
-        res.setHeader(
-            "content-security-policy",
-            "default-src 'self'; base-uri 'none'; connect-src 'self'; frame-ancestors 'none'; img-src 'self' data:; object-src 'none'; script-src 'self'; style-src 'self'",
-        );
-        res.setHeader("referrer-policy", "no-referrer");
-        res.setHeader("x-content-type-options", "nosniff");
+        applyStaticSecurityHeaders(res);
         if (req.method !== "GET" && req.method !== "HEAD") {
             res.setHeader("allow", "GET, HEAD");
             res.statusCode = 405;
@@ -352,77 +316,10 @@ export class Host {
             res.end();
             return;
         }
-        const encoded = requestPath.slice(route.path === "/" ? 0 : route.path.length).replace(/^\/+/, "");
-        let relative: string;
-        try {
-            relative = decodeURIComponent(encoded);
-            if (relative.includes("\0")) throw new URIError("NUL in static file path");
-        } catch {
-            res.statusCode = 400;
-            res.end();
-            return;
-        }
-        try {
-            const root = await realpath(resolve(route.directory!));
-            const candidate = resolve(root, relative || "index.html");
-            if (!within(root, candidate)) {
-                res.statusCode = 403;
-                res.end();
-                return;
-            }
-            let file = await realpath(candidate);
-            if (!within(root, file)) {
-                res.statusCode = 403;
-                res.end();
-                return;
-            }
-            if ((await stat(file)).isDirectory()) file = await realpath(resolve(file, "index.html"));
-            if (!within(root, file)) {
-                res.statusCode = 403;
-                res.end();
-                return;
-            }
-            // Check the opened descriptor on Linux to prevent intermediate
-            // directory swaps between realpath and open.
-            const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-            let closeHandle = true;
-            try {
-                if (process.platform === "linux" && !within(root, await realpath(`/proc/self/fd/${handle.fd}`))) {
-                    res.statusCode = 403;
-                    res.end();
-                    return;
-                }
-                const info = await handle.stat();
-                if (!info.isFile()) {
-                    res.statusCode = 404;
-                    res.end();
-                    return;
-                }
-                res.setHeader("content-type", mime[extname(file).toLowerCase()] ?? "application/octet-stream");
-                res.setHeader(
-                    "cache-control",
-                    /[/\\]assets[/\\].+\.[A-Za-z0-9]+$/u.test(file)
-                        ? "public, max-age=31536000, immutable"
-                        : "no-cache",
-                );
-                res.setHeader("content-length", info.size);
-                if (req.method === "HEAD") {
-                    res.end();
-                    return;
-                }
-                const stream = handle.createReadStream({ autoClose: true });
-                closeHandle = false;
-                stream.on("error", (error) => res.destroy(error));
-                res.on("close", () => stream.destroy());
-                stream.pipe(res);
-            } finally {
-                if (closeHandle) await handle.close();
-            }
-        } catch (error) {
-            const code = (error as NodeJS.ErrnoException).code;
-            res.statusCode = code === "EACCES" || code === "EPERM" || code === "ELOOP" ? 403 : 404;
-            res.end();
-        }
+        await serveContainedStaticFile(req, res, {
+            directory: route.directory!,
+            encodedRelativePath: requestPath.slice(route.path === "/" ? 0 : route.path.length).replace(/^\/+/, ""),
+        });
     }
 }
 

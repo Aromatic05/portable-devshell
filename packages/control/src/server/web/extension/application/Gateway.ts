@@ -1,6 +1,4 @@
-import { Errors, Protocol } from "@portable-devshell/shared";
-import { createReadStream } from "node:fs";
-import { lstat, realpath } from "node:fs/promises";
+import { Protocol } from "@portable-devshell/shared";
 import {
     request as httpRequest,
     type IncomingHttpHeaders,
@@ -9,10 +7,11 @@ import {
     type ServerResponse,
 } from "node:http";
 import { request as httpsRequest } from "node:https";
-import { extname, isAbsolute, relative, resolve } from "node:path";
+import { resolve } from "node:path";
 import type { Duplex } from "node:stream";
 
 import type { ControlHttpLease } from "../../../http/Api.js";
+import { serveContainedStaticFile } from "../../../http/Static.js";
 type HttpHost = Pick<ControlHttpLease, "registerRawPrefix" | "registerUpgradePrefix">;
 import type { WebApplicationBinding } from "@portable-devshell/extension/web";
 
@@ -335,67 +334,17 @@ async function serveStatic(
     directory: string,
     suffix: string,
 ): Promise<void> {
-    const method = (request.method ?? "GET").toUpperCase();
-    if (method !== "GET" && method !== "HEAD") {
-        response.statusCode = 405;
-        response.setHeader("Allow", "GET, HEAD");
-        response.end();
-        return;
-    }
     const parsed = new URL(suffix, "http://localhost");
-    let decoded: string;
-    try {
-        decoded = decodeURIComponent(parsed.pathname);
-    } catch {
-        writeError(response, 400, "Invalid Extension WebUI path");
-        return;
-    }
-    if (decoded.includes("\0")) {
-        writeError(response, 400, "Invalid Extension WebUI path");
-        return;
-    }
-
-    const root = await realpath(directory);
-    const relativePath = decoded.replace(/^\/+/, "");
-    let candidate = resolve(
-        root,
-        relativePath.length === 0 ? "index.html" : relativePath,
-    );
-    let metadata = await lstat(candidate).catch((error: unknown) =>
-        Errors.isEnoent(error) ? undefined : Promise.reject(error),
-    );
-    if (metadata?.isDirectory()) {
-        candidate = resolve(candidate, "index.html");
-        metadata = await lstat(candidate).catch((error: unknown) =>
-            Errors.isEnoent(error) ? undefined : Promise.reject(error),
-        );
-    }
-    if (metadata === undefined || !metadata.isFile()) {
-        writeError(response, 404, "Extension WebUI asset not found");
-        return;
-    }
-    const actual = await realpath(candidate);
-    const containment = relative(root, actual);
-    if (containment.startsWith("..") || isAbsolute(containment)) {
-        writeError(response, 404, "Extension WebUI asset not found");
-        return;
-    }
-
-    response.statusCode = 200;
-    response.setHeader("Content-Length", metadata.size);
-    response.setHeader("Content-Type", contentType(actual));
-    applyStaticSecurityHeaders(response, actual);
-    if (method === "HEAD") {
-        response.end();
-        return;
-    }
-    await new Promise<void>((resolveStream, rejectStream) => {
-        const stream = createReadStream(actual);
-        const finish = () => resolveStream();
-        stream.once("error", rejectStream);
-        response.once("close", finish);
-        response.once("finish", finish);
-        stream.pipe(response);
+    await serveContainedStaticFile(request, response, {
+        awaitFinish: true,
+        directory,
+        encodedRelativePath: parsed.pathname.replace(/^\/+/, ""),
+        onError: (statusCode) =>
+            writeError(
+                response,
+                statusCode === 400 ? 400 : 404,
+                statusCode === 400 ? "Invalid Extension WebUI path" : "Extension WebUI asset not found",
+            ),
     });
 }
 
@@ -656,7 +605,10 @@ function writeError(
     statusCode: number,
     message: string,
 ): void {
-    if (response.writableEnded) return;
+    if (response.writableEnded || response.headersSent) {
+        if (!response.writableEnded) response.destroy();
+        return;
+    }
     response.statusCode = statusCode;
     response.setHeader("Content-Type", "application/json; charset=utf-8");
     response.end(JSON.stringify({ error: message }));
@@ -683,64 +635,6 @@ function redirectToLogin(
     response.setHeader("Cache-Control", "no-store");
     response.setHeader("Location", `${login.pathname}${login.search}`);
     response.end();
-}
-
-function applyStaticSecurityHeaders(
-    response: ServerResponse,
-    filePath: string,
-): void {
-    response.setHeader(
-        "Content-Security-Policy",
-        [
-            "default-src 'self'",
-            "base-uri 'none'",
-            "connect-src 'self'",
-            "frame-ancestors 'none'",
-            "img-src 'self' data:",
-            "object-src 'none'",
-            "script-src 'self'",
-            "style-src 'self'",
-        ].join("; "),
-    );
-    response.setHeader("Referrer-Policy", "no-referrer");
-    response.setHeader("X-Content-Type-Options", "nosniff");
-    response.setHeader(
-        "Cache-Control",
-        /[/\\]assets[/\\].+\.[A-Za-z0-9]+$/u.test(filePath)
-            ? "public, max-age=31536000, immutable"
-            : "no-cache",
-    );
-}
-
-function contentType(filePath: string): string {
-    switch (extname(filePath).toLowerCase()) {
-        case ".css":
-            return "text/css; charset=utf-8";
-        case ".html":
-            return "text/html; charset=utf-8";
-        case ".js":
-        case ".mjs":
-            return "text/javascript; charset=utf-8";
-        case ".json":
-            return "application/json; charset=utf-8";
-        case ".svg":
-            return "image/svg+xml";
-        case ".png":
-            return "image/png";
-        case ".jpg":
-        case ".jpeg":
-            return "image/jpeg";
-        case ".webp":
-            return "image/webp";
-        case ".ico":
-            return "image/x-icon";
-        case ".woff":
-            return "font/woff";
-        case ".woff2":
-            return "font/woff2";
-        default:
-            return "application/octet-stream";
-    }
 }
 
 function normalizeLoginPath(value: string): string {
