@@ -51,84 +51,45 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
 
     async installBundle(sourcePath: string): Promise<ExtensionAssetBundle> {
         this.#assertAllowed();
-        if (!isAbsolute(sourcePath)) {
-            throw new TypeError(
-                "Extension asset bundle source must be an absolute local path.",
-            );
-        }
-        const source = await lstat(sourcePath).catch((error: unknown) => {
-            throw new Error("Extension asset bundle source is unavailable.", {
-                cause: error,
-            });
-        });
+        const source = await this.#statLocalSource(sourcePath, "bundle");
         if (source.isSymbolicLink() || !source.isFile()) {
-            throw new TypeError(
-                "Extension asset bundle source must be a regular file, not a symlink.",
-            );
+            throw new TypeError("Extension asset bundle source must be a regular file, not a symlink.");
         }
         if (source.size > this.#limits.maxCompressedBytes) {
-            throw new TypeError(
-                "Extension asset bundle exceeds the compressed byte limit.",
-            );
+            throw new TypeError("Extension asset bundle exceeds the compressed byte limit.");
         }
 
         const bundleRoot = this.#bundleRoot();
         const transactionId = randomUUID();
-        const snapshot = join(
-            this.#dataDirectory,
-            `.asset-source-${transactionId}.bundle`,
-        );
+        const snapshot = join(this.#dataDirectory, `.asset-source-${transactionId}.bundle`);
         await mkdir(bundleRoot, { mode: 0o700, recursive: true });
         await Fs.assertPlainDirectory(bundleRoot, "Extension asset bundle root");
 
         try {
-            const digest = await snapshotPlainFile(
-                sourcePath,
-                source.size,
-                snapshot,
-            );
+            const digest = await snapshotPlainFile(sourcePath, source.size, snapshot);
             const generation = `sha256-${digest}`;
             const destination = join(bundleRoot, generation);
-            const staging = join(
-                this.#dataDirectory,
-                `.asset-staging-${transactionId}`,
-            );
+            const staging = join(this.#dataDirectory, `.asset-staging-${transactionId}`);
             await mkdir(staging, { mode: 0o700 });
             try {
-                await extractArtifactDirectoryArchive(
-                    snapshot,
-                    staging,
-                    this.#limits,
-                );
-                const existing = await lstat(destination).catch(
-                    (error: unknown) => {
-                        if (Errors.isEnoent(error)) return undefined;
-                        throw error;
-                    },
-                );
+                await extractArtifactDirectoryArchive(snapshot, staging, this.#limits);
+                const existing = await lstat(destination).catch((error: unknown) => {
+                    if (Errors.isEnoent(error)) return undefined;
+                    throw error;
+                });
                 if (existing === undefined) {
                     try {
                         await rename(staging, destination);
                     } catch (error) {
                         if (!isAlreadyExists(error)) throw error;
-                        await Fs.assertPlainDirectory(
-                            destination,
-                            `Extension asset bundle ${generation}`,
-                        );
+                        await Fs.assertPlainDirectory(destination, `Extension asset bundle ${generation}`);
                     }
-                } else if (
-                    existing.isSymbolicLink() ||
-                    !existing.isDirectory()
-                ) {
-                    throw new TypeError(
-                        `Extension asset bundle generation is not a plain directory: ${generation}.`,
-                    );
+                } else if (existing.isSymbolicLink() || !existing.isDirectory()) {
+                    throw new TypeError(`Extension asset bundle generation is not a plain directory: ${generation}.`);
                 }
                 return Object.freeze({ directory: destination, generation });
             } finally {
-                await rm(staging, { force: true, recursive: true }).catch(
-                    () => undefined,
-                );
+                await rm(staging, { force: true, recursive: true }).catch(() => undefined);
             }
         } finally {
             await rm(snapshot, { force: true }).catch(() => undefined);
@@ -137,69 +98,43 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
 
     async installDirectory(sourcePath: string): Promise<ExtensionAssetBundle> {
         this.#assertAllowed();
-        if (!isAbsolute(sourcePath)) {
-            throw new TypeError(
-                "Extension asset directory source must be an absolute local path.",
-            );
-        }
-        const source = await lstat(sourcePath).catch((error: unknown) => {
-            throw new Error(
-                "Extension asset directory source is unavailable.",
-                { cause: error },
-            );
-        });
-        if (
-            !source.isSymbolicLink() &&
-            source.isFile() &&
-            isGzipTarballPath(sourcePath)
-        ) {
+        const source = await this.#statLocalSource(sourcePath, "directory");
+        const isTarball = !source.isSymbolicLink() && source.isFile() && isGzipTarballPath(sourcePath);
+        if (isTarball) {
             if (source.size > this.#limits.maxCompressedBytes) {
-                throw new TypeError(
-                    "Extension asset archive exceeds the compressed byte limit.",
-                );
+                throw new TypeError("Extension asset archive exceeds the compressed byte limit.");
             }
-            await mkdir(this.#dataDirectory, { mode: 0o700, recursive: true });
-            const transactionId = randomUUID();
-            const staging = join(
-                this.#dataDirectory,
-                `.asset-tarball-${transactionId}`,
-            );
-            const archive = join(
-                this.#dataDirectory,
-                `.asset-source-${transactionId}.tar.zst`,
-            );
-            await mkdir(staging, { mode: 0o700 });
-            try {
-                await extractGzipDirectoryArchive(
-                    sourcePath,
-                    staging,
-                    this.#limits,
-                );
-                await createArtifactDirectoryArchive(staging, archive);
-                return await this.installBundle(archive);
-            } finally {
-                await rm(archive, { force: true }).catch(() => undefined);
-                await rm(staging, { force: true, recursive: true }).catch(
-                    () => undefined,
-                );
-            }
-        }
-        if (source.isSymbolicLink() || !source.isDirectory()) {
+        } else if (source.isSymbolicLink() || !source.isDirectory()) {
             throw new TypeError(
                 "Extension asset directory source must be a plain directory or .tar.gz archive, not a symlink.",
             );
         }
         await mkdir(this.#dataDirectory, { mode: 0o700, recursive: true });
-        const archive = join(
-            this.#dataDirectory,
-            `.asset-source-${randomUUID()}.tar.zst`,
-        );
+        const transactionId = randomUUID();
+        const staging = isTarball ? join(this.#dataDirectory, `.asset-tarball-${transactionId}`) : undefined;
+        const archive = join(this.#dataDirectory, `.asset-source-${transactionId}.tar.zst`);
         try {
-            await createArtifactDirectoryArchive(sourcePath, archive);
+            if (staging !== undefined) {
+                await mkdir(staging, { mode: 0o700 });
+                await extractGzipDirectoryArchive(sourcePath, staging, this.#limits);
+            }
+            await createArtifactDirectoryArchive(staging ?? sourcePath, archive);
             return await this.installBundle(archive);
         } finally {
             await rm(archive, { force: true }).catch(() => undefined);
+            if (staging !== undefined) {
+                await rm(staging, { force: true, recursive: true }).catch(() => undefined);
+            }
         }
+    }
+
+    async #statLocalSource(sourcePath: string, kind: "bundle" | "directory") {
+        if (!isAbsolute(sourcePath)) {
+            throw new TypeError(`Extension asset ${kind} source must be an absolute local path.`);
+        }
+        return await lstat(sourcePath).catch((error: unknown) => {
+            throw new Error(`Extension asset ${kind} source is unavailable.`, { cause: error });
+        });
     }
 
     async listBundles(): Promise<readonly ExtensionAssetBundle[]> {

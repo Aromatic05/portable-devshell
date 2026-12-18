@@ -251,29 +251,26 @@ function readExtensionId(payload: JsonValue | undefined): string {
     return readExtensionIdValue(value.extensionId);
 }
 
+function readOptionalBool(value: JsonValue | undefined, label: string): boolean {
+    if (value !== undefined && typeof value !== "boolean") throw invalid(`${label} must be boolean.`);
+    return value === true;
+}
+
+function readOptionalTrimmed(value: JsonValue | undefined, label: string): string | undefined {
+    return value === undefined ? undefined : Input.string(value, label, { trim: true }, invalid);
+}
+
 function readInstallSource(payload: JsonValue | undefined): {
     expectedExtensionId?: string;
     sourcePath: string;
 } {
     const value = readRecord(payload, "extension.install");
-    assertOnlyKeys(
-        value,
-        ["expectedExtensionId", "sourcePath"],
-        "extension.install",
-    );
-    const sourcePath = Input.string(
-        value.sourcePath,
-        "extension.install sourcePath",
-        undefined,
-        invalid,
-    );
-    const expectedExtensionId =
-        value.expectedExtensionId === undefined
-            ? undefined
-            : readExtensionIdValue(value.expectedExtensionId);
+    assertOnlyKeys(value, ["expectedExtensionId", "sourcePath"], "extension.install");
     return {
-        ...(expectedExtensionId === undefined ? {} : { expectedExtensionId }),
-        sourcePath,
+        ...Input.compact({
+            expectedExtensionId: value.expectedExtensionId === undefined ? undefined : readExtensionIdValue(value.expectedExtensionId),
+        }),
+        sourcePath: Input.string(value.sourcePath, "extension.install sourcePath", undefined, invalid),
     };
 }
 
@@ -284,33 +281,15 @@ function readInstallFromCatalog(payload: JsonValue | undefined): {
     version?: string;
 } {
     const value = readRecord(payload, "extension.installFromCatalog");
-    assertOnlyKeys(
-        value,
-        ["extensionId", "instance", "noRuntime", "version"],
-        "extension.installFromCatalog",
-    );
-    const extensionId = readExtensionIdValue(value.extensionId);
-    const version =
-        value.version === undefined
-            ? undefined
-            : Input.string(value.version, "extension.installFromCatalog version", { trim: true }, invalid);
-    const instance =
-        value.instance === undefined
-            ? undefined
-            : Input.string(value.instance, "extension.installFromCatalog instance", { trim: true }, invalid);
-    if (
-        value.noRuntime !== undefined &&
-        typeof value.noRuntime !== "boolean"
-    ) {
-        throw invalid(
-            "extension.installFromCatalog noRuntime must be boolean.",
-        );
-    }
+    assertOnlyKeys(value, ["extensionId", "instance", "noRuntime", "version"], "extension.installFromCatalog");
+    const noRuntime = readOptionalBool(value.noRuntime, "extension.installFromCatalog noRuntime");
     return {
-        extensionId,
-        ...(instance === undefined ? {} : { instance }),
-        ...(value.noRuntime === true ? { noRuntime: true } : {}),
-        ...(version === undefined ? {} : { version }),
+        extensionId: readExtensionIdValue(value.extensionId),
+        ...Input.compact({
+            instance: readOptionalTrimmed(value.instance, "extension.installFromCatalog instance"),
+            noRuntime: noRuntime ? true : undefined,
+            version: readOptionalTrimmed(value.version, "extension.installFromCatalog version"),
+        }),
     };
 }
 
@@ -320,11 +299,8 @@ function readDisable(payload: JsonValue | undefined): {
 } {
     const value = readRecord(payload, "extension.disable");
     assertOnlyKeys(value, ["cascade", "extensionId"], "extension.disable");
-    if (value.cascade !== undefined && typeof value.cascade !== "boolean") {
-        throw invalid("extension.disable cascade must be boolean.");
-    }
     return {
-        cascade: value.cascade === true,
+        cascade: readOptionalBool(value.cascade, "extension.disable cascade"),
         extensionId: readExtensionIdValue(value.extensionId),
     };
 }
@@ -335,12 +311,9 @@ function readRemove(payload: JsonValue | undefined): {
 } {
     const value = readRecord(payload, "extension.remove");
     assertOnlyKeys(value, ["extensionId", "purge"], "extension.remove");
-    if (value.purge !== undefined && typeof value.purge !== "boolean") {
-        throw invalid("extension.remove purge must be boolean.");
-    }
     return {
         extensionId: readExtensionIdValue(value.extensionId),
-        purge: value.purge === true,
+        purge: readOptionalBool(value.purge, "extension.remove purge"),
     };
 }
 
