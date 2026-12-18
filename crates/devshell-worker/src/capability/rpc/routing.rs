@@ -295,3 +295,79 @@ impl Drop for RpcRouter {
         self.leases.shutdown();
     }
 }
+
+impl devshell_worker_core::rpc::RpcDispatcher for RpcRouter {
+    fn is_control_method(&self, method: &str) -> bool {
+        RpcRouter::is_control_method(self, method)
+    }
+
+    fn is_cancellable_control_method(&self, method: &str) -> bool {
+        RpcRouter::is_cancellable_control_method(self, method)
+    }
+
+    fn acquire_tool_permit(
+        &self,
+        request: &devshell_worker_core::rpc::request::RpcRequest,
+    ) -> Result<devshell_worker_core::rpc::RpcPermit, devshell_worker_core::rpc::error::RpcError> {
+        RpcRouter::acquire_tool_permit(self, request).map(|p| Box::new(p) as devshell_worker_core::rpc::RpcPermit)
+    }
+
+    fn dispatch_tool(
+        &self,
+        request: devshell_worker_core::rpc::request::RpcRequest,
+        permit: devshell_worker_core::rpc::RpcPermit,
+    ) -> devshell_worker_core::rpc::response::RpcResponse {
+        let permit = *permit
+            .downcast::<ToolCallPermit>()
+            .expect("RpcPermit must be ActiveRequestPermit");
+        RpcRouter::dispatch_tool(self, request, permit)
+    }
+
+    fn acquire_control_permit(
+        &self,
+        request: &devshell_worker_core::rpc::request::RpcRequest,
+    ) -> Result<devshell_worker_core::rpc::RpcPermit, devshell_worker_core::rpc::error::RpcError> {
+        RpcRouter::acquire_control_permit(self, request).map(|p| Box::new(p) as devshell_worker_core::rpc::RpcPermit)
+    }
+
+    fn dispatch_cancellable_control(
+        &self,
+        request: devshell_worker_core::rpc::request::RpcRequest,
+        permit: devshell_worker_core::rpc::RpcPermit,
+    ) -> devshell_worker_core::rpc::response::RpcResponse {
+        let permit = *permit
+            .downcast::<ControlCallPermit>()
+            .expect("RpcPermit must be ActiveRequestPermit");
+        RpcRouter::dispatch_cancellable_control(self, request, permit)
+    }
+
+    fn dispatch_control(
+        &self,
+        request: devshell_worker_core::rpc::request::RpcRequest,
+    ) -> devshell_worker_core::rpc::response::RpcResponse {
+        RpcRouter::dispatch_control(self, request)
+    }
+
+    fn cancel_request(
+        &self,
+        id: &str,
+        owner: Option<&devshell_worker_core::rpc::request::RpcOwner>,
+    ) -> Result<bool, devshell_worker_core::rpc::error::RpcError> {
+        RpcRouter::cancel_request(self, id, owner)
+    }
+
+    fn shutdown_requested(&self) -> bool {
+        RpcRouter::shutdown_requested(self)
+    }
+
+    fn register_notification_waker(
+        &self,
+        waker: std::sync::Arc<dyn Fn() + Send + Sync>,
+    ) -> Box<dyn Send + Sync> {
+        Box::new(RpcRouter::register_notification_waker(self, move || waker()))
+    }
+
+    fn try_pop_notification(&self) -> Result<Option<serde_json::Value>, String> {
+        RpcRouter::try_pop_notification(self)
+    }
+}

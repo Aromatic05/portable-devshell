@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/devshell-worker-core",
+    "crates/devshell-transport",
     "crates/devshell-worker",
     "crates/devshell-android-container",
 ]

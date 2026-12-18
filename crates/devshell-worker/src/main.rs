@@ -5,8 +5,10 @@ mod host;
 pub(crate) use devshell_worker_core::instance;
 #[cfg(test)]
 mod testing;
+#[cfg(test)]
+mod transport_tests;
 mod tool;
-mod transport;
+pub(crate) use devshell_transport as transport;
 
 use instance::InstanceName;
 

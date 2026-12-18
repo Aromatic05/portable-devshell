@@ -55,7 +55,7 @@ impl ArtifactStreamFactory {
         let reader = self
             .payloads
             .open_reader(&input.payload_id, input.offset_bytes, input.max_bytes)
-            .map_err(EndpointError::from)?;
+            .map_err(|e| EndpointError::from(crate::capability::rpc::error::RpcError::from(e)))?;
         let total_bytes = reader.total_bytes();
         let offset = usize::try_from(input.offset_bytes)
             .map_err(|error| EndpointError::from(error.to_string()))?;
@@ -197,7 +197,7 @@ impl StreamWriter for ReceiveWriteInput {
         let result = self
             .receives
             .write_bytes(&self.receive_id, offset, data)
-            .map_err(EndpointError::from)?;
+            .map_err(|e| EndpointError::from(crate::capability::rpc::error::RpcError::from(e)))?;
         self.offset_bytes
             .store(result.next_offset_bytes, Ordering::SeqCst);
         Ok(())

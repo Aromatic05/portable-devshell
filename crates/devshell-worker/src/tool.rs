@@ -18,3 +18,14 @@ pub(crate) fn unix_time_millis() -> u128 {
         .unwrap_or_default()
         .as_millis()
 }
+
+impl From<ToolError> for devshell_worker_core::rpc::error::RpcError {
+    fn from(error: ToolError) -> Self {
+        Self {
+            code: error.code,
+            message: error.message,
+            retryable: error.retryable,
+            details: error.details,
+        }
+    }
+}

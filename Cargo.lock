@@ -771,6 +771,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "devshell-transport"
+version = "1.4.0"
+dependencies = [
+ "base64",
+ "blake3",
+ "devshell-worker-core",
+ "dimpl",
+ "getrandom 0.4.3",
+ "hpke",
+ "libc",
+ "nix 0.30.1",
+ "prost",
+ "prost-build",
+ "protoc-bin-vendored",
+ "rcgen",
+ "ring",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "socket2",
+ "str0m",
+ "tempfile",
+ "tungstenite",
+ "ureq",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "devshell-worker"
 version = "1.4.0"
 dependencies = [
@@ -781,6 +812,7 @@ dependencies = [
  "cap-std",
  "clap",
  "crossterm",
+ "devshell-transport",
  "devshell-worker-core",
  "diffy",
  "dimpl",
@@ -798,8 +830,6 @@ dependencies = [
  "nix 0.30.1",
  "portable-pty",
  "prost",
- "prost-build",
- "protoc-bin-vendored",
  "rcgen",
  "regex",
  "ring",
