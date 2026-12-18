@@ -339,4 +339,3 @@ export class CliWizardInstanceCreate {
         return next.value;
     }
 }
-

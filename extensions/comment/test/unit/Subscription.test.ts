@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { CodeObjectStreamMessage } from "@portable-devshell/extension/code";
 import type { ExtensionInstanceEventWatch } from "@portable-devshell/extension/instance";
-import { createMessageSubscriptionBinding } from "../../src/message/Route.ts";
+import { createMessageSubscriptionBinding } from "../../src/message/Subscription.ts";
 
 test("message subscription preserves seed, report projection, gap cursor, and cancellation", async () => {
     const messages: CodeObjectStreamMessage[] = [];

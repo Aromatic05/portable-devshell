@@ -126,4 +126,3 @@ function isLogLevel(value: JsonValue | undefined): value is CodeLogLevel {
         value === "error"
     );
 }
-

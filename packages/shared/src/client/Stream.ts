@@ -269,6 +269,15 @@ export class EventSubscription<Event> {
         void this.#run(++this.#runGeneration);
     }
 
+    wake(fromSeq?: number): void {
+        if (!this.#active || this.#retryTimer === undefined) return;
+        clearTimeout(this.#retryTimer);
+        this.#retryTimer = undefined;
+        this.#attempt = 0;
+        if (fromSeq !== undefined) this.#cursor = Math.max(1, fromSeq);
+        void this.#run(this.#runGeneration);
+    }
+
     stop(): void {
         if (!this.#active) return;
         this.#active = false;

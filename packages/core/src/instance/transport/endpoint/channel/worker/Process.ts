@@ -249,4 +249,3 @@ function safeHomeDirectory(): string | undefined {
 function rootWorkingDirectory(): string {
     return parse(process.execPath).root || "/";
 }
-

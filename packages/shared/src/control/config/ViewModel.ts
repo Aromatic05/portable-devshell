@@ -56,27 +56,15 @@ export class ConfigViewModel {
     }
 
     async update(request: ConfigBatchUpdateRequest, signal?: AbortSignal): Promise<ConfigView> {
-        return (await this.#projection.mutate(
-            () => this.#transport.update(request, signal),
-            (view) => view,
-        ))!;
+        return (await this.#projection.mutate(() => this.#transport.update(request, signal), (view) => view, signal))!;
     }
 
-    async updateMcpEndpoint(
-        request: ConfigUpdateMcpRequest,
-        signal?: AbortSignal,
-    ): Promise<ConfigView> {
-        return (await this.#projection.mutate(
-            () => this.#transport.updateMcpEndpoint(request, signal),
-            (view) => view,
-        ))!;
+    async updateMcpEndpoint(request: ConfigUpdateMcpRequest, signal?: AbortSignal): Promise<ConfigView> {
+        return (await this.#projection.mutate(() => this.#transport.updateMcpEndpoint(request, signal), (view) => view, signal))!;
     }
 
     async updateWeb(request: ConfigUpdateWebRequest, signal?: AbortSignal): Promise<ConfigView> {
-        return (await this.#projection.mutate(
-            () => this.#transport.updateWeb(request, signal),
-            (view) => view,
-        ))!;
+        return (await this.#projection.mutate(() => this.#transport.updateWeb(request, signal), (view) => view, signal))!;
     }
 
     validate(draft: ConfigDraft): Promise<ConfigView> {

@@ -220,4 +220,3 @@ function oauthApprovalConfig(reader: TuiDomainReader): {
         tokenConfigured: mode === "token" && typeof oauth2?.token === "string",
     };
 }
-

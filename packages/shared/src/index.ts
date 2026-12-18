@@ -4,6 +4,7 @@ export { bindObjectPath, createObjectClient, type BoundObjectClient, type DevObj
 export { ControlLifecycleManager, ControlLogger, ControlPidFile } from "./client/Daemon.js";
 export { ControlPathHome, ControlPathRuntime, ControlSocketFile, hashWorkspaceEnvKey, isWindowsNamedPipePath, normalizeWorkspaceEnvKeyPath, removeControlIpcEndpoint } from "./client/Path.js";
 export { withRequestTimeout } from "./client/Request.js";
+export { ObjectSession, decideInstanceApproval, loadInstanceAudit, loadSessionMessages, runInstanceProcess } from "./client/ObjectSession.js";
 export { ServerSession } from "./client/Session.js";
 export { isStreamGapError, readStreamGap, type InstanceEventRecord, type InstanceEventSource, type InstanceEventStreamGap, type InstanceEventStreamPort, type InstanceEventStreamSlice, STREAM_GAP_CODE, type StreamMessage } from "./client/Stream.js";
 export { type AuthExplainActor, type AuthExplainEffectiveSpace, type AuthExplainRequest, type AuthExplainResult, type AuthStatus, generateOAuth2ApprovalToken, type OAuthApprovalDecision, type OAuthApprovalKind, type OAuthApprovalRequest } from "./control/auth/Model.js";
@@ -176,7 +177,7 @@ export { type ContextAutoSessionInput, type ContextAutoSessionResult, type Conte
 export { ContextViewModel } from "./workspace/context/ViewModel.js";
 export { compactContextId, type ContextMessageDirective, type ContextMessageListInput, type ContextMessageQueueInput, type ContextMessageReadResult, type ContextMessageRecord, type ContextMessageStatus, type MessageEntry, type MessageEntryKind, type MessageListInput, humanMessageTitle, isMessageEventType, type MessageEvent, type MessageEventType, parseContextMessageDirective } from "./workspace/message/Model.js";
 export { createMessagePreferenceTransport, type MessagePreferenceTransport, createMessageTransport, type MessageTransport } from "./workspace/message/Transport.js";
-export { MessageHistoryViewModel, type MessageHistoryViewModelState, MessagePreferenceViewModel, type MessagePreferenceViewModelState, MessageViewModel, type MessageViewModelState } from "./workspace/message/ViewModel.js";
+export { MessagePreferenceViewModel, type MessagePreferenceViewModelState, MessageViewModel, type MessageViewModelState } from "./workspace/message/ViewModel.js";
 export { type GoalActivityKind, type GoalContinuationInput, type GoalManageInput, type GoalRecord, type GoalSnapshot, isTaskEventType, type TaskEvent, type TaskEventType, type WaitDetachInput, type WaitRecord, type WaitStatus } from "./workspace/task/Model.js";
 export { createTaskTransport, type TaskTransport } from "./workspace/task/Transport.js";
 export { GoalViewModel } from "./workspace/task/ViewModel.js";

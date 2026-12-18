@@ -338,4 +338,3 @@ async function writeManifest(
 function normalizePosix(path: string): string {
     return path.replaceAll("\\", "/");
 }
-

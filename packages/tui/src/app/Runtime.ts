@@ -563,7 +563,7 @@ export class TuiRuntime {
             onAuditLoadOlder: async (instance, ctxId) =>
                 await domains.toolCalls.loadOlderContext(instance, ctxId),
             onMessageLoadOlder: async (instance, ctxId) =>
-                await domains.messageHistory.loadOlderContext(instance, ctxId),
+                await domains.messages.loadOlderContext(instance, ctxId),
             onQuit: async () => {
                 await this.stop();
             },

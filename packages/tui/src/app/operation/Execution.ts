@@ -1,6 +1,8 @@
 import {
     RemoteError,
     createRemoteError,
+    decideInstanceApproval,
+    runInstanceProcess,
     toRemoteError,
     withRequestTimeout,
     type JsonValue,
@@ -25,44 +27,17 @@ export class TuiRuntimeExecutionOperations {
         action: "refresh" | "restart" | "start" | "stop",
         instance: string,
     ): Promise<void> {
-        switch (action) {
-            case "refresh":
-                await this.#runCommand(
-                    `Refresh Status: ${instance}`,
-                    instance,
-                    async () => {
-                        await this.#refreshInstanceBestEffort(instance);
-                    },
-                );
-                return;
-            case "start":
-                await this.#startInstance(instance, "Start Worker");
-                return;
-            case "restart":
-                await this.#runCommand(
-                    `Restart Worker: ${instance}`,
-                    instance,
-                    async (commandId) => {
-                        const runtime = this.options.domains.runtime(instance);
-                        await this.#stopInstance(instance, runtime);
-                        await this.#startInstanceWithinCommand(
-                            instance,
-                            commandId,
-                            runtime,
-                        );
-                    },
-                );
-                return;
-            case "stop":
-                await this.#runCommand(
-                    `Stop Worker: ${instance}`,
-                    instance,
-                    async () => {
-                        await this.#stopInstance(instance);
-                        await this.#refreshInstanceBestEffort(instance);
-                    },
-                );
-        }
+        const title = { refresh: "Refresh Status", start: "Start Worker", stop: "Stop Worker", restart: "Restart Worker" }[action];
+        await this.#runCommand(`${title}: ${instance}`, instance, async (commandId) => {
+            if (action !== "refresh") {
+                await runInstanceProcess(this.options.domains, instance, action, {
+                    onOutput: (chunk) => this.options.store.appendRelayOutput(commandId, chunk),
+                    onRequestId: (requestId) => this.options.store.setRelayMetadata(commandId, { requestId }),
+                });
+                if (action !== "stop") await this.#refreshInstanceMetadataBestEffort(instance);
+            }
+            await this.#refreshInstanceBestEffort(instance);
+        });
     }
 
     async decideApproval(
@@ -74,11 +49,7 @@ export class TuiRuntimeExecutionOperations {
             `${decision === "approve" ? "Approve" : "Deny"} Approval: ${approvalId}`,
             instance,
             async () => {
-                const approval = this.options.domains.approval(instance);
-                await approval.load();
-                if (this.options.domains.approval(instance) !== approval)
-                    throw new Error(`Instance ${instance} changed during approval loading.`);
-                await approval.decide(approvalId, decision);
+                await decideInstanceApproval(this.options.domains, instance, approvalId, decision);
                 await this.#refreshInstanceBestEffort(instance);
             },
         );
@@ -122,43 +93,6 @@ export class TuiRuntimeExecutionOperations {
                 await this.#refreshInstanceBestEffort(instance);
             },
         );
-    }
-
-    async #startInstance(instance: string, title: string): Promise<void> {
-        await this.#runCommand(
-            `${title}: ${instance}`,
-            instance,
-            async (commandId) => {
-                await this.#startInstanceWithinCommand(instance, commandId);
-            },
-        );
-    }
-
-    async #startInstanceWithinCommand(
-        instance: string,
-        commandId: string,
-        runtime = this.options.domains.runtime(instance),
-    ): Promise<void> {
-        if (this.options.domains.runtime(instance) !== runtime)
-            throw new Error(`Instance ${instance} changed before start loading.`);
-        await runtime.load();
-        if (this.options.domains.runtime(instance) !== runtime)
-            throw new Error(`Instance ${instance} changed during start loading.`);
-        await runtime.start({
-            onOutput: (chunk) =>
-                this.options.store.appendRelayOutput(commandId, chunk),
-            onRequestId: (requestId) =>
-                this.options.store.setRelayMetadata(commandId, { requestId }),
-        });
-        await this.#refreshInstanceMetadataBestEffort(instance);
-        await this.#refreshInstanceBestEffort(instance);
-    }
-
-    async #stopInstance(instance: string, runtime = this.options.domains.runtime(instance)): Promise<void> {
-        await runtime.load();
-        if (this.options.domains.runtime(instance) !== runtime)
-            throw new Error(`Instance ${instance} changed during stop loading.`);
-        await runtime.stop();
     }
 
     #requireHomeDirectory(instance: string): string {

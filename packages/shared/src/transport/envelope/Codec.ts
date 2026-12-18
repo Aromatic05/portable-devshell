@@ -155,4 +155,3 @@ export class EnvelopeCodec {
         this.#end += chunk.byteLength;
     }
 }
-

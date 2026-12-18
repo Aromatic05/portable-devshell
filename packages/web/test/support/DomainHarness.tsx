@@ -154,7 +154,7 @@ export class WebTestDomains {
             renew: async (ctxId: string) => ({ ctxId }),
         },
     );
-    readonly messageHistory = Object.assign(
+    readonly messages = Object.assign(
         new TestDomainSource({
             context: undefined as any,
             failures: {} as Record<string, Error>,
@@ -164,17 +164,25 @@ export class WebTestDomains {
             load: asyncVoid,
             refreshInstance: async (_instance: string) => 0,
             loadContext: async (instance: string, ctxId: string) => {
-                const entries = (this.messageHistory.state.instances[instance]?.entries ?? [])
+                const entries = (this.messages.state.instances[instance]?.entries ?? [])
                     .filter((entry: any) => entry.ctxId === ctxId);
-                this.messageHistory.patch({ context: {
+                this.messages.patch({ context: {
                     ctxId, entries, historyExhausted: true, instance, loading: false,
                 } });
             },
             clearContext: (instance: string, ctxId: string) => {
-                if (this.messageHistory.state.context?.instance === instance &&
-                    this.messageHistory.state.context.ctxId === ctxId)
-                    this.messageHistory.patch({ context: undefined });
+                if (this.messages.state.context?.instance === instance &&
+                    this.messages.state.context.ctxId === ctxId)
+                    this.messages.patch({ context: undefined });
             },
+            queue: async (instance: string, ctxId: string, text: string) => ({
+                createdAt: new Date(0).toISOString(),
+                ctxId,
+                id: "queued",
+                instance,
+                status: "pending",
+                text,
+            }),
             loadOlderContext: async (_instance: string, _ctxId: string) => 0,
         },
     );
@@ -194,24 +202,6 @@ export class WebTestDomains {
                 this.messagePreferences.patch({ preferences: next });
                 return next;
             },
-        },
-    );
-    readonly messages = Object.assign(
-        new TestDomainSource({
-            failures: {} as Record<string, Error>,
-            instances: {} as Record<string, any>,
-        }),
-        {
-            load: asyncVoid,
-            queue: async (instance: string, ctxId: string, text: string) => ({
-                createdAt: new Date(0).toISOString(),
-                ctxId,
-                id: "queued",
-                instance,
-                status: "pending",
-                text,
-            }),
-            refreshInstance: async (_instance: string) => 0,
         },
     );
     readonly goals = new TestDomainSource({
@@ -278,7 +268,6 @@ export class WebTestDomains {
             artifact: this.artifact,
             artifactTransport: this.artifactTransport,
             context: this.context,
-            messageHistory: this.messageHistory,
             messagePreferences: this.messagePreferences,
             messages: this.messages,
             goals: this.goals,
@@ -289,8 +278,6 @@ export class WebTestDomains {
             terminalTransport: (instance: string) =>
                 this.terminalTransport(instance),
             instanceSignal: (_instance: string, signal?: AbortSignal) => signal ?? new AbortController().signal,
-            ownsInstanceModel: (instance: string, model: unknown) =>
-                this.#runtimes.get(instance) === model || this.#approvals.get(instance) === model,
             releaseInstance: (instance: string) => {
                 this.#runtimes.delete(instance);
                 this.#approvals.delete(instance);
@@ -394,14 +381,15 @@ export class WebTestDomains {
     }
 
     setMessageHistory(instance: string, entries: readonly any[]): void {
-        const current = this.messageHistory.state.instances[instance] ?? {
+        const current = this.messages.state.instances[instance] ?? {
             entries: [],
+            messages: [],
             lastSeq: 0,
             status: "stopped",
         };
-        this.messageHistory.patch({
+        this.messages.patch({
             instances: {
-                ...this.messageHistory.state.instances,
+                ...this.messages.state.instances,
                 [instance]: { ...current, entries: [...entries] },
             },
         });
@@ -409,6 +397,7 @@ export class WebTestDomains {
 
     setMessages(instance: string, messages: readonly any[]): void {
         const current = this.messages.state.instances[instance] ?? {
+            entries: [],
             lastSeq: 0,
             messages: [],
             status: "stopped",

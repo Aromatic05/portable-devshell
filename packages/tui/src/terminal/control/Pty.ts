@@ -750,4 +750,3 @@ class TuiControlTerminalPty implements TuiTerminalPty {
         for (const listener of [...this.#exitListeners]) listener(exit);
     }
 }
-

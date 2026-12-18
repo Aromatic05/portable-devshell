@@ -224,4 +224,3 @@ function readIngress(value: unknown): {
         toolName: input.toolName,
     };
 }
-

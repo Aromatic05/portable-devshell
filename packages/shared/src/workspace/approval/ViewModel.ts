@@ -1,7 +1,7 @@
 import { Errors } from "../../util/Errors.js";
-import { ObservableState} from "../../client/Snapshot.js";
-import { InstanceEventSubscription, type InstanceEventSubscriptionStatus } from "../../client/Stream.js";
-import type { ApprovalDecisionOptions, ApprovalDecisionValue, ApprovalEvent, ApprovalListResult, ApprovalRequest } from "./Model.js";
+import { InstanceEventProjection } from "../../client/Snapshot.js";
+import type { InstanceEventSubscriptionStatus } from "../../client/Stream.js";
+import type { ApprovalDecisionOptions, ApprovalDecisionValue, ApprovalEvent, ApprovalRequest } from "./Model.js";
 import type { ApprovalTransport } from "./Transport.js";
 
 export interface ApprovalViewModelState {
@@ -11,34 +11,44 @@ export interface ApprovalViewModelState {
     status: InstanceEventSubscriptionStatus;
 }
 
+const KEY = "";
+const emptyState = (): ApprovalViewModelState => ({ approvals: [], lastSeq: 0, status: "stopped" });
+
 export class ApprovalViewModel {
     readonly #deciding = new Set<string>();
-    readonly #store = new ObservableState<ApprovalViewModelState>(() => ({ approvals: [], lastSeq: 0, status: "stopped" }));
+    readonly #proj: InstanceEventProjection<{ instances: Record<string, ApprovalViewModelState> }, ApprovalViewModelState, ApprovalEvent>;
     readonly #transport: ApprovalTransport;
+    #appliedRead = 0;
     #generation = 0;
     #mutation = 0;
     #readOrder = 0;
-    #appliedRead = 0;
     #snapshotSeq?: number;
-    #subscribeRequested = false;
-    #refreshTimer?: ReturnType<typeof setTimeout>;
-    #subscription?: InstanceEventSubscription<ApprovalEvent>;
-    #subscriptionGeneration?: number;
+    #streamGeneration?: number;
 
-    constructor(transport: ApprovalTransport) { this.#transport = transport; }
-
-    get state(): Readonly<ApprovalViewModelState> { return this.#store.state; }
-    subscribe(listener: () => void): () => void { return this.#store.subscribe(listener); }
-
-    async load(signal?: AbortSignal): Promise<void> {
-        const generation = ++this.#generation;
-        this.#snapshotSeq = undefined;
-        this.#deciding.clear();
-        this.#subscribeRequested = true;
-        await this.#readSnapshot(generation, signal);
+    constructor(transport: ApprovalTransport) {
+        this.#transport = transport;
+        this.#proj = new InstanceEventProjection(
+            () => ({ instances: { [KEY]: emptyState() } }),
+            emptyState,
+            {
+                abortPrevious: false,
+                open: (_instance, cursor) => transport.subscribe(cursor),
+                read: (_instance, signal) => this.#readSnapshot(this.#generation, signal),
+            },
+        );
     }
 
-    async refresh(): Promise<void> { await this.#readSnapshot(this.#generation); }
+    get state(): Readonly<ApprovalViewModelState> { return this.#proj.state.instances[KEY]!; }
+    subscribe(listener: () => void): () => void { return this.#proj.subscribe(listener); }
+
+    async load(signal?: AbortSignal): Promise<void> {
+        this.#generation += 1;
+        this.#snapshotSeq = undefined;
+        this.#deciding.clear();
+        await this.#proj.load(KEY, signal);
+    }
+
+    async refresh(): Promise<void> { await this.#proj.refresh(KEY); }
 
     async decide(
         approvalId: string,
@@ -49,11 +59,11 @@ export class ApprovalViewModel {
         const generation = this.#generation;
         this.#mutation += 1;
         this.#deciding.add(approvalId);
-        this.#store.patch((s) => ({ approvals: s.approvals.filter((a) => a.approvalId !== approvalId) }));
+        this.#patch((s) => ({ approvals: s.approvals.filter((a) => a.approvalId !== approvalId) }));
         try {
             return await this.#transport.decide(approvalId, decision, options, signal);
         } catch (error) {
-            if (generation === this.#generation) this.#store.patch({ failure: Errors.toError(error) });
+            if (generation === this.#generation) this.#patch({ failure: Errors.toError(error) });
             throw error;
         } finally {
             if (generation === this.#generation) {
@@ -68,65 +78,43 @@ export class ApprovalViewModel {
 
     close(): void {
         this.#generation += 1;
-        this.#subscribeRequested = false;
-        this.#stopSubscription();
+        this.#streamGeneration = undefined;
         this.#deciding.clear();
         this.#snapshotSeq = undefined;
-        this.#store.reset();
+        this.#proj.reset(true);
     }
 
-    #stopSubscription(): void {
-        if (this.#refreshTimer !== undefined) { clearTimeout(this.#refreshTimer); this.#refreshTimer = undefined; }
-        const subscription = this.#subscription;
-        this.#subscription = undefined;
-        this.#subscriptionGeneration = undefined;
-        subscription?.stop();
+    #patch(update: Partial<ApprovalViewModelState> | ((current: ApprovalViewModelState) => Partial<ApprovalViewModelState>)): void {
+        this.#proj.updateInstance(KEY, (cur) => ({ ...cur, ...(typeof update === "function" ? update(cur) : update) }));
+        this.#proj.emit();
     }
 
-    #ensureSubscription(fromSeq: number, generation: number): void {
-        if (generation !== this.#generation || !this.#subscribeRequested || this.#subscriptionGeneration === generation) return;
-        this.#stopSubscription();
-        const subscription: InstanceEventSubscription<ApprovalEvent> = new InstanceEventSubscription<ApprovalEvent>(fromSeq, {
-            onEvent: () => {
-                if (this.#subscription === subscription && this.#refreshTimer === undefined) {
-                    this.#refreshTimer = setTimeout(() => { this.#refreshTimer = undefined; void this.refresh().catch(() => undefined); }, 100);
-                }
-            },
-            onGap: () => (this.#subscription === subscription ? this.#recover(this.#generation) : undefined),
-            onStatusChange: (status) => { if (this.#subscription === subscription) this.#store.patch({ status }); },
-            open: (cursor) => this.#transport.subscribe(cursor),
-        });
-        this.#subscription = subscription;
-        this.#subscriptionGeneration = generation;
-        subscription.start();
-    }
-
-    async #recover(generation: number): Promise<number | undefined> {
-        try {
-            const current = await this.#readSnapshot(generation);
-            return current && generation === this.#generation ? this.#store.state.lastSeq + 1 : undefined;
-        } catch {
-            return undefined;
-        }
-    }
-
-    async #readSnapshot(generation: number, signal?: AbortSignal): Promise<boolean> {
-        if (generation !== this.#generation) return false;
+    async #readSnapshot(generation: number, signal?: AbortSignal): Promise<number | undefined> {
+        if (generation !== this.#generation) return undefined;
         const mutation = this.#mutation;
         const order = ++this.#readOrder;
-        const result: ApprovalListResult = await this.#transport.snapshot({ pendingOnly: true }, signal);
-        if (signal?.aborted || generation !== this.#generation || mutation !== this.#mutation) return false;
-        const { approvals, lastSeq: sequence } = result;
-        if (this.#snapshotSeq === undefined || sequence > this.#snapshotSeq || (sequence === this.#snapshotSeq && order >= this.#appliedRead)) {
-            this.#snapshotSeq = sequence;
+        let approvals: ApprovalRequest[], lastSeq: number;
+        try {
+            ({ approvals, lastSeq } = await this.#transport.snapshot({ pendingOnly: true }, signal));
+        } catch (error) {
+            if (signal?.aborted) return undefined;
+            throw error;
+        }
+        if (signal?.aborted || generation !== this.#generation || mutation !== this.#mutation) return undefined;
+        if (this.#snapshotSeq === undefined || lastSeq > this.#snapshotSeq || (lastSeq === this.#snapshotSeq && order >= this.#appliedRead)) {
+            this.#snapshotSeq = lastSeq;
             this.#appliedRead = order;
-            this.#store.patch({
+            this.#patch({
                 approvals: approvals.filter((a) => a.status === "pending" && !this.#deciding.has(a.approvalId)),
                 failure: undefined,
-                lastSeq: sequence,
+                lastSeq,
             });
         }
-        this.#ensureSubscription(this.#store.state.lastSeq + 1, generation);
-        return generation === this.#generation && mutation === this.#mutation;
+        const seq = this.state.lastSeq;
+        if (this.#proj.isWanted(KEY) && this.#streamGeneration !== generation) {
+            this.#streamGeneration = generation;
+            this.#proj.resubscribe(KEY, seq + 1);
+        }
+        return generation === this.#generation && mutation === this.#mutation ? seq : undefined;
     }
 }

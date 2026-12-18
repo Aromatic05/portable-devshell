@@ -125,4 +125,3 @@ function milliseconds(value: JsonValue | undefined): number | undefined {
         ? value
         : undefined;
 }
-

@@ -552,4 +552,3 @@ export class TuiCommandDispatcherNavigation {
         }
     }
 }
-

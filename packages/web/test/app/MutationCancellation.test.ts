@@ -1,5 +1,5 @@
 import { expect, it, vi, afterEach } from "vitest";
-import { CONTROL_PROTOCOL_VERSION, Endpoint, Rpc, Stream, type Channel } from "@portable-devshell/shared";
+import { CONTROL_PROTOCOL_VERSION, createEmptyMessagePreferences, Endpoint, Rpc, Stream, type Channel } from "@portable-devshell/shared";
 import { WebDomainSession } from "../../src/app/domain/Session.js";
 import { WebStore } from "../../src/state/Store.js";
 
@@ -16,9 +16,8 @@ const flush = async () => {
 afterEach(() => vi.useRealTimers());
 function peer(gate = Promise.resolve()) {
     const server = new Endpoint({ host: "control" });
-    const control = new Rpc(server.bind("server", "@control"), {
+    new Rpc(server.bind("server", "@control"), {
         hello: () => ({ protocolVersion: CONTROL_PROTOCOL_VERSION, capabilities: ["request", "stream"] }),
-        status: () => ({ instanceCount: 1, ok: true }),
     });
     const session = new WebDomainSession({
         connectChannel: async (signal) => {
@@ -38,8 +37,26 @@ function peer(gate = Promise.resolve()) {
         operationTimeoutMs: 10,
         requestTimeoutMs: 10,
     });
-    return { control, server, session, store };
+    return { server, session, store };
 }
+function recordWrites(server: Endpoint, writes: string[]) {
+    const object = new Rpc(server.bind("object", "@control"), {
+        invoke: (payload) => {
+            const { path, method } = payload as { path: string; method: string };
+            if (path === "/control/server" && method === "status") return { instanceCount: 1, ok: true };
+            if (path === "/extensions/comment/capabilities/message" && method === "preferences")
+                return createEmptyMessagePreferences();
+            writes.push(`${path}:${method}`);
+            return {};
+        },
+    });
+    const approval = new Rpc(server.bind("approval", "alpha"), {
+        snapshot: () => ({ approvals: [], lastSeq: 0 }),
+        decide: () => { writes.push("decide"); return {}; },
+    });
+    return [object, approval];
+}
+
 const mutations = {
     queue: (s: WebStore) => s.queueContextMessage("alpha", "ctx", "comment"),
     disableContext: (s: WebStore) => s.disableContext("ctx"),
@@ -65,66 +82,16 @@ for (const [name, mutate] of Object.entries(mutations)) {
     it(`${name}: timeout before initial connection prevents every later RPC send`, async () => {
         vi.useFakeTimers();
         const gate = deferred<void>();
-        const { control, server, session, store } = peer(gate.promise);
+        const { server, session, store } = peer(gate.promise);
         const received: string[] = [];
-        control.handle("restart", () => {
-            received.push("restart");
-            return {};
-        });
-        const services = [
-            "message",
-            "object",
-            "approval",
-            "artifact",
-            "connection",
-        ].flatMap((port) =>
-            ["alpha", "@control"].map(
-                (host) =>
-                    new Rpc(
-                        server.bind(port, host),
-                        Object.fromEntries(
-                            [
-                                "invoke",
-                                "queueContextMessage",
-                                "disable",
-                                "renew",
-                                "enableInstance",
-                                "disableInstance",
-                                "deleteInstance",
-                                "createInstance",
-                                "snapshot",
-                                "decide",
-                                "revokeShare",
-                                "cancelTransfer",
-                                "update",
-                                "createCode",
-                                "rotateToken",
-                                "revokeToken",
-                            ].map((op) => [
-                                op,
-                                (payload: unknown) => {
-                                    if (
-                                        op === "invoke" &&
-                                        (payload as { method?: string; path?: string } | null)?.path === "/control/server" &&
-                                        (payload as { method?: string; path?: string } | null)?.method === "status"
-                                    ) {
-                                        return { instanceCount: 1, ok: true };
-                                    }
-                                    received.push(op);
-                                    return {};
-                                },
-                            ]),
-                        ),
-                    ),
-            ),
-        );
+        const services = recordWrites(server, received);
         try {
             const pending = mutate(store);
             await vi.advanceTimersByTimeAsync(11);
             await pending;
             expect(received).toEqual([]);
             gate.resolve();
-            await session.messagePreferences.refresh(); // prove the connection really became usable
+            expect(await session.messagePreferences.refresh()).toEqual(createEmptyMessagePreferences());
             await flush();
             expect(received).toEqual([]);
             expect(store.state.error).toMatch(/unknown/i);
@@ -149,51 +116,14 @@ for (const name of [
         const gate = deferred<void>();
         const { server, session, store } = peer(gate.promise);
         const writes: string[] = [];
-        const services = [
-            "message",
-            "object",
-            "connection",
-        ].flatMap((port) =>
-            ["alpha", "@control"].map(
-                (host) =>
-                    new Rpc(
-                        server.bind(port, host),
-                        Object.fromEntries(
-                            [
-                                "invoke",
-                                "queueContextMessage",
-                                "enableInstance",
-                                "disableInstance",
-                                "deleteInstance",
-                                "update",
-                                "createCode",
-                                "rotateToken",
-                                "revokeToken",
-                            ].map((op) => [
-                                op,
-                                (payload: unknown) => {
-                                    if (
-                                        op === "invoke" &&
-                                        (payload as { method?: string; path?: string } | null)?.path === "/control/server" &&
-                                        (payload as { method?: string; path?: string } | null)?.method === "status"
-                                    ) {
-                                        return { instanceCount: 1, ok: true };
-                                    }
-                                    writes.push(op);
-                                    return {};
-                                },
-                            ]),
-                        ),
-                    ),
-            ),
-        );
+        const services = recordWrites(server, writes);
         try {
             const beta = session.instanceSignal("beta");
             const pending = mutations[name](store);
             session.releaseInstance("alpha");
             gate.resolve();
             await pending;
-            await session.messagePreferences.refresh();
+            expect(await session.messagePreferences.refresh()).toEqual(createEmptyMessagePreferences());
             await flush();
             expect(writes).toEqual([]);
             expect(beta.aborted).toBe(false);
@@ -212,11 +142,10 @@ it("an already accepted queue timeout remains unknown and never replays", async 
     const entered = deferred<void>(),
         reply = deferred<unknown>();
     let writes = 0;
-    const objectRpc = new Rpc(server.bind("object", "@control"), {
-        invoke: () => ({ instanceCount: 1, ok: true }),
-    });
-    const rpc = new Rpc(server.bind("message", "alpha"), {
-        queueContextMessage: async () => {
+    const rpc = new Rpc(server.bind("object", "@control"), {
+        invoke: async (payload) => {
+            if ((payload as { method: string }).method === "status") return { instanceCount: 1, ok: true };
+            expect(payload).toMatchObject({ path: "/extensions/comment/capabilities/message", method: "queueContextMessage" });
             writes++;
             entered.resolve();
             return await reply.promise;
@@ -236,7 +165,6 @@ it("an already accepted queue timeout remains unknown and never replays", async 
     } finally {
         store.close();
         rpc.close();
-        objectRpc.close();
         server.close();
     }
 });
@@ -286,7 +214,6 @@ for (const replacement of [false, true]) {
                 vi.spyOn(session.goals, "release"),
                 vi.spyOn(session.toolCalls, "release"),
                 vi.spyOn(session.messages, "release"),
-                vi.spyOn(session.messageHistory, "release"),
             ];
             expect(runtime).not.toBe(old);
             reply.resolve({});
@@ -374,7 +301,6 @@ it("normal delete releases all old projections through the catalog and leaves be
             session.goals,
             session.toolCalls,
             session.messages,
-            session.messageHistory,
         ].map((vm) => vi.spyOn(vm, "release"));
         expect(await store.deleteInstance("alpha")).toBe(true);
         closes.forEach((close) => expect(close).toHaveBeenCalledOnce());
@@ -401,19 +327,8 @@ for (const action of [
     it(`${action} VM forwards cancellation to the existing domain RPC`, async () => {
         const gate = deferred<void>();
         const { server, session, store } = peer(gate.promise);
-        let writes = 0;
-        const rpc = new Rpc(
-            server.bind(
-                action === "approvalDecide" ? "approval" : "artifact",
-                action === "approvalDecide" ? "alpha" : "@control",
-            ),
-            {
-                [action === "approvalDecide" ? "decide" : action]: () => {
-                    writes++;
-                    return {};
-                },
-            },
-        );
+        const writes: string[] = [];
+        const services = recordWrites(server, writes);
         const controller = new AbortController();
         try {
             const actions = {
@@ -450,12 +365,12 @@ for (const action of [
             controller.abort(new Error("cancelled"));
             gate.resolve();
             await rejected;
-            await session.messagePreferences.refresh();
+            expect(await session.messagePreferences.refresh()).toEqual(createEmptyMessagePreferences());
             await flush();
-            expect(writes).toBe(0);
+            expect(writes).toEqual([]);
         } finally {
             store.close();
-            rpc.close();
+            services.forEach((service) => service.close());
             server.close();
         }
     });
@@ -465,8 +380,8 @@ it("preference write waiting for connection is cancelled when the store closes",
     const gate = deferred<void>();
     const { server, session, store } = peer(gate.promise);
     let writes = 0;
-    const rpc = new Rpc(server.bind("message", "@control"), {
-        updatePreferences: () => {
+    const rpc = new Rpc(server.bind("object", "@control"), {
+        invoke: () => {
             writes++;
             return {};
         },

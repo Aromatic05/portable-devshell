@@ -1,12 +1,11 @@
 import { createElement } from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
-import { createEmptyMessagePreferences } from "@portable-devshell/shared";
 import { WebDomainProvider } from "../../src/app/domain/Context.js";
 import { Messages } from "../../src/view/page/activity/messages/Page.js";
 import { afterEach, expect, it, vi } from "vitest";
 import {
     CONTROL_PROTOCOL_VERSION, Endpoint, Rpc, Stream, type Channel, type MessageStream,
-    MessageViewModel, MessageHistoryViewModel,
+    MessageViewModel, applyMessagePreferencesPatch, createEmptyMessagePreferences, parseMessagePreferencesPatch,
 } from "@portable-devshell/shared";
 
 import { WebDomainSession } from "../../src/app/domain/Session.js";
@@ -103,7 +102,6 @@ it("a catalog with a new same-name incarnation releases every old domain owner a
     };
     Object.assign(session, {
         messages: new MessageViewModel({ transport: transport as never }),
-        messageHistory: new MessageHistoryViewModel({ transport: transport as never }),
     });
     let catalogStream!: MessageStream;
     const catalog = bindObject(server, ({ method }) =>
@@ -117,9 +115,8 @@ it("a catalog with a new same-name incarnation releases every old domain owner a
     try {
         await session.instances.list();
         await flush();
-        await Promise.all([session.messages.load(["alpha"]), session.messageHistory.load(["alpha"])]);
+        await session.messages.load(["alpha"]);
         expect(session.messages.state.instances.alpha?.lastSeq).toBe(99);
-        expect(session.messageHistory.state.instances.alpha?.lastSeq).toBe(99);
         // Delete and recreate fit within the real catalog model's 100ms coalescing window.
         await catalogStream.send({ name: "event", payload: { revision: 1, kind: "registry" } });
         replacement = true;
@@ -130,15 +127,13 @@ it("a catalog with a new same-name incarnation releases every old domain owner a
         expect(approvalClose).toHaveBeenCalledOnce();
         expect(goalRelease).toHaveBeenCalledWith("alpha");
         expect(toolRelease).toHaveBeenCalledWith("alpha");
-        expect(closed).toBe(2);
+        expect(closed).toBe(1);
         expect(session.messages.state.instances.alpha).toBeUndefined();
-        expect(session.messageHistory.state.instances.alpha).toBeUndefined();
         expect(session.runtime("alpha")).not.toBe(runtime);
-        await Promise.all([session.messages.load(["alpha"]), session.messageHistory.load(["alpha"])]);
+        await session.messages.load(["alpha"]);
         expect(session.messages.state.instances.alpha?.messages).toEqual([]);
-        expect(session.messageHistory.state.instances.alpha?.entries).toEqual([]);
+        expect(session.messages.state.instances.alpha?.entries).toEqual([]);
         expect(session.messages.state.instances.alpha?.lastSeq).toBe(0);
-        expect(session.messageHistory.state.instances.alpha?.lastSeq).toBe(0);
     } finally { session.close(); catalog.close(); server.close(); }
 });
 
@@ -161,7 +156,7 @@ function peer() {
 
 function bindObject(
     server: Endpoint,
-    invoke: (payload: { method: string; path: string }) => unknown,
+    invoke: (payload: { method: string; path: string; input?: unknown }) => unknown,
     onStream?: (stream: MessageStream, payload?: { path?: string }) => void,
 ) {
     const rpc = new Rpc(server.bind("object", "@control"), { invoke: (p) => invoke(p as { method: string; path: string }) });
@@ -340,23 +335,26 @@ it("restart does not send start after an already sent stop crosses replacement",
     } finally { store.close(); streams.close(); process.close(); catalog.close(); server.close(); }
 });
 
-it("mounted Messages restores both projections and exactly one new stream each after replacement", async () => {
+it("mounted Messages restores both views with one new stream after replacement", async () => {
     const { server, session } = peer();
     let replacement = false;
-    const catalog = bindObject(server, ({ method, path }) =>
-        path === "/instances" && method === "snapshotInstances"
-            ? { revision: replacement ? 2 : 1, instances: [{ name: "alpha", incarnation: replacement ? "new" : "old" }] }
-            : path === "/contexts" && method === "snapshot" ? { revision: 0, contexts: [] } : {});
-    const context = { close() {} };
-    const preferences = new Rpc(server.bind("message", "@control"), { preferences: createEmptyMessagePreferences });
-    const messages = new Rpc(server.bind("message", "alpha"), {
-        listMessageEntries: () => ({ lastSeq: 1, entries: [{ id: replacement ? "new" : "old", ctxId: "ctx",
-            kind: "report", text: replacement ? "NEW REPORT" : "OLD REPORT", createdAt: "2026-11-02T00:00:00Z" }] }),
-        listContextMessages: () => ({ lastSeq: 1, messages: [] }),
-    });
-    const messageStreams = new Stream(server.bind("message", "alpha"));
     const opened: boolean[] = [], closed: boolean[] = [];
-    messageStreams.onOpen((stream) => {
+    let preferences = createEmptyMessagePreferences();
+    const catalog = bindObject(server, ({ method, path, input }) => {
+        if (path === "/instances" && method === "snapshotInstances")
+            return { revision: replacement ? 2 : 1, instances: [{ name: "alpha", incarnation: replacement ? "new" : "old" }] };
+        if (path === "/contexts") return { revision: 0, contexts: [] };
+        if (path !== "/extensions/comment/capabilities/message") return {};
+        if (method === "preferences") return preferences;
+        if (method === "updatePreferences") {
+            preferences = applyMessagePreferencesPatch(preferences, parseMessagePreferencesPatch(input));
+            return preferences;
+        }
+        if (method === "listContextMessages") return { lastSeq: 1, messages: [] };
+        return { lastSeq: 1, entries: [{ id: replacement ? "new" : "old", ctxId: "ctx",
+            kind: "report", text: replacement ? "NEW REPORT" : "OLD REPORT", createdAt: "2026-11-02T00:00:00Z" }] };
+    }, (stream, payload) => {
+        if (payload?.path !== "/extensions/comment/capabilities/message") return;
         const incarnation = replacement;
         opened.push(incarnation);
         stream.onClose(() => closed.push(incarnation));
@@ -368,20 +366,19 @@ it("mounted Messages restores both projections and exactly one new stream each a
         createElement(Messages, { store, navigate: vi.fn(), route: { page: "messages", view: "thread", instance: "alpha", ctxId: "ctx" } }) }));
     try {
         await screen.findByText("OLD REPORT");
-        await waitFor(() => expect(opened).toEqual([false, false]));
+        await waitFor(() => expect(opened).toEqual([false]));
         await act(async () => { replacement = true; await session.instances.refresh(); });
         await screen.findByText("NEW REPORT");
-        await waitFor(() => expect(opened).toEqual([false, false, true, true]));
-        await waitFor(() => expect(closed).toEqual([false, false]));
-        expect(session.messageHistory.state.context?.entries[0]?.text).toBe("NEW REPORT");
-        expect(session.messageHistory.state.instances.alpha?.entries[0]?.text).toBe("NEW REPORT");
+        await waitFor(() => expect(opened).toEqual([false, true]));
+        await waitFor(() => expect(closed).toEqual([false]));
+        expect(session.messages.state.context?.entries[0]?.text).toBe("NEW REPORT");
+        expect(session.messages.state.instances.alpha?.entries[0]?.text).toBe("NEW REPORT");
         expect(session.messages.state.instances.alpha).toBeDefined();
         expect(screen.queryByText("OLD REPORT")).toBeNull();
         await act(async () => { await session.instances.refresh(); });
-        expect(opened).toEqual([false, false, true, true]);
+        expect(opened).toEqual([false, true]);
     } finally {
         view.unmount(); store.close(); vi.restoreAllMocks();
-        messageStreams.close(); messages.close(); preferences.close(); context.close();
         catalog.close(); server.close();
     }
 });

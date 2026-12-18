@@ -96,4 +96,3 @@ export class CliCommandStreamIo implements CliCommandIo {
         return this.#stream;
     }
 }
-

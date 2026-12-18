@@ -16,7 +16,7 @@ for (const page of ["messages", "audit"] as const) {
         let enters = 0;
         let selected = false;
         let clears = 0;
-        const history = page === "messages" ? domains.messageHistory : domains.toolCalls;
+        const history = page === "messages" ? domains.messages : domains.toolCalls;
         history.loadContext = async () => {
             selected = true;
             enters++;

@@ -29,7 +29,6 @@ export class TuiDomainReader {
         this.#attachSource(domains.instances);
         this.#attachSource(domains.artifact);
         this.#attachSource(domains.context);
-        this.#attachSource(domains.messageHistory);
         this.#attachSource(domains.messagePreferences);
         this.#attachSource(domains.messages);
         this.#attachSource(domains.goals);
@@ -66,10 +65,6 @@ export class TuiDomainReader {
 
     get context() {
         return this.domains.context.state;
-    }
-
-    get messageHistory() {
-        return this.domains.messageHistory.state;
     }
 
     get messagePreferences() {

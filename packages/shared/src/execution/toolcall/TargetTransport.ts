@@ -596,4 +596,3 @@ function streamFailure(error: StreamError | undefined): Error {
         retryable: error.retryable === true,
     });
 }
-

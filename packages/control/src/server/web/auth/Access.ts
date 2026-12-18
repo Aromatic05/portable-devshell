@@ -171,4 +171,3 @@ function readBearerToken(request: IncomingMessage): string | undefined {
         return undefined;
     }
 }
-

@@ -1,3 +1,4 @@
+import { loadInstanceAudit } from "@portable-devshell/shared";
 import type { TuiDomainSession } from "./Client.js";
 
 export async function refreshTuiInstance(
@@ -25,31 +26,7 @@ export async function refreshTuiAuditInstances(
 ): Promise<void> {
     await Promise.all([
         domains.context.refresh(),
-        ...instances.map(async (instance) => {
-            const runtime = domains.runtime(instance);
-            await Promise.all([
-                runtime.load().then(() => {
-                    if (domains.runtime(instance) === runtime)
-                        return runtime.readLogs();
-                }),
-                domains.approval(instance).load(),
-                domains.toolCalls.load(instance),
-                domains.messageHistory.refreshInstance(instance),
-                domains.messages.refreshInstance(instance),
-            ]);
-        }),
-    ]);
-}
-
-export async function refreshTuiMessages(
-    domains: TuiDomainSession,
-): Promise<void> {
-    await Promise.all([domains.instances.refresh(), domains.context.refresh()]);
-    const instances = domains.instances.state.instances.map(({ name }) => name);
-    await Promise.all([
-        domains.messageHistory.load(instances),
-        domains.messagePreferences.refresh(),
-        domains.messages.load(instances),
+        ...instances.map((instance) => loadInstanceAudit(domains, instance)),
     ]);
 }
 

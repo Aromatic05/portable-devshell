@@ -753,24 +753,20 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                             },
                         ],
                     },
-                    {
-                        name: "message",
-                        operations: [
-                            {
-                                name: "preferences",
-                                handle: async () =>
-                                    (await preferences.read()) as unknown as JsonValue,
-                            },
-                            {
-                                name: "updatePreferences",
-                                handle: async (request) =>
-                                    (await preferences.update(
-                                        (request.payload ?? {}) as never,
-                                    )) as unknown as JsonValue,
-                            },
-                        ],
-                    },
                     createMockObjectPort({
+                        "/extensions/comment/capabilities/message:preferences": () => preferences.read(),
+                        "/extensions/comment/capabilities/message:updatePreferences": (input) => preferences.update((input ?? {}) as never),
+                        "/extensions/comment/capabilities/message:listMessageEntries": async (input) => ({
+                            entries: await messageStore.list((input ?? {}) as never), lastSeq: 1,
+                        }),
+                        "/extensions/comment/capabilities/message:listContextMessages": async (input) => ({
+                            messages: await messages.list((input as { ctxId?: string }).ctxId), lastSeq: 1,
+                        }),
+                        "/extensions/comment/capabilities/message:queueContextMessage": (input) => {
+                            routeCalls.contextQueue += 1;
+                            return messages.queue(input as { ctxId: string; text: string });
+                        },
+                        "/artifacts:snapshot": () => ({ lastSeq: 1, shares: [], transfers: [] }),
                         "/control/server:ping": () => ({ pong: true }),
                         "/control/server:status": () => ({ instanceCount: 1, ok: true }),
                         "/config:snapshot": () => ({ revision: 1, view: configView }),
@@ -798,22 +794,6 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                         "/extensions:tuiPages": () => [],
                         "/extensions:tuiPage": () => ({}),
                     }, { subscribe: emptySubscription }),
-                    {
-                        name: "artifact",
-                        operations: [
-                            {
-                                name: "snapshot",
-                                handle: () => ({
-                                    lastSeq: 1,
-                                    shares: [],
-                                    transfers: [],
-                                }),
-                            },
-                        ],
-                        streams: [
-                            { name: "subscribe", handle: emptySubscription },
-                        ],
-                    },
                 ],
             },
             {
@@ -842,51 +822,6 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                             {
                                 name: "getGoals",
                                 handle: () => ({ goals: [], lastSeq: 1 }),
-                            },
-                        ],
-                        streams: [
-                            { name: "subscribe", handle: emptySubscription },
-                        ],
-                    },
-                    {
-                        name: "message",
-                        operations: [
-                            {
-                                name: "listMessageEntries",
-                                handle: async (request) =>
-                                    ({
-                                        entries: await messageStore.list(
-                                            (request.payload ?? {}) as never,
-                                        ),
-                                        lastSeq: 1,
-                                    }) as unknown as JsonValue,
-                            },
-                            {
-                                name: "listContextMessages",
-                                handle: async (request) => {
-                                    const payload = (request.payload ?? {}) as {
-                                        ctxId?: string;
-                                    };
-                                    return {
-                                        lastSeq: 1,
-                                        messages: await messages.list(
-                                            payload.ctxId,
-                                        ),
-                                    } as unknown as JsonValue;
-                                },
-                            },
-                            {
-                                name: "queueContextMessage",
-                                handle: async (request) => {
-                                    const payload = request.payload as {
-                                        ctxId: string;
-                                        text: string;
-                                    };
-                                    routeCalls.contextQueue += 1;
-                                    return (await messages.queue(
-                                        payload,
-                                    )) as unknown as JsonValue;
-                                },
                             },
                         ],
                         streams: [

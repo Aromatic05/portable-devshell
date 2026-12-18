@@ -383,4 +383,3 @@ function readState(value: unknown): TerminalSessionState {
     }
     return value;
 }
-

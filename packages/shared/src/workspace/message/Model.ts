@@ -63,10 +63,6 @@ export interface ContextMessageReadResult {
     comment?: string;
     messages: Array<Pick<ContextMessageRecord, "createdAt" | "id" | "text">>;
 }
-/** Instance activity events that change the Context message projection. */
-export function isContextMessageEvent(event: MessageEvent): boolean {
-    return event.type.startsWith("context.message.");
-}
 /**
  * Message projection. Status only ever advances, so an out-of-order event
  * cannot regress a delivered/failed message back to pending.
@@ -195,8 +191,4 @@ export function mergeMessageEntryList(
             (entry.kind === "comment" &&
                 (entry.status === "pending" || entry.status === "sent")),
     );
-}
-/** Instance activity events that change the Message projection. */
-export function isMessageHistoryEvent(_event: MessageEvent): boolean {
-    return true;
 }

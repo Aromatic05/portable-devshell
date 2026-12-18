@@ -1,4 +1,5 @@
 import {
+    loadSessionMessages,
     createRemoteError,
     errorMessage,
     toRemoteError,
@@ -23,7 +24,6 @@ import type { TuiRuntimeOperationContext } from "../Operations.js";
 import {
     refreshTuiAll,
     refreshTuiAudit,
-    refreshTuiMessages,
     refreshTuiGoals,
 } from "../control/Refresh.js";
 import type { TuiPageId } from "../../state/Ui.js";
@@ -54,10 +54,8 @@ export class TuiRuntimeControlOperations {
         ctxId: string,
         text: string,
     ): Promise<void> {
-        await this.options.domains.messages.queue(instance, ctxId, text);
-        await this.#refreshBestEffort(`audit:${instance}`, async () => {
-            await refreshTuiAudit(this.options.domains, instance);
-        });
+        const { domains } = this.options;
+        await domains.messages.queue(instance, ctxId, text, domains.instanceSignal(instance));
     }
 
     async disableContext(instance: string, ctxId: string): Promise<void> {
@@ -404,10 +402,10 @@ export class TuiRuntimeControlOperations {
                 ]);
                 return;
             case "messages": {
-                await refreshTuiMessages(this.options.domains);
+                await loadSessionMessages(this.options.domains);
                 const route = currentTuiRoute(this.options.store.getState());
                 if (route.page === "messages" && route.view === "thread")
-                    await this.options.domains.messageHistory.loadContext(route.instance, route.ctxId);
+                    await this.options.domains.messages.loadContext(route.instance, route.ctxId);
                 return;
             }
             case "audit":

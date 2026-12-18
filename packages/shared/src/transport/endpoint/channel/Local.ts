@@ -184,4 +184,3 @@ export class LocalChannel implements Channel {
         }
     }
 }
-

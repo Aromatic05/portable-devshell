@@ -321,4 +321,3 @@ function parseLease(value: unknown): McpAppLeaseRecord | undefined {
         updatedAt: lease.updatedAt,
     };
 }
-

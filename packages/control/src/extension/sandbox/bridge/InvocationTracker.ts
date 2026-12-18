@@ -210,4 +210,3 @@ function freezeScope(
         ...(scope.workspace === undefined ? {} : { workspace: scope.workspace }),
     });
 }
-

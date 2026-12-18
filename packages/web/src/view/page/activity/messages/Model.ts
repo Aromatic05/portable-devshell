@@ -6,7 +6,6 @@ import {
     type MessageEntry,
     type MessagePreferencesPatch,
     type MessagePreferencesSnapshot,
-    type MessageHistoryViewModelState,
     type InstanceListEntry,
     type ContextRecord,
     type MessageViewModelState,
@@ -46,7 +45,6 @@ const emptyMessageEntries = Object.freeze(
  */
 export interface WebMessageProjection {
     contexts: readonly ContextRecord[];
-    message: MessageHistoryViewModelState;
     instances: readonly InstanceListEntry[];
     messages: MessageViewModelState;
 }
@@ -113,7 +111,7 @@ function projectWebMessageSessions(
         }
     }
     for (const { name } of input.instances) {
-        for (const entry of input.message.instances[name]?.entries ?? []) {
+        for (const entry of input.messages.instances[name]?.entries ?? []) {
             touch(name, entry.ctxId, {
                 latestAt: entry.createdAt,
                 startedAt: entry.createdAt,
@@ -171,10 +169,10 @@ export function selectWebMessageEntries(
     instance: string,
     ctxId: string,
 ): WebMessageEntry[] {
-    const context = input.message.context;
+    const context = input.messages.context;
     const source = context?.instance === instance && context.ctxId === ctxId
         ? context.entries
-        : input.message.instances[instance]?.entries ?? emptyMessageEntries;
+        : input.messages.instances[instance]?.entries ?? emptyMessageEntries;
     return source
         .filter((entry) => entry.ctxId === ctxId)
         .map((entry): WebMessageEntry => ({

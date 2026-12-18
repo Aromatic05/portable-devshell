@@ -93,4 +93,3 @@ export function readTaskSubscriptionFromSeq(payload?: JsonValue): number {
     }
     return payload.fromSeq;
 }
-

@@ -201,4 +201,3 @@ function requireInlineOptionValue(arg: string, flag: string): string {
     }
     return value;
 }
-

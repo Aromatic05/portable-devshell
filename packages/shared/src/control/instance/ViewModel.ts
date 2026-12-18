@@ -44,13 +44,13 @@ export class InstanceConfigViewModel {
     deleteWorkspaceEnv(input: WorkspaceEnvLookupInput): Promise<{ deleted: boolean; key: string }> { return this.#transport.deleteWorkspaceEnv(input); }
     validateWorkspaceEnv(input: WorkspaceEnvLookupInput): Promise<WorkspaceEnvValidationResult> { return this.#transport.validateWorkspaceEnv(input); }
     enable(instanceName: string, signal?: AbortSignal): Promise<Record<string, JsonValue> | undefined> {
-        return this.#projection.mutate(() => this.#transport.enableInstance(instanceName, signal), () => undefined);
+        return this.#projection.mutate(() => this.#transport.enableInstance(instanceName, signal), () => undefined, signal);
     }
     disable(instanceName: string, signal?: AbortSignal): Promise<Record<string, JsonValue> | undefined> {
-        return this.#projection.mutate(() => this.#transport.disableInstance(instanceName, signal), () => undefined);
+        return this.#projection.mutate(() => this.#transport.disableInstance(instanceName, signal), () => undefined, signal);
     }
     delete(instanceName: string, signal?: AbortSignal): Promise<Record<string, JsonValue> | undefined> {
-        return this.#projection.mutate(() => this.#transport.deleteInstance(instanceName, signal), () => undefined);
+        return this.#projection.mutate(() => this.#transport.deleteInstance(instanceName, signal), () => undefined, signal);
     }
     create(draft: InstanceCreateDraft, signal?: AbortSignal): Promise<InstanceCreateResult> { return this.#transport.createInstance(draft, signal); }
     createSchema(): Promise<InstanceCreateSchema> { return this.#transport.createInstanceSchema(); }

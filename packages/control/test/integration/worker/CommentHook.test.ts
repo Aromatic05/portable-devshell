@@ -376,23 +376,8 @@ async function queueComment(
     ctxId: string,
     text: string,
 ): Promise<void> {
-    const module = comment.routes
-        .instance(instanceName)
-        .find((candidate) => candidate.name === "message");
-    const queue = module?.operations.find(
-        (operation) => operation.name === "queueContextMessage",
-    );
-    if (queue === undefined)
-        throw new Error("message.queueContextMessage is unavailable");
     queueSequence += 1;
-    await queue.handle(
-        {
-            id: `queue-${queueSequence}`,
-            name: "queueContextMessage",
-            payload: { ctxId, text },
-        },
-        undefined as never,
-    );
+    await comment.queueContextMessage(instanceName, { ctxId, text });
 }
 
 let queueSequence = 0;

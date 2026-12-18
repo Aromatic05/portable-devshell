@@ -54,7 +54,7 @@ export interface ObjectListResponse {
 }
 
 export interface ObjectInvokeOptions { readonly as?: string; readonly signal?: AbortSignal; readonly workspace?: string; }
-export interface ObjectSubscribeOptions { readonly as?: string; readonly fromRevision?: number; readonly fromSeq?: number; readonly uuid?: string; }
+export interface ObjectSubscribeOptions { readonly input?: JsonValue; readonly as?: string; readonly fromRevision?: number; readonly fromSeq?: number; readonly uuid?: string; }
 
 export interface ObjectClient {
     describe(path: string, options?: ObjectInvokeOptions): Promise<VisibleObjectSummary>;
@@ -94,6 +94,7 @@ export function createObjectClient(endpoint: Endpoint): ObjectClient {
         subscribe: (path, options) =>
             port.open("subscribe", {
                 ...optAs(options?.as),
+                ...(options?.input === undefined ? {} : { input: options.input }),
                 ...(options?.fromRevision === undefined ? {} : { fromRevision: options.fromRevision }),
                 ...(options?.fromSeq === undefined ? {} : { fromSeq: options.fromSeq }),
                 ...(options?.uuid === undefined ? {} : { uuid: options.uuid }),

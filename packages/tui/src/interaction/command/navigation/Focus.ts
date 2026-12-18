@@ -196,4 +196,3 @@ export class TuiCommandDispatcherFocus {
             : this.#mainBoxInnerColumns();
     }
 }
-

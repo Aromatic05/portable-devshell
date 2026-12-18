@@ -169,7 +169,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         await refreshTuiAudit(session.domains, "alpha");
 
         assert.deepEqual(
-            session.domains.messageHistory.state.instances.alpha?.entries,
+            session.domains.messages.state.instances.alpha?.entries,
             [
                 {
                     callId: "report-call",
@@ -849,6 +849,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
             createServerHandshakePort(),
             createMockObjectPort({
                 "/control/server:status": () => ({ instanceCount: 1, ok: true, pid: process.pid }),
+                "/artifacts:snapshot": () => ({ lastSeq: worker.snapshot().lastSeq, shares: [], transfers: [] }),
                 "/control/server:ping": () => ({ pong: true }),
                 "/control/server:restart": (_input, context) => {
                     if (!options.restartable) throw new Error("restart unsupported");
@@ -872,23 +873,20 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                 "/control/auth:status": () => toJson({ running: false }),
                 "/extensions:tuiPage": () => ({}),
                 "/extensions:tuiPages": () => [],
-            }, { subscribe: emptySubscription }),
-            routeModule(
-                "artifact",
-                {
-                    snapshot: () =>
-                        toJson({
-                            lastSeq: worker.snapshot().lastSeq,
-                            shares: [],
-                            transfers: [],
-                        }),
+                "/extensions/comment/capabilities/message:preferences": () => emptyPreferences(),
+                "/extensions/comment/capabilities/message:updatePreferences": (input) => input ?? emptyPreferences(),
+                "/extensions/comment/capabilities/message:listContextMessages": () => worker.listContextMessages(),
+                "/extensions/comment/capabilities/message:listMessageEntries": () => ({
+                    entries: options.messageHistoryEntries?.() ?? [], lastSeq: worker.snapshot().lastSeq,
+                }),
+                "/extensions/comment/capabilities/message:queueContextMessage": (input) => worker.queueContextMessage(readQueueInput(input)),
+            }, {
+                subscribe: async (stream, request, context) => {
+                    const { path, input } = request.payload as { path: string; input?: JsonValue };
+                    if (path !== "/extensions/comment/capabilities/message") return emptySubscription(stream);
+                    await subscriptions.subscribe(stream, context, "alpha", events, readFromSeq(input),
+                        (event) => isMessageEventType(event.type) ? event as MessageEvent : undefined);
                 },
-                { subscribe: emptySubscription },
-            ),
-            routeModule("message", {
-                preferences: () => toJson(emptyPreferences()),
-                updatePreferences: (request) =>
-                    toJson(request.payload ?? emptyPreferences()),
             }),
         ];
 
@@ -1022,38 +1020,6 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                             (event) =>
                                 isToolCallEvent(event.type)
                                     ? (event as ToolEvent)
-                                    : undefined,
-                        ),
-                },
-            ),
-            routeModule(
-                "message",
-                {
-                    listContextMessages: () =>
-                        toJson(worker.listContextMessages()),
-                    listMessageEntries: () =>
-                        toJson({
-                            entries: options.messageHistoryEntries?.() ?? [],
-                            lastSeq: worker.snapshot().lastSeq,
-                        }),
-                    queueContextMessage: (request) =>
-                        toJson(
-                            worker.queueContextMessage(
-                                readQueueInput(request.payload),
-                            ),
-                        ),
-                },
-                {
-                    subscribe: async (stream, request, context) =>
-                        await subscriptions.subscribe(
-                            stream,
-                            context,
-                            "alpha",
-                            events,
-                            readFromSeq(request.payload),
-                            (event) =>
-                                isMessageEventType(event.type)
-                                    ? (event as MessageEvent)
                                     : undefined,
                         ),
                 },
@@ -1522,7 +1488,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         assert.equal(text.length < 210_000, true);
     });
 
-    test("a committed context message remains successful when the follow-up audit refresh fails", async () => {
+    test("a committed context message updates the projection without reloading Audit", async () => {
         const store = new TuiAppStore();
         const queued: ContextMessageRecord = {
             createdAt: "2026-08-01T00:00:00.000Z",
@@ -1533,26 +1499,15 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
             text: "review this",
         };
         const domains = createTuiDomainSession();
+        let auditReads = 0;
+        domains.context.refresh = async () => { auditReads++; };
+        domains.messages.queue = async () => {
+            domains.messages.mergeMessage("alpha", queued);
+            return queued;
+        };
         const operations = new TuiRuntimeOperations({
             clients: {} as never,
-            domains: {
-                approval: () => ({ async load() {} }),
-                context: {
-                    async refresh() {
-                        throw new Error("audit refresh failed");
-                    },
-                },
-                messageHistory: { async refreshInstance() {} },
-                messages: {
-                    async queue() {
-                        domains.messages.mergeMessage("alpha", queued);
-                        return queued;
-                    },
-                    async refreshInstance() {},
-                },
-                runtime: () => ({ async load() {}, async readLogs() {} }),
-                toolCalls: { async load() {} },
-            } as never,
+            domains,
             operationTimeoutMs: 100,
             reconnect: async () => undefined,
             store,
@@ -1569,11 +1524,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                 domains.messages.state.instances.alpha?.messages?.[0]?.id,
                 "message-1",
             );
-            assert.equal(
-                store.getState().panelErrors["audit:alpha:operationRefresh"]
-                    ?.message,
-                "audit refresh failed",
-            );
+            assert.equal(auditReads, 0);
         } finally {
             domains.close();
         }

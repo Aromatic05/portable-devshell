@@ -556,4 +556,3 @@ function readArtifactViewImageRequest(
           }
         : { handle, ...(instance === undefined ? {} : { instance }) };
 }
-

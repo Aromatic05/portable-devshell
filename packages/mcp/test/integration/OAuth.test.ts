@@ -109,44 +109,14 @@ async function queueComment(
     ctxId: string,
     text: string,
 ): Promise<ContextMessageRecord> {
-    const route = comment.routes
-        .instance("real-comment")
-        .find((candidate) => candidate.name === "message");
-    const operation = route?.operations.find(
-        (candidate) => candidate.name === "queueContextMessage",
-    );
-    if (operation === undefined)
-        throw new Error("message.queueContextMessage is missing");
-    return (await operation.handle(
-        {
-            id: `queue-${ctxId}-${text}`,
-            name: "queueContextMessage",
-            payload: { ctxId, text },
-        },
-        commentRouteContext,
-    )) as unknown as ContextMessageRecord;
+    return await comment.queueContextMessage("real-comment", { ctxId, text });
 }
 
 async function listComments(
     comment: CommentExtension,
     ctxId: string,
 ): Promise<ContextMessageRecord[]> {
-    const route = comment.routes
-        .instance("real-comment")
-        .find((candidate) => candidate.name === "message");
-    const operation = route?.operations.find(
-        (candidate) => candidate.name === "listContextMessages",
-    );
-    if (operation === undefined)
-        throw new Error("message.listContextMessages is missing");
-    return (await operation.handle(
-        {
-            id: `list-${ctxId}`,
-            name: "listContextMessages",
-            payload: { ctxId },
-        },
-        commentRouteContext,
-    )) as unknown as ContextMessageRecord[];
+    return await comment.listContextMessages("real-comment", { ctxId });
 }
 
 test(

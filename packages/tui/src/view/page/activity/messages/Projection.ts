@@ -58,7 +58,6 @@ const messageHistoryCache = new WeakMap<
 let messageSessionCache:
     | {
           contexts: TuiDomainReader["context"]["contexts"];
-          messageHistoryInstances: TuiDomainReader["messageHistory"]["instances"];
           messagesInstances: TuiDomainReader["messages"]["instances"];
           instances: TuiDomainReader["instances"]["instances"];
           preferences: MessagePreferencesSnapshot;
@@ -102,7 +101,6 @@ function projectTuiMessageSessions(
     reader: TuiDomainReader,
 ): TuiMessageSession[] {
     const contexts = reader.context.contexts;
-    const messageHistoryInstances = reader.messageHistory.instances;
     const messagesInstances = reader.messages.instances;
     const instances = reader.instances.instances;
     const preferences = reader.messagePreferences.preferences;
@@ -110,7 +108,6 @@ function projectTuiMessageSessions(
     if (
         cached !== undefined &&
         cached.contexts === contexts &&
-        cached.messageHistoryInstances === messageHistoryInstances &&
         cached.messagesInstances === messagesInstances &&
         cached.instances === instances &&
         cached.preferences === preferences
@@ -147,7 +144,7 @@ function projectTuiMessageSessions(
         }
     }
     for (const { name } of instances) {
-        for (const entry of messageHistoryInstances[name]?.entries ?? []) {
+        for (const entry of messagesInstances[name]?.entries ?? []) {
             touch(name, entry.ctxId, {
                 latestAt: entry.createdAt,
                 startedAt: entry.createdAt,
@@ -199,7 +196,6 @@ function projectTuiMessageSessions(
         .sort((left, right) => compareMessageSessions(preferences, left, right));
     messageSessionCache = {
         contexts,
-        messageHistoryInstances,
         messagesInstances,
         instances,
         preferences,
@@ -432,11 +428,11 @@ export function selectTuiMessageEntries(
     instance: string,
     ctxId: string,
 ): TuiMessageEntry[] {
-    const context = reader.messageHistory.context;
+    const context = reader.messages.context;
     return selectTuiMessageEntriesFromSource(
         context?.instance === instance && context.ctxId === ctxId
             ? context.entries
-            : reader.messageHistory.instances[instance]?.entries ?? emptyMessageEntries,
+            : reader.messages.instances[instance]?.entries ?? emptyMessageEntries,
         ctxId,
     );
 }
@@ -467,10 +463,10 @@ export function tuiMessageHistoryNotice(
     instance: string,
     ctxId: string,
 ): string | undefined {
-    const context = reader.messageHistory.context;
+    const context = reader.messages.context;
     const selected = context?.instance === instance && context.ctxId === ctxId ? context : undefined;
     const failure = selected !== undefined ? selected.failure
-        : reader.messageHistory.failures[`message-history:${instance}`];
+        : reader.messages.failures[`message-history:${instance}`];
     if (failure !== undefined)
         return `Message history could not be loaded: ${failure.message} · Ctrl+R retry`;
     if (selected?.loading === true) return "Loading message history…";
@@ -484,12 +480,12 @@ export function renderTuiMessageHistoryLines(
     width: number,
 ): Array<{ kind: "meta" | "text"; text: string }> {
     const innerWidth = Math.max(1, width - 2);
-    const context = reader.messageHistory.context;
+    const context = reader.messages.context;
     const selectedContext = context?.instance === instance && context.ctxId === ctxId
         ? context : undefined;
     const source = selectedContext !== undefined
         ? selectedContext.entries
-        : reader.messageHistory.instances[instance]?.entries ?? emptyMessageEntries;
+        : reader.messages.instances[instance]?.entries ?? emptyMessageEntries;
     const olderHint = selectedContext?.historyBefore !== undefined &&
         selectedContext.historyExhausted !== true
         ? { kind: "meta" as const, text: "Ctrl+O load older Comments and Reports" }

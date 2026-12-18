@@ -813,4 +813,3 @@ function isTemporaryAttachError(error: unknown): boolean {
         code === "terminal.bridgeFailed"
     );
 }
-

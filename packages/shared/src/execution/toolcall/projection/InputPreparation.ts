@@ -80,4 +80,3 @@ function asJsonValue(value: unknown): JsonValue {
     }
     return value;
 }
-

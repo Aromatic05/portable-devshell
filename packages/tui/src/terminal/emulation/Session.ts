@@ -408,4 +408,3 @@ function emptySnapshot(columns = 1, rows = 1): TuiTerminalSnapshot {
 function clampDimension(value: number): number {
     return Math.max(1, Math.floor(value));
 }
-

@@ -940,4 +940,3 @@ function deliver(callback: () => Promise<void> | void, deferred: boolean): Promi
     }
     return callback();
 }
-

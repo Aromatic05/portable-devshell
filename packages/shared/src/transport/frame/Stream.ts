@@ -313,4 +313,3 @@ export class FrameStreamState implements FrameStream {
         if (this.#failure !== undefined) throw this.#failure;
     }
 }
-

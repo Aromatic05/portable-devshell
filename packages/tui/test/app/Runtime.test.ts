@@ -2271,10 +2271,10 @@ import {
             ],
         });
         let historyLoads = 0;
-        domains.session.messageHistory.loadContext = async () => {
+        domains.session.messages.loadContext = async () => {
             historyLoads++;
         };
-        domains.session.messageHistory.clearContext = () => {};
+        domains.session.messages.clearContext = () => {};
         let sent = 0;
         const queue = domains.session.messages.queue.bind(
             domains.session.messages,

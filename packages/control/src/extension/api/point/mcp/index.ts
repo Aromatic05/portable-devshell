@@ -155,4 +155,3 @@ function toolPresentation(result: McpToolResult): ToolCallPresentation | undefin
         ...(result.isError === undefined ? {} : { isError: result.isError }),
     };
 }
-

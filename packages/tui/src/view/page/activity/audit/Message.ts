@@ -18,7 +18,7 @@ export function buildAuditMessageBoxes(
     const messages = (reader.messages.instances[instance]?.messages ?? [])
         .filter((message) => message.ctxId === ctxId)
         .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
-    const delivered = (reader.messageHistory.instances[instance]?.entries ?? [])
+    const delivered = (reader.messages.instances[instance]?.entries ?? [])
         .filter(
             (entry) =>
                 entry.ctxId === ctxId &&

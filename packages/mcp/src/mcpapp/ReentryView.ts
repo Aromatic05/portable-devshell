@@ -95,4 +95,3 @@ function latestTimestamp(
     );
     return valid.sort((left, right) => right.time - left.time)[0]?.value;
 }
-

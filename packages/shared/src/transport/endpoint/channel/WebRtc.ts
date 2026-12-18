@@ -998,4 +998,3 @@ async function toBytes(value: unknown): Promise<Uint8Array> {
 function isAborted(signal: AbortSignal | undefined): boolean {
     return signal?.aborted === true;
 }
-

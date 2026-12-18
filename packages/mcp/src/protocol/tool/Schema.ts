@@ -132,4 +132,3 @@ function isObjectSchemaType(type: JsonValue | undefined): boolean {
         (Array.isArray(type) && type.includes("object"))
     );
 }
-

@@ -25,4 +25,3 @@ export function assertMcpOutboundResult(value: JsonValue): void {
         throw new TypeError("MCP outbound Rewrite must preserve the content/structuredContent result envelope.");
     }
 }
-

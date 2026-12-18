@@ -134,4 +134,3 @@ function readClose(value: JsonValue): WorkerCommandSessionClose | undefined {
     }
     return Object.freeze({ sessionId: value.sessionId });
 }
-

@@ -979,4 +979,3 @@ function isStaleVersionConflict(error: unknown): boolean {
     }
     return Errors.message(error).toLowerCase().includes("version");
 }
-

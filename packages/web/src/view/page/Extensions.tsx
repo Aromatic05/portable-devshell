@@ -655,4 +655,3 @@ function matchesCatalogQuery(
         .toLowerCase()
         .includes(query);
 }
-

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type {
-    MessagePreferencesPatch,
-    MessagePreferencesSnapshot,
+import {
+    Errors,
+    type MessagePreferencesPatch,
+    type MessagePreferencesSnapshot,
 } from "@portable-devshell/shared";
 
 import { webRouteHref, type WebRoute } from "../../../../app/Route.js";
@@ -40,7 +41,6 @@ export function Messages({
     const server = useDomainSnapshot(domains.server);
     const instancesState = useDomainSnapshot(domains.instances);
     const contextState = useDomainSnapshot(domains.context);
-    const messageHistoryState = useDomainSnapshot(domains.messageHistory);
     const messagePreferenceState = useDomainSnapshot(
         domains.messagePreferences,
     );
@@ -67,10 +67,10 @@ export function Messages({
     useEffect(() => {
         if (route.view !== "thread" || server.status !== "online") return;
         const controller = new AbortController();
-        void domains.messageHistory.loadContext(route.instance, route.ctxId, controller.signal);
+        void domains.messages.loadContext(route.instance, route.ctxId, controller.signal);
         return () => {
             controller.abort();
-            domains.messageHistory.clearContext(route.instance, route.ctxId);
+            domains.messages.clearContext(route.instance, route.ctxId);
         };
     }, [domains, server.status, route.view,
         route.view === "thread" ? route.instance : undefined,
@@ -79,11 +79,10 @@ export function Messages({
     const projection = useMemo<WebMessageProjection>(
         () => ({
             contexts: contextState.contexts,
-            message: messageHistoryState,
             instances: instancesState.instances,
             messages: messageState,
         }),
-        [contextState, messageHistoryState, instancesState, messageState],
+        [contextState, instancesState, messageState],
     );
     const messagePreferences = messagePreferenceState.preferences;
     const preferenceFailure = messagePreferenceState.failure;
@@ -117,9 +116,9 @@ export function Messages({
             ? selectWebMessageEntries(projection, route.instance, route.ctxId)
             : [];
     const selectedHistory = route.view === "thread" &&
-        messageHistoryState.context?.instance === route.instance &&
-        messageHistoryState.context.ctxId === route.ctxId
-        ? messageHistoryState.context : undefined;
+        messageState.context?.instance === route.instance &&
+        messageState.context.ctxId === route.ctxId
+        ? messageState.context : undefined;
     const threadKey =
         route.view === "thread"
             ? `${route.instance}\u0000${route.ctxId}`
@@ -158,7 +157,7 @@ export function Messages({
                 throw new Error("Selected Context changed.");
             }
             if (domains.server.state.status !== "online") throw new Error("Reconnect and retry exporting.");
-            const history = domains.messageHistory.state.context;
+            const history = domains.messages.state.context;
             if (history?.instance !== route.instance || history.ctxId !== route.ctxId)
                 throw new Error("Context history is unavailable. Retry exporting.");
             return history;
@@ -166,7 +165,7 @@ export function Messages({
         try {
             let history = currentHistory();
             if (history.loading || history.failure !== undefined || history.historyExhausted === undefined) {
-                await domains.messageHistory.loadContext(route.instance, route.ctxId, operationSignal);
+                await domains.messages.loadContext(route.instance, route.ctxId, operationSignal);
                 history = currentHistory();
             }
             if (history.failure !== undefined || history.loading) throw new Error("Context history could not be read. Retry exporting.");
@@ -176,7 +175,7 @@ export function Messages({
                 const before = history.historyBefore;
                 if (before === undefined || cursors.has(before)) throw new Error("History could not be completed. Retry exporting.");
                 cursors.add(before);
-                await domains.messageHistory.loadOlderContext(route.instance, route.ctxId, operationSignal);
+                await domains.messages.loadOlderContext(route.instance, route.ctxId, operationSignal);
                 history = currentHistory();
                 if (!history.historyExhausted && history.historyBefore === before)
                     throw new Error("History could not be completed. Retry exporting.");
@@ -184,7 +183,7 @@ export function Messages({
             }
             history = currentHistory();
             if (history.failure !== undefined || history.loading) throw new Error("Context history could not be read. Retry exporting.");
-            return selectWebMessageEntries({ ...projection, message: domains.messageHistory.state }, route.instance, route.ctxId);
+            return selectWebMessageEntries({ ...projection, messages: domains.messages.state }, route.instance, route.ctxId);
         } finally {
             signal.removeEventListener("abort", abort);
             if (exportController.current === controller) exportController.current = undefined;
@@ -358,10 +357,10 @@ export function Messages({
                                     onClick={() => {
                                         const request = ++olderRequest.current;
                                         setOlderError(undefined);
-                                        void domains.messageHistory.loadOlderContext(route.instance, route.ctxId)
+                                        void domains.messages.loadOlderContext(route.instance, route.ctxId)
                                             .catch((error: unknown) => {
                                                 if (request === olderRequest.current)
-                                                    setOlderError(error instanceof Error ? error.message : String(error));
+                                                    setOlderError(Errors.message(error));
                                             });
                                     }}>
                                     Load older Comments and Reports
@@ -371,7 +370,7 @@ export function Messages({
                         {olderError === undefined ? null : <p className="error" role="alert">{olderError}</p>}
                         <MessageHistory
                             entries={entries}
-                            error={selectedHistory?.failure?.message ?? messageHistoryState.failures[route.instance]?.message}
+                            error={selectedHistory?.failure?.message ?? messageState.failures[`message-history:${route.instance}`]?.message}
                             threadKey={threadKey!}
                         />
                         <MessageComposer

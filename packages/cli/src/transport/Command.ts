@@ -154,4 +154,3 @@ function readCommandResult(value: JsonValue | undefined): CliCommandWireResult {
         };
     throw new Error("Invalid CLI command stream result.");
 }
-

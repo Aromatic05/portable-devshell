@@ -363,4 +363,3 @@ function toneColor(tone: TuiOverviewTone): InkColor | undefined {
             return undefined;
     }
 }
-

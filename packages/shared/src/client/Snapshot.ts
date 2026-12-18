@@ -47,8 +47,6 @@ export class SnapshotProjection<
     #generation = 0;
     #inflight?: Promise<Snapshot | undefined>;
     #loaded = false;
-    #pendingRevision = 0;
-    #reading = false;
     #revision = 0;
     #state: State;
     #subscription?: EventSubscription<Event>;
@@ -97,13 +95,13 @@ export class SnapshotProjection<
         this.#loaded = false;
         this.#dirty = false;
         this.#inflight = undefined;
-        this.#pendingRevision = 0;
-        this.#reading = false;
         this.#revision = 0;
         this.#state = Object.freeze(this.#initial());
     }
 
-    async mutate<T>(request: () => Promise<T>, onRetired: (value: T) => T | undefined): Promise<T | undefined> {
+    restartWatch(): void { this.#subscription?.wake(this.#revision + 1); }
+
+    async mutate<T>(request: () => Promise<T>, onRetired: (value: T) => T | undefined, signal?: AbortSignal): Promise<T | undefined> {
         const epoch = this.#epoch;
         const generation = this.#begin();
         try {
@@ -112,30 +110,34 @@ export class SnapshotProjection<
             await this.read();
             return result;
         } catch (error) {
-            if (epoch === this.#epoch && generation === this.#generation) this.#fail(error);
+            if (epoch === this.#epoch) {
+                if (!signal?.aborted) this.#fail(error);
+                else if (generation === this.#generation && "loading" in this.#state) {
+                    this.#publish({ loading: false, refreshing: false } as Partial<State>);
+                }
+            }
             throw error;
         }
     }
 
     coalescedRead(): Promise<Snapshot | undefined> {
-        if (this.#inflight !== undefined) return this.#inflight;
+        if (this.#timer !== undefined) { clearTimeout(this.#timer); this.#timer = undefined; }
+        if (this.#inflight !== undefined) {
+            if (this.#loaded) this.#dirty = true;
+            return this.#inflight;
+        }
         const epoch = this.#epoch;
         this.#dirty = true;
         const run = (async (): Promise<Snapshot | undefined> => {
             let latest: Snapshot | undefined;
             while (this.#dirty && epoch === this.#epoch) {
                 this.#dirty = false;
-                const generation = this.#begin();
-                try {
-                    const snapshot = await this.#load();
-                    if (epoch !== this.#epoch) return undefined;
-                    if (generation !== this.#generation) { this.#dirty = true; continue; }
-                    this.#applySnapshot(snapshot, true, epoch, generation);
-                    latest = snapshot;
-                } catch (error) {
-                    if (epoch === this.#epoch) this.#fail(error);
-                    return undefined;
-                }
+                const generation = this.#generation + 1;
+                const snapshot = await this.read();
+                if (epoch !== this.#epoch) return undefined;
+                if (snapshot !== undefined) latest = snapshot;
+                else if (generation !== this.#generation) this.#dirty = true;
+                else return undefined;
             }
             return latest;
         })().finally(() => { if (this.#inflight === run) this.#inflight = undefined; });
@@ -170,10 +172,7 @@ export class SnapshotProjection<
     }
 
     #applySnapshot(snapshot: Snapshot, watch: boolean, epoch: number, generation: number): void {
-        if (snapshot.revision < this.#revision) {
-            this.#stop();
-            this.#pendingRevision = snapshot.revision;
-        }
+        if (snapshot.revision < this.#revision) this.#stop();
         this.#revision = snapshot.revision;
         this.#loaded = true;
         this.#publish({
@@ -183,10 +182,10 @@ export class SnapshotProjection<
             ...("revision" in this.#state ? { revision: snapshot.revision } : {}),
             ...("supported" in this.#state ? { supported: true } : {}),
         } as Partial<State>);
-        if (watch && epoch === this.#epoch && generation === this.#generation && !this.#subscription) {
-            this.#watch(snapshot.revision + 1);
+        if (watch && epoch === this.#epoch && generation === this.#generation) {
+            if (!this.#subscription) this.#watch(snapshot.revision + 1);
+            else this.#subscription.wake(snapshot.revision + 1);
         }
-        if (this.#pendingRevision > snapshot.revision) this.#dirty = true;
     }
 
     #begin(): number {
@@ -219,15 +218,13 @@ export class SnapshotProjection<
             eventSeq: (event) => event.revision,
             onEvent: ({ revision }) => {
                 if (revision <= this.#revision) return;
-                this.#pendingRevision = Math.max(this.#pendingRevision, revision);
                 this.#dirty = true;
-                if (this.#reading || this.#timer !== undefined) return;
-                if (this.#debounceMs === 0) void this.#drain();
-                else this.#timer = setTimeout(() => { void this.#drain(); }, this.#debounceMs);
+                if (this.#inflight !== undefined || this.#timer !== undefined) return;
+                if (this.#debounceMs === 0) void this.coalescedRead();
+                else this.#timer = setTimeout(() => { this.#timer = undefined; void this.coalescedRead(); }, this.#debounceMs);
             },
-            onGap: async (gap) => {
-                this.#pendingRevision = Math.max(this.#pendingRevision, gap.lastSeq);
-                const snapshot = await this.read();
+            onGap: async () => {
+                const snapshot = await this.coalescedRead();
                 return snapshot === undefined ? undefined : snapshot.revision + 1;
             },
             onStatusChange: (status) => {
@@ -240,20 +237,6 @@ export class SnapshotProjection<
             ...(this.#retryMaxMs === undefined ? {} : { retryMaxMs: this.#retryMaxMs }),
         });
         this.#subscription.start();
-    }
-
-    async #drain(): Promise<void> {
-        const epoch = this.#epoch;
-        this.#timer = undefined;
-        this.#reading = true;
-        try {
-            do {
-                this.#dirty = false;
-                await this.read();
-            } while (epoch === this.#epoch && this.#dirty);
-        } finally {
-            if (epoch === this.#epoch) this.#reading = false;
-        }
     }
 }
 
@@ -312,7 +295,7 @@ export class PollingProjection<State extends object> {
     async load(): Promise<void> {
         const generation = ++this.#generation;
         this.#activeRead?.abort();
-        if (this.#refresh !== undefined) await this.#refresh;
+        if (this.#refresh !== undefined) await this.#refresh.catch(() => undefined);
         if (generation !== this.#generation) return;
         await this.refresh();
     }
@@ -355,8 +338,9 @@ export class PollingProjection<State extends object> {
 }
 
 export interface InstanceProjectionItem {
+    connection?: InstanceEventSubscriptionStatus;
     lastSeq: number;
-    status: InstanceEventSubscriptionStatus;
+    status?: InstanceEventSubscriptionStatus;
 }
 
 export interface InstanceProjectionState<Item extends InstanceProjectionItem> {
@@ -364,40 +348,43 @@ export interface InstanceProjectionState<Item extends InstanceProjectionItem> {
     instances: Record<string, Item>;
 }
 
+interface InstanceWatch<Event extends InstanceEventRecord> {
+    abort: AbortController;
+    wanted: boolean;
+    read?: AbortController;
+    stream?: InstanceEventSubscription<Event>;
+    timer?: ReturnType<typeof setTimeout>;
+}
+
 export class InstanceEventProjection<
     State extends InstanceProjectionState<Item>,
     Item extends InstanceProjectionItem,
-    Event extends InstanceEventRecord<string>,
+    Event extends InstanceEventRecord,
 > {
-    readonly #createInitial: () => State;
-    readonly #createItem: () => Item;
     readonly #listeners = new Set<() => void>();
-    readonly #refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
-    readonly #retryBaseMs?: number;
-    readonly #retryMaxMs?: number;
-    readonly #subscriptions = new Map<string, InstanceEventSubscription<Event>>();
-    readonly #versions = new Map<string, number>();
-    readonly wanted = new Set<string>();
-    #epoch = 0;
+    readonly #watches = new Map<string, InstanceWatch<Event>>();
     #published: State;
     #state: State;
-    #versionSerial = 0;
 
     constructor(
-        createInitial: () => State,
-        createItem: () => Item,
-        options: { retryBaseMs?: number; retryMaxMs?: number } = {},
+        private readonly createInitial: () => State,
+        private readonly createItem: () => Item,
+        private readonly options: {
+            read(instance: string, signal: AbortSignal, needCursor: boolean, gap: boolean): Promise<number | undefined>;
+            open(instance: string, fromSeq: number): Promise<InstanceEventStreamPort<Event>>;
+            abortPrevious?: boolean;
+            accepts?(event: Event): boolean;
+            onEvent?(event: Event): boolean | void;
+            refreshDelayMs?: number;
+            retryBaseMs?: number;
+            retryMaxMs?: number;
+        },
     ) {
-        this.#createInitial = createInitial;
-        this.#createItem = createItem;
-        this.#retryBaseMs = options.retryBaseMs;
-        this.#retryMaxMs = options.retryMaxMs;
         this.#state = createInitial();
         this.#published = this.#state;
     }
 
     get draft(): State { return this.#state; }
-    get epoch(): number { return this.#epoch; }
     get state(): Readonly<State> { return this.#published; }
 
     subscribe(listener: () => void): () => void {
@@ -405,22 +392,89 @@ export class InstanceEventProjection<
         return () => { this.#listeners.delete(listener); };
     }
 
-    current(epoch: number): boolean { return this.#epoch === epoch; }
-    hasSubscription(instance: string): boolean { return this.#subscriptions.has(instance); }
-    nextVersion(key: string): number {
-        const version = ++this.#versionSerial;
-        this.#versions.set(key, version);
-        return version;
+    #watch(instance: string): InstanceWatch<Event> {
+        let watch = this.#watches.get(instance);
+        if (!watch) this.#watches.set(instance, watch = { abort: new AbortController(), wanted: false });
+        return watch;
     }
-    deleteVersion(key: string): void { this.#versions.delete(key); }
-    valid(key: string, version: number, epoch: number): boolean {
-        return this.#epoch === epoch && this.#versions.get(key) === version;
+
+    /** A page or mutation can outlive a refresh, but never its instance. */
+    lifetime(instance: string): () => boolean {
+        const watch = this.#watch(instance);
+        return () => this.#watches.get(instance) === watch;
+    }
+
+    isWanted(instance: string): boolean { return this.#watches.get(instance)?.wanted === true; }
+
+    resubscribe(instance: string, fromSeq: number): void {
+        const watch = this.#watch(instance);
+        clearTimeout(watch.timer);
+        watch.timer = undefined;
+        watch.stream?.stop();
+        watch.stream = undefined;
+        this.#subscribe(instance, watch, fromSeq);
+    }
+
+    async load(instance: string, signal?: AbortSignal): Promise<void> {
+        this.#watch(instance).wanted = true;
+        await this.refresh(instance, signal);
+    }
+
+    async refresh(instance: string, signal?: AbortSignal, gap = false): Promise<number | undefined> {
+        const watch = this.#watch(instance);
+        let base: AbortSignal;
+        if (this.options.abortPrevious === false) {
+            base = watch.abort.signal;
+        } else {
+            const previous = watch.read;
+            const read = watch.read = new AbortController();
+            previous?.abort();
+            base = read.signal;
+        }
+        const active = signal ? AbortSignal.any([base, signal]) : base;
+        const lastSeq = await this.options.read(instance, active, gap || (watch.wanted && !watch.stream), gap);
+        if (active.aborted || lastSeq === undefined) return;
+        if (watch.wanted) {
+            if (!watch.stream) this.#subscribe(instance, watch, lastSeq + 1);
+            else watch.stream.wake(lastSeq + 1);
+        }
+        return lastSeq + 1;
+    }
+
+    #subscribe(instance: string, watch: InstanceWatch<Event>, fromSeq: number): void {
+        const current = () => this.#watches.get(instance) === watch;
+        const { accepts, onEvent, open, retryBaseMs, retryMaxMs, refreshDelayMs } = this.options;
+        watch.stream = new InstanceEventSubscription<Event>(fromSeq, {
+            open: (cursor) => open(instance, cursor),
+            onGap: () => current() ? this.refresh(instance, undefined, true) : undefined,
+            onEvent: (event) => {
+                if (!current() || (instance !== "" && event.instanceName !== instance) || (accepts && !accepts(event))) return;
+                const refresh = onEvent?.(event) !== false;
+                if (refresh) {
+                    watch.timer ??= setTimeout(() => {
+                        watch.timer = undefined;
+                        if (current()) void this.refresh(instance).catch(() => undefined);
+                    }, refreshDelayMs ?? 100);
+                }
+                if (instance !== "") {
+                    this.updateInstance(instance, (item) => ({ ...item, lastSeq: Math.max(item.lastSeq, event.seq) }));
+                    this.emit();
+                }
+            },
+            onStatusChange: (status) => {
+                if (!current()) return;
+                this.updateInstance(instance, (item) => ({ ...item, ["connection" in item ? "connection" : "status"]: status }));
+                this.emit();
+            },
+            retryBaseMs, retryMaxMs,
+        });
+        watch.stream.start();
     }
 
     updateInstance(instance: string, update: (item: Item) => Item): void {
         this.#state.instances = {
             ...this.#state.instances,
-            [instance]: update(this.#state.instances[instance] ?? this.#createItem()),
+            [instance]: update(this.#state.instances[instance] ?? this.createItem()),
         };
     }
 
@@ -453,72 +507,26 @@ export class InstanceEventProjection<
         for (const listener of this.#listeners) listener();
     }
 
-    ensureSubscription(
-        instance: string,
-        fromSeq: number,
-        handlers: {
-            onEvent: (event: Event) => void;
-            onGap: (epoch: number, isCurrent: () => boolean) => Promise<number | undefined> | undefined;
-            open: (cursor: number) => Promise<InstanceEventStreamPort<Event>>;
-        },
-    ): void {
-        if (this.#subscriptions.has(instance)) return;
-        const epoch = this.#epoch;
-        const isCurrent = () => this.current(epoch) && this.#subscriptions.get(instance) === subscription;
-        const subscription: InstanceEventSubscription<Event> = new InstanceEventSubscription<Event>(fromSeq, {
-            onEvent: (event) => {
-                if (isCurrent()) handlers.onEvent(event);
-            },
-            onGap: () => isCurrent()
-                ? handlers.onGap(epoch, isCurrent)?.then((next) => (isCurrent() ? next : undefined))
-                : undefined,
-            onStatusChange: (status) => {
-                if (!isCurrent()) return;
-                this.updateInstance(instance, (item) => ({ ...item, status }));
-                this.emit();
-            },
-            open: handlers.open,
-            ...(this.#retryBaseMs === undefined ? {} : { retryBaseMs: this.#retryBaseMs }),
-            ...(this.#retryMaxMs === undefined ? {} : { retryMaxMs: this.#retryMaxMs }),
-        });
-        this.#subscriptions.set(instance, subscription);
-        subscription.start();
-    }
-
-    scheduleRefresh(instance: string, epoch: number, delayMs: number, run: () => Promise<unknown>): void {
-        if (this.#refreshTimers.has(instance)) return;
-        this.#refreshTimers.set(instance, setTimeout(() => {
-            this.#refreshTimers.delete(instance);
-            if (this.current(epoch)) void run();
-        }, delayMs));
-    }
-
     stop(instance?: string): void {
         if (instance === undefined) {
-            this.wanted.clear();
-            for (const timer of this.#refreshTimers.values()) clearTimeout(timer);
-            this.#refreshTimers.clear();
-            for (const sub of this.#subscriptions.values()) sub.stop();
-            this.#subscriptions.clear();
+            for (const name of this.#watches.keys()) this.stop(name);
             return;
         }
-        this.wanted.delete(instance);
-        const timer = this.#refreshTimers.get(instance);
-        if (timer !== undefined) { clearTimeout(timer); this.#refreshTimers.delete(instance); }
-        this.#subscriptions.get(instance)?.stop();
-        this.#subscriptions.delete(instance);
+        const watch = this.#watches.get(instance);
+        this.#watches.delete(instance);
+        watch?.abort.abort();
+        watch?.read?.abort();
+        clearTimeout(watch?.timer);
+        watch?.stream?.stop();
     }
 
     orphanInstances(retained: ReadonlySet<string>): string[] {
-        return [...new Set([...this.#subscriptions.keys(), ...Object.keys(this.#state.instances)])]
-            .filter((name) => !retained.has(name));
+        return [...this.#watches.keys()].filter((name) => !retained.has(name));
     }
 
     reset(clearListeners = false): void {
-        this.#epoch += 1;
         this.stop();
-        this.#versions.clear();
-        this.#state = this.#createInitial();
+        this.#state = this.createInitial();
         if (clearListeners) {
             this.#listeners.clear();
             this.#published = this.#state;

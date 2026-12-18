@@ -363,4 +363,3 @@ function defaultOAuthConfig() {
         resourceName: "portable-devshell",
     };
 }
-

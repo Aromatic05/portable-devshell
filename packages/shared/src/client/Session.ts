@@ -173,4 +173,3 @@ function isProtocolVersionSupported(version: string): boolean {
         Protocol.compareVersion(parsed, max) <= 0
     );
 }
-

@@ -152,7 +152,6 @@ function twoActiveDomains(): WebTestDomains {
 function projection(domains: WebTestDomains) {
     return {
         contexts: domains.context.state.contexts,
-        message: domains.messageHistory.state,
         instances: domains.instances.state.instances,
         messages: domains.messages.state,
     };
@@ -244,11 +243,11 @@ describe("Messages", () => {
 
     it("clears a previous Load older failure on successful retry", async () => {
         const domains = alphaDomains();
-        vi.spyOn(domains.messageHistory, "loadContext").mockImplementation(async (instance, ctxId) => {
-            domains.messageHistory.patch({ context: { instance, ctxId, entries: baseMessageEntries,
+        vi.spyOn(domains.messages, "loadContext").mockImplementation(async (instance, ctxId) => {
+            domains.messages.patch({ context: { instance, ctxId, entries: baseMessageEntries,
                 historyBefore: "comment-1", historyExhausted: false, loading: false } });
         });
-        const older = vi.spyOn(domains.messageHistory, "loadOlderContext")
+        const older = vi.spyOn(domains.messages, "loadOlderContext")
             .mockRejectedValueOnce(new Error("Page temporarily unavailable"))
             .mockResolvedValueOnce(1);
         await renderMessages(domains, threadRoute, messageStore());
@@ -269,8 +268,8 @@ describe("Messages", () => {
         const failedAt = "2026-09-02T10:02:00Z";
         const failed = { ...baseMessageEntries[0]!, status: "failed",
             text: "Queued successfully", error: "Context has been disabled", failedAt };
-        act(() => domains.messageHistory.patch({ context: {
-            ...domains.messageHistory.state.context, entries: [failed],
+        act(() => domains.messages.patch({ context: {
+            ...domains.messages.state.context, entries: [failed],
         } }));
         const error = within(screen.getByRole("log")).getByRole("alert");
         expect(error).toHaveTextContent("Context has been disabled");
@@ -291,14 +290,14 @@ describe("Messages", () => {
             createdAt: "2026-09-02T09:00:00Z", ctxId: "ctx-old-active",
             id: "older", kind: "comment", status: "delivered", text: "Scoped old Comment",
         }];
-        const loadContext = vi.spyOn(domains.messageHistory, "loadContext")
+        const loadContext = vi.spyOn(domains.messages, "loadContext")
             .mockImplementation(async (instance, ctxId) => {
-                domains.messageHistory.patch({ context: {
+                domains.messages.patch({ context: {
                     instance, ctxId, entries: scoped, historyBefore: "older",
                     historyExhausted: false, loading: false,
                 } });
             });
-        const loadOlder = vi.spyOn(domains.messageHistory, "loadOlderContext").mockResolvedValue(0);
+        const loadOlder = vi.spyOn(domains.messages, "loadOlderContext").mockResolvedValue(0);
         await renderMessages(domains, threadRoute, webStore(domains));
         expect(loadContext).toHaveBeenCalledWith("alpha", "ctx-old-active", expect.any(AbortSignal));
         expect(screen.getByText("Scoped old Comment")).toBeInTheDocument();
@@ -667,7 +666,7 @@ describe("Messages", () => {
     it("shows history load failure without claiming the thread is empty", async () => {
         const domains = alphaDomains();
         domains.setMessageHistory("alpha", []);
-        domains.messageHistory.patch({ failures: { alpha: new Error("History unavailable") } });
+        domains.messages.patch({ failures: { "message-history:alpha": new Error("History unavailable") } });
         await renderMessages(domains, threadRoute, messageStore());
         expect(within(screen.getByRole("log")).getByRole("alert")).toHaveTextContent("History unavailable");
         expect(screen.queryByText("No Comments or Reports yet.")).not.toBeInTheDocument();
@@ -1165,7 +1164,7 @@ describe("Messages", () => {
         );
         domains.setMessageHistory(
             "alpha",
-            domains.messageHistory.state.instances.alpha.entries.map((entry) => ({
+            domains.messages.state.instances.alpha.entries.map((entry) => ({
                 ...entry,
                 createdAt: idleAt,
             })),
@@ -1223,7 +1222,7 @@ describe("Messages", () => {
         );
         domains.setMessageHistory(
             "alpha",
-            domains.messageHistory.state.instances.alpha.entries.map((entry) =>
+            domains.messages.state.instances.alpha.entries.map((entry) =>
                 entry.ctxId === "ctx-first"
                     ? { ...entry, createdAt: almostIdleAt }
                     : entry,

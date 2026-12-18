@@ -698,4 +698,3 @@ function isNumericType(value: JsonValue | undefined): boolean {
         value.some((entry) => entry === "integer" || entry === "number")
     );
 }
-

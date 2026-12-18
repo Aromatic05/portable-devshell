@@ -53,4 +53,3 @@ export function mcpAppModelContext(
         structuredContent: { portableDevshellMcpApp: state },
     };
 }
-

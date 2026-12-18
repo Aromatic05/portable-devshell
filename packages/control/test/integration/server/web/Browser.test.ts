@@ -442,34 +442,6 @@ function createRouteHosts(calls: {
                     ],
                 },
                 {
-                    name: "message",
-                    operations: [
-                        {
-                            name: "preferences",
-                            handle: () => {
-                                calls.preferences += 1;
-                                return {
-                                    hiddenContexts: {},
-                                    orderByWorkspace: {},
-                                    titles: {},
-                                    version: 1,
-                                    workspaceOrder: [],
-                                };
-                            },
-                        },
-                        {
-                            name: "updatePreferences",
-                            handle: () => ({
-                                hiddenContexts: {},
-                                orderByWorkspace: {},
-                                titles: {},
-                                version: 1,
-                                workspaceOrder: [],
-                            }),
-                        },
-                    ],
-                },
-                {
                     name: "mcp",
                     operations: [
                         { name: "status", handle: () => ({ running: false }) },
@@ -535,6 +507,13 @@ function createRouteHosts(calls: {
                                             shares: [],
                                             transfers: [],
                                         };
+                                        break;
+                                    case "/extensions/comment/capabilities/message:preferences":
+                                        calls.preferences += 1;
+                                        value = { hiddenContexts: {}, orderByWorkspace: {}, titles: {}, version: 1, workspaceOrder: [] };
+                                        break;
+                                    case "/extensions/comment/capabilities/message:updatePreferences":
+                                        value = { hiddenContexts: {}, orderByWorkspace: {}, titles: {}, version: 1, workspaceOrder: [] };
                                         break;
                                     case "/control/overview:get":
                                         calls.overview += 1;

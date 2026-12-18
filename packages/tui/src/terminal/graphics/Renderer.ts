@@ -101,4 +101,3 @@ function readGraphicsMode(value: string | undefined): TuiTerminalGraphicsMode {
             return "auto";
     }
 }
-

@@ -209,10 +209,6 @@ describe("WebStore", () => {
         );
         domains.domains.toolCalls.load = loadToolCalls;
         domains.domains.messages.queue = queue;
-        const messageRefresh = vi.spyOn(
-            domains.domains.messageHistory,
-            "refreshInstance",
-        );
         const messagesRefresh = vi.spyOn(
             domains.domains.messages,
             "refreshInstance",
@@ -223,14 +219,12 @@ describe("WebStore", () => {
 
         await store.load();
         expect(loadToolCalls).not.toHaveBeenCalled();
-        expect(messageRefresh).not.toHaveBeenCalled();
         expect(runtimeLoad).not.toHaveBeenCalled();
 
         await store.refreshAudit();
 
         expect(loadToolCalls).toHaveBeenCalledWith("demo", undefined, expect.any(AbortSignal));
         expect(domains.toolCalls.state.instances.demo?.calls).toEqual([call]);
-        expect(messageRefresh).toHaveBeenCalledWith("demo", expect.any(AbortSignal));
         expect(messagesRefresh).toHaveBeenCalledWith("demo", expect.any(AbortSignal));
         expect(contextRefresh).toHaveBeenCalledOnce();
 
@@ -243,13 +237,9 @@ describe("WebStore", () => {
     it("refreshes Messages without materializing Audit logs or Tool Calls", async () => {
         const domains = new WebTestDomains();
         domains.setInstances([{ mcpEnabled: true, name: "demo", snapshot }]);
-        const messageLoad = vi.fn(
-            async (_instances: readonly string[]) => undefined,
-        );
         const messagesLoad = vi.fn(
             async (_instances: readonly string[]) => undefined,
         );
-        domains.domains.messageHistory.load = messageLoad;
         domains.domains.messages.load = messagesLoad;
         const readLogs = vi.spyOn(domains.domains.runtime("demo"), "readLogs");
         const loadToolCalls = vi.spyOn(domains.domains.toolCalls, "load");
@@ -258,7 +248,6 @@ describe("WebStore", () => {
         await store.load();
         await store.refreshMessages();
 
-        expect(messageLoad).toHaveBeenCalledWith(["demo"]);
         expect(messagesLoad).toHaveBeenCalledWith(["demo"]);
         expect(readLogs).not.toHaveBeenCalled();
         expect(loadToolCalls).not.toHaveBeenCalled();
@@ -340,10 +329,6 @@ describe("WebStore", () => {
         domains.setInstances([{ mcpEnabled: true, name: "demo", snapshot }]);
         const contextRefresh = vi.spyOn(domains.domains.context, "refresh");
         const loadToolCalls = vi.spyOn(domains.domains.toolCalls, "load");
-        const messageRefresh = vi.spyOn(
-            domains.domains.messageHistory,
-            "refreshInstance",
-        );
         const messagesRefresh = vi.spyOn(
             domains.domains.messages,
             "refreshInstance",
@@ -358,7 +343,6 @@ describe("WebStore", () => {
 
         expect(contextRefresh).toHaveBeenCalledOnce();
         expect(loadToolCalls).toHaveBeenCalledWith("demo", undefined, expect.any(AbortSignal));
-        expect(messageRefresh).toHaveBeenCalledWith("demo", expect.any(AbortSignal));
         expect(messagesRefresh).toHaveBeenCalledWith("demo", expect.any(AbortSignal));
         expect(runtimeLoad).toHaveBeenCalledOnce();
         expect(readLogs).toHaveBeenCalledOnce();

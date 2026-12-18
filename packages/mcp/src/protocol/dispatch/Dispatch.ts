@@ -480,4 +480,3 @@ function runningTimeoutWaitMs(result: McpEndpointResult): number | undefined {
         value.waitReason === "timeout" && typeof value.waitMs === "number"
     ) ? value.waitMs : undefined;
 }
-

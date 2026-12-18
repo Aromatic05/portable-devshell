@@ -655,4 +655,3 @@ export function resolveWebRtcBridgeExecutable(options: {
     }
     return "devshell-worker";
 }
-

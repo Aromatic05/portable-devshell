@@ -73,4 +73,3 @@ export function compactProcessModelOutput(
     else delete result.cursor;
     return result;
 }
-

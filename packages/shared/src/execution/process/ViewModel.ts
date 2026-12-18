@@ -1,5 +1,5 @@
-import { ObservableState } from "../../client/Snapshot.js";
-import { InstanceEventSubscription, type InstanceEventSubscriptionStatus } from "../../client/Stream.js";
+import { InstanceEventProjection } from "../../client/Snapshot.js";
+import type { InstanceEventSubscriptionStatus } from "../../client/Stream.js";
 import type { InstanceLogEntry, InstanceLogQuery, ProcessEvent } from "./Event.js";
 import type { InstanceSnapshot } from "./Model.js";
 import type { ProcessStartOptions, ProcessTransport } from "./Transport.js";
@@ -13,63 +13,54 @@ export interface ProcessViewModelState {
     snapshot?: InstanceSnapshot;
 }
 
+const KEY = "";
+const emptyState = (): ProcessViewModelState => ({ connection: "stopped", lastSeq: 0, logs: [], logsLoaded: false });
+
 export class ProcessViewModel {
-    readonly #store = new ObservableState<ProcessViewModelState>(() => ({
-        connection: "stopped", lastSeq: 0, logs: [], logsLoaded: false,
-    }));
+    readonly #proj: InstanceEventProjection<{ instances: Record<string, ProcessViewModelState> }, ProcessViewModelState, ProcessEvent>;
     readonly #transport: ProcessTransport;
     #generation = 0;
-    #readVersion = 0;
     #logVersion = 0;
-    #subscribeRequested = false;
     #logRefreshTimer?: ReturnType<typeof setTimeout>;
-    #logsRefreshing = false;
     #logsDirtyGeneration?: number;
-    #refreshTimer?: ReturnType<typeof setTimeout>;
-    #subscription?: InstanceEventSubscription<ProcessEvent>;
+    #logsRefreshing = false;
+    #readVersion = 0;
 
-    constructor(transport: ProcessTransport) { this.#transport = transport; }
+    constructor(transport: ProcessTransport) {
+        this.#transport = transport;
+        this.#proj = new InstanceEventProjection(
+            () => ({ instances: { [KEY]: emptyState() } }),
+            emptyState,
+            {
+                onEvent: (event) => {
+                    if (event.type === "log.appended") {
+                        if (this.state.logsLoaded) this.#scheduleLogRefresh();
+                        return false;
+                    }
+                    return event.type.startsWith("instance.") || event.type.startsWith("worker.") || event.type.startsWith("reverse.");
+                },
+                open: (_instance, cursor) => transport.subscribe(cursor),
+                read: (_instance, signal, _needCursor, gap) => this.#read(signal, gap),
+            },
+        );
+    }
 
-    get state(): Readonly<ProcessViewModelState> { return this.#store.state; }
-    subscribe(listener: () => void): () => void { return this.#store.subscribe(listener); }
+    get state(): Readonly<ProcessViewModelState> { return this.#proj.state.instances[KEY]!; }
+    subscribe(listener: () => void): () => void { return this.#proj.subscribe(listener); }
 
     async load(signal?: AbortSignal): Promise<void> {
-        const generation = ++this.#generation;
-        this.#subscribeRequested = true;
-        const version = ++this.#readVersion;
-        const envelope = await this.#transport.refresh(signal);
-        if (signal?.aborted || generation !== this.#generation || version !== this.#readVersion) return;
-        this.#applySnapshot(envelope.snapshot, envelope.lastSeq);
-        this.#ensureSubscription(envelope.lastSeq + 1);
+        this.#generation += 1;
+        await this.#proj.load(KEY, signal);
     }
 
-    async refresh(): Promise<void> {
-        const generation = this.#generation;
-        const version = ++this.#readVersion;
-        const envelope = await this.#transport.refresh();
-        if (generation !== this.#generation || version !== this.#readVersion) return;
-        this.#applySnapshot(envelope.snapshot, envelope.lastSeq);
-        if (this.#subscribeRequested) this.#ensureSubscription(envelope.lastSeq + 1);
+    async refresh(): Promise<void> { await this.#proj.refresh(KEY); }
+
+    start(options: ProcessStartOptions = {}): Promise<InstanceSnapshot> {
+        return this.#mutate(async () => await (await this.#transport.start(options)).snapshot);
     }
 
-    async start(options: ProcessStartOptions = {}): Promise<InstanceSnapshot> {
-        const generation = ++this.#generation;
-        const version = ++this.#readVersion;
-        const snapshot = await (await this.#transport.start(options)).snapshot;
-        if (generation !== this.#generation || version !== this.#readVersion) return snapshot;
-        this.#applySnapshot(snapshot, snapshot.lastSeq);
-        void this.refresh().catch(() => undefined);
-        return snapshot;
-    }
-
-    async stop(signal?: AbortSignal): Promise<InstanceSnapshot> {
-        const generation = ++this.#generation;
-        const version = ++this.#readVersion;
-        const snapshot = await this.#transport.stop(signal);
-        if (generation !== this.#generation || version !== this.#readVersion) return snapshot;
-        this.#applySnapshot(snapshot, snapshot.lastSeq);
-        void this.refresh().catch(() => undefined);
-        return snapshot;
+    stop(signal?: AbortSignal): Promise<InstanceSnapshot> {
+        return this.#mutate(() => this.#transport.stop(signal));
     }
 
     async readLogs(query?: InstanceLogQuery, signal?: AbortSignal): Promise<InstanceLogEntry[]> {
@@ -77,41 +68,50 @@ export class ProcessViewModel {
         const version = ++this.#logVersion;
         const logs = await this.#transport.readLogs(query, signal);
         if (signal?.aborted || generation !== this.#generation || version !== this.#logVersion) return logs;
-        this.#store.patch({ logs, logsLoaded: true });
+        this.#patch({ logs, logsLoaded: true });
         return logs;
     }
 
     close(): void {
         this.#generation += 1;
-        this.#subscribeRequested = false;
         ++this.#readVersion;
         ++this.#logVersion;
-        if (this.#refreshTimer !== undefined) { clearTimeout(this.#refreshTimer); this.#refreshTimer = undefined; }
         if (this.#logRefreshTimer !== undefined) { clearTimeout(this.#logRefreshTimer); this.#logRefreshTimer = undefined; }
         this.#logsDirtyGeneration = undefined;
-        this.#subscription?.stop();
-        this.#subscription = undefined;
-        this.#store.reset();
+        this.#proj.reset(true);
     }
 
-    #ensureSubscription(fromSeq: number): void {
-        if (this.#subscription !== undefined) return;
-        const subscription: InstanceEventSubscription<ProcessEvent> = new InstanceEventSubscription<ProcessEvent>(fromSeq, {
-            onEvent: (event) => {
-                if (this.#subscription !== subscription) return;
-                if (event.type === "log.appended" && this.#store.state.logsLoaded) { this.#scheduleLogRefresh(); return; }
-                if (event.type.startsWith("instance.") || event.type.startsWith("worker.") || event.type.startsWith("reverse.")) {
-                    if (this.#refreshTimer === undefined) {
-                        this.#refreshTimer = setTimeout(() => { this.#refreshTimer = undefined; void this.refresh().catch(() => undefined); }, 100);
-                    }
-                }
-            },
-            onGap: () => (this.#subscription === subscription ? this.#recover(subscription) : undefined),
-            onStatusChange: (connection) => { if (this.#subscription === subscription) this.#store.patch({ connection }); },
-            open: (cursor) => this.#transport.subscribe(cursor),
-        });
-        this.#subscription = subscription;
-        subscription.start();
+    async #read(signal: AbortSignal, gap: boolean): Promise<number | undefined> {
+        const generation = this.#generation;
+        const version = ++this.#readVersion;
+        if (gap) ++this.#logVersion;
+        try {
+            const envelope = await this.#transport.refresh(signal);
+            if (signal.aborted || generation !== this.#generation || version !== this.#readVersion) return undefined;
+            if (gap && this.state.logsLoaded) {
+                if (this.#logRefreshTimer !== undefined) { clearTimeout(this.#logRefreshTimer); this.#logRefreshTimer = undefined; }
+                this.#logsDirtyGeneration = undefined;
+                const reading = this.readLogs();
+                const logVersion = this.#logVersion;
+                await reading;
+                if (signal.aborted || logVersion !== this.#logVersion || generation !== this.#generation || version !== this.#readVersion) return undefined;
+            }
+            this.#applySnapshot(envelope.snapshot, envelope.lastSeq);
+            return envelope.lastSeq;
+        } catch (error) {
+            if (gap || signal.aborted) return undefined;
+            throw error;
+        }
+    }
+
+    async #mutate(run: () => Promise<InstanceSnapshot>): Promise<InstanceSnapshot> {
+        const generation = ++this.#generation;
+        const version = ++this.#readVersion;
+        const snapshot = await run();
+        if (generation !== this.#generation || version !== this.#readVersion) return snapshot;
+        this.#applySnapshot(snapshot, snapshot.lastSeq);
+        void this.refresh().catch(() => undefined);
+        return snapshot;
     }
 
     #scheduleLogRefresh(): void {
@@ -130,30 +130,12 @@ export class ProcessViewModel {
         }, 100);
     }
 
-    async #recover(subscription: InstanceEventSubscription<ProcessEvent>): Promise<number | undefined> {
-        const generation = this.#generation;
-        const version = ++this.#readVersion;
-        ++this.#logVersion;
-        try {
-            const envelope = await this.#transport.refresh();
-            if (generation !== this.#generation || version !== this.#readVersion || this.#subscription !== subscription) return undefined;
-            if (this.#store.state.logsLoaded) {
-                if (this.#logRefreshTimer !== undefined) clearTimeout(this.#logRefreshTimer);
-                this.#logRefreshTimer = undefined;
-                this.#logsDirtyGeneration = undefined;
-                const reading = this.readLogs();
-                const logVersion = this.#logVersion;
-                await reading;
-                if (logVersion !== this.#logVersion || generation !== this.#generation || version !== this.#readVersion || this.#subscription !== subscription) return undefined;
-            }
-            this.#applySnapshot(envelope.snapshot, envelope.lastSeq);
-            return envelope.lastSeq + 1;
-        } catch {
-            return undefined;
-        }
+    #applySnapshot(snapshot: InstanceSnapshot, sequence: number): void {
+        this.#patch({ failure: undefined, lastSeq: Math.max(sequence, snapshot.lastSeq), snapshot });
     }
 
-    #applySnapshot(snapshot: InstanceSnapshot, sequence: number): void {
-        this.#store.patch({ failure: undefined, lastSeq: Math.max(sequence, snapshot.lastSeq), snapshot });
+    #patch(update: Partial<ProcessViewModelState>): void {
+        this.#proj.updateInstance(KEY, (cur) => ({ ...cur, ...update }));
+        this.#proj.emit();
     }
 }

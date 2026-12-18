@@ -284,4 +284,3 @@ function parseStartCommand(argv: readonly string[]): CliParsedCommand {
         ...(noSandbox === undefined ? {} : { noSandbox }),
     };
 }
-

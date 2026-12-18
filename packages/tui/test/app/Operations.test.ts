@@ -216,14 +216,7 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
                     calls.push(`context.renew:${ctxId}`);
                 },
             },
-            messageHistory: {
-                async load() {
-                    refreshed.push("message");
-                },
-                async refreshInstance() {
-                    refreshed.push("message:instance");
-                },
-            },
+            instanceSignal: () => new AbortController().signal,
             messagePreferences: {
                 async refresh() {
                     refreshed.push("messagePreferences");
@@ -587,7 +580,6 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
             "config",
             "context",
             "toolCalls",
-            "message:instance",
             "messages:instance",
             "goals:alpha",
             "config",

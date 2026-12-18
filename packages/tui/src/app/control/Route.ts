@@ -1,3 +1,4 @@
+import { loadSessionMessages } from "@portable-devshell/shared";
 import { type TuiAppStore } from "../../state/store/App.js";
 import { type TuiDomainSession } from "./Client.js";
 import { tuiRouteIdentity, type TuiRoute } from "../../state/route/Model.js";
@@ -5,7 +6,6 @@ import { currentTuiRoute } from "../../state/route/State.js";
 import {
     refreshTuiAudit,
     refreshTuiAuditInstances,
-    refreshTuiMessages,
     refreshTuiGoals,
 } from "./Refresh.js";
 
@@ -82,14 +82,14 @@ export class TuiRouteDataLoader {
                 return;
             case "messages":
                 if (signal.aborted) return;
-                await refreshTuiMessages(domains);
+                await loadSessionMessages(domains);
                 if (!signal.aborted && route.view === "thread") {
                     const selection = this.#messageSelection = Symbol();
-                    await domains.messageHistory.loadContext(route.instance, route.ctxId);
+                    await domains.messages.loadContext(route.instance, route.ctxId);
                     return () => {
                         if (this.#messageSelection !== selection) return;
                         this.#messageSelection = undefined;
-                        domains.messageHistory.clearContext(route.instance, route.ctxId);
+                        domains.messages.clearContext(route.instance, route.ctxId);
                     };
                 }
                 return;
