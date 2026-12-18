@@ -8,4 +8,5 @@ export {
     isEntryInstanceAllowedTarget,
     isEntryInstanceRemoteEnabled,
     readInstanceRemoteAcl,
+    validateDelegatedInstanceSecurity,
 } from "./Access.js";

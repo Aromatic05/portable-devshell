@@ -1,8 +1,8 @@
 import {
-    isInstanceControlPermissionsSubsetOf, isRemoteAclSubsetOf, isRemoteInstanceAllowed,
-    parseDelegatedInstanceSecurity, statelessMcpContextId, type ControlInstanceAdminOperation,
+    isRemoteInstanceAllowed, statelessMcpContextId, type ControlInstanceAdminOperation,
     Input,
 } from "@portable-devshell/shared";
+import { validateDelegatedInstanceSecurity } from "../../../instance/Public.js";
 import type { ExtensionConfig, ExtensionJsonValue } from "@portable-devshell/extension";
 import type {
     ExtensionArtifactCapability, ExtensionArtifactDirectoryCommitInput, ExtensionArtifactShareInput,
@@ -428,7 +428,7 @@ export class SandboxCapabilityDispatcher {
                 assertNotAborted(ctx, "objects.invoke");
                 const v = parseSpec<SandboxObjectInvokeInput>(input, "objects.invoke", OBJECT_INVOKE_SPEC);
                 const context: ExtensionObjectCallContext = enforceScope
-                    ? buildAuthoritativeObjectCallContext(ctx.scope, v.context, ctx.signal, options.resolveInstancePolicy, options.isInstanceMasked)
+                    ? buildAuthoritativeObjectCallContext(ctx.scope, v.path, v.context, ctx.signal, options.resolveInstancePolicy, options.isInstanceMasked)
                     : { ...(v.context ?? {}), localOwner: false, signal: ctx.signal };
                 return await objects().invoke({ ...Input.compact({ input: v.input }), context, method: v.method, path: v.path });
             },
@@ -666,17 +666,23 @@ const OBJECT_INVOKE_SPEC: RecordSpec = {
 
 function buildAuthoritativeObjectCallContext(
     scope: ExtensionPointSandboxInvocationScope | undefined,
+    path: string,
     hint: SandboxObjectInvokeInput["context"],
     signal: AbortSignal,
     resolveInstancePolicy?: (entryInstance: string) => SandboxInstanceControlPolicy | undefined,
     isInstanceMasked?: (ctxId: string, instance: string) => boolean,
 ): ExtensionObjectCallContext {
+    const pathInstance = /^\/instances\/([^/]+)(?:\/|$)/u.exec(path.trim())?.[1];
     if (scope === undefined) {
+        if (pathInstance !== undefined) throw new Error(`Target instance ${pathInstance} is not accessible from this space.`);
         // Background / non-invocation callback: never carries Owner, Context, or targeting authority.
         return {
             ...Input.compact({ allowedExtensions: hint?.allowedExtensions === undefined ? undefined : [...hint.allowedExtensions], requestId: hint?.requestId }),
             localOwner: false, signal,
         };
+    }
+    if (pathInstance !== undefined && hint?.instance !== undefined && pathInstance !== hint.instance) {
+        throw new Error(`Object path instance ${pathInstance} does not match context instance ${hint.instance}.`);
     }
     const allowedExtensions = scope.allowedExtensions === undefined
         ? (hint?.allowedExtensions === undefined ? undefined : [...hint.allowedExtensions])
@@ -685,15 +691,16 @@ function buildAuthoritativeObjectCallContext(
           : scope.allowedExtensions.filter((id) => hint.allowedExtensions!.includes(id));
     const resolvedCtxId = scope.localOwner ? (scope.ctxId ?? hint?.ctxId) : scope.ctxId;
     const entryInstance = scope.entryInstance ?? scope.instance;
+    const requestedInstance = hint?.instance ?? pathInstance;
     let resolvedInstance = scope.instance;
-    if (hint?.instance !== undefined) {
+    if (requestedInstance !== undefined) {
         if (!scope.localOwner) {
             const policy = entryInstance === undefined ? undefined : resolveInstancePolicy?.(entryInstance);
-            if (entryInstance === undefined || (hint.instance !== entryInstance && (policy === undefined || !isRemoteInstanceAllowed(entryInstance, hint.instance, policy.remoteAcl)))) {
-                throw new Error(`Target instance ${hint.instance} is not accessible from ${entryInstance ?? "this space"}.`);
+            if (entryInstance === undefined || (requestedInstance !== entryInstance && (policy === undefined || !isRemoteInstanceAllowed(entryInstance, requestedInstance, policy.remoteAcl)))) {
+                throw new Error(`Target instance ${requestedInstance} is not accessible from ${entryInstance ?? "this space"}.`);
             }
         }
-        resolvedInstance = hint.instance;
+        resolvedInstance = requestedInstance;
     }
     if (!scope.localOwner && resolvedCtxId !== undefined && resolvedInstance !== undefined && isInstanceMasked?.(resolvedCtxId, resolvedInstance) === true) {
         throw new Error(`Instance ${resolvedInstance} is masked in this Context.`);
@@ -712,14 +719,6 @@ function buildAuthoritativeObjectCallContext(
 
 function assertDraftSecurityWithinEntry(draft: ExtensionJsonValue, entryInstance: string, policy: SandboxInstanceControlPolicy): void {
     if (typeof draft !== "object" || draft === null || Array.isArray(draft)) return;
-    const { controlInstances, remote } = parseDelegatedInstanceSecurity((draft as Record<string, unknown>).security);
-    if (!isRemoteAclSubsetOf(remote, policy.remoteAcl)) {
-        throw new Error(`Created instance security.remote cannot exceed ${entryInstance}'s remote ACL.`);
-    }
-    if (!isInstanceControlPermissionsSubsetOf(
-        { ...(controlInstances === undefined ? {} : { control: { instances: controlInstances } }), ...(remote === undefined ? {} : { remote }) },
-        { control: { instances: policy.controlInstances }, ...(policy.remoteAcl === undefined ? {} : { remote: policy.remoteAcl }) },
-    )) {
-        throw new Error(`Created instance security.control.instances cannot exceed ${entryInstance}'s mounted instance administration permissions.`);
-    }
+    const violation = validateDelegatedInstanceSecurity((draft as Record<string, unknown>).security, entryInstance, policy);
+    if (violation !== undefined) throw new Error(violation.message);
 }

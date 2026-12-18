@@ -1,37 +1,15 @@
-import {
-    satisfiesExtensionVersionRange,
-    type ExtensionJsonValue,
-    type ExtensionManifest,
-} from "@portable-devshell/extension";
+import { satisfiesExtensionVersionRange, type ExtensionJsonValue, type ExtensionManifest } from "@portable-devshell/extension";
 import { objects as capabilityObjects, type CanonicalCapabilityObjectDescriptor } from "@portable-devshell/extension/capability";
 import type { CodeObjectBinding, CodeObjectInvocationContext } from "@portable-devshell/extension/code";
-import type {
-    ExtensionObjectCapability,
-    ExtensionObjectInvokeInput,
-} from "@portable-devshell/extension/object";
-import {
-    controlErrorCodes,
-    createRemoteError,
-    toRemoteErrorBody,
-} from "@portable-devshell/shared";
-
+import type { ExtensionObjectCapability, ExtensionObjectInvokeInput } from "@portable-devshell/extension/object";
+import { controlErrorCodes, createRemoteError, toRemoteErrorBody } from "@portable-devshell/shared";
 import type { ExtensionRegistrationLease } from "../../../Api.js";
-import type {
-    ExtensionCatalogGeneration,
-    ExtensionCatalogRegistration,
-} from "../../../discovery/Catalog.js";
-import {
-    extensionDependencyUnavailable,
-    extensionInvalid,
-} from "../../../Errors.js";
+import type { ExtensionCatalogGeneration, ExtensionCatalogRegistration } from "../../../discovery/Catalog.js";
+import { extensionDependencyUnavailable, extensionInvalid } from "../../../Errors.js";
+import { assertCapabilityAccess, type InstanceExtensionEnableCheck } from "../../point/capability/Guard.js";
 
 export interface ExtensionObjectHostPort {
-    acquireRegistrationForCaller(
-        callerExtensionId: string | undefined,
-        pointId: string,
-        id: string,
-        expected?: Pick<ExtensionCatalogRegistration, "extensionId" | "declaration">,
-    ): Promise<ExtensionRegistrationLease>;
+    acquireRegistrationForCaller(callerExtensionId: string | undefined, pointId: string, id: string, expected?: Pick<ExtensionCatalogRegistration, "extensionId" | "declaration">): Promise<ExtensionRegistrationLease>;
     getCatalogExtension(id: string): ExtensionCatalogGeneration | undefined;
     listDeclarations(pointId: string): readonly ExtensionCatalogRegistration[];
 }
@@ -40,17 +18,19 @@ export interface ExtensionObjectCapabilityControlOptions {
     readonly allowed: boolean;
     readonly callerExtensionId: string;
     readonly host: () => ExtensionObjectHostPort | undefined;
+    readonly isExtensionEnabled?: InstanceExtensionEnableCheck | undefined;
     readonly manifest: ExtensionManifest;
 }
 
-function parseCapabilityTarget(path: string): { readonly instance?: string; readonly objectId: string } | undefined {
+function parseCapabilityTarget(path: string): { readonly extensionId?: string; readonly instance?: string; readonly objectId: string } | undefined {
     const trimmed = path.trim();
     if (trimmed.length === 0) return undefined;
-    const instMatch = /^\/instances\/([^/]+)\/([^/]+)$/u.exec(trimmed);
-    if (instMatch !== null) return { instance: instMatch[1]!, objectId: instMatch[2]! };
-    const bareMatch = /^\/?([a-z][a-z0-9._-]*)$/u.exec(trimmed);
-    if (bareMatch !== null) return { objectId: bareMatch[1]! };
-    return undefined;
+    const inst = /^\/instances\/([^/]+)\/([^/]+)$/u.exec(trimmed);
+    if (inst !== null) return { instance: inst[1]!, objectId: inst[2]! };
+    const ctrl = /^\/extensions\/([^/]+)\/capabilities\/([^/]+)$/u.exec(trimmed);
+    if (ctrl !== null) return { extensionId: ctrl[1]!, objectId: ctrl[2]! };
+    const bare = /^\/?([a-z][a-z0-9._-]*)$/u.exec(trimmed);
+    return bare === null ? undefined : { objectId: bare[1]! };
 }
 
 export class ExtensionObjectCapabilityControl implements ExtensionObjectCapability {
@@ -58,22 +38,23 @@ export class ExtensionObjectCapabilityControl implements ExtensionObjectCapabili
     readonly #callerExtensionId: string;
     readonly #declaredDependencies: ReadonlyMap<string, string>;
     readonly #host: () => ExtensionObjectHostPort | undefined;
+    readonly #isExtensionEnabled?: InstanceExtensionEnableCheck | undefined;
 
     constructor(options: ExtensionObjectCapabilityControlOptions) {
         this.#allowed = options.allowed;
         this.#callerExtensionId = options.callerExtensionId;
         this.#host = options.host;
-        const deps = new Map<string, string>();
-        for (const [depId, range] of Object.entries(options.manifest.extensionDependencies ?? {})) deps.set(depId, range);
-        for (const [depId, range] of Object.entries(options.manifest.optionalExtensionDependencies ?? {})) deps.set(depId, range);
-        this.#declaredDependencies = deps;
+        this.#isExtensionEnabled = options.isExtensionEnabled;
+        this.#declaredDependencies = new Map([
+            ...Object.entries(options.manifest.extensionDependencies ?? {}),
+            ...Object.entries(options.manifest.optionalExtensionDependencies ?? {}),
+        ]);
     }
 
     async has(path: string, method?: string): Promise<boolean> {
         this.#assertAllowed();
         const target = parseCapabilityTarget(path);
-        if (target === undefined) return false;
-        const entry = this.#resolveDeclaredEntry(target.objectId);
+        const entry = target === undefined ? undefined : this.#resolveDeclaredEntry(target.objectId, target.extensionId);
         if (entry === undefined) return false;
         if (method === undefined) return true;
         const decl = entry.declaration as CanonicalCapabilityObjectDescriptor;
@@ -83,36 +64,30 @@ export class ExtensionObjectCapabilityControl implements ExtensionObjectCapabili
     async invoke(input: ExtensionObjectInvokeInput): Promise<ExtensionJsonValue | undefined> {
         this.#assertAllowed();
         const target = parseCapabilityTarget(input.path);
-        if (target === undefined) {
-            throw extensionInvalid(this.#callerExtensionId, `Invalid object target path "${input.path}".`);
-        }
+        if (target === undefined) throw extensionInvalid(this.#callerExtensionId, `Invalid object target path "${input.path}".`);
         const host = this.#host();
-        if (host === undefined) throw extensionDependencyUnavailable(this.#callerExtensionId, target.objectId);
-        const entry = this.#resolveDeclaredEntry(target.objectId);
-        if (entry === undefined) {
-            throw extensionDependencyUnavailable(this.#callerExtensionId, target.objectId);
-        }
+        const entry = host === undefined ? undefined : this.#resolveDeclaredEntry(target.objectId, target.extensionId);
+        if (host === undefined || entry === undefined) throw extensionDependencyUnavailable(this.#callerExtensionId, target.objectId);
         if (input.context?.allowedExtensions !== undefined && !input.context.allowedExtensions.includes(entry.extensionId)) {
-            throw createRemoteError({
-                code: controlErrorCodes.extensionAccessDenied,
-                message: `Extension ${entry.extensionId} is not allowed in this invocation context.`,
-                retryable: false,
-            });
+            throw createRemoteError({ code: controlErrorCodes.extensionAccessDenied, message: `Extension ${entry.extensionId} is not allowed in this invocation context.`, retryable: false });
         }
-        const acquired = await host.acquireRegistrationForCaller(
-            this.#callerExtensionId,
-            capabilityObjects.id,
-            target.objectId,
-            entry,
-        );
+        const decl = entry.declaration as CanonicalCapabilityObjectDescriptor;
+        if (!Array.isArray(decl.methods) || !decl.methods.some((m) => m.name === input.method)) {
+            throw createRemoteError({ code: controlErrorCodes.invalidTarget, message: `Method "${input.method}" does not exist on capability object "${target.objectId}".`, retryable: false });
+        }
+        const instance = input.context?.instance ?? target.instance;
+        const isOwner = input.context?.localOwner === true;
+        assertCapabilityAccess({ audience: isOwner ? "native" : "model", decl, extensionId: entry.extensionId, instance, isExtensionEnabled: this.#isExtensionEnabled, localOwner: isOwner, methodName: input.method, surfaceLabel: "Namespace" });
+        const acquired = await host.acquireRegistrationForCaller(this.#callerExtensionId, capabilityObjects.id, target.objectId, entry);
         try {
             const binding = acquired.registration.binding as CodeObjectBinding;
-            const instance = input.context?.instance ?? target.instance;
             const ctx: CodeObjectInvocationContext = Object.freeze({
-                audience: input.context?.localOwner ? "native" : "model",
+                ...(input.context?.allowedExtensions === undefined ? {} : { allowedExtensions: input.context.allowedExtensions }),
+                audience: isOwner ? "native" : "model",
                 ...(input.context?.ctxId === undefined ? {} : { ctxId: input.context.ctxId }),
+                ...(input.context?.entryInstance === undefined ? {} : { entryInstance: input.context.entryInstance }),
                 ...(instance === undefined ? {} : { instance }),
-                localOwner: input.context?.localOwner === true,
+                localOwner: isOwner,
                 parentCallId: `ext:${this.#callerExtensionId}:${target.objectId}:${input.method}`,
                 requestId: input.context?.requestId ?? `ext:${this.#callerExtensionId}:${target.objectId}:${input.method}`,
                 signal: input.context?.signal ?? new AbortController().signal,
@@ -128,27 +103,21 @@ export class ExtensionObjectCapabilityControl implements ExtensionObjectCapabili
         }
     }
 
-    #resolveDeclaredEntry(objectId: string): ExtensionCatalogRegistration | undefined {
+    #resolveDeclaredEntry(objectId: string, expectedExtensionId?: string): ExtensionCatalogRegistration | undefined {
         const host = this.#host();
         if (host === undefined) return undefined;
         for (const entry of host.listDeclarations(capabilityObjects.id)) {
-            if (entry.id !== objectId) continue;
+            if (entry.id !== objectId || (expectedExtensionId !== undefined && entry.extensionId !== expectedExtensionId)) continue;
             const range = this.#declaredDependencies.get(entry.extensionId);
-            if (range === undefined) continue;
-            const provider = host.getCatalogExtension(entry.extensionId);
-            if (provider === undefined || !satisfiesExtensionVersionRange(provider.manifest.version, range)) continue;
-            return entry;
+            const provider = range === undefined ? undefined : host.getCatalogExtension(entry.extensionId);
+            if (provider !== undefined && satisfiesExtensionVersionRange(provider.manifest.version, range!)) return entry;
         }
         return undefined;
     }
 
     #assertAllowed(): void {
         if (!this.#allowed) {
-            throw createRemoteError({
-                code: controlErrorCodes.extensionAccessDenied,
-                message: `Extension ${this.#callerExtensionId} did not declare the "objects" capability.`,
-                retryable: false,
-            });
+            throw createRemoteError({ code: controlErrorCodes.extensionAccessDenied, message: `Extension ${this.#callerExtensionId} did not declare the "objects" capability.`, retryable: false });
         }
     }
 }

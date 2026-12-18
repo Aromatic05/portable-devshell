@@ -2,8 +2,14 @@ import {
     capabilityObjectsExtensionPointDefinition,
     capabilityObjectsSandboxCodec,
 } from "../api/point/capability/index.js";
-import { executionEnvironmentExtensionPointDefinition } from "../api/point/execution/Declaration.js";
-import { executionEnvironmentSandboxCodec } from "../api/point/execution/Sandbox.js";
+import {
+    executionEnvironmentExtensionPointDefinition,
+    executionSandboxExtensionPointDefinition,
+} from "../api/point/execution/Declaration.js";
+import {
+    executionEnvironmentSandboxCodec,
+    executionSandboxSandboxCodec,
+} from "../api/point/execution/Sandbox.js";
 import { skillEntriesExtensionPointDefinition } from "../api/point/skill/Declaration.js";
 import { skillEntriesSandboxCodec } from "../api/point/skill/Sandbox.js";
 import {
@@ -31,6 +37,7 @@ export function createControlExtensionPointRegistry(): ExtensionPointRegistry {
     const points = new ExtensionPointRegistry([
         capabilityObjectsExtensionPointDefinition,
         executionEnvironmentExtensionPointDefinition,
+        executionSandboxExtensionPointDefinition,
         skillEntriesExtensionPointDefinition,
         tuiPagesExtensionPointDefinition,
         toolCallReviewExtensionPointDefinition,
@@ -49,6 +56,7 @@ export function createControlExtensionSandboxPointRegistry(): ExtensionSandboxPo
     return new ExtensionSandboxPointCodecRegistry([
         capabilityObjectsSandboxCodec,
         executionEnvironmentSandboxCodec,
+        executionSandboxSandboxCodec,
         skillEntriesSandboxCodec,
         tuiPagesSandboxCodec,
         toolCallReviewSandboxCodec,

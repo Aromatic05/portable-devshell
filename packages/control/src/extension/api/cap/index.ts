@@ -341,121 +341,30 @@ function requireCoreConfig(
     );
 }
 
-function unavailableArtifacts(
+function unavailableCapability<T extends object>(
     extensionId: string,
-): ExtensionArtifactCapability {
-    const unavailable = (): never => {
-        throw new Error(
-            `Extension ${extensionId} requested artifacts but the host did not configure that capability.`,
-        );
+    capability: string,
+    methods: readonly (keyof T & string)[],
+    noopMethods: readonly (keyof T & string)[] = [],
+): T {
+    const fail = async (): Promise<never> => {
+        throw new Error(`Extension ${extensionId} requested ${capability} but the host did not configure that capability.`);
     };
-    return Object.freeze({
-        commitDirectory: async () => unavailable(),
-        inspectDirectory: async () => unavailable(),
-        listDirectories: async () => unavailable(),
-        retainText: async () => unavailable(),
-        cancelTransfer: async () => unavailable(),
-        createShare: async () => unavailable(),
-        getTransfer: async () => unavailable(),
-        listShares: async () => unavailable(),
-        listTransfers: async () => unavailable(),
-        revokeShare: async () => unavailable(),
-        startTransfer: async () => unavailable(),
-        waitForTransfer: async () => unavailable(),
-    });
+    const noop = async (): Promise<void> => {};
+    const target: Record<string, unknown> = {};
+    for (const m of methods) target[m] = fail;
+    for (const m of noopMethods) target[m] = noop;
+    return Object.freeze(target) as T;
 }
 
-function unavailableSecrets(
-    extensionId: string,
-): ExtensionSecretCapability {
-    const unavailable = (): never => {
-        throw new Error(
-            `Extension ${extensionId} requested secrets but the host did not configure that capability.`,
-        );
-    };
-    return Object.freeze({
-        get: async () => unavailable(),
-        has: async () => unavailable(),
-        list: async () => unavailable(),
-    });
-}
-
-function unavailableObjects(
-    extensionId: string,
-): ExtensionObjectCapability {
-    const unavailable = (): never => {
-        throw new Error(
-            `Extension ${extensionId} requested objects but the host did not configure that capability.`,
-        );
-    };
-    return Object.freeze({
-        has: async () => unavailable(),
-        invoke: async () => unavailable(),
-    });
-}
-
-function unavailableInstanceObserve(
-    extensionId: string,
-): ExtensionInstanceObserveCapability {
-    const unavailable = (): never => {
-        throw new Error(
-            `Extension ${extensionId} requested instance.observe but the host did not configure that capability.`,
-        );
-    };
-    return Object.freeze({
-        list: async () => unavailable(),
-        readLogs: async () => unavailable(),
-        refresh: async () => unavailable(),
-        snapshot: async () => unavailable(),
-        watchEvents: async () => unavailable(),
-    });
-}
-
-function unavailableInstanceManage(
-    extensionId: string,
-): ExtensionInstanceManageCapability {
-    const unavailable = (): never => {
-        throw new Error(
-            `Extension ${extensionId} requested instance.manage but the host did not configure that capability.`,
-        );
-    };
-    return Object.freeze({
-        create: async () => unavailable(),
-        createSchema: async () => unavailable(),
-        delete: async () => unavailable(),
-        disable: async () => unavailable(),
-        enable: async () => unavailable(),
-        start: async () => unavailable(),
-        stop: async () => unavailable(),
-        validateCreate: async () => unavailable(),
-    });
-}
-
-function unavailableContextObserve(
-    extensionId: string,
-): ExtensionContextObserveCapability {
-    const unavailable = (): never => {
-        throw new Error(
-            `Extension ${extensionId} requested context.observe but the host did not configure that capability.`,
-        );
-    };
-    return Object.freeze({
-        list: async () => unavailable(),
-    });
-}
-
-function unavailableWorkerRuntime(
-    extensionId: string,
-    capability: "worker.delegate" | "worker.execute",
-): ExtensionWorkerRuntime {
-    const unavailable = (): never => {
-        throw new Error(
-            `Extension ${extensionId} requested ${capability} but the host did not configure that capability.`,
-        );
-    };
-    return Object.freeze({
-        closeAll: async () => {},
-        openSession: async () => unavailable(),
-        retireInstance: async () => {},
-    });
-}
+const unavailableArtifacts = (id: string) => unavailableCapability<ExtensionArtifactCapability>(id, "artifacts", [
+    "commitDirectory", "inspectDirectory", "listDirectories", "retainText",
+    "cancelTransfer", "createShare", "getTransfer", "listShares", "listTransfers", "revokeShare", "startTransfer", "waitForTransfer",
+]);
+const unavailableSecrets = (id: string) => unavailableCapability<ExtensionSecretCapability>(id, "secrets", ["get", "has", "list"]);
+const unavailableObjects = (id: string) => unavailableCapability<ExtensionObjectCapability>(id, "objects", ["has", "invoke"]);
+const unavailableInstanceObserve = (id: string) => unavailableCapability<ExtensionInstanceObserveCapability>(id, "instance.observe", ["list", "readLogs", "refresh", "snapshot", "watchEvents"]);
+const unavailableInstanceManage = (id: string) => unavailableCapability<ExtensionInstanceManageCapability>(id, "instance.manage", ["create", "createSchema", "delete", "disable", "enable", "start", "stop", "validateCreate"]);
+const unavailableContextObserve = (id: string) => unavailableCapability<ExtensionContextObserveCapability>(id, "context.observe", ["list"]);
+const unavailableWorkerRuntime = (id: string, cap: "worker.delegate" | "worker.execute") =>
+    unavailableCapability<ExtensionWorkerRuntime>(id, cap, ["openSession"], ["closeAll", "retireInstance"]);

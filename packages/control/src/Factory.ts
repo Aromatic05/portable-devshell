@@ -339,6 +339,7 @@ export class ControlFactory {
                 validateContext: validateWorkerContext,
             };
             const extensions = createExtensionRuntime({
+                isExtensionEnabled: isExtensionEnabledOnInstance,
                 objectRegistry: objectCore.registry,
                 onPurgeExtension: (id) => { persistentSecrets.deleteScope(`extension:${id}`); },
                 secretsFactory: ({ allowed, extensionId }) => new ExtensionSecretCapabilityControl({ allowed, extensionId, vault: persistentSecrets }),

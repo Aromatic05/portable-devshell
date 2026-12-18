@@ -9,6 +9,7 @@ import type {
 import type { ConfigRegistry } from "../config/Api.js";
 import type { ExtensionCatalogSnapshot } from "@portable-devshell/shared";
 import { ExtensionObjectCapabilityControl } from "./api/cap/object/index.js";
+import type { InstanceExtensionEnableCheck } from "./api/point/capability/Guard.js";
 import {
     ExtensionLoader,
     type ExtensionLoaderOptions,
@@ -31,6 +32,7 @@ type ExtensionRuntimeOptions = Omit<
     "paths" | "points"
 > & {
     configRegistry?: ConfigRegistry;
+    isExtensionEnabled?: InstanceExtensionEnableCheck;
     objectRegistry?: ObjectRegistry;
     onPurgeExtension?: (id: string) => void | Promise<void>;
     pathOptions?: ExtensionPathLayoutOptions;
@@ -46,7 +48,7 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
         options: ExtensionRuntimeOptions,
         hostBox: { current?: ExtensionHost },
     ) {
-        const { configRegistry, objectRegistry, onPurgeExtension, pathOptions, ...loaderOptions } =
+        const { configRegistry, isExtensionEnabled, objectRegistry, onPurgeExtension, pathOptions, ...loaderOptions } =
             options;
         const paths = new ExtensionPathLayout(pathOptions);
         const registry = objectRegistry ?? new ObjectRegistry(join(dirname(paths.stateRoot), "control.sqlite3"));
@@ -56,6 +58,7 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
                     allowed,
                     callerExtensionId: extensionId,
                     host: () => hostBox.current,
+                    isExtensionEnabled,
                     manifest,
                 }),
             ...loaderOptions,

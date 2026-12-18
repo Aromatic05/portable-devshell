@@ -7,7 +7,9 @@ import { controlErrorCodes, createDefaultControlConfig, isInstanceExtensionEnabl
 
 import type { CodeObjectDescriptor, CodeObjectProvider } from "../../../../src/code/Api.ts";
 import { CodeService } from "../../../../src/code/Service.ts";
+import { ExtensionObjectCapabilityControl } from "../../../../src/extension/api/cap/object/index.ts";
 import { CliExtensionCommandService } from "../../../../src/extension/api/point/cli/command/Service.ts";
+import { syncCapabilityObjectHandlers } from "../../../../src/extension/api/point/capability/Guard.ts";
 import { capabilityObjectsSandboxCodec, createCapabilityObjectSandboxBinding } from "../../../../src/extension/api/point/capability/index.ts";
 import { CodeExtensionObjectService } from "../../../../src/extension/api/point/code/Service.ts";
 import { McpExtensionService } from "../../../../src/extension/api/point/mcp/index.ts";
@@ -352,4 +354,43 @@ test("capabilityObjectsSandboxCodec bridges invocation.io stdin/stdout/stderr/re
     assert.deepEqual(requestedRaw, [true]);
     assert.deepEqual(stdout, ["out:secret"]);
     assert.deepEqual(stderr, ["err:secret"]);
+});
+
+test("ExtensionObjectCapabilityControl enforces extId, method, visibility, enablement; subscribe omits timeoutLabel and guards stream handlers", async () => {
+    const cap = defineCapabilityObject({ id: "sec", scopeLevel: "instance", summary: "Secured.", methods: [{ name: "read", summary: "Read." }, { audiences: ["native"], name: "admin", summary: "Admin.", visibility: "owner" }] });
+    const streamCap = defineCapabilityObject({ id: "live", scopeLevel: "instance", summary: "Streaming.", methods: [{ audiences: ["native"], name: "subscribe", summary: "Subscribe.", visibility: "owner" }] });
+    let lastEntry: string | undefined;
+    const host = {
+        acquireRegistrationForCaller: async () => ({ lease: { release() {} }, registration: { binding: { invoke: async (_m: string, _i: unknown, ctx: { entryInstance?: string }) => { lastEntry = ctx.entryInstance; return "ok"; } } } }),
+        getCatalogExtension: (id: string) => (id === "prov" ? { manifest: { version: "1.0.0" } } : undefined),
+        listDeclarations: () => [{ declaration: cap.descriptor, extensionId: "prov", generation: "g1", id: "sec", pointId: capabilityObjects.id }],
+    };
+    const ctrl = new ExtensionObjectCapabilityControl({ allowed: true, callerExtensionId: "caller", host: () => host as never, isExtensionEnabled: (inst) => inst !== "disabled-box", manifest: { extensionDependencies: { prov: "^1.0.0" } } as never });
+    assert.deepEqual([await ctrl.has("/extensions/wrong/capabilities/sec", "read"), await ctrl.has("/extensions/prov/capabilities/sec", "read")], [false, true]);
+    await assert.rejects(() => ctrl.invoke({ method: "read", path: "/extensions/wrong/capabilities/sec" }), /unavailable/iu);
+    await assert.rejects(() => ctrl.invoke({ method: "missing", path: "/extensions/prov/capabilities/sec" }), hasCode(controlErrorCodes.invalidTarget));
+    await assert.rejects(() => ctrl.invoke({ context: { localOwner: false }, method: "admin", path: "/instances/box-a/sec" }), hasCode(controlErrorCodes.ownerAccessDenied));
+    await assert.rejects(() => ctrl.invoke({ context: { localOwner: false }, method: "read", path: "/instances/disabled-box/sec" }), hasCode(controlErrorCodes.invalidTarget));
+    assert.equal(await ctrl.invoke({ context: { entryInstance: "entry-a", localOwner: false }, method: "read", path: "/instances/box-a/sec" }), "ok");
+    assert.equal(lastEntry, "entry-a");
+
+    let seenTimeout: string | undefined = "sentinel";
+    const sb = createCapabilityObjectSandboxBinding({ kind: "codeObject", supportsHandles: false, supportsSubscribe: true }, { codeDirectory: "/tmp", extensionId: "prov", id: "live" }, { invokeBinding: async (_p: string, _id: string, _in: unknown, opts?: { timeoutLabel?: string }) => { seenTimeout = opts?.timeoutLabel; return null; } } as never);
+    await sb.subscribe!({ close: async () => {}, send: async () => {}, write: async () => {} }, {}, capCtx({ instance: "box-a" }));
+    assert.equal(seenTimeout, undefined);
+
+    const core = createObjectCore(), cfg = createDefaultControlConfig();
+    cfg.instances.push(normalizeConfigInstanceDraft({ enabled: true, id: UUID_A, name: "box-a", provider: "local" }));
+    syncTestInstances(core, cfg.instances);
+    syncCap(core, cfg.instances, [{ descriptor: cap.descriptor, extensionId: "prov", id: "sec" }, { descriptor: streamCap.descriptor, extensionId: "prov", id: "live" }]);
+    const dispose = syncCapabilityObjectHandlers({
+        dispatcher: core.dispatcher, isExtensionEnabled: () => false,
+        extensions: createMockHost(() => [
+            { binding: { invoke: async () => null }, declaration: cap.descriptor, extensionId: "prov", id: "sec", pointId: capabilityObjects.id },
+            { binding: { invoke: async () => null, subscribe: async () => {} }, declaration: streamCap.descriptor, extensionId: "prov", id: "live", pointId: capabilityObjects.id },
+        ]),
+    });
+    assert.deepEqual([core.dispatcher.hasStreamHandler("sec"), core.dispatcher.hasStreamHandler("live")], [false, true]);
+    await assert.rejects(() => core.dispatcher.subscribe(OWNER, "/instances/box-a/live", { close: async () => {}, onCancel: () => () => {}, onClose: () => () => {}, send: async () => {}, write: async () => {} } as never, {}), hasCode(controlErrorCodes.ownerAccessDenied));
+    dispose();
 });

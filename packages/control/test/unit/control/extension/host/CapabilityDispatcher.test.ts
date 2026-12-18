@@ -227,6 +227,13 @@ test("SandboxCapabilityDispatcher enforces scoped invocationToken on objects.inv
     await callSvc("r-model-svc-ok", { instance: "worker-a" }, "tok-model");
     assert.equal(lastSvcCtx().entryInstance, "entry-a");
     assert.equal(lastSvcCtx().instance, "worker-a");
+    // Path-embedded instance smuggling is checked against ACL, mask, context mismatch, and background calls.
+    await assert.rejects(dispatcher.dispatch("r-smug-acl", "objects.invoke", { input: {}, method: "echo", path: "/instances/worker-b/echo" }, signal, "tok-model"), /not accessible from entry-a/u);
+    await assert.rejects(dispatcher.dispatch("r-smug-mask", "objects.invoke", { input: {}, method: "echo", path: "/instances/worker-masked/echo" }, signal, "tok-model"), /masked/iu);
+    await assert.rejects(dispatcher.dispatch("r-smug-mis", "objects.invoke", { context: { instance: "entry-a" }, input: {}, method: "echo", path: "/instances/worker-a/echo" }, signal, "tok-model"), /does not match/u);
+    await assert.rejects(dispatcher.dispatch("r-smug-bg", "objects.invoke", { input: {}, method: "echo", path: "/instances/worker-a/echo" }, signal), /not accessible/u);
+    await dispatcher.dispatch("r-smug-ok", "objects.invoke", { input: {}, method: "echo", path: "/instances/worker-a/echo" }, signal, "tok-model");
+    assert.equal(lastSvcCtx().instance, "worker-a");
 
     // 4. Owner token may forward ctxId and voluntarily narrow allowedExtensions.
     await callSvc("r-owner-svc", { allowedExtensions: ["consumer"], ctxId: "ctx-target", instance: "worker-b" }, "tok-owner");

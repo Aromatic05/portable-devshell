@@ -1,6 +1,7 @@
 import type { ControlExecutionConfig } from "@portable-devshell/shared";
 import {
     environment,
+    sandbox,
     type ExecutionDriverDescriptor,
 } from "@portable-devshell/extension/execution";
 
@@ -66,10 +67,14 @@ export async function resolveExecutionDrivers(
         environmentSelections.sort((left, right) => left.order - right.order);
 
     const selectedSandbox = config.sandbox;
-    if (selectedSandbox !== undefined && !BUILTIN_SANDBOXES.has(selectedSandbox.name)) {
-        throw new TypeError(`Unsupported execution sandbox "${selectedSandbox.name}". Built-in sandboxes: ${[...BUILTIN_SANDBOXES].join(", ")}.`);
-    }
-    const sandboxSelection = selectedSandbox === undefined ? undefined : { ...selectedSandbox };
+    const sandboxSelection = selectedSandbox === undefined
+        ? undefined
+        : {
+            ...selectedSandbox,
+            driver: BUILTIN_SANDBOXES.has(selectedSandbox.name)
+                ? undefined
+                : await resolveDriver(extensions, sandbox.id, selectedSandbox.name),
+        };
     return {
         ...(config.environment === undefined && environmentSelections.length === 0
             ? {}

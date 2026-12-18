@@ -1,6 +1,6 @@
 import type { InstanceRegistry } from "./Registry.js";
 export type { InstanceRegistry } from "./Registry.js";
-export type { RemoteInstanceAclLookup } from "./Access.js";
+export type { DelegatedInstanceSecurityViolation, RemoteInstanceAclLookup } from "./Access.js";
 import type {
     ControlConfig,
     InstanceCreateResult,

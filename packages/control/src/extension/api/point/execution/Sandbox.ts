@@ -13,18 +13,22 @@ export function validateExecutionBinding(binding: unknown, context: ExtensionPoi
     if (binding.options !== undefined && !Input.isJsonValue(binding.options)) throw new TypeError(`${pointId}/${context.id} options must be JSON serializable.`);
 }
 
-export const executionEnvironmentSandboxCodec: ExtensionSandboxPointCodec = Object.freeze({
-    id: "execution.environment",
-    describeBinding(binding: unknown, context: ExtensionPointValidationContext): ExtensionJsonValue {
-        validateExecutionBinding(binding, context, "execution.environment");
-        return structuredClone(binding) as ExtensionJsonValue;
-    },
-    invokeBinding(binding: unknown, input: ExtensionJsonValue | undefined, _signal: AbortSignal, context: ExtensionPointSandboxInvocationContext): unknown {
-        validateExecutionBinding(binding, context, "execution.environment");
-        if (input !== undefined) throw new TypeError("execution.environment driver descriptors do not accept invocation input.");
-        return structuredClone(binding);
-    },
-});
+export const executionEnvironmentSandboxCodec = createCodec("execution.environment");
+export const executionSandboxSandboxCodec = createCodec("execution.sandbox");
+function createCodec(id: string): ExtensionSandboxPointCodec {
+    return Object.freeze({
+        id,
+        describeBinding(binding: unknown, context: ExtensionPointValidationContext): ExtensionJsonValue {
+            validateExecutionBinding(binding, context, id);
+            return structuredClone(binding) as ExtensionJsonValue;
+        },
+        invokeBinding(binding: unknown, input: ExtensionJsonValue | undefined, _signal: AbortSignal, context: ExtensionPointSandboxInvocationContext): unknown {
+            validateExecutionBinding(binding, context, id);
+            if (input !== undefined) throw new TypeError(`${id} driver descriptors do not accept invocation input.`);
+            return structuredClone(binding);
+        },
+    });
+}
 
 export function createExecutionSandboxBinding(descriptor: ExtensionJsonValue, context: ExtensionPointValidationContext, _bridge: ExtensionPointSandboxBridge, pointId: string): ExecutionDriverDescriptor {
     validateExecutionBinding(descriptor, context, pointId);

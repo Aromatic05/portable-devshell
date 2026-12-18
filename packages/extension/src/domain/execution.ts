@@ -13,3 +13,5 @@ export interface ExecutionProviderDeclaration extends ExtensionPointDeclaration 
 
 /** Static Worker driver descriptions are transported as JSON; Control never executes their scripts. */
 export const environment = defineExtensionPoint<ExecutionProviderDeclaration, ExecutionDriverDescriptor>("execution.environment");
+/** Exactly one sandbox provider may be selected for an execution. */
+export const sandbox = defineExtensionPoint<ExecutionProviderDeclaration, ExecutionDriverDescriptor>("execution.sandbox");
