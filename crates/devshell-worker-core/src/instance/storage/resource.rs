@@ -13,8 +13,7 @@ pub struct ExtensionResourceStore {
 }
 
 impl ExtensionResourceStore {
-    #[cfg(test)]
-    pub fn new(instance_root: PathBuf) -> Self {
+        pub fn new(instance_root: PathBuf) -> Self {
         let home_root = instance_root
             .parent()
             .map(Path::to_path_buf)

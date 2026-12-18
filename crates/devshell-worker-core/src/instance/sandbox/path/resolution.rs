@@ -116,7 +116,7 @@ pub struct ResolvedDirectory {
 }
 
 impl ResolvedDirectory {
-    pub(crate) fn open_authorized_absolute(path: &Path) -> io::Result<Self> {
+    pub fn open_authorized_absolute(path: &Path) -> io::Result<Self> {
         Ok(Self {
             path: path.to_path_buf(),
             capability: Some(Arc::new(CapabilityDir::open_ambient_dir(path, ambient_authority())?)),

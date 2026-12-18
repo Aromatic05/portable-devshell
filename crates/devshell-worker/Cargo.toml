@@ -4,6 +4,7 @@ version = "1.4.0"
 edition = "2024"
 
 [dependencies]
+devshell-worker-core = { path = "../devshell-worker-core" }
 base64 = "0.23"
 blake3 = { version = "1.8.3", features = ["pure"] }
 cap-std = "4.0.2"

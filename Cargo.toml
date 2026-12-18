@@ -1,5 +1,9 @@
 [workspace]
-members = ["crates/devshell-worker", "crates/devshell-android-container"]
+members = [
+    "crates/devshell-worker-core",
+    "crates/devshell-worker",
+    "crates/devshell-android-container",
+]
 resolver = "2"
 
 [profile.release]

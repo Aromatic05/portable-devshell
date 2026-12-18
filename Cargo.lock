@@ -781,6 +781,7 @@ dependencies = [
  "cap-std",
  "clap",
  "crossterm",
+ "devshell-worker-core",
  "diffy",
  "dimpl",
  "encoding_rs",
@@ -822,6 +823,24 @@ dependencies = [
  "vt100",
  "windows-sys 0.61.2",
  "zstd",
+]
+
+[[package]]
+name = "devshell-worker-core"
+version = "1.4.0"
+dependencies = [
+ "cap-primitives",
+ "cap-std",
+ "filetime",
+ "libc",
+ "nix 0.30.1",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

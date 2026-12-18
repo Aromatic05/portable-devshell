@@ -2,7 +2,7 @@ mod capability;
 mod cli;
 mod daemon;
 mod host;
-mod instance;
+pub(crate) use devshell_worker_core::instance;
 #[cfg(test)]
 mod testing;
 mod tool;

@@ -462,7 +462,7 @@ fn worker_rss_bytes() -> Option<u64> {
 }
 
 fn uncommitted_changes(workspace: &Path) -> Result<usize, String> {
-    let repository = match crate::daemon::process::platform::hidden_command("git")
+    let repository = match crate::platform::hidden_command("git")
         .args(["rev-parse", "--is-inside-work-tree"])
         .current_dir(workspace)
         .output()
@@ -475,7 +475,7 @@ fn uncommitted_changes(workspace: &Path) -> Result<usize, String> {
     {
         return Ok(0);
     }
-    let output = crate::daemon::process::platform::hidden_command("git")
+    let output = crate::platform::hidden_command("git")
         .args(["status", "--porcelain"])
         .current_dir(workspace)
         .output()
@@ -487,7 +487,7 @@ fn uncommitted_changes(workspace: &Path) -> Result<usize, String> {
 }
 
 fn run_script(workspace: &Path, script: &AlertScript) -> Vec<Advice> {
-    let mut command = crate::daemon::process::platform::hidden_command(&script.command[0]);
+    let mut command = crate::platform::hidden_command(&script.command[0]);
     command
         .args(&script.command[1..])
         .current_dir(workspace)

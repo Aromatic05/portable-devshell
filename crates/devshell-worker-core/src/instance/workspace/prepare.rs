@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime};
 
 use ring::digest;
 
-use crate::host::home::devshell_home;
+use crate::home::devshell_home;
 use crate::instance::storage::ensure_dir;
 
 #[derive(Debug)]

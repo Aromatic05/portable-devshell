@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::host::home::devshell_home;
+use crate::home::devshell_home;
 use crate::instance::InstanceName;
 
 #[derive(Clone, Debug)]
