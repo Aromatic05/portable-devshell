@@ -287,13 +287,5 @@ impl From<ToolError> for crate::rpc::error::RpcError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::ToolName;
-
-    #[test]
-    fn tool_name_requires_exactly_one_namespace_separator() {
-        assert_eq!(ToolName::parse("bash_run").unwrap().group(), "bash");
-        assert!(ToolName::parse("bash").is_err());
-        assert!(ToolName::parse("bash_run_extra").is_err());
-    }
-}
+#[path = "tool_contract_tests.rs"]
+mod tests;
