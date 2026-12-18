@@ -5,12 +5,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{Error as WebSocketError, Message, WebSocket};
+use tungstenite::WebSocket;
 
 use devshell_worker_core::log::append_log;
 
 use super::{
-    DIRECT_CANDIDATE_READY_TIMEOUT, IDLE_QUIET_WINDOW, IDLE_WAIT_MAX,
+    CandidateReadyOutcome, DIRECT_CANDIDATE_READY_TIMEOUT, IDLE_QUIET_WINDOW, IDLE_WAIT_MAX,
     INITIAL_IMMEDIATE_UPGRADE_WINDOW, ResetAtomicBoolOnDrop, WssProtocol, WssTarget,
 };
 use crate::reverse::bridge::ReverseBridge;
@@ -351,6 +351,21 @@ impl ReverseConnector {
             if probe_cancel.load(Ordering::SeqCst) {
                 return;
             }
+            let build_summary = |outcome: &str,
+                                 reason: Option<String>,
+                                 winner: Option<(String, u64)>,
+                                 candidates| {
+                let (winner_endpoint, winner_rtt_ms) = winner.unzip();
+                DirectProbeSummary {
+                    outcome: outcome.to_string(),
+                    reason,
+                    relay_rtt_ms,
+                    winner_endpoint,
+                    winner_rtt_ms,
+                    candidates,
+                    updated_at_ms: crate::reverse::state::now_ms(),
+                }
+            };
             let Some(winner) = report.winner else {
                 let reason = report.setup_error.unwrap_or_else(|| {
                     format!(
@@ -377,15 +392,12 @@ impl ReverseConnector {
                     &format!("reverse direct probe no winner: {reason}; {detail}"),
                 );
                 if let Some(ref sender) = diag_tx {
-                    let _ = sender.send(DirectProbeSummary {
-                        outcome: "no_winner".to_string(),
-                        reason: Some(reason),
-                        relay_rtt_ms,
-                        winner_endpoint: None,
-                        winner_rtt_ms: None,
-                        candidates: report.results,
-                        updated_at_ms: crate::reverse::state::now_ms(),
-                    });
+                    let _ = sender.send(build_summary(
+                        "no_winner",
+                        Some(reason),
+                        None,
+                        report.results,
+                    ));
                 }
                 return;
             };
@@ -405,15 +417,12 @@ impl ReverseConnector {
                     &format!("reverse direct upgrade skipped url={winner_endpoint}: {reason}"),
                 );
                 if let Some(ref sender) = diag_tx {
-                    let _ = sender.send(DirectProbeSummary {
-                        outcome: "policy_rejected".to_string(),
-                        reason: Some(reason),
-                        relay_rtt_ms,
-                        winner_endpoint: Some(winner_endpoint),
-                        winner_rtt_ms: Some(winner_rtt_ms),
-                        candidates: report.results,
-                        updated_at_ms: crate::reverse::state::now_ms(),
-                    });
+                    let _ = sender.send(build_summary(
+                        "policy_rejected",
+                        Some(reason),
+                        Some((winner_endpoint, winner_rtt_ms)),
+                        report.results,
+                    ));
                 }
                 if relay_rtt.is_none()
                     && !is_sse
@@ -442,15 +451,12 @@ impl ReverseConnector {
                                 &format!("reverse direct upgrade deferred url={winner_endpoint}: {reason}"),
                             );
                             if let Some(ref sender) = diag_tx {
-                                let _ = sender.send(DirectProbeSummary {
-                                    outcome: "idle_timeout".to_string(),
-                                    reason: Some(reason),
-                                    relay_rtt_ms,
-                                    winner_endpoint: Some(winner_endpoint),
-                                    winner_rtt_ms: Some(winner_rtt_ms),
-                                    candidates: report.results,
-                                    updated_at_ms: crate::reverse::state::now_ms(),
-                                });
+                                let _ = sender.send(build_summary(
+                                    "idle_timeout",
+                                    Some(reason),
+                                    Some((winner_endpoint, winner_rtt_ms)),
+                                    report.results,
+                                ));
                             }
                         }
                         return;
@@ -489,127 +495,67 @@ impl ReverseConnector {
                         ),
                     );
                     if let Some(ref sender) = diag_tx {
-                        let _ = sender.send(DirectProbeSummary {
-                            outcome: "connect_failed".to_string(),
-                            reason: Some(error),
-                            relay_rtt_ms,
-                            winner_endpoint: Some(winner_endpoint),
-                            winner_rtt_ms: Some(winner_rtt_ms),
-                            candidates: report.results,
-                            updated_at_ms: crate::reverse::state::now_ms(),
-                        });
+                        let _ = sender.send(build_summary(
+                            "connect_failed",
+                            Some(error),
+                            Some((winner_endpoint, winner_rtt_ms)),
+                            report.results,
+                        ));
                     }
                     candidate_bridge.close();
                     return;
                 }
             };
-            let acknowledged = protocol.acknowledged();
-            let mut sent_through = 0_u64;
-            let deadline = Instant::now() + DIRECT_CANDIDATE_READY_TIMEOUT;
-            while !candidate_bridge.is_stopping() && Instant::now() < deadline {
-                if connector
-                    .flush_wss_responses_with_bridge(
-                        &candidate_bridge,
-                        &mut socket,
-                        acknowledged,
-                        &mut sent_through,
-                    )
-                    .is_err()
-                {
-                    candidate_bridge.close();
-                    let _ = socket.close(None);
+            match connector.wait_wss_candidate_ready(
+                &candidate_bridge,
+                &mut socket,
+                protocol,
+                None,
+                DIRECT_CANDIDATE_READY_TIMEOUT,
+            ) {
+                CandidateReadyOutcome::Ready { sent_through } => {
+                    // Hand off immediately before disk I/O so the main loop
+                    // receives PromotedDirectWss without racing Control's close
+                    // of the superseded Relay connection.
+                    let probe_summary = build_summary(
+                        "upgraded",
+                        None,
+                        Some((winner_endpoint, winner_rtt_ms)),
+                        report.results,
+                    );
+                    let _ = upgrade_tx.send(PromotedDirectWss {
+                        accepts_diag,
+                        bridge: candidate_bridge,
+                        connected_at: Instant::now(),
+                        generation: candidate_gen,
+                        probe_summary,
+                        protocol,
+                        rtt: winner.rtt,
+                        scope: winner.candidate.scope,
+                        sent_through,
+                        socket,
+                        url: winner.candidate.url,
+                    });
                     return;
                 }
-                match socket.read() {
-                    Ok(Message::Binary(frame)) => {
-                        if let Ok(Some(response)) = candidate_bridge.accept_inbound(&frame) {
-                            let _ = candidate_bridge.requeue_front(response);
-                        }
-                    }
-                    Ok(Message::Ping(payload)) => {
-                        let _ = connector.send_wss_with_bridge(
-                            &candidate_bridge,
-                            &mut socket,
-                            Message::Pong(payload),
-                        );
-                    }
-                    Ok(Message::Text(text)) if acknowledged => {
-                        if text.as_str() == "DSR2:ready" {
-                            // Hand off immediately before disk I/O so the main loop
-                            // receives PromotedDirectWss without racing Control's close
-                            // of the superseded Relay connection.
-                            let probe_summary = DirectProbeSummary {
-                                outcome: "upgraded".to_string(),
-                                reason: None,
-                                relay_rtt_ms,
-                                winner_endpoint: Some(winner_endpoint),
-                                winner_rtt_ms: Some(winner_rtt_ms),
-                                candidates: report.results,
-                                updated_at_ms: crate::reverse::state::now_ms(),
-                            };
-                            let _ = upgrade_tx.send(PromotedDirectWss {
-                                accepts_diag,
-                                bridge: candidate_bridge,
-                                connected_at: Instant::now(),
-                                generation: candidate_gen,
-                                probe_summary,
-                                protocol,
-                                rtt: winner.rtt,
-                                scope: winner.candidate.scope,
-                                sent_through,
-                                socket,
-                                url: winner.candidate.url,
-                            });
-                            return;
-                        } else if text.starts_with("DSR2:state:") || text.starts_with("DSR2:ctrl:")
-                        {
-                            // Ignore non-terminal state/ctrl during direct candidate promotion.
-                        } else if connector
-                            .accept_wss_ack_with_bridge(
-                                &candidate_bridge,
-                                text.as_str(),
-                                sent_through,
-                            )
-                            .is_err()
-                        {
-                            candidate_bridge.close();
-                            let _ = socket.close(None);
-                            return;
-                        }
-                    }
-                    Ok(Message::Close(_)) | Err(WebSocketError::ConnectionClosed) => {
-                        candidate_bridge.close();
-                        return;
-                    }
-                    Err(WebSocketError::Io(error))
-                        if matches!(
-                            error.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                        ) => {}
-                    Ok(_) => {}
-                    Err(_) => {
-                        candidate_bridge.close();
-                        return;
+                CandidateReadyOutcome::TimedOut if !candidate_bridge.is_stopping() => {
+                    let reason = "direct candidate timed out waiting for DSR2:ready".to_string();
+                    let _ = append_log(
+                        &connector.paths,
+                        &format!("reverse direct upgrade ready timeout url={winner_endpoint}"),
+                    );
+                    if let Some(ref sender) = diag_tx {
+                        let _ = sender.send(build_summary(
+                            "ready_timeout",
+                            Some(reason),
+                            Some((winner_endpoint, winner_rtt_ms)),
+                            report.results,
+                        ));
                     }
                 }
-            }
-            if !candidate_bridge.is_stopping() {
-                let reason = "direct candidate timed out waiting for DSR2:ready".to_string();
-                let _ = append_log(
-                    &connector.paths,
-                    &format!("reverse direct upgrade ready timeout url={winner_endpoint}"),
-                );
-                if let Some(ref sender) = diag_tx {
-                    let _ = sender.send(DirectProbeSummary {
-                        outcome: "ready_timeout".to_string(),
-                        reason: Some(reason),
-                        relay_rtt_ms,
-                        winner_endpoint: Some(winner_endpoint),
-                        winner_rtt_ms: Some(winner_rtt_ms),
-                        candidates: report.results,
-                        updated_at_ms: crate::reverse::state::now_ms(),
-                    });
-                }
+                CandidateReadyOutcome::ClosedOrFailed
+                | CandidateReadyOutcome::Cancelled
+                | CandidateReadyOutcome::TimedOut => {}
             }
             candidate_bridge.close();
             let _ = socket.close(None);

@@ -79,6 +79,13 @@ pub(in crate::reverse) enum PromotedSession {
     Migrated(PromotedMigratedWss),
 }
 
+pub(super) enum CandidateReadyOutcome {
+    Ready { sent_through: u64 },
+    Cancelled,
+    ClosedOrFailed,
+    TimedOut,
+}
+
 /// A readable TCP socket is not necessarily alive: blackholed networks do not
 /// send FIN/RST. An explicit Ping/Pong exchange provides a bounded liveness
 /// check without confusing a temporary read timeout with a broken link.
@@ -548,6 +555,73 @@ impl ReverseConnector {
             return Err("reverse WSS acknowledgement does not match a sent frame".to_string());
         }
         bridge.acknowledge_wss_frame(seq)
+    }
+
+    /// Drives a newly connected candidate WSS link (Direct upgrade or Control
+    /// endpoint migration) until Control delivers `DSR2:ready`, the link fails
+    /// or closes, cancellation is requested, or `timeout` elapses.
+    pub(super) fn wait_wss_candidate_ready(
+        &self,
+        bridge: &Arc<ReverseBridge>,
+        socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+        protocol: WssProtocol,
+        cancel_flag: Option<&AtomicBool>,
+        timeout: Duration,
+    ) -> CandidateReadyOutcome {
+        let acknowledged = protocol.acknowledged();
+        let mut sent_through = 0_u64;
+        let deadline = Instant::now() + timeout;
+        while !bridge.is_stopping() && Instant::now() < deadline {
+            if cancel_flag.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                return CandidateReadyOutcome::Cancelled;
+            }
+            if self
+                .flush_wss_responses_with_bridge(bridge, socket, acknowledged, &mut sent_through)
+                .is_err()
+            {
+                return CandidateReadyOutcome::ClosedOrFailed;
+            }
+            match socket.read() {
+                Ok(Message::Binary(frame)) => {
+                    if let Ok(Some(response)) = bridge.accept_inbound(&frame) {
+                        let _ = bridge.requeue_front(response);
+                    }
+                }
+                Ok(Message::Ping(payload)) => {
+                    let _ = self.send_wss_with_bridge(bridge, socket, Message::Pong(payload));
+                }
+                Ok(Message::Text(text)) if acknowledged => {
+                    if text.as_str() == "DSR2:ready" {
+                        if cancel_flag.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                            return CandidateReadyOutcome::Cancelled;
+                        }
+                        return CandidateReadyOutcome::Ready { sent_through };
+                    } else if text.starts_with("DSR2:state:") || text.starts_with("DSR2:ctrl:") {
+                        // Ignore non-terminal state/ctrl during candidate promotion.
+                    } else if self
+                        .accept_wss_ack_with_bridge(bridge, text.as_str(), sent_through)
+                        .is_err()
+                    {
+                        return CandidateReadyOutcome::ClosedOrFailed;
+                    }
+                }
+                Ok(Message::Close(_)) | Err(WebSocketError::ConnectionClosed) => {
+                    return CandidateReadyOutcome::ClosedOrFailed;
+                }
+                Err(WebSocketError::Io(error))
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Ok(_) => {}
+                Err(_) => return CandidateReadyOutcome::ClosedOrFailed,
+            }
+        }
+        if cancel_flag.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+            CandidateReadyOutcome::Cancelled
+        } else {
+            CandidateReadyOutcome::TimedOut
+        }
     }
 
 }

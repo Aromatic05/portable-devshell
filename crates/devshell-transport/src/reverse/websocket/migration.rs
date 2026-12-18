@@ -7,14 +7,14 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{Error as WebSocketError, Message, WebSocket};
+use tungstenite::WebSocket;
 use url::Url;
 
 use devshell_worker_core::log::append_log;
 
 use super::{
-    DIRECT_CANDIDATE_READY_TIMEOUT, ResetAtomicBoolOnDrop, WSS_ATTEMPT_TIMEOUT, WssProtocol,
-    WssTarget,
+    CandidateReadyOutcome, DIRECT_CANDIDATE_READY_TIMEOUT, ResetAtomicBoolOnDrop,
+    WSS_ATTEMPT_TIMEOUT, WssProtocol, WssTarget,
 };
 use crate::reverse::bridge::ReverseBridge;
 use crate::reverse::{ReverseConnector, reverse_endpoint};
@@ -285,101 +285,52 @@ impl ReverseConnector {
                     return;
                 }
             };
-            let acknowledged = protocol.acknowledged();
-            let mut sent_through = 0_u64;
-            let deadline = Instant::now() + DIRECT_CANDIDATE_READY_TIMEOUT;
-            while !candidate_bridge.is_stopping()
-                && !cancel_flag.load(Ordering::SeqCst)
-                && Instant::now() < deadline
-            {
-                if connector
-                    .flush_wss_responses_with_bridge(
-                        &candidate_bridge,
-                        &mut socket,
-                        acknowledged,
-                        &mut sent_through,
-                    )
-                    .is_err()
-                {
-                    break;
+            match connector.wait_wss_candidate_ready(
+                &candidate_bridge,
+                &mut socket,
+                protocol,
+                Some(&cancel_flag),
+                DIRECT_CANDIDATE_READY_TIMEOUT,
+            ) {
+                CandidateReadyOutcome::Ready { sent_through } => {
+                    // Defer config persistence and ACK commit to the main loop
+                    // (owner of ReverseConnector) so disk, memory, and Control ACK
+                    // can never diverge if handoff is cancelled or rejected.
+                    let send_result = migration_tx.send(PromotedMigratedWss {
+                        bridge: candidate_bridge,
+                        controller_url: target_url,
+                        generation: candidate_gen,
+                        migration_id: directive.migration_id,
+                        spki_sha256: directive.spki_sha256,
+                        protocol,
+                        sent_through,
+                        socket,
+                    });
+                    if let Err(mpsc::SendError(mut orphaned)) = send_result {
+                        orphaned.bridge.close();
+                        let _ = orphaned.socket.close(None);
+                    }
+                    return;
                 }
-                match socket.read() {
-                    Ok(Message::Binary(frame)) => {
-                        if let Ok(Some(response)) = candidate_bridge.accept_inbound(&frame) {
-                            let _ = candidate_bridge.requeue_front(response);
-                        }
-                    }
-                    Ok(Message::Ping(payload)) => {
-                        let _ = connector.send_wss_with_bridge(
-                            &candidate_bridge,
-                            &mut socket,
-                            Message::Pong(payload),
-                        );
-                    }
-                    Ok(Message::Text(text)) if acknowledged => {
-                        if text.as_str() == "DSR2:ready" {
-                            if cancel_flag.load(Ordering::SeqCst) {
-                                candidate_bridge.close();
-                                let _ = socket.close(None);
-                                return;
-                            }
-                            // Defer config persistence and ACK commit to the main loop
-                            // (owner of ReverseConnector) so disk, memory, and Control ACK
-                            // can never diverge if handoff is cancelled or rejected.
-                            let send_result = migration_tx.send(PromotedMigratedWss {
-                                bridge: candidate_bridge,
-                                controller_url: target_url,
-                                generation: candidate_gen,
-                                migration_id: directive.migration_id,
-                                spki_sha256: directive.spki_sha256,
-                                protocol,
-                                sent_through,
-                                socket,
-                            });
-                            if let Err(mpsc::SendError(mut orphaned)) = send_result {
-                                orphaned.bridge.close();
-                                let _ = orphaned.socket.close(None);
-                            }
-                            return;
-                        } else if text.starts_with("DSR2:state:") || text.starts_with("DSR2:ctrl:")
-                        {
-                        } else if connector
-                            .accept_wss_ack_with_bridge(
-                                &candidate_bridge,
-                                text.as_str(),
-                                sent_through,
-                            )
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Ok(Message::Close(_)) | Err(WebSocketError::ConnectionClosed) => break,
-                    Err(WebSocketError::Io(error))
-                        if matches!(
-                            error.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                        ) => {}
-                    Ok(_) => {}
-                    Err(_) => break,
+                CandidateReadyOutcome::Cancelled => {
+                    candidate_bridge.close();
+                    let _ = socket.close(None);
+                    return;
+                }
+                CandidateReadyOutcome::ClosedOrFailed | CandidateReadyOutcome::TimedOut => {
+                    let reason = "migrated Control endpoint did not reach DSR2:ready in time";
+                    let _ = append_log(
+                        &connector.paths,
+                        &format!(
+                            "reverse endpoint migration failed id={}: {reason}",
+                            directive.migration_id
+                        ),
+                    );
+                    connector.post_migration_ack(&directive.migration_id, false, Some(reason));
+                    candidate_bridge.close();
+                    let _ = socket.close(None);
                 }
             }
-            let reason = "migrated Control endpoint did not reach DSR2:ready in time";
-            if cancel_flag.load(Ordering::SeqCst) {
-                candidate_bridge.close();
-                let _ = socket.close(None);
-                return;
-            }
-            let _ = append_log(
-                &connector.paths,
-                &format!(
-                    "reverse endpoint migration failed id={}: {reason}",
-                    directive.migration_id
-                ),
-            );
-            connector.post_migration_ack(&directive.migration_id, false, Some(reason));
-            candidate_bridge.close();
-            let _ = socket.close(None);
         });
     }
 
