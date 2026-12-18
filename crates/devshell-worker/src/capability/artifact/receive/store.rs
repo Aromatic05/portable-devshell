@@ -745,18 +745,14 @@ fn hash_manifest(entries: &[RestoredManifestEntry]) -> String {
 
 fn hash_file(path: &Path) -> Result<(usize, String), ToolError> {
     let mut file = File::open(path).map_err(receive_err)?;
-    let mut hasher = blake3::Hasher::new();
-    let mut bytes = 0usize;
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let count = file.read(&mut buffer).map_err(receive_err)?;
-        if count == 0 {
-            break;
-        }
-        hasher.update(&buffer[..count]);
-        bytes = bytes.saturating_add(count);
-    }
-    Ok((bytes, hasher.finalize().to_hex().to_string()))
+    let (bytes, hash) = storage::copy_and_hash(
+        &mut file,
+        &mut std::io::sink(),
+        None,
+        "artifact.receiveFailed",
+        || Ok(()),
+    )?;
+    Ok((usize::try_from(bytes).unwrap_or(usize::MAX), hash))
 }
 
 fn copy_payload_file(source: &Path, target: &ResolvedTarget) -> Result<(), ToolError> {

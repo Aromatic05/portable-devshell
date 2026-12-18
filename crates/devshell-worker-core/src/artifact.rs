@@ -82,7 +82,7 @@ pub mod result_path {
 
 pub mod storage {
     use std::fs;
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
 
     use serde::{Serialize, de::DeserializeOwned};
@@ -110,6 +110,58 @@ pub mod storage {
             }
         }
         Ok(files)
+    }
+
+    pub fn bin_files(path: &Path) -> Result<Vec<(String, PathBuf)>, ToolError> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(path).map_err(storage_error)? {
+            let entry = entry.map_err(storage_error)?;
+            if !entry.file_type().map_err(storage_error)?.is_file() {
+                continue;
+            }
+            let entry_path = entry.path();
+            if entry_path.extension().and_then(|value| value.to_str()) != Some("bin") {
+                continue;
+            }
+            let Some(stem) = entry_path.file_stem().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            files.push((stem.to_string(), entry_path));
+        }
+        Ok(files)
+    }
+
+    pub fn copy_and_hash<R: Read, W: Write>(
+        reader: &mut R,
+        writer: &mut W,
+        max_bytes: Option<u64>,
+        read_error_code: &str,
+        mut check_cancel: impl FnMut() -> Result<(), ToolError>,
+    ) -> Result<(u64, String), ToolError> {
+        let mut hasher = blake3::Hasher::new();
+        let mut total = 0u64;
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            check_cancel()?;
+            let read = reader
+                .read(&mut buffer)
+                .map_err(|error| ToolError::new(read_error_code, error.to_string()))?;
+            if read == 0 {
+                break;
+            }
+            total = total.saturating_add(read as u64);
+            if let Some(limit) = max_bytes
+                && total > limit
+            {
+                return Err(ToolError::new(
+                    "artifact.tooLarge",
+                    format!("file exceeds maximum size of {limit} bytes"),
+                ));
+            }
+            writer.write_all(&buffer[..read]).map_err(storage_error)?;
+            hasher.update(&buffer[..read]);
+        }
+        Ok((total, hasher.finalize().to_hex().to_string()))
     }
 
     pub fn ensure_private_dir(path: &Path) -> Result<(), ToolError> {

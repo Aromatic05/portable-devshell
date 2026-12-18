@@ -680,30 +680,12 @@ impl ArtifactPayloadStore {
     }
 
     fn remove_orphan_data_files(&self) -> Result<(), ToolError> {
-        for entry in fs::read_dir(&self.root)
-            .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?
-        {
-            let entry = entry
-                .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
-            if !entry
-                .file_type()
-                .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?
-                .is_file()
-            {
-                continue;
-            }
-            let path = entry.path();
-            if path.extension().and_then(|value| value.to_str()) != Some("bin") {
-                continue;
-            }
-            let Some(payload_id) = path.file_stem().and_then(|value| value.to_str()) else {
-                continue;
-            };
-            if validate_id(payload_id).is_err() || self.metadata_path(payload_id).is_file() {
+        for (payload_id, path) in storage::bin_files(&self.root)? {
+            if validate_id(&payload_id).is_err() || self.metadata_path(&payload_id).is_file() {
                 continue;
             }
             let _guard = self.lock()?;
-            if !self.metadata_path(payload_id).is_file() {
+            if !self.metadata_path(&payload_id).is_file() {
                 storage::remove_file_if_exists(&path)?;
             }
         }
@@ -988,24 +970,10 @@ fn copy_and_hash<R: Read, W: Write>(
     writer: &mut W,
     cancellation: &ToolCancellation,
 ) -> Result<(usize, String), ToolError> {
-    let mut hasher = blake3::Hasher::new();
-    let mut total = 0usize;
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        cancellation.check()?;
-        let read = reader
-            .read(&mut buffer)
-            .map_err(|error| ToolError::new("artifact.readFailed", error.to_string()))?;
-        if read == 0 {
-            break;
-        }
-        writer
-            .write_all(&buffer[..read])
-            .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
-        hasher.update(&buffer[..read]);
-        total = total.saturating_add(read);
-    }
-    Ok((total, hasher.finalize().to_hex().to_string()))
+    let (total, hash) = storage::copy_and_hash(reader, writer, None, "artifact.readFailed", || {
+        cancellation.check()
+    })?;
+    Ok((usize::try_from(total).unwrap_or(usize::MAX), hash))
 }
 
 fn hash_file(
@@ -1014,21 +982,7 @@ fn hash_file(
 ) -> Result<(usize, String), ToolError> {
     file.seek(SeekFrom::Start(0))
         .map_err(|error| ToolError::new("artifact.readFailed", error.to_string()))?;
-    let mut hasher = blake3::Hasher::new();
-    let mut total = 0usize;
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        cancellation.check()?;
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| ToolError::new("artifact.readFailed", error.to_string()))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-        total = total.saturating_add(read);
-    }
-    Ok((total, hasher.finalize().to_hex().to_string()))
+    copy_and_hash(file, &mut std::io::sink(), cancellation)
 }
 
 struct CancellableHashingReader<'a> {

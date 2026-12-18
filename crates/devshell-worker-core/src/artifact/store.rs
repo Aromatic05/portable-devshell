@@ -487,26 +487,8 @@ impl ArtifactStore {
             .iter()
             .map(|record| record.metadata.handle.as_str())
             .collect::<std::collections::HashSet<_>>();
-        for entry in fs::read_dir(&self.root)
-            .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?
-        {
-            let entry = entry
-                .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
-            if !entry
-                .file_type()
-                .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?
-                .is_file()
-            {
-                continue;
-            }
-            let path = entry.path();
-            if path.extension().and_then(|value| value.to_str()) != Some("bin") {
-                continue;
-            }
-            let Some(handle) = path.file_stem().and_then(|value| value.to_str()) else {
-                continue;
-            };
-            if validate_handle(handle).is_err() || known_handles.contains(handle) {
+        for (handle, path) in storage::bin_files(&self.root)? {
+            if validate_handle(&handle).is_err() || known_handles.contains(handle.as_str()) {
                 continue;
             }
             storage::remove_file_if_exists(&path)?;

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Component, Path, PathBuf};
@@ -535,30 +535,17 @@ impl ArtifactBundleStore {
     }
 
     fn write_metadata(&self, metadata: &ArtifactBundleMetadata) -> Result<(), ToolError> {
-        let final_path = self.metadata_path(&metadata.artifact_id);
-        let tmp_path = self
-            .tmp_dir
-            .join(format!("meta-{}.json", Uuid::new_v4().simple()));
-        let bytes = serde_json::to_vec_pretty(metadata)
-            .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
-        fs::write(&tmp_path, bytes)
-            .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
-        fs::rename(&tmp_path, &final_path)
-            .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
-        Ok(())
+        super::storage::write_json(
+            &self.tmp_dir,
+            &self.metadata_path(&metadata.artifact_id),
+            "meta-",
+            metadata,
+        )
     }
 
     fn load_all_metadata(&self) -> Result<Vec<ArtifactBundleMetadata>, ToolError> {
         let mut out = Vec::new();
-        let entries = fs::read_dir(&self.meta_dir)
-            .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
-        for entry in entries {
-            let entry = entry
-                .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
+        for path in super::storage::json_files(&self.meta_dir)? {
             if let Ok(meta) = read_metadata(&path) {
                 out.push(meta);
             }
@@ -728,29 +715,13 @@ fn copy_and_hash_file(
         .map_err(|error| ToolError::new("artifact.readFailed", error.to_string()))?;
     let mut output = File::create(dest)
         .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
-    let mut hasher = blake3::Hasher::new();
-    let mut buf = [0u8; 64 * 1024];
-    let mut total: u64 = 0;
-    loop {
-        let read = input
-            .read(&mut buf)
-            .map_err(|error| ToolError::new("artifact.readFailed", error.to_string()))?;
-        if read == 0 {
-            break;
-        }
-        total = total.saturating_add(read as u64);
-        if total > max_bytes {
-            return Err(ToolError::new(
-                "artifact.tooLarge",
-                format!("file exceeds maximum size of {max_bytes} bytes"),
-            ));
-        }
-        hasher.update(&buf[..read]);
-        output
-            .write_all(&buf[..read])
-            .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
-    }
-    Ok((total, hasher.finalize().to_hex().to_string()))
+    super::storage::copy_and_hash(
+        &mut input,
+        &mut output,
+        Some(max_bytes),
+        "artifact.readFailed",
+        || Ok(()),
+    )
 }
 
 fn compute_manifest_blake3(
