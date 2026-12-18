@@ -31,10 +31,10 @@ use super::{ReverseConnector, proxy, reverse_endpoint};
 
 const WSS_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(15);
 const WSS_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
-pub(self) const DIRECT_CANDIDATE_READY_TIMEOUT: Duration = Duration::from_secs(20);
-pub(self) const INITIAL_IMMEDIATE_UPGRADE_WINDOW: Duration = Duration::from_secs(15);
-pub(self) const IDLE_QUIET_WINDOW: Duration = Duration::from_millis(1500);
-pub(self) const IDLE_WAIT_MAX: Duration = Duration::from_secs(15);
+const DIRECT_CANDIDATE_READY_TIMEOUT: Duration = Duration::from_secs(20);
+const INITIAL_IMMEDIATE_UPGRADE_WINDOW: Duration = Duration::from_secs(15);
+const IDLE_QUIET_WINDOW: Duration = Duration::from_millis(1500);
+const IDLE_WAIT_MAX: Duration = Duration::from_secs(15);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const HEARTBEAT_TIMEOUT_ERROR: &str = "reverse websocket heartbeat timed out";
@@ -552,7 +552,7 @@ impl ReverseConnector {
 
 }
 
-pub(self) struct ResetAtomicBoolOnDrop(Arc<AtomicBool>);
+struct ResetAtomicBoolOnDrop(Arc<AtomicBool>);
 impl Drop for ResetAtomicBoolOnDrop {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);

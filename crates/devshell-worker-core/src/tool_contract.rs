@@ -268,18 +268,6 @@ impl fmt::Display for ToolName {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::ToolName;
-
-    #[test]
-    fn tool_name_requires_exactly_one_namespace_separator() {
-        assert_eq!(ToolName::parse("bash_run").unwrap().group(), "bash");
-        assert!(ToolName::parse("bash").is_err());
-        assert!(ToolName::parse("bash_run_extra").is_err());
-    }
-}
-
 pub fn unix_time_millis() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -295,5 +283,17 @@ impl From<ToolError> for crate::rpc::error::RpcError {
             retryable: error.retryable,
             details: error.details,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ToolName;
+
+    #[test]
+    fn tool_name_requires_exactly_one_namespace_separator() {
+        assert_eq!(ToolName::parse("bash_run").unwrap().group(), "bash");
+        assert!(ToolName::parse("bash").is_err());
+        assert!(ToolName::parse("bash_run_extra").is_err());
     }
 }

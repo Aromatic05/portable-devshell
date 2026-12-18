@@ -75,9 +75,9 @@ pub trait ProcessHostFactory: Send + Sync {
     ) -> Result<Option<Arc<dyn ProcessHostClientApi>>, String>;
 }
 
+pub type ResolvedExecutionEnv =
+    Result<Option<BTreeMap<String, Option<String>>>, (&'static str, String)>;
+
 pub trait ExecutionEnvResolver: Send + Sync {
-    fn resolve_env(
-        &self,
-        cwd: &Path,
-    ) -> Result<Option<BTreeMap<String, Option<String>>>, (&'static str, String)>;
+    fn resolve_env(&self, cwd: &Path) -> ResolvedExecutionEnv;
 }
