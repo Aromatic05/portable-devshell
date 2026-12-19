@@ -164,4 +164,5 @@ test("Factory isolates live worker catalogs and resolves the workspace from the 
     assert.deepEqual(await dispatcher.invoke(OWNER, path, "read", {}, { workspace: "/explicit" }), {
         input: {}, toolName: "sample_read", workspace: "/explicit",
     });
+    assert.equal(dispatcher.explain(OWNER, "/config/network", "update").allowed, true);
 });

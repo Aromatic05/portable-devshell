@@ -62,7 +62,7 @@ export function createContextControlObject(
                             ? isOwnerPrincipal(principal)
                             : context.portContext?.subject?.kind === "local-owner" ||
                               context.portContext?.subject?.kind === "system";
-                    if (method === "info") {
+                    if (method === "info" || method === "get") {
                         const found = (await target.registry.list()).find((r) => r.ctxId === ctxId);
                         if (!found) throw invalidContextRequest(`Context not found: ${ctxId}`);
                         return (isOwner

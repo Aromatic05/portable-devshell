@@ -76,6 +76,7 @@ export const BUILTIN_CONTEXT_DEFINITION: ObjectDefinition = Object.freeze({
     id: "context",
     kind: "context",
     methods: Object.freeze([
+        m("get", "caller"),
         m("info", "caller"),
         m("attach", "context", true),
         m("mask", "context", true),

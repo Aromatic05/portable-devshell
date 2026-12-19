@@ -38,6 +38,32 @@ export function createInstanceConfigControlObject(
         objectId: "/instances",
         subscribePath: "/instances",
         extraMethods: CONTROL_INSTANCES_CALLER_METHODS,
+        extraDefinitions: [
+            {
+                definition: {
+                    id: "instance-bundle",
+                    kind: "instance-bundle",
+                    maintenanceWhenDisabled: true,
+                    methods: [
+                        { name: "get", visibility: "owner" },
+                        { mutating: true, name: "enable", visibility: "owner" },
+                        { mutating: true, name: "disable", visibility: "owner" },
+                    ],
+                    scope: "instance",
+                },
+                handler: async (handle, method) => {
+                    const name = handle.path.slice("/instances/".length);
+                    if (method === "get") {
+                        const found = readInstances(options).find((item) => item.name === name);
+                        if (!found) throw Errors.invalidTarget(`Instance not found: ${name}`);
+                        return found as unknown as JsonValue;
+                    }
+                    if (method === "enable") return await editor().enableInstance({ name });
+                    if (method === "disable") return await editor().disableInstance({ name });
+                    throw Errors.invalidTarget(`Unknown instance method: ${method}`);
+                },
+            },
+        ],
         methods: {
             createInstance: ControlObject.ownerWrite(
                 async (input) => (await create().createInstance(input)) as never,

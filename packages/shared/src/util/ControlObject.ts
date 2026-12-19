@@ -37,9 +37,10 @@ export interface ControlObjectMethodSpec {
 
 export interface ControlObjectDefinitionSpec {
     readonly id: string;
-    readonly kind: "context" | "control";
+    readonly kind: "context" | "control" | "instance-bundle";
+    readonly maintenanceWhenDisabled?: boolean;
     readonly methods: readonly ControlObjectMethodDescriptor[];
-    readonly scope: "context" | "control";
+    readonly scope: "context" | "control" | "instance";
 }
 
 export type ControlObjectDispatchHandler = (

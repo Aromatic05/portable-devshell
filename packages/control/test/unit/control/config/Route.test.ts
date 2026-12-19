@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createConfigControlObject } from "../../../../src/config/Route.ts";
+import {
+    createConfigControlObject,
+    createConfigSectionControlObjects,
+} from "../../../../src/config/Route.ts";
+import { ConfigRegistry } from "../../../../src/config/domain/Registry.ts";
 import { buildApplyResult } from "../../../../src/config/engine/Result.ts";
 import { ControlServerConfig } from "../../../../src/server/Config.ts";
 import {
@@ -132,4 +136,122 @@ test("config mutation routes require Owner authority across all Owner channels",
                 (error as { code?: unknown }).code === "control.ownerAccessDenied",
         );
     }
+});
+
+test("config sections support /config/network.update and /config/extensions/<id> CRUD", async (t) => {
+    const core = createObjectCore();
+    t.after(() => core.dispose());
+    const patches: Array<Readonly<Record<string, unknown>>> = [];
+    const registry = new ConfigRegistry([
+        {
+            defaultValue: { enabled: true },
+            id: "demo",
+            owner: { extensionId: "demo", generation: "gen-1", kind: "extension" },
+            schema: {
+                additionalProperties: false,
+                properties: { enabled: { type: "boolean" } },
+                required: ["enabled"],
+                type: "object",
+            },
+        },
+    ]);
+    core.registry.ensureState("/config/extensions/demo", "config.extension", null, "sqlite");
+    const specs = createConfigSectionControlObjects(
+        {
+            getConfigView: () => ({ network: { direct: true } }),
+            updateConfig: async () => ({}),
+            updateCorePaths: async (patch) => {
+                patches.push(patch);
+            },
+            updateMcpConfig: async () => ({}),
+            updateWebConfig: async () => ({}),
+            validateConfigDraft: () => ({}),
+        },
+        registry,
+        undefined,
+        core.registry,
+    );
+    const registered = registerControlObjects(core, specs);
+    t.after(registered.dispose);
+    const objectPort = createObjectRouteModule({ objectCore: core });
+    const invokeOp = objectPort.operations.find((entry) => entry.name === "invoke")!;
+    const ownerCtx = { subject: { id: "owner", kind: "local-owner" } } as never;
+
+    await invokeOp.handle(
+        {
+            id: "net-u",
+            name: "invoke",
+            payload: { input: { direct: false }, method: "update", path: "/config/network" },
+        },
+        ownerCtx,
+    );
+    assert.deepEqual(patches, [{ "network.direct": false }]);
+
+    assert.deepEqual(
+        await invokeOp.handle(
+            {
+                id: "ext-get",
+                name: "invoke",
+                payload: { method: "get", path: "/config/extensions/demo" },
+            },
+            ownerCtx,
+        ),
+        { enabled: true },
+    );
+    assert.deepEqual(
+        await invokeOp.handle(
+            {
+                id: "ext-val",
+                name: "invoke",
+                payload: {
+                    input: { enabled: false },
+                    method: "validate",
+                    path: "/config/extensions/demo",
+                },
+            },
+            ownerCtx,
+        ),
+        { valid: true, value: { enabled: false } },
+    );
+    await assert.rejects(
+        async () =>
+            await invokeOp.handle(
+                {
+                    id: "ext-bad",
+                    name: "invoke",
+                    payload: {
+                        input: { enabled: "nope" },
+                        method: "validate",
+                        path: "/config/extensions/demo",
+                    },
+                },
+                ownerCtx,
+            ),
+    );
+    assert.deepEqual(
+        await invokeOp.handle(
+            {
+                id: "ext-upd",
+                name: "invoke",
+                payload: {
+                    input: { enabled: false },
+                    method: "update",
+                    path: "/config/extensions/demo",
+                },
+            },
+            ownerCtx,
+        ),
+        { enabled: false },
+    );
+    assert.deepEqual(
+        await invokeOp.handle(
+            {
+                id: "ext-get2",
+                name: "invoke",
+                payload: { method: "get", path: "/config/extensions/demo" },
+            },
+            ownerCtx,
+        ),
+        { enabled: false },
+    );
 });

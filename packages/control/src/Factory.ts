@@ -920,6 +920,7 @@ export class ControlFactory {
                     getConfigView: () => configEditor.getConfigView(),
                     reload: reloadConfig,
                     updateConfig: (params) => configEditor.updateConfig(params),
+                    updateCorePaths: (patch) => configEditor.updateCorePaths(patch),
                     updateMcpConfig: (params) => configEditor.updateMcpConfig(params),
                     updateWebConfig: (params) => configEditor.updateWebConfig(params),
                     validateConfigDraft: (params) => configEditor.validateConfigDraft(params),

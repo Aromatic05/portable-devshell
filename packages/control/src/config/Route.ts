@@ -13,6 +13,15 @@ import {
     Input,
     type ControlObjectSpec,
 } from "@portable-devshell/shared";
+import { assertConfigDomainValue, type ConfigDomainDefinition } from "./domain/Registry.js";
+import { diffConfigPaths } from "./Path.js";
+
+export interface ExtensionConfigStateStore {
+    getState<T = JsonValue>(
+        path: string,
+    ): { get(): T; update(change: (value: T) => T): Promise<number> } | undefined;
+    notify(kind: "config", detail?: JsonValue, path?: string): number;
+}
 
 const CORE_SCHEMA_SECTIONS = new Set<ControlConfigJsonSchemaSection>([
     "control",
@@ -25,6 +34,7 @@ const CORE_SCHEMA_SECTIONS = new Set<ControlConfigJsonSchemaSection>([
 export interface ConfigDomainSchemaProvider {
     get(id: string):
         | {
+              readonly defaultValue?: Readonly<Record<string, JsonValue>>;
               readonly exports?: Readonly<Record<string, unknown>>;
               readonly id: string;
               readonly owner: unknown;
@@ -32,6 +42,7 @@ export interface ConfigDomainSchemaProvider {
           }
         | undefined;
     list(): readonly {
+        readonly defaultValue?: Readonly<Record<string, JsonValue>>;
         readonly exports?: Readonly<Record<string, unknown>>;
         readonly id: string;
         readonly owner: unknown;
@@ -43,6 +54,7 @@ export interface ConfigEditorPort {
     getConfigView(): JsonValue;
     reload?(): Promise<JsonValue>;
     updateConfig(params?: JsonValue): Promise<JsonValue>;
+    updateCorePaths?(patch: Readonly<Record<string, JsonValue>>): Promise<void>;
     updateMcpConfig(params?: JsonValue): Promise<JsonValue>;
     updateWebConfig(params?: JsonValue): Promise<JsonValue>;
     validateConfigDraft(params?: JsonValue): JsonValue;
@@ -144,6 +156,7 @@ export function createConfigSectionControlObjects(
     service: ConfigEditorPort | undefined,
     schemaRegistry?: ConfigDomainSchemaProvider,
     instanceLoadFailures?: () => readonly ControlInstanceLoadFailure[],
+    objectRegistry?: ExtensionConfigStateStore,
 ): readonly ControlObjectSpec[] {
     if (!service) return [];
     const section = (name: "control" | "mcp" | "web" | "network") =>
@@ -177,7 +190,25 @@ export function createConfigSectionControlObjects(
                                       await service.updateConfig({ control: input ?? {} }),
                               ),
                           }
-                        : {}),
+                        : name === "network" && service.updateCorePaths
+                          ? {
+                                update: ControlObject.ownerWrite(async (input) => {
+                                    const patch = Input.record(input, "config.network.update");
+                                    await service.updateCorePaths!(
+                                        Object.fromEntries(
+                                            Object.entries(patch).map(([k, v]) => [
+                                                `network.${k}`,
+                                                v,
+                                            ]),
+                                        ),
+                                    );
+                                    const view = service.getConfigView();
+                                    return (
+                                        Input.isRecord(view) ? (view.network ?? null) : null
+                                    ) as JsonValue;
+                                }),
+                            }
+                          : {}),
             },
         });
     const instances = ControlObject.define({
@@ -203,7 +234,7 @@ export function createConfigSectionControlObjects(
                     kind: "control",
                     methods: [
                         { name: "get", visibility: "owner" },
-                        { name: "update", visibility: "owner" },
+                        { mutating: true, name: "update", visibility: "owner" },
                         { name: "schema", visibility: "owner" },
                     ],
                     scope: "control",
@@ -245,5 +276,93 @@ export function createConfigSectionControlObjects(
             },
         ],
     });
-    return [section("control"), section("mcp"), section("web"), section("network"), instances];
+    const extensions = ControlObject.define({
+        objectId: "/config/extensions",
+        nodeKind: "collection",
+        methods: {
+            list: ControlObject.ownerRead(
+                () =>
+                    (schemaRegistry?.list() ?? [])
+                        .filter((d) => Input.isRecord(d.owner) && d.owner.kind === "extension")
+                        .map((d) => ({
+                            exports: d.exports ?? {},
+                            id: d.id,
+                            owner: d.owner,
+                        })) as unknown as JsonValue,
+            ),
+        },
+        extraDefinitions: [
+            {
+                definition: {
+                    id: "config.extension",
+                    kind: "control",
+                    methods: [
+                        { name: "get", visibility: "owner" },
+                        { name: "schema", visibility: "owner" },
+                        { name: "validate", visibility: "owner" },
+                        { name: "update", mutating: true, visibility: "owner" },
+                    ],
+                    scope: "control",
+                },
+                handler: async (handle, method, input) => {
+                    const id = handle.path.slice("/config/extensions/".length);
+                    if (method === "schema")
+                        return resolveControlConfigSchema({ domain: id }, schemaRegistry);
+                    const def = schemaRegistry?.get(id);
+                    if (!def)
+                        throw createRemoteError({
+                            code: controlErrorCodes.invalidTarget,
+                            message: `Unknown extension config domain "${id}".`,
+                            retryable: false,
+                        });
+                    const state = objectRegistry?.getState<Readonly<
+                        Record<string, JsonValue>
+                    > | null>(handle.path);
+                    const readCurrent = () =>
+                        (state?.get() ?? def.defaultValue ?? {}) as Readonly<
+                            Record<string, JsonValue>
+                        >;
+                    if (method === "get") return readCurrent() as unknown as JsonValue;
+                    const next = Input.record<Record<string, JsonValue>>(
+                        input,
+                        `config.extension.${method}`,
+                    );
+                    try {
+                        assertConfigDomainValue(def as ConfigDomainDefinition, next);
+                    } catch (err) {
+                        throw createRemoteError({
+                            code: controlErrorCodes.invalidTarget,
+                            message: err instanceof Error ? err.message : String(err),
+                            retryable: false,
+                        });
+                    }
+                    if (method === "validate")
+                        return { valid: true, value: next } as unknown as JsonValue;
+                    if (method === "update") {
+                        if (!state)
+                            throw createRemoteError({
+                                code: controlErrorCodes.invalidTarget,
+                                message: `Extension config state is unavailable: ${id}`,
+                                retryable: false,
+                            });
+                        const previous = readCurrent();
+                        await state.update(() => next);
+                        const changed = [...new Set(diffConfigPaths(previous, next, id))].sort();
+                        if (changed.length > 0)
+                            objectRegistry?.notify("config", { paths: changed }, "/config");
+                        return next as unknown as JsonValue;
+                    }
+                    throw Errors.invalidTarget(`Unsupported config.extension method: ${method}`);
+                },
+            },
+        ],
+    });
+    return [
+        section("control"),
+        section("mcp"),
+        section("web"),
+        section("network"),
+        instances,
+        extensions,
+    ];
 }
