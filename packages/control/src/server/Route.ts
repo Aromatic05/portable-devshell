@@ -544,6 +544,8 @@ function createReverseControlObject(service?: ReverseCredentials): ControlObject
         Input.string(Input.isRecord(params) ? params[field] : undefined, label, undefined, () =>
             Errors.invalidTarget(label),
         );
+    const reqInstance = (params: JsonValue | undefined): string =>
+        reqStr(params, "instance", "Reverse connection operation requires instance.");
     return ControlObject.define({
         objectId: "/network/reverse",
         nodeKind: "state",
@@ -553,13 +555,7 @@ function createReverseControlObject(service?: ReverseCredentials): ControlObject
             ),
             createCode: ControlObject.ownerWrite(
                 async (input) =>
-                    (await conn().createDeviceCode(
-                        reqStr(
-                            input,
-                            "instance",
-                            "Reverse connection operation requires instance.",
-                        ),
-                    )) as unknown as JsonValue,
+                    (await conn().createDeviceCode(reqInstance(input))) as unknown as JsonValue,
             ),
             createInvite: ControlObject.ownerWrite(async (input) => {
                 if (input !== undefined && input !== null && !Input.isRecord(input))
@@ -585,23 +581,11 @@ function createReverseControlObject(service?: ReverseCredentials): ControlObject
             ),
             revokeToken: ControlObject.ownerWrite(
                 async (input) =>
-                    (await conn().revokeDeviceToken(
-                        reqStr(
-                            input,
-                            "instance",
-                            "Reverse connection operation requires instance.",
-                        ),
-                    )) as unknown as JsonValue,
+                    (await conn().revokeDeviceToken(reqInstance(input))) as unknown as JsonValue,
             ),
             rotateToken: ControlObject.ownerWrite(
                 async (input) =>
-                    (await conn().rotateDeviceToken(
-                        reqStr(
-                            input,
-                            "instance",
-                            "Reverse connection operation requires instance.",
-                        ),
-                    )) as unknown as JsonValue,
+                    (await conn().rotateDeviceToken(reqInstance(input))) as unknown as JsonValue,
             ),
             startMigration: ControlObject.ownerWrite(async (input) => {
                 const controllerUrl = reqStr(

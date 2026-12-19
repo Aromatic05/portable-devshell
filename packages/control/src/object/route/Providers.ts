@@ -5,7 +5,6 @@ import {
     createRemoteError,
     createToolTransport,
     extractToolResultPresentation,
-    resolveInstanceControlPermissions,
     toConfigView,
     type ControlInstanceAdminOperation,
     type Endpoint,
@@ -16,7 +15,10 @@ import {
     compileCapabilityToObjectDefinition,
     type CanonicalCapabilityObjectDescriptor,
 } from "@portable-devshell/extension/capability";
-import { validateDelegatedInstanceSecurity } from "../../instance/Public.js";
+import {
+    resolveEntryInstanceControlPermissions,
+    validateDelegatedInstanceSecurity,
+} from "../../instance/Public.js";
 import type { ToolCallRegistry } from "../../toolcall/Api.js";
 import type {
     CodeAudience,
@@ -211,14 +213,10 @@ export function createControlCodeObjectProvider(
         }
         const cfg = options.config?.().instances.find((i) => i.name === entryName);
         const rt = cfg === undefined ? options.instances.get(entryName) : undefined;
-        const controlInstances = cfg
-            ? cfg.enabled
-                ? resolveInstanceControlPermissions(cfg.security)
-                : []
-            : rt
-              ? (rt.config.controlInstances ??
-                resolveInstanceControlPermissions({ remote: rt.config.remoteAcl }))
-              : [];
+        const controlInstances = resolveEntryInstanceControlPermissions({
+            configured: cfg,
+            runtime: rt,
+        });
         return { controlInstances, entryName, remoteAcl };
     };
 

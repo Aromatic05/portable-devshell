@@ -690,6 +690,15 @@ export class ControlServer {
         });
         let offTransportClose: (() => void) | undefined;
         let offTransportOpen: (() => void) | undefined;
+        const cleanup = () => {
+            offTransportOpen?.();
+            offTransportClose?.();
+            endpoint.setExternalForwarder(undefined);
+            if (this.#workerEndpoints.get(workerHost) === endpoint) {
+                this.#workerEndpoints.delete(workerHost);
+            }
+            unregisterNode();
+        };
         try {
             this.#workerEndpoints.set(workerHost, endpoint);
             // Star-topology switch: hook this Worker Endpoint once into the central
@@ -720,24 +729,9 @@ export class ControlServer {
             offTransportOpen = endpoint.onTransportOpen(initializeTrust);
             if (endpoint.connected) initializeTrust();
         } catch (error) {
-            offTransportOpen?.();
-            offTransportClose?.();
-            endpoint.setExternalForwarder(undefined);
-            if (this.#workerEndpoints.get(workerHost) === endpoint) {
-                this.#workerEndpoints.delete(workerHost);
-            }
-            unregisterNode();
+            cleanup();
             throw error;
         }
-        const cleanup = () => {
-            offTransportOpen?.();
-            offTransportClose?.();
-            endpoint.setExternalForwarder(undefined);
-            if (this.#workerEndpoints.get(workerHost) === endpoint) {
-                this.#workerEndpoints.delete(workerHost);
-            }
-            unregisterNode();
-        };
         this.#peerWorkerCleanups.set(workerHost, cleanup);
         return cleanup;
     }
@@ -784,48 +778,42 @@ export class ControlServer {
             unregister();
         }
         const failures: unknown[] = [];
-        try {
-            this.#artifactUninstall?.();
-        } catch (error) {
-            failures.push(error);
+        const steps: Array<() => unknown> = [
+            () => {
+                const uninstall = this.#artifactUninstall;
+                this.#artifactUninstall = undefined;
+                uninstall?.();
+            },
+            () => this.#reverseIngress?.uninstall(),
+            () => this.#reverseDirectHost?.stop(),
+            () => {
+                const lease = this.#artifactHttp;
+                this.#artifactHttp = undefined;
+                return lease?.dispose();
+            },
+            () => {
+                const lease = this.#reverseHttp;
+                this.#reverseHttp = undefined;
+                return lease?.dispose();
+            },
+            () => this.#reverseCredentials?.stopInviteCleanup(),
+            () => this.#internalControlEndpoint.close(),
+            () => this.#transport.close(),
+            () => this.#web.stopHost(),
+            () => this.#web.stop(),
+            () => this.#mcp.stop(),
+            () => this.#http.close(),
+            () => this.#reverseIngress?.stop(),
+            () => this.#routes.dispose(),
+            () => this.#socketListener.removeEndpoint(),
+        ];
+        for (const step of steps) {
+            try {
+                await step();
+            } catch (error) {
+                failures.push(error);
+            }
         }
-        this.#artifactUninstall = undefined;
-        try {
-            this.#reverseIngress?.uninstall();
-        } catch (error) {
-            failures.push(error);
-        }
-        await this.#reverseDirectHost?.stop().catch((error) => failures.push(error));
-        await this.#artifactHttp?.dispose().catch((error) => failures.push(error));
-        await this.#reverseHttp?.dispose().catch((error) => failures.push(error));
-        await this.#reverseCredentials?.stopInviteCleanup().catch((error) => failures.push(error));
-        this.#artifactHttp = undefined;
-        this.#reverseHttp = undefined;
-        try {
-            this.#internalControlEndpoint.close();
-        } catch (error) {
-            failures.push(error);
-        }
-        await this.#transport.close().catch((error) => failures.push(error));
-        await this.#web.stopHost().catch((error) => failures.push(error));
-        try {
-            this.#web.stop();
-        } catch (error) {
-            failures.push(error);
-        }
-        await this.#mcp.stop().catch((error) => failures.push(error));
-        await this.#http.close().catch((error) => failures.push(error));
-        try {
-            this.#reverseIngress?.stop();
-        } catch (error) {
-            failures.push(error);
-        }
-        try {
-            this.#routes.dispose();
-        } catch (error) {
-            failures.push(error);
-        }
-        await this.#socketListener.removeEndpoint().catch((error) => failures.push(error));
         if (failures.length > 0) {
             throw new AggregateError(failures, "Control server runtime failed to stop cleanly.");
         }

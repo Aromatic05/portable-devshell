@@ -387,17 +387,20 @@ export class SandboxCapabilityDispatcher {
                 )) as SandboxCapabilityOutput<`instanceManage.${Op}`>;
             };
         const transferById =
-            <Op extends "cancelTransfer" | "waitForTransfer">(
+            <Op extends "cancelTransfer" | "getTransfer" | "waitForTransfer">(
                 op: Op,
             ): CapabilityHandler<`artifacts.${Op}`> =>
             async (ctx, input) => {
                 const transferId = readStringField(input, "transferId");
                 const scope = resolveArtifactScope(ctx, `artifacts.${op}`);
-                if (
-                    scope.kind === "model" &&
-                    !isTransferVisible(scope, await options.artifacts.getTransfer(transferId))
-                ) {
-                    throw new Error(`Artifact transfer ${transferId} was not found.`);
+                if (op === "getTransfer" || scope.kind === "model") {
+                    const record = await options.artifacts.getTransfer(transferId);
+                    if (scope.kind === "model" && !isTransferVisible(scope, record)) {
+                        throw new Error(`Artifact transfer ${transferId} was not found.`);
+                    }
+                    if (op === "getTransfer") {
+                        return record as SandboxCapabilityOutput<`artifacts.${Op}`>;
+                    }
                 }
                 return (await options.artifacts[op](
                     transferId,
@@ -465,14 +468,7 @@ export class SandboxCapabilityDispatcher {
                         : scopedArtifacts.createShare(p, own);
                 },
             ),
-            "artifacts.getTransfer": async (ctx, input) => {
-                const transferId = readStringField(input, "transferId");
-                const scope = resolveArtifactScope(ctx, "artifacts.getTransfer");
-                const record = await options.artifacts.getTransfer(transferId);
-                if (scope.kind === "model" && !isTransferVisible(scope, record))
-                    throw new Error(`Artifact transfer ${transferId} was not found.`);
-                return record;
-            },
+            "artifacts.getTransfer": transferById("getTransfer"),
             "artifacts.inspectDirectory": bySpec(
                 "artifacts.inspectDirectory",
                 { artifactId: "ne", instance: "ne" },

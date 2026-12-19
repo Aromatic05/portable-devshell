@@ -27,9 +27,33 @@ import type {
 } from "@portable-devshell/extension/worker";
 
 import { projectExtensionCapabilities } from "../../api/cap/Projection.js";
-import type { SandboxCapabilityRequester, SandboxWorkerOpenInput } from "../bridge/Protocol.js";
+import type {
+    SandboxCapabilityOp,
+    SandboxCapabilityRequester,
+    SandboxWorkerOpenInput,
+} from "../bridge/Protocol.js";
 import { createSandboxDatabaseCapability } from "../Database.js";
 import type { SandboxProcessRuntimeManager } from "./ProcessRuntime.js";
+
+function bindOps<T>(
+    request: SandboxCapabilityRequester,
+    prefix: string,
+    specs: Record<string, 0 | string | readonly [string, string]>,
+    extra?: Partial<T>,
+): T {
+    const call = request as (op: SandboxCapabilityOp, input?: unknown) => Promise<unknown>;
+    const out: Record<string, unknown> = { ...(extra as Record<string, unknown> | undefined) };
+    for (const [method, spec] of Object.entries(specs)) {
+        const op = `${prefix}.${method}` as SandboxCapabilityOp;
+        out[method] =
+            spec === 0
+                ? () => call(op)
+                : typeof spec === "string"
+                  ? (a: unknown) => call(op, { [spec]: a })
+                  : (a: unknown, b: unknown) => call(op, { [spec[0]]: a, [spec[1]]: b });
+    }
+    return Object.freeze(out) as T;
+}
 
 export function createSandboxWorkerCapabilityClients(options: {
     declaredCapabilities: readonly ExtensionCapability[];
@@ -46,56 +70,65 @@ export function createSandboxWorkerCapabilityClients(options: {
         options.declaredCapabilities,
         {
             artifacts: () =>
-                Object.freeze<ExtensionArtifactCapability>({
-                    cancelTransfer: (transferId) =>
-                        request("artifacts.cancelTransfer", { transferId }),
-                    commitDirectory: (input) =>
-                        request("artifacts.commitDirectory", {
-                            ...input,
-                            ...Input.compact({
-                                entries: input.entries?.map((entry) => ({ ...entry })),
+                bindOps<ExtensionArtifactCapability>(
+                    request,
+                    "artifacts",
+                    {
+                        cancelTransfer: "transferId",
+                        getTransfer: "transferId",
+                        inspectDirectory: ["instance", "artifactId"],
+                        listDirectories: "instance",
+                        listShares: 0,
+                        listTransfers: 0,
+                        retainText: ["instance", "text"],
+                        revokeShare: "shareId",
+                        waitForTransfer: "transferId",
+                    },
+                    {
+                        commitDirectory: (input) =>
+                            request("artifacts.commitDirectory", {
+                                ...input,
+                                ...Input.compact({
+                                    entries: input.entries?.map((entry) => ({ ...entry })),
+                                }),
                             }),
-                        }),
-                    createShare: (input) =>
-                        request("artifacts.createShare", { ...input, source: { ...input.source } }),
-                    getTransfer: (transferId) => request("artifacts.getTransfer", { transferId }),
-                    inspectDirectory: (instance, artifactId) =>
-                        request("artifacts.inspectDirectory", { artifactId, instance }),
-                    listDirectories: (instance) =>
-                        request("artifacts.listDirectories", { instance }),
-                    listShares: () => request("artifacts.listShares"),
-                    listTransfers: () => request("artifacts.listTransfers"),
-                    retainText: (instance, text) =>
-                        request("artifacts.retainText", { instance, text }),
-                    revokeShare: (shareId) => request("artifacts.revokeShare", { shareId }),
-                    startTransfer: (input) =>
-                        request("artifacts.startTransfer", {
-                            ...input,
-                            source: { ...input.source },
-                            target: { ...input.target },
-                        }),
-                    waitForTransfer: (transferId) =>
-                        request("artifacts.waitForTransfer", { transferId }),
-                }),
-            assets: () =>
-                Object.freeze<ExtensionAssetCapability>({
-                    installBundle: (sourcePath) => request("assets.installBundle", { sourcePath }),
-                    installDirectory: (sourcePath) =>
-                        request("assets.installDirectory", { sourcePath }),
-                    listBundles: () => request("assets.listBundles"),
-                    projectBundle: (input) =>
-                        request(
-                            "assets.projectBundle",
-                            {
-                                generation: input.generation,
-                                ...Input.compact({ overwrite: input.overwrite }),
+                        createShare: (input) =>
+                            request("artifacts.createShare", {
+                                ...input,
+                                source: { ...input.source },
+                            }),
+                        startTransfer: (input) =>
+                            request("artifacts.startTransfer", {
+                                ...input,
+                                source: { ...input.source },
                                 target: { ...input.target },
-                            },
-                            { signal: input.signal },
-                        ),
-                    removeBundle: (generation) => request("assets.removeBundle", { generation }),
-                    resolveBundle: (generation) => request("assets.resolveBundle", { generation }),
-                }),
+                            }),
+                    },
+                ),
+            assets: () =>
+                bindOps<ExtensionAssetCapability>(
+                    request,
+                    "assets",
+                    {
+                        installBundle: "sourcePath",
+                        installDirectory: "sourcePath",
+                        listBundles: 0,
+                        removeBundle: "generation",
+                        resolveBundle: "generation",
+                    },
+                    {
+                        projectBundle: (input) =>
+                            request(
+                                "assets.projectBundle",
+                                {
+                                    generation: input.generation,
+                                    ...Input.compact({ overwrite: input.overwrite }),
+                                    target: { ...input.target },
+                                },
+                                { signal: input.signal },
+                            ),
+                    },
+                ),
             configCore: () => createConfigClient("configCore", request, configCoreListeners),
             contextObserve: () =>
                 Object.freeze<ExtensionContextObserveCapability>({
@@ -112,15 +145,15 @@ export function createSandboxWorkerCapabilityClients(options: {
                         }),
                 }),
             instanceManage: () =>
-                Object.freeze<ExtensionInstanceManageCapability>({
-                    create: (draft) => request("instanceManage.create", { draft }),
-                    createSchema: () => request("instanceManage.createSchema"),
-                    delete: (name) => request("instanceManage.delete", { name }),
-                    disable: (name) => request("instanceManage.disable", { name }),
-                    enable: (name) => request("instanceManage.enable", { name }),
-                    start: (name) => request("instanceManage.start", { name }),
-                    stop: (name) => request("instanceManage.stop", { name }),
-                    validateCreate: (draft) => request("instanceManage.validateCreate", { draft }),
+                bindOps<ExtensionInstanceManageCapability>(request, "instanceManage", {
+                    create: "draft",
+                    createSchema: 0,
+                    delete: "name",
+                    disable: "name",
+                    enable: "name",
+                    start: "name",
+                    stop: "name",
+                    validateCreate: "draft",
                 }),
             instanceObserve: () => createInstanceObserveCapability(request),
             objects: () =>
@@ -157,10 +190,10 @@ export function createSandboxWorkerCapabilityClients(options: {
                 }),
             processes: () => options.processRuntime.createCapability(request),
             secrets: () =>
-                Object.freeze<ExtensionSecretCapability>({
-                    get: (key) => request("secrets.get", { key }),
-                    has: (key) => request("secrets.has", { key }),
-                    list: () => request("secrets.list"),
+                bindOps<ExtensionSecretCapability>(request, "secrets", {
+                    get: "key",
+                    has: "key",
+                    list: 0,
                 }),
             toolCallHistory: () =>
                 Object.freeze<ToolCallHistoryCapability>({
@@ -217,57 +250,62 @@ function createConfigClient(
 function createInstanceObserveCapability(
     request: SandboxCapabilityRequester,
 ): ExtensionInstanceObserveCapability {
-    return Object.freeze<ExtensionInstanceObserveCapability>({
-        list: () => request("instanceObserve.list"),
-        listEnvs: () => request("instanceObserve.listEnvs"),
-        resolveEnv: async (instance, workspace) =>
-            (await request("instanceObserve.resolveEnv", { instance, workspace })) ?? undefined,
-        readLogs: (name, query) =>
-            request("instanceObserve.readLogs", {
-                name,
-                ...Input.compact({ query: query === undefined ? undefined : { ...query } }),
-            }),
-        refresh: (name) => request("instanceObserve.refresh", { name }),
-        snapshot: (name) => request("instanceObserve.snapshot", { name }),
-        watchEvents: async (name, watch) => {
-            const deliveryAbort = new AbortController();
-            const signal = AbortSignal.any([watch.signal, deliveryAbort.signal]);
-            let delivery = Promise.resolve();
-            let deliveryFailure: Error | undefined;
-            try {
-                await request(
-                    "instanceObserve.watchEvents",
-                    {
-                        ...Input.compact({
-                            eventTypes:
-                                watch.eventTypes === undefined ? undefined : [...watch.eventTypes],
-                        }),
-                        fromSeq: watch.fromSeq,
-                        name,
-                        seed: watch.onSeed !== undefined,
-                    },
-                    {
-                        onProgress: (progress) => {
-                            delivery = delivery
-                                .then(() => deliverInstanceWatchProgress(watch, progress))
-                                .catch((error: unknown) => {
-                                    deliveryFailure ??=
-                                        error instanceof Error ? error : new Error(String(error));
-                                    deliveryAbort.abort(deliveryFailure);
-                                });
+    return bindOps<ExtensionInstanceObserveCapability>(
+        request,
+        "instanceObserve",
+        { list: 0, listEnvs: 0, refresh: "name", snapshot: "name" },
+        {
+            resolveEnv: async (instance, workspace) =>
+                (await request("instanceObserve.resolveEnv", { instance, workspace })) ?? undefined,
+            readLogs: (name, query) =>
+                request("instanceObserve.readLogs", {
+                    name,
+                    ...Input.compact({ query: query === undefined ? undefined : { ...query } }),
+                }),
+            watchEvents: async (name, watch) => {
+                const deliveryAbort = new AbortController();
+                const signal = AbortSignal.any([watch.signal, deliveryAbort.signal]);
+                let delivery = Promise.resolve();
+                let deliveryFailure: Error | undefined;
+                try {
+                    await request(
+                        "instanceObserve.watchEvents",
+                        {
+                            ...Input.compact({
+                                eventTypes:
+                                    watch.eventTypes === undefined
+                                        ? undefined
+                                        : [...watch.eventTypes],
+                            }),
+                            fromSeq: watch.fromSeq,
+                            name,
+                            seed: watch.onSeed !== undefined,
                         },
-                        signal,
-                    },
-                );
-            } catch (error) {
+                        {
+                            onProgress: (progress) => {
+                                delivery = delivery
+                                    .then(() => deliverInstanceWatchProgress(watch, progress))
+                                    .catch((error: unknown) => {
+                                        deliveryFailure ??=
+                                            error instanceof Error
+                                                ? error
+                                                : new Error(String(error));
+                                        deliveryAbort.abort(deliveryFailure);
+                                    });
+                            },
+                            signal,
+                        },
+                    );
+                } catch (error) {
+                    await delivery;
+                    if (deliveryFailure !== undefined) throw deliveryFailure;
+                    throw error;
+                }
                 await delivery;
                 if (deliveryFailure !== undefined) throw deliveryFailure;
-                throw error;
-            }
-            await delivery;
-            if (deliveryFailure !== undefined) throw deliveryFailure;
+            },
         },
-    });
+    );
 }
 
 function createWorkerCapability(

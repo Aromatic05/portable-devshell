@@ -285,33 +285,26 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
 
     async dispose(): Promise<void> {
         if (this.#closing) return;
-        if (this.#faulted !== undefined) {
-            const cleanupFailure = await this.#closeManagedResources();
-            this.#processes.releaseSubscriptions();
-            this.#releaseConfigSubscription();
-            this.#closing = true;
-            await this.#terminate();
-            if (cleanupFailure !== undefined) throw cleanupFailure;
-            return;
-        }
         let timer: NodeJS.Timeout | undefined;
         let failure: Error | undefined;
-        try {
-            await Promise.race([
-                this.#invoke({ kind: "deactivate" }),
-                new Promise<never>((_resolve, reject) => {
-                    timer = setTimeout(() => {
-                        reject(
-                            new Error(
-                                `Extension sandbox disposal timed out after ${DEFAULT_DISPOSE_TIMEOUT_MS}ms.`,
-                            ),
-                        );
-                    }, DEFAULT_DISPOSE_TIMEOUT_MS);
-                }),
-            ]);
-        } catch (error) {
-            failure = Errors.toError(error);
-            this.#fault(failure);
+        if (this.#faulted === undefined) {
+            try {
+                await Promise.race([
+                    this.#invoke({ kind: "deactivate" }),
+                    new Promise<never>((_resolve, reject) => {
+                        timer = setTimeout(() => {
+                            reject(
+                                new Error(
+                                    `Extension sandbox disposal timed out after ${DEFAULT_DISPOSE_TIMEOUT_MS}ms.`,
+                                ),
+                            );
+                        }, DEFAULT_DISPOSE_TIMEOUT_MS);
+                    }),
+                ]);
+            } catch (error) {
+                failure = Errors.toError(error);
+                this.#fault(failure);
+            }
         }
         if (timer !== undefined) clearTimeout(timer);
         const cleanupFailure = await this.#closeManagedResources();
@@ -615,24 +608,22 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
         this.#capabilityControllers.clear();
         this.#processes.releaseSubscriptions();
         this.#releaseConfigSubscription();
-        void this.#sessions.closeAll().catch((cleanupError: unknown) => {
-            this.#logger.warn(
-                "Extension sandbox Worker sessions did not close cleanly after a fault.",
-                {
-                    error:
-                        cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
-                },
-            );
-        });
-        void this.#workerProcesses.closeAll().catch((cleanupError: unknown) => {
-            this.#logger.warn(
-                "Extension sandbox Worker processes did not close cleanly after a fault.",
-                {
-                    error:
-                        cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
-                },
-            );
-        });
+        for (const [label, close] of [
+            ["sessions", () => this.#sessions.closeAll()],
+            ["processes", () => this.#workerProcesses.closeAll()],
+        ] as const) {
+            void close().catch((cleanupError: unknown) => {
+                this.#logger.warn(
+                    `Extension sandbox Worker ${label} did not close cleanly after a fault.`,
+                    {
+                        error:
+                            cleanupError instanceof Error
+                                ? cleanupError.message
+                                : String(cleanupError),
+                    },
+                );
+            });
+        }
         this.#onFault?.(error);
         void this.#terminate();
     }

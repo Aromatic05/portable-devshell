@@ -37,46 +37,30 @@ export class ArtifactHostBridge {
     }
 
     endpointFor(context: ArtifactHostAccessContext): WorkerArtifactApi {
+        const unsupported = (message: string): Promise<never> =>
+            Promise.reject(
+                createRemoteError({
+                    code: "artifact.hostHandleUnsupported",
+                    message,
+                    retryable: false,
+                }),
+            );
+        const directoryUnsupported = () =>
+            unsupported("Directory Artifacts require a Worker instance.");
         return {
-            commitDirectory: async () => {
-                throw createRemoteError({
-                    code: "artifact.hostHandleUnsupported",
-                    message: "Directory Artifacts require a Worker instance.",
-                    retryable: false,
-                });
-            },
-            inspectDirectory: async () => {
-                throw createRemoteError({
-                    code: "artifact.hostHandleUnsupported",
-                    message: "Directory Artifacts require a Worker instance.",
-                    retryable: false,
-                });
-            },
-            listDirectories: async () => {
-                throw createRemoteError({
-                    code: "artifact.hostHandleUnsupported",
-                    message: "Directory Artifacts require a Worker instance.",
-                    retryable: false,
-                });
-            },
-            retainText: async () => {
-                throw createRemoteError({
-                    code: "artifact.hostHandleUnsupported",
-                    message: "Retained tool-result text requires a Worker instance.",
-                    retryable: false,
-                });
-            },
+            commitDirectory: directoryUnsupported,
+            inspectDirectory: directoryUnsupported,
+            listDirectories: directoryUnsupported,
+            retainText: () => unsupported("Retained tool-result text requires a Worker instance."),
             abortArtifactReceive: async (receiveId) => await this.#receives.abort(receiveId),
             beginArtifactReceive: async (input) => await this.#receives.begin(input),
             closeArtifactPayload: async (payloadId) => await this.#payloads.close(payloadId),
             finishArtifactReceive: async (receiveId) => await this.#receives.finish(receiveId),
             openArtifactPayload: async (input) => {
                 if ("handle" in input && input.handle !== undefined) {
-                    throw createRemoteError({
-                        code: "artifact.hostHandleUnsupported",
-                        message: "Artifact handles cannot use the host pseudo-instance.",
-                        retryable: false,
-                    });
+                    return await unsupported(
+                        "Artifact handles cannot use the host pseudo-instance.",
+                    );
                 }
                 if (!("path" in input) || input.path === undefined) {
                     throw createRemoteError({

@@ -8,30 +8,22 @@ import {
 import type {
     ExtensionArtifactCapability,
     ExtensionArtifactDirectoryCommitInput,
-    ExtensionArtifactDirectoryRecord,
     ExtensionArtifactShareInput,
-    ExtensionArtifactShareRecord,
-    ExtensionArtifactShareRevokeResult,
     ExtensionArtifactTransferInput,
-    ExtensionArtifactTransferRecord,
-    ExtensionArtifactTransferResult,
 } from "@portable-devshell/extension/artifact";
 import type {
-    ExtensionAssetBundle,
+    ExtensionAssetCapability,
     ExtensionAssetProjectionInput,
-    ExtensionAssetProjectionResult,
 } from "@portable-devshell/extension/asset";
 import type {
+    ExtensionContextObserveCapability,
     ExtensionContextQuery,
-    ExtensionContextRecord,
 } from "@portable-devshell/extension/context";
 import type { ExtensionSqlCommand, ExtensionSqlRow } from "@portable-devshell/extension/database";
 import type {
-    ExtensionInstanceCreateResult,
-    ExtensionInstanceLogEntry,
     ExtensionInstanceLogQuery,
-    ExtensionInstanceRecord,
-    ExtensionInstanceSnapshot,
+    ExtensionInstanceManageCapability,
+    ExtensionInstanceObserveCapability,
     ExtensionWorkspaceEnvRecord,
 } from "@portable-devshell/extension/instance";
 import type { ExtensionObjectCallContext } from "@portable-devshell/extension/object";
@@ -39,13 +31,10 @@ import type {
     ExtensionProcessExit,
     ExtensionProcessStartInput,
 } from "@portable-devshell/extension/process";
+import type { ExtensionSecretCapability } from "@portable-devshell/extension/secret";
 import type {
-    ExtensionSecretMetadata,
-    ExtensionSecretValue,
-} from "@portable-devshell/extension/secret";
-import type {
+    ToolCallHistoryCapability,
     ToolCallHistoryQuery,
-    ToolCallHistoryRecord,
 } from "@portable-devshell/extension/toolcall";
 import type {
     ExtensionWorkerEnvironment,
@@ -158,151 +147,129 @@ export interface SandboxWorkerCallInput {
     toolName: string;
 }
 
-interface SandboxCapabilityMap {
-    "artifacts.cancelTransfer": {
-        input: { transferId: string };
-        output: ExtensionArtifactTransferResult;
+type Op<Input, Output> = { input: Input; output: Output };
+type CapOut<T, K extends keyof T> = T[K] extends (...a: never[]) => infer R ? Awaited<R> : never;
+type CapOps<P extends string, T, In extends Partial<Record<keyof T, unknown>>> = {
+    [K in keyof In & keyof T & string as `${P}.${K}`]: Op<In[K], CapOut<T, K>>;
+};
+type ConfigOps<P extends string> = {
+    [K in `${P}.get`]: Op<{ path: string }, ExtensionJsonValue | undefined>;
+} & { [K in `${P}.update`]: Op<SandboxConfigUpdateInput, void> };
+type WorkerOps<P extends string> = {
+    [K in `${P}.callTool`]: Op<SandboxWorkerCallInput, ExtensionJsonValue>;
+} & {
+    [K in `${P}.closeSession`]: Op<{ sessionId: string }, void>;
+} & {
+    [K in `${P}.openSession`]: Op<SandboxWorkerOpenInput, ExtensionSandboxWorkerSessionDescriptor>;
+};
+
+type SandboxCapabilityMap = CapOps<
+    "artifacts",
+    ExtensionArtifactCapability,
+    {
+        cancelTransfer: { transferId: string };
+        commitDirectory: ExtensionArtifactDirectoryCommitInput;
+        createShare: ExtensionArtifactShareInput;
+        getTransfer: { transferId: string };
+        inspectDirectory: { artifactId: string; instance: string };
+        listDirectories: { instance: string };
+        listShares: undefined;
+        listTransfers: undefined;
+        retainText: { instance: string; text: string };
+        revokeShare: { shareId: string };
+        startTransfer: SandboxArtifactTransferInput;
+        waitForTransfer: { transferId: string };
+    }
+> &
+    CapOps<
+        "assets",
+        ExtensionAssetCapability,
+        {
+            installBundle: { sourcePath: string };
+            installDirectory: { sourcePath: string };
+            listBundles: undefined;
+            projectBundle: Omit<ExtensionAssetProjectionInput, "signal">;
+            removeBundle: { generation: string };
+            resolveBundle: { generation: string };
+        }
+    > &
+    ConfigOps<"config"> &
+    ConfigOps<"configCore"> &
+    CapOps<
+        "contextObserve",
+        ExtensionContextObserveCapability,
+        { list: ExtensionContextQuery | undefined }
+    > &
+    CapOps<
+        "instanceManage",
+        ExtensionInstanceManageCapability,
+        {
+            create: { draft: ExtensionJsonValue };
+            createSchema: undefined;
+            delete: { name: string };
+            disable: { name: string };
+            enable: { name: string };
+            start: { name: string };
+            stop: { name: string };
+            validateCreate: { draft: ExtensionJsonValue };
+        }
+    > &
+    CapOps<
+        "instanceObserve",
+        ExtensionInstanceObserveCapability,
+        {
+            list: undefined;
+            readLogs: { name: string; query?: ExtensionInstanceLogQuery };
+            refresh: { name: string };
+            snapshot: { name: string };
+            watchEvents: {
+                eventTypes?: readonly string[];
+                fromSeq: number;
+                name: string;
+                seed?: boolean;
+            };
+        }
+    > &
+    CapOps<
+        "secrets",
+        ExtensionSecretCapability,
+        { get: { key: string }; has: { key: string }; list: undefined }
+    > &
+    CapOps<
+        "toolCallHistory",
+        ToolCallHistoryCapability,
+        { listInstances: undefined; read: { instance: string; query?: ToolCallHistoryQuery } }
+    > &
+    WorkerOps<"workerDelegate"> &
+    WorkerOps<"workerExecute"> & {
+        "database.begin": Op<{ id: string }, string>;
+        "database.close": Op<{ id: string }, void>;
+        "database.end": Op<{ commit: boolean; id: string; transaction: string }, void>;
+        "database.execute": Op<
+            ExtensionSqlCommand & { id: string; transaction?: string },
+            ExtensionSqlRow | ExtensionSqlRow[] | { changes: number } | null
+        >;
+        "database.open": Op<{ name: string }, string>;
+        "instanceEventPublish.appendEvent": Op<
+            { data?: ExtensionJsonValue; name: string; type: string },
+            void
+        >;
+        "instanceObserve.listEnvs": Op<undefined, readonly ExtensionWorkspaceEnvRecord[]>;
+        "instanceObserve.resolveEnv": Op<
+            { instance: string; workspace: string },
+            ExtensionWorkspaceEnvRecord | null
+        >;
+        "objects.has": Op<{ method?: string; path: string }, boolean>;
+        "objects.invoke": Op<SandboxObjectInvokeInput, ExtensionJsonValue | undefined>;
+        "processes.send": Op<SandboxProcessSendInput, void>;
+        "processes.start": Op<SandboxProcessStartInput, ExtensionSandboxProcessDescriptor>;
+        "processes.terminate": Op<SandboxProcessTerminateInput, void>;
+        "workerProcesses.close": Op<{ processId: string }, void>;
+        "workerProcesses.finish": Op<{ processId: string }, void>;
+        "workerProcesses.read": Op<{ processId: string }, string | undefined>;
+        "workerProcesses.start": Op<ExtensionWorkerProcessStartInput, string>;
+        "workerProcesses.write": Op<{ data: string; processId: string }, void>;
     };
-    "artifacts.commitDirectory": {
-        input: ExtensionArtifactDirectoryCommitInput;
-        output: ExtensionArtifactDirectoryRecord;
-    };
-    "artifacts.createShare": {
-        input: ExtensionArtifactShareInput;
-        output: ExtensionArtifactShareRecord;
-    };
-    "artifacts.getTransfer": {
-        input: { transferId: string };
-        output: ExtensionArtifactTransferRecord;
-    };
-    "artifacts.inspectDirectory": {
-        input: { artifactId: string; instance: string };
-        output: ExtensionArtifactDirectoryRecord | undefined;
-    };
-    "artifacts.listDirectories": {
-        input: { instance: string };
-        output: readonly ExtensionArtifactDirectoryRecord[];
-    };
-    "artifacts.listShares": { input: undefined; output: readonly ExtensionArtifactShareRecord[] };
-    "artifacts.listTransfers": {
-        input: undefined;
-        output: readonly ExtensionArtifactTransferRecord[];
-    };
-    "artifacts.retainText": {
-        input: { instance: string; text: string };
-        output: Awaited<ReturnType<ExtensionArtifactCapability["retainText"]>>;
-    };
-    "artifacts.revokeShare": {
-        input: { shareId: string };
-        output: ExtensionArtifactShareRevokeResult;
-    };
-    "artifacts.startTransfer": {
-        input: SandboxArtifactTransferInput;
-        output: ExtensionArtifactTransferResult;
-    };
-    "artifacts.waitForTransfer": {
-        input: { transferId: string };
-        output: ExtensionArtifactTransferRecord;
-    };
-    "assets.installBundle": { input: { sourcePath: string }; output: ExtensionAssetBundle };
-    "assets.installDirectory": { input: { sourcePath: string }; output: ExtensionAssetBundle };
-    "assets.listBundles": { input: undefined; output: readonly ExtensionAssetBundle[] };
-    "assets.projectBundle": {
-        input: Omit<ExtensionAssetProjectionInput, "signal">;
-        output: ExtensionAssetProjectionResult;
-    };
-    "assets.removeBundle": { input: { generation: string }; output: void };
-    "assets.resolveBundle": {
-        input: { generation: string };
-        output: ExtensionAssetBundle | undefined;
-    };
-    "config.get": { input: { path: string }; output: ExtensionJsonValue | undefined };
-    "config.update": { input: SandboxConfigUpdateInput; output: void };
-    "configCore.get": { input: { path: string }; output: ExtensionJsonValue | undefined };
-    "configCore.update": { input: SandboxConfigUpdateInput; output: void };
-    "contextObserve.list": {
-        input: ExtensionContextQuery | undefined;
-        output: readonly ExtensionContextRecord[];
-    };
-    "database.begin": { input: { id: string }; output: string };
-    "database.close": { input: { id: string }; output: void };
-    "database.end": { input: { commit: boolean; id: string; transaction: string }; output: void };
-    "database.execute": {
-        input: ExtensionSqlCommand & { id: string; transaction?: string };
-        output: ExtensionSqlRow | ExtensionSqlRow[] | { changes: number } | null;
-    };
-    "database.open": { input: { name: string }; output: string };
-    "instanceEventPublish.appendEvent": {
-        input: { data?: ExtensionJsonValue; name: string; type: string };
-        output: void;
-    };
-    "instanceManage.create": {
-        input: { draft: ExtensionJsonValue };
-        output: ExtensionInstanceCreateResult;
-    };
-    "instanceManage.createSchema": { input: undefined; output: ExtensionJsonValue };
-    "instanceManage.delete": { input: { name: string }; output: void };
-    "instanceManage.disable": { input: { name: string }; output: void };
-    "instanceManage.enable": { input: { name: string }; output: void };
-    "instanceManage.start": { input: { name: string }; output: ExtensionInstanceSnapshot };
-    "instanceManage.stop": { input: { name: string }; output: ExtensionInstanceSnapshot };
-    "instanceManage.validateCreate": {
-        input: { draft: ExtensionJsonValue };
-        output: ExtensionJsonValue;
-    };
-    "instanceObserve.list": { input: undefined; output: readonly ExtensionInstanceRecord[] };
-    "instanceObserve.listEnvs": {
-        input: undefined;
-        output: readonly ExtensionWorkspaceEnvRecord[];
-    };
-    "instanceObserve.resolveEnv": {
-        input: { instance: string; workspace: string };
-        output: ExtensionWorkspaceEnvRecord | null;
-    };
-    "instanceObserve.readLogs": {
-        input: { name: string; query?: ExtensionInstanceLogQuery };
-        output: readonly ExtensionInstanceLogEntry[];
-    };
-    "instanceObserve.refresh": { input: { name: string }; output: ExtensionInstanceSnapshot };
-    "instanceObserve.snapshot": { input: { name: string }; output: ExtensionInstanceSnapshot };
-    "instanceObserve.watchEvents": {
-        input: { eventTypes?: readonly string[]; fromSeq: number; name: string; seed?: boolean };
-        output: void;
-    };
-    "objects.has": { input: { method?: string; path: string }; output: boolean };
-    "objects.invoke": { input: SandboxObjectInvokeInput; output: ExtensionJsonValue | undefined };
-    "processes.send": { input: SandboxProcessSendInput; output: void };
-    "processes.start": {
-        input: SandboxProcessStartInput;
-        output: ExtensionSandboxProcessDescriptor;
-    };
-    "processes.terminate": { input: SandboxProcessTerminateInput; output: void };
-    "secrets.get": { input: { key: string }; output: ExtensionSecretValue | undefined };
-    "secrets.has": { input: { key: string }; output: boolean };
-    "secrets.list": { input: undefined; output: readonly ExtensionSecretMetadata[] };
-    "toolCallHistory.listInstances": { input: undefined; output: readonly string[] };
-    "toolCallHistory.read": {
-        input: { instance: string; query?: ToolCallHistoryQuery };
-        output: readonly ToolCallHistoryRecord[];
-    };
-    "workerDelegate.callTool": { input: SandboxWorkerCallInput; output: ExtensionJsonValue };
-    "workerDelegate.closeSession": { input: { sessionId: string }; output: void };
-    "workerDelegate.openSession": {
-        input: SandboxWorkerOpenInput;
-        output: ExtensionSandboxWorkerSessionDescriptor;
-    };
-    "workerExecute.callTool": { input: SandboxWorkerCallInput; output: ExtensionJsonValue };
-    "workerExecute.closeSession": { input: { sessionId: string }; output: void };
-    "workerExecute.openSession": {
-        input: SandboxWorkerOpenInput;
-        output: ExtensionSandboxWorkerSessionDescriptor;
-    };
-    "workerProcesses.close": { input: { processId: string }; output: void };
-    "workerProcesses.finish": { input: { processId: string }; output: void };
-    "workerProcesses.read": { input: { processId: string }; output: string | undefined };
-    "workerProcesses.start": { input: ExtensionWorkerProcessStartInput; output: string };
-    "workerProcesses.write": { input: { data: string; processId: string }; output: void };
-}
 
 export type SandboxCapabilityOp = keyof SandboxCapabilityMap;
 export type SandboxCapabilityInput<Op extends SandboxCapabilityOp = SandboxCapabilityOp> =

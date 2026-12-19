@@ -50,7 +50,11 @@ import { ControlHttpServer } from "./server/http/index.js";
 import { ControlState } from "./State.js";
 import type { ControlConfig } from "./config/index.js";
 import type { ControlInstances } from "./instance/index.js";
-import { createInstanceAccessors, readInstanceRemoteAcl } from "./instance/Public.js";
+import {
+    createInstanceAccessors,
+    readInstanceRemoteAcl,
+    resolveEntryInstanceControlPermissions,
+} from "./instance/Public.js";
 import {
     buildCapabilityObjectDefinition,
     createCodeRuntime,
@@ -538,13 +542,10 @@ export class ControlFactory {
                             ? resolveEffectiveInstanceId(configured)
                             : runtime.config.id;
                     return {
-                        controlInstances:
-                            configured !== undefined
-                                ? [...resolveInstanceControlPermissions(configured.security)]
-                                : (runtime.config.controlInstances ??
-                                  resolveInstanceControlPermissions({
-                                      remote: runtime.config.remoteAcl,
-                                  })),
+                        controlInstances: resolveEntryInstanceControlPermissions({
+                            configured,
+                            runtime,
+                        }),
                         ...(disabledExtensions === undefined || disabledExtensions.length === 0
                             ? {}
                             : { disabledExtensions }),

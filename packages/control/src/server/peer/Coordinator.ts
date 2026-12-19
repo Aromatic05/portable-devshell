@@ -472,12 +472,7 @@ export class PeerCoordinator {
         const grantId = randomUUID();
         try {
             // Re-verify node liveness after async policy evaluation.
-            if (
-                this.#nodes.get(request.initiatorHost) !== initiator ||
-                this.#nodes.get(request.targetHost) !== target ||
-                initiator.isOnline?.() === false ||
-                target.isOnline?.() === false
-            ) {
+            if (!this.#isPairLive(initiator, target)) {
                 throw new Error("Peer node disconnected or was replaced during policy evaluation.");
             }
             const grant: PeerGrant = {
@@ -495,10 +490,7 @@ export class PeerCoordinator {
             if (
                 this.#revokedGrants.has(grantId) ||
                 this.#grants.get(grantId)?.status !== "pending" ||
-                this.#nodes.get(request.initiatorHost) !== initiator ||
-                this.#nodes.get(request.targetHost) !== target ||
-                initiator.isOnline?.() === false ||
-                target.isOnline?.() === false
+                !this.#isPairLive(initiator, target)
             ) {
                 this.#markRevoked(grantId);
                 try {
@@ -595,12 +587,7 @@ export class PeerCoordinator {
         );
         const targetKey = await this.initializeTrust(target.host);
         input.signal?.throwIfAborted();
-        if (
-            this.#nodes.get(initiator.host) !== initiator ||
-            this.#nodes.get(target.host) !== target ||
-            initiator.isOnline?.() === false ||
-            target.isOnline?.() === false
-        )
+        if (!this.#isPairLive(initiator, target))
             throw new Error("Peer identity changed while issuing credential.");
         if (initiator.kind !== "worker") {
             const prior = this.#clientKeys.get(initiator);
@@ -630,13 +617,7 @@ export class PeerCoordinator {
                 await initiator.installCredential(issued.credential);
             }
             input.signal?.throwIfAborted();
-            if (
-                this.#nodes.get(initiator.host) !== initiator ||
-                this.#nodes.get(target.host) !== target ||
-                initiator.isOnline?.() === false ||
-                target.isOnline?.() === false ||
-                !this.#credentials.has(claims.grantId)
-            )
+            if (!this.#isPairLive(initiator, target) || !this.#credentials.has(claims.grantId))
                 throw new Error("Peer identity changed while installing credential.");
         } catch (error) {
             this.revokeGrant(claims.grantId);
@@ -681,12 +662,7 @@ export class PeerCoordinator {
         const current = () =>
             !this.#closed &&
             this.#credentials.get(id) === claims &&
-            initiator !== undefined &&
-            target !== undefined &&
-            this.#nodes.get(initiator.host) === initiator &&
-            this.#nodes.get(target.host) === target &&
-            initiator.isOnline?.() !== false &&
-            target.isOnline?.() !== false &&
+            this.#isPairLive(initiator, target) &&
             claims.expiresAt > this.#now();
         try {
             if (!initiator || !target || !current())
@@ -738,10 +714,7 @@ export class PeerCoordinator {
             if (
                 this.#closed ||
                 this.#credentials.get(id) !== renewed ||
-                this.#nodes.get(initiator.host) !== initiator ||
-                this.#nodes.get(target.host) !== target ||
-                initiator.isOnline?.() === false ||
-                target.isOnline?.() === false ||
+                !this.#isPairLive(initiator, target) ||
                 renewed.expiresAt <= this.#now()
             )
                 throw new Error("Peer credential revoked during renewal.");
@@ -944,25 +917,31 @@ export class PeerCoordinator {
             if (credential.initiatorHost === host || credential.targetHost === host) {
                 if (this.#revokeCredential(id)) count++;
             }
-        for (const [grantId, record] of [...this.#grants]) {
-            const { grant } = record;
-            if (grant.initiatorHost === host || grant.targetHost === host) {
-                this.#markRevoked(grantId);
-                this.#grants.delete(grantId);
-                this.#notifyRevoked(grant, reason);
-                count++;
-            }
-        }
-        return count;
+        return (
+            count +
+            this.#revokeGrants(
+                (grant) => grant.initiatorHost === host || grant.targetHost === host,
+                reason,
+                true,
+            )
+        );
     }
 
     revokeWhere(
         predicate: (grant: PeerGrant) => boolean,
         reason = "Peer grant invalidated.",
     ): number {
+        return this.#revokeGrants(predicate, reason, false);
+    }
+
+    #revokeGrants(
+        predicate: (grant: PeerGrant) => boolean,
+        reason: string,
+        includePending: boolean,
+    ): number {
         let count = 0;
         for (const [grantId, record] of [...this.#grants]) {
-            if (record.status === "active" && predicate(record.grant)) {
+            if ((includePending || record.status === "active") && predicate(record.grant)) {
                 this.#markRevoked(grantId);
                 this.#grants.delete(grantId);
                 this.#notifyRevoked(record.grant, reason);
@@ -970,6 +949,17 @@ export class PeerCoordinator {
             }
         }
         return count;
+    }
+
+    #isPairLive(initiator: PeerNodeEntry | undefined, target: PeerNodeEntry | undefined): boolean {
+        return (
+            initiator !== undefined &&
+            target !== undefined &&
+            this.#nodes.get(initiator.host) === initiator &&
+            this.#nodes.get(target.host) === target &&
+            initiator.isOnline?.() !== false &&
+            target.isOnline?.() !== false
+        );
     }
 
     /**
