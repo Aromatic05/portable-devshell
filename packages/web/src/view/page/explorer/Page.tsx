@@ -65,6 +65,26 @@ export function ExplorerPage({
     const [diffLoading, setDiffLoading] = useState(false);
     const [treeWidth, setTreeWidth] = useState(readTreeWidth);
     const [dragging, setDragging] = useState(false);
+    const searchInputRef = useRef<HTMLInputElement>(null);
+
+    useEffect(() => {
+        const onKeyDown = (e: KeyboardEvent) => {
+            const target = e.target as HTMLElement | null;
+            const inField =
+                target !== null &&
+                (target.tagName === "INPUT" ||
+                    target.tagName === "TEXTAREA" ||
+                    target.tagName === "SELECT" ||
+                    target.isContentEditable);
+            if ((e.key === "k" && (e.metaKey || e.ctrlKey)) || (e.key === "/" && !inField)) {
+                e.preventDefault();
+                searchInputRef.current?.focus();
+                searchInputRef.current?.select();
+            }
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+    }, []);
 
     useEffect(() => {
         void explorer.start();
@@ -207,7 +227,8 @@ export function ExplorerPage({
                         aria-label="Filter objects"
                         className="explorer-search-input"
                         onChange={(e) => explorer.setQuery(e.target.value)}
-                        placeholder="Filter path, definition, status, uuid…"
+                        placeholder="Filter path, definition, status… (press /)"
+                        ref={searchInputRef}
                         type="search"
                         value={state.query}
                     />

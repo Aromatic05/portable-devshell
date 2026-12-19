@@ -136,6 +136,18 @@ function cloneRecord(value: JsonValue | undefined): Record<string, JsonValue> {
     return JSON.parse(JSON.stringify(value)) as Record<string, JsonValue>;
 }
 
+function getAtPath(
+    obj: Readonly<Record<string, JsonValue>>,
+    path: readonly string[],
+): JsonValue | undefined {
+    let cursor: JsonValue | undefined = obj;
+    for (const seg of path) {
+        if (!Input.isRecord(cursor)) return undefined;
+        cursor = cursor[seg];
+    }
+    return cursor;
+}
+
 const INSTANCE_META_KEYS = new Set(["createdAt", "id", "name", "provider", "version"]);
 const PROVIDER_ONLY_FIELDS: Readonly<Record<string, readonly string[]>> = {
     docker: ["container", "docker", "dockerBinary", "image", "mounts", "network"],
@@ -268,6 +280,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
     const [saving, setSaving] = useState(false);
     const [saveError, setSaveError] = useState<string | undefined>(undefined);
     const [saveNotice, setSaveNotice] = useState<string | undefined>(undefined);
+    const [openedSections, setOpenedSections] = useState<ReadonlySet<string>>(() => new Set());
 
     const hasSchemaMethod = Boolean(
         ctx.detail?.methods.some((m) => m.name === "schema" && m.allowed),
@@ -308,6 +321,29 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
     const patch = useMemo(() => computePatch(base, draft), [base, draft]);
     const dirtyCount = useMemo(() => countDiffKeys(patch), [patch]);
     const hasJsonErrors = Object.keys(jsonErrors).length > 0;
+
+    useEffect(() => {
+        const onKeyDown = (e: KeyboardEvent) => {
+            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+                if (!hasUpdateMethod || dirtyCount === 0 || hasJsonErrors || saving || ctx.disabled)
+                    return;
+                e.preventDefault();
+                void ctx
+                    .invoke(ctx.node.path, "update", patch)
+                    .then(() => {
+                        setSaveNotice(
+                            `Saved ${dirtyCount} changed field${dirtyCount === 1 ? "" : "s"}.`,
+                        );
+                        return ctx.refresh();
+                    })
+                    .catch((err: unknown) => {
+                        setSaveError(err instanceof Error ? err.message : String(err));
+                    });
+            }
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+    }, [ctx, dirtyCount, hasJsonErrors, hasUpdateMethod, patch, saving]);
 
     const allTopKeys = useMemo(() => {
         const raw = Array.from(new Set([...Object.keys(draft), ...Object.keys(schemaProps)]));
@@ -508,10 +544,13 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
         const kind = primaryType(prop, val);
         const enumVals = prop?.enum;
         const label = humanizeKey(name);
+        const baseVal = getAtPath(base, fieldPath);
+        const isDirty = JSON.stringify(baseVal) !== JSON.stringify(val);
+        const dirtyClass = isDirty ? " is-dirty" : "";
 
         if (kind === "boolean") {
             return (
-                <label className="explorer-config-toggle" key={fieldKey}>
+                <label className={`explorer-config-toggle${dirtyClass}`} key={fieldKey}>
                     <input
                         checked={Boolean(val)}
                         disabled={readOnly}
@@ -530,7 +569,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
 
         if (kind === "array" && isStringArrayField(prop, val)) {
             return (
-                <div className="explorer-config-field" key={fieldKey}>
+                <div className={`explorer-config-field${dirtyClass}`} key={fieldKey}>
                     <span className="explorer-config-label">
                         <span className="explorer-config-label-title">{label}</span>
                         {prop?.description ? (
@@ -559,7 +598,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                 }
             }
             return (
-                <div className="explorer-config-field" key={fieldKey}>
+                <div className={`explorer-config-field${dirtyClass}`} key={fieldKey}>
                     <span className="explorer-config-label">
                         <span className="explorer-config-label-title">{label}</span>
                         {prop?.description ? (
@@ -576,7 +615,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
         }
 
         return (
-            <label className="explorer-config-field" key={fieldKey}>
+            <label className={`explorer-config-field${dirtyClass}`} key={fieldKey}>
                 <span className="explorer-config-label">
                     <span className="explorer-config-label-title">{label}</span>
                     {prop?.description ? (
@@ -777,10 +816,10 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                     ) : null}
                 </div>
             ) : null}
-            <div className="explorer-config-bar">
+            <div className="explorer-config-bar sticky">
                 <span className="explorer-muted">
                     {dirtyCount > 0
-                        ? `${dirtyCount} unsaved change${dirtyCount === 1 ? "" : "s"}`
+                        ? `${dirtyCount} unsaved change${dirtyCount === 1 ? "" : "s"} · Ctrl+S to save`
                         : "All fields synced with current configuration"}
                 </span>
                 {hasUpdateMethod || hasValidateMethod ? (
@@ -833,11 +872,35 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                     {saveNotice}
                 </div>
             ) : null}
+            {categorizedSections.length > 1 ? (
+                <div className="explorer-config-jump-bar" aria-label="Config sections">
+                    {categorizedSections.map(({ def }) => (
+                        <button
+                            className="explorer-tonal-btn sm"
+                            key={def.id}
+                            onClick={() => {
+                                if (def.tier !== "primary") {
+                                    setOpenedSections((prev) => new Set(prev).add(def.id));
+                                }
+                                const el = document.getElementById(`cfg-sec-${def.id}`);
+                                el?.scrollIntoView({ behavior: "smooth", block: "start" });
+                            }}
+                            type="button"
+                        >
+                            {def.title}
+                        </button>
+                    ))}
+                </div>
+            ) : null}
             <div className="explorer-config-form">
                 {categorizedSections.map(({ def, keys }) => {
                     if (def.tier === "primary") {
                         return (
-                            <section className="explorer-config-tier primary" key={def.id}>
+                            <section
+                                className="explorer-config-tier primary"
+                                id={`cfg-sec-${def.id}`}
+                                key={def.id}
+                            >
                                 <div className="explorer-config-tier-head">
                                     <div>
                                         <h3 className="explorer-config-tier-title">{def.title}</h3>
@@ -853,11 +916,22 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                             </section>
                         );
                     }
+                    const isOpen = def.defaultOpen || openedSections.has(def.id);
                     return (
                         <details
                             className={`explorer-config-tier ${def.tier}`}
+                            id={`cfg-sec-${def.id}`}
                             key={def.id}
-                            open={def.defaultOpen}
+                            onToggle={(e) => {
+                                const open = (e.currentTarget as HTMLDetailsElement).open;
+                                setOpenedSections((prev) => {
+                                    const next = new Set(prev);
+                                    if (open) next.add(def.id);
+                                    else next.delete(def.id);
+                                    return next;
+                                });
+                            }}
+                            open={isOpen}
                         >
                             <summary className="explorer-config-tier-summary">
                                 <div className="explorer-config-tier-summary-text">

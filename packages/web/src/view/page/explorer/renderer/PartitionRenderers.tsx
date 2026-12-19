@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Format, Input, runInstanceProcess, type JsonValue } from "@portable-devshell/shared";
 
 import { copyToClipboard } from "../../../../app/Clipboard.js";
 import { useDomainSnapshot, useWebDomains } from "../../../../app/domain/Context.js";
+import { webRouteHref } from "../../../../app/Route.js";
 import { overviewAlerts } from "../../../ReadModel.js";
 import type { ExplorerNodeContext } from "./Registry.js";
 
@@ -24,6 +25,76 @@ function statusTagClass(status: string): string {
         return "allow";
     if (s === "error" || s === "failed" || s === "degraded" || s === "denied") return "deny";
     return "neutral";
+}
+
+export function InlineConfirmButton({
+    busyLabel,
+    className = "explorer-tonal-btn sm danger",
+    confirmLabel,
+    disabled,
+    isBusy,
+    label,
+    onConfirm,
+}: {
+    busyLabel?: string;
+    className?: string;
+    confirmLabel?: string;
+    disabled?: boolean;
+    isBusy?: boolean;
+    label: string;
+    onConfirm(): void;
+}) {
+    const [armed, setArmed] = useState(false);
+
+    useEffect(() => {
+        if (!armed) return;
+        const timer = window.setTimeout(() => setArmed(false), 5000);
+        return () => window.clearTimeout(timer);
+    }, [armed]);
+
+    if (isBusy) {
+        return (
+            <button className={className} disabled type="button">
+                {busyLabel ?? `${label}…`}
+            </button>
+        );
+    }
+
+    if (armed) {
+        return (
+            <span className="explorer-confirm-inline">
+                <button
+                    className="explorer-tonal-btn sm danger-solid"
+                    disabled={disabled}
+                    onClick={() => {
+                        setArmed(false);
+                        onConfirm();
+                    }}
+                    type="button"
+                >
+                    {confirmLabel ?? `Confirm ${label}`}
+                </button>
+                <button
+                    className="explorer-tonal-btn sm"
+                    onClick={() => setArmed(false)}
+                    type="button"
+                >
+                    Cancel
+                </button>
+            </span>
+        );
+    }
+
+    return (
+        <button
+            className={className}
+            disabled={disabled}
+            onClick={() => setArmed(true)}
+            type="button"
+        >
+            {label}
+        </button>
+    );
 }
 
 export function StructuredJson({ value }: { value: JsonValue }) {
@@ -95,8 +166,6 @@ export function ControlOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const extTotal = typeof counts?.extensions === "number" ? counts.extensions : extCount;
 
     const restartControl = async () => {
-        if (!window.confirm("Restart Control server? Active connections will briefly reconnect."))
-            return;
         setBusy(true);
         setErr(undefined);
         try {
@@ -154,14 +223,14 @@ export function ControlOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                 >
                     Config →
                 </button>
-                <button
-                    className="explorer-tonal-btn sm danger"
+                <InlineConfirmButton
+                    busyLabel="Restarting…"
+                    confirmLabel="Confirm Restart"
                     disabled={busy || ctx.disabled}
-                    onClick={() => void restartControl()}
-                    type="button"
-                >
-                    {busy ? "Restarting…" : "Restart Control"}
-                </button>
+                    isBusy={busy}
+                    label="Restart Control"
+                    onConfirm={() => void restartControl()}
+                />
             </div>
             {err ? <div className="explorer-banner deny">{err}</div> : null}
 
@@ -197,13 +266,27 @@ export function ControlOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                         {inst.snapshot.connectionState}
                                     </td>
                                     <td>
-                                        <button
-                                            className="explorer-link-btn"
-                                            onClick={() => ctx.navigate(`/instances/${inst.name}`)}
-                                            type="button"
-                                        >
-                                            Open →
-                                        </button>
+                                        <div className="explorer-inline-form">
+                                            <a
+                                                className="explorer-tonal-btn sm"
+                                                href={webRouteHref({
+                                                    instance: inst.name,
+                                                    page: "terminal",
+                                                    tab: "instances",
+                                                })}
+                                            >
+                                                Terminal
+                                            </a>
+                                            <button
+                                                className="explorer-link-btn"
+                                                onClick={() =>
+                                                    ctx.navigate(`/instances/${inst.name}`)
+                                                }
+                                                type="button"
+                                            >
+                                                Inspect →
+                                            </button>
+                                        </div>
                                     </td>
                                 </tr>
                             ))}
@@ -254,8 +337,7 @@ export function ControlServerView({ ctx }: { ctx: ExplorerNodeContext }) {
         void load();
     }, [load]);
 
-    const run = async (method: "restart" | "shutdown", label: string) => {
-        if (!window.confirm(`${label} Control server?`)) return;
+    const run = async (method: "restart" | "shutdown") => {
         setBusy(method);
         setErr(undefined);
         try {
@@ -307,22 +389,23 @@ export function ControlServerView({ ctx }: { ctx: ExplorerNodeContext }) {
                 >
                     Refresh
                 </button>
-                <button
+                <InlineConfirmButton
+                    busyLabel="Restarting…"
                     className="explorer-tonal-btn sm"
+                    confirmLabel="Confirm Restart"
                     disabled={busy !== undefined || ctx.disabled}
-                    onClick={() => void run("restart", "Restart")}
-                    type="button"
-                >
-                    {busy === "restart" ? "Restarting…" : "Restart Control"}
-                </button>
-                <button
-                    className="explorer-tonal-btn sm danger"
+                    isBusy={busy === "restart"}
+                    label="Restart Control"
+                    onConfirm={() => void run("restart")}
+                />
+                <InlineConfirmButton
+                    busyLabel="Stopping…"
+                    confirmLabel="Confirm Shutdown"
                     disabled={busy !== undefined || ctx.disabled}
-                    onClick={() => void run("shutdown", "Shut down")}
-                    type="button"
-                >
-                    {busy === "shutdown" ? "Stopping…" : "Shutdown"}
-                </button>
+                    isBusy={busy === "shutdown"}
+                    label="Shutdown"
+                    onConfirm={() => void run("shutdown")}
+                />
             </div>
             {err ? <div className="explorer-banner deny">{err}</div> : null}
         </div>
@@ -334,16 +417,38 @@ export function InstancesListView({ ctx }: { ctx: ExplorerNodeContext }) {
     const { instances } = useDomainSnapshot(domains.instances);
     const [busyKey, setBusyKey] = useState<string | undefined>(undefined);
     const [err, setErr] = useState<string | undefined>(undefined);
+    const [notice, setNotice] = useState<string | undefined>(undefined);
+    const [query, setQuery] = useState("");
+    const [statusFilter, setStatusFilter] = useState<"all" | "issues" | "ready" | "stopped">("all");
 
     const ready = instances.filter((i) => i.snapshot.status === "ready").length;
     const running = instances.filter((i) => i.snapshot.daemonState === "running").length;
     const stopped = instances.length - running;
+    const isIssue = (status: string) =>
+        status !== "ready" && status !== "stopped" && status !== "starting";
+    const issues = instances.filter((i) => isIssue(i.snapshot.status)).length;
+
+    const filtered = useMemo(() => {
+        const q = query.trim().toLowerCase();
+        return instances.filter((inst) => {
+            if (statusFilter === "ready" && inst.snapshot.status !== "ready") return false;
+            if (statusFilter === "stopped" && inst.snapshot.daemonState === "running") return false;
+            if (statusFilter === "issues" && !isIssue(inst.snapshot.status)) {
+                return false;
+            }
+            if (q && !inst.name.toLowerCase().includes(q)) return false;
+            return true;
+        });
+    }, [instances, query, statusFilter]);
 
     const act = async (name: string, op: "restart" | "start" | "stop") => {
         setBusyKey(`${name}:${op}`);
         setErr(undefined);
+        setNotice(undefined);
         try {
             await runInstanceProcess(domains, name, op);
+            const verb = op === "start" ? "Started" : op === "stop" ? "Stopped" : "Restarted";
+            setNotice(`${verb} ${name}.`);
             await ctx.refresh();
         } catch (e) {
             setErr(e instanceof Error ? e.message : String(e));
@@ -372,9 +477,43 @@ export function InstancesListView({ ctx }: { ctx: ExplorerNodeContext }) {
                     <strong className="explorer-metric-value">{stopped}</strong>
                 </div>
             </div>
+            {instances.length > 0 ? (
+                <div className="explorer-filter-bar">
+                    <input
+                        aria-label="Filter instances"
+                        className="explorer-compact-input explorer-filter-input"
+                        onChange={(e) => setQuery(e.target.value)}
+                        placeholder="Search instances…"
+                        type="search"
+                        value={query}
+                    />
+                    <div className="explorer-filter-pills">
+                        {(
+                            [
+                                ["all", `All (${instances.length})`],
+                                ["ready", `Ready (${ready})`],
+                                ["stopped", `Stopped (${stopped})`],
+                                ...(issues > 0 ? [["issues", `Issues (${issues})`] as const] : []),
+                            ] as const
+                        ).map(([key, label]) => (
+                            <button
+                                className={`explorer-tonal-btn sm${statusFilter === key ? " active" : ""}`}
+                                key={key}
+                                onClick={() => setStatusFilter(key)}
+                                type="button"
+                            >
+                                {label}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            ) : null}
             {err ? <div className="explorer-banner deny">{err}</div> : null}
+            {notice ? <div className="explorer-banner allow">{notice}</div> : null}
             {instances.length === 0 ? (
                 <p className="explorer-empty-hint">No instances configured yet.</p>
+            ) : filtered.length === 0 ? (
+                <p className="explorer-empty-hint">No instances match the current filter.</p>
             ) : (
                 <table className="explorer-table">
                     <thead>
@@ -386,7 +525,7 @@ export function InstancesListView({ ctx }: { ctx: ExplorerNodeContext }) {
                         </tr>
                     </thead>
                     <tbody>
-                        {instances.map((inst) => {
+                        {filtered.map((inst) => {
                             const isRunning = inst.snapshot.daemonState === "running";
                             return (
                                 <tr key={inst.name}>
@@ -414,6 +553,16 @@ export function InstancesListView({ ctx }: { ctx: ExplorerNodeContext }) {
                                         <div className="explorer-inline-form">
                                             {isRunning ? (
                                                 <>
+                                                    <a
+                                                        className="explorer-tonal-btn sm"
+                                                        href={webRouteHref({
+                                                            instance: inst.name,
+                                                            page: "terminal",
+                                                            tab: "instances",
+                                                        })}
+                                                    >
+                                                        Terminal
+                                                    </a>
                                                     <button
                                                         className="explorer-tonal-btn sm"
                                                         disabled={
@@ -424,18 +573,22 @@ export function InstancesListView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                         }
                                                         type="button"
                                                     >
-                                                        Restart
+                                                        {busyKey === `${inst.name}:restart`
+                                                            ? "Restarting…"
+                                                            : "Restart"}
                                                     </button>
-                                                    <button
-                                                        className="explorer-tonal-btn sm danger"
+                                                    <InlineConfirmButton
+                                                        busyLabel="Stopping…"
+                                                        confirmLabel="Confirm Stop"
                                                         disabled={
                                                             busyKey !== undefined || ctx.disabled
                                                         }
-                                                        onClick={() => void act(inst.name, "stop")}
-                                                        type="button"
-                                                    >
-                                                        Stop
-                                                    </button>
+                                                        isBusy={busyKey === `${inst.name}:stop`}
+                                                        label="Stop"
+                                                        onConfirm={() =>
+                                                            void act(inst.name, "stop")
+                                                        }
+                                                    />
                                                 </>
                                             ) : (
                                                 <button
@@ -444,7 +597,9 @@ export function InstancesListView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                     onClick={() => void act(inst.name, "start")}
                                                     type="button"
                                                 >
-                                                    Start
+                                                    {busyKey === `${inst.name}:start`
+                                                        ? "Starting…"
+                                                        : "Start"}
                                                 </button>
                                             )}
                                             <button
@@ -473,6 +628,9 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
     const [loading, setLoading] = useState(true);
     const [busyId, setBusyId] = useState<string | undefined>(undefined);
     const [err, setErr] = useState<string | undefined>(undefined);
+    const [notice, setNotice] = useState<string | undefined>(undefined);
+    const [query, setQuery] = useState("");
+    const [filter, setFilter] = useState<"all" | "disabled" | "enabled" | "failed">("all");
 
     const load = useCallback(async () => {
         setLoading(true);
@@ -499,8 +657,12 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
     const act = async (id: string, method: "disable" | "enable" | "reload") => {
         setBusyId(`${id}:${method}`);
         setErr(undefined);
+        setNotice(undefined);
         try {
             await ctx.invoke(`/extensions/${id}`, method, {});
+            const verb =
+                method === "enable" ? "Enabled" : method === "disable" ? "Disabled" : "Reloaded";
+            setNotice(`${verb} ${id}.`);
             await load();
             await ctx.refresh();
         } catch (e) {
@@ -511,7 +673,23 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
     };
 
     const enabledCount = items.filter((e) => e.enabled !== false).length;
+    const disabledCount = items.length - enabledCount;
     const failedCount = items.filter((e) => str(e.status, "") === "error").length;
+
+    const filtered = useMemo(() => {
+        const q = query.trim().toLowerCase();
+        return items.filter((ext) => {
+            const id = str(ext.id ?? ext.extensionId, "").toLowerCase();
+            const desc = str(ext.description ?? ext.summary, "").toLowerCase();
+            const enabled = ext.enabled !== false;
+            const failed = str(ext.status, "") === "error";
+            if (filter === "enabled" && !enabled) return false;
+            if (filter === "disabled" && enabled) return false;
+            if (filter === "failed" && !failed) return false;
+            if (q && !id.includes(q) && !desc.includes(q)) return false;
+            return true;
+        });
+    }, [filter, items, query]);
 
     return (
         <div className="explorer-overview-stack">
@@ -529,11 +707,49 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                     <strong className="explorer-metric-value">{failedCount}</strong>
                 </div>
             </div>
+            {items.length > 0 ? (
+                <div className="explorer-filter-bar">
+                    <input
+                        aria-label="Filter extensions"
+                        className="explorer-compact-input explorer-filter-input"
+                        onChange={(e) => setQuery(e.target.value)}
+                        placeholder="Search extensions by name or description…"
+                        type="search"
+                        value={query}
+                    />
+                    <div className="explorer-filter-pills">
+                        {(
+                            [
+                                ["all", `All (${items.length})`],
+                                ["enabled", `Enabled (${enabledCount})`],
+                                ...(disabledCount > 0
+                                    ? [["disabled", `Disabled (${disabledCount})`] as const]
+                                    : []),
+                                ...(failedCount > 0
+                                    ? [["failed", `Failed (${failedCount})`] as const]
+                                    : []),
+                            ] as const
+                        ).map(([key, label]) => (
+                            <button
+                                className={`explorer-tonal-btn sm${filter === key ? " active" : ""}`}
+                                key={key}
+                                onClick={() => setFilter(key)}
+                                type="button"
+                            >
+                                {label}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            ) : null}
             {err ? <div className="explorer-banner deny">{err}</div> : null}
+            {notice ? <div className="explorer-banner allow">{notice}</div> : null}
             {loading && items.length === 0 ? (
                 <p className="explorer-empty-hint">Loading extensions…</p>
             ) : items.length === 0 ? (
                 <p className="explorer-empty-hint">No extensions installed.</p>
+            ) : filtered.length === 0 ? (
+                <p className="explorer-empty-hint">No extensions match the current filter.</p>
             ) : (
                 <table className="explorer-table">
                     <thead>
@@ -545,20 +761,26 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                         </tr>
                     </thead>
                     <tbody>
-                        {items.map((ext) => {
+                        {filtered.map((ext) => {
                             const id = str(ext.id ?? ext.extensionId);
+                            const desc = str(ext.description ?? ext.summary, "");
                             const enabled = ext.enabled !== false;
                             const status = str(ext.status, enabled ? "active" : "disabled");
                             return (
                                 <tr key={id}>
                                     <td>
-                                        <button
-                                            className="explorer-link-btn explorer-mono"
-                                            onClick={() => ctx.navigate(`/extensions/${id}`)}
-                                            type="button"
-                                        >
-                                            {id}
-                                        </button>
+                                        <div className="explorer-cell-stack">
+                                            <button
+                                                className="explorer-link-btn explorer-mono"
+                                                onClick={() => ctx.navigate(`/extensions/${id}`)}
+                                                type="button"
+                                            >
+                                                {id}
+                                            </button>
+                                            {desc ? (
+                                                <span className="explorer-muted">{desc}</span>
+                                            ) : null}
+                                        </div>
                                     </td>
                                     <td>
                                         <span className={`explorer-tag ${statusTagClass(status)}`}>
@@ -578,7 +800,14 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                 }
                                                 type="button"
                                             >
-                                                {enabled ? "Disable" : "Enable"}
+                                                {busyId ===
+                                                `${id}:${enabled ? "disable" : "enable"}`
+                                                    ? enabled
+                                                        ? "Disabling…"
+                                                        : "Enabling…"
+                                                    : enabled
+                                                      ? "Disable"
+                                                      : "Enable"}
                                             </button>
                                             <button
                                                 className="explorer-tonal-btn sm"
@@ -586,7 +815,9 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                 onClick={() => void act(id, "reload")}
                                                 type="button"
                                             >
-                                                Reload
+                                                {busyId === `${id}:reload`
+                                                    ? "Reloading…"
+                                                    : "Reload"}
                                             </button>
                                         </div>
                                     </td>

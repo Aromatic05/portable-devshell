@@ -9,6 +9,7 @@ import {
 } from "@portable-devshell/shared";
 
 import { useDomainSnapshot, useWebDomains } from "../../../../app/domain/Context.js";
+import { webRouteHref } from "../../../../app/Route.js";
 import {
     ReverseDirectProbeDetails,
     ReverseLinkBadge,
@@ -32,6 +33,7 @@ import {
     DebugRuntimeView,
     ExtensionDetailView,
     ExtensionsListView,
+    InlineConfirmButton,
     InstancesListView,
     NetworkDirectView,
     NetworkPeersView,
@@ -98,6 +100,24 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const capabilities = ctx.node.children.filter((c) => !isSubsidiaryStreamNode(c));
     const selfManaged = snapshot?.reverse?.managementMode === "selfManaged";
     const isStopped = (snapshot?.status ?? ctx.node.header?.status) === "stopped";
+    const execCaps = capabilities.filter((c) =>
+        /^(worker\.)?(bash|code|environ|exec|file|fs|git|pty|shell|task|terminal|workspace)/iu.test(
+            c.name,
+        ),
+    );
+    const toolCaps = capabilities.filter(
+        (c) =>
+            !execCaps.includes(c) &&
+            /^(worker\.)?(artifact|direnv|mcp|recall|scheduler|secret|skill|storage|tool)/iu.test(
+                c.name,
+            ),
+    );
+    const otherCaps = capabilities.filter((c) => !execCaps.includes(c) && !toolCaps.includes(c));
+    const capabilityGroups = [
+        { items: execCaps, title: "Execution & Files" },
+        { items: toolCaps, title: "Tools & Integrations" },
+        { items: otherCaps, title: "Other" },
+    ].filter((g) => g.items.length > 0);
 
     const runLifecycle = async (action: "start" | "stop" | "restart") => {
         setLifecycleBusy(action);
@@ -181,6 +201,16 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                         </button>
                     ) : (
                         <>
+                            <a
+                                className="explorer-btn primary"
+                                href={webRouteHref({
+                                    instance: instName,
+                                    page: "terminal",
+                                    tab: "instances",
+                                })}
+                            >
+                                Open Terminal
+                            </a>
                             <button
                                 className="explorer-btn"
                                 disabled={ctx.disabled || lifecycleBusy !== undefined}
@@ -189,14 +219,15 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                             >
                                 {lifecycleBusy === "restart" ? "Restarting..." : "Restart"}
                             </button>
-                            <button
+                            <InlineConfirmButton
+                                busyLabel="Stopping..."
                                 className="explorer-btn danger"
+                                confirmLabel="Confirm Stop"
                                 disabled={ctx.disabled || lifecycleBusy !== undefined}
-                                onClick={() => void runLifecycle("stop")}
-                                type="button"
-                            >
-                                {lifecycleBusy === "stop" ? "Stopping..." : "Stop"}
-                            </button>
+                                isBusy={lifecycleBusy === "stop"}
+                                label="Stop"
+                                onConfirm={() => void runLifecycle("stop")}
+                            />
                         </>
                     )}
                     <button
@@ -240,19 +271,26 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                 {capabilities.length === 0 ? (
                     <p className="explorer-empty-hint">No capabilities mounted on this instance.</p>
                 ) : (
-                    <div className="explorer-cap-pills">
-                        {capabilities.map((cap) => (
-                            <button
-                                className="explorer-cap-pill"
-                                key={cap.path}
-                                onClick={() => ctx.navigate(cap.path)}
-                                type="button"
-                            >
-                                <span
-                                    className={`explorer-dot ${cap.header?.status ?? "active"}`}
-                                />
-                                <span className="explorer-mono">{cap.name}</span>
-                            </button>
+                    <div className="explorer-cap-groups">
+                        {capabilityGroups.map((group) => (
+                            <div className="explorer-cap-group" key={group.title}>
+                                <span className="explorer-cap-group-label">{group.title}</span>
+                                <div className="explorer-cap-pills">
+                                    {group.items.map((cap) => (
+                                        <button
+                                            className="explorer-cap-pill"
+                                            key={cap.path}
+                                            onClick={() => ctx.navigate(cap.path)}
+                                            type="button"
+                                        >
+                                            <span
+                                                className={`explorer-dot ${cap.header?.status ?? "active"}`}
+                                            />
+                                            <span className="explorer-mono">{cap.name}</span>
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
                         ))}
                     </div>
                 )}

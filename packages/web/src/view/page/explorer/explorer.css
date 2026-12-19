@@ -1648,6 +1648,9 @@ main.page-explorer {
     background: var(--md-sys-color-primary);
     border-color: var(--md-sys-color-primary);
     color: var(--md-sys-color-on-primary);
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
 }
 
 .explorer-btn.danger {
@@ -1672,6 +1675,84 @@ main.page-explorer {
     justify-content: space-between;
     gap: 0.5rem;
     flex-wrap: wrap;
+}
+
+.explorer-filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.explorer-filter-input {
+    flex: 1 1 220px;
+    max-width: 340px;
+}
+
+.explorer-filter-pills {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.explorer-confirm-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+}
+
+.explorer-tonal-btn.danger-solid {
+    background: var(--md-sys-color-error);
+    border-color: var(--md-sys-color-error);
+    color: var(--md-sys-color-on-error);
+}
+
+.explorer-cell-stack {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.12rem;
+}
+
+.explorer-cap-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+}
+
+.explorer-cap-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.explorer-cap-group-label {
+    font-size: var(--md-sys-typescale-label-small-size);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--md-sys-color-on-surface-variant);
+}
+
+.explorer-config-bar.sticky {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+}
+
+.explorer-config-jump-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.explorer-config-field.is-dirty,
+.explorer-config-toggle.is-dirty {
+    padding-left: 0.55rem;
+    border-left: 2px solid var(--md-sys-color-primary);
 }
 
 .explorer-section-head h3 {
