@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 import type { TreeNodeKind } from "@portable-devshell/shared";
 
-import { isSubsidiaryStreamNode, type ExplorerTreeNode } from "../model/Tree.js";
+import {
+    isInternalStatelessContextNode,
+    isSubsidiaryStreamNode,
+    type ExplorerTreeNode,
+} from "../model/Tree.js";
 
 function NodeIcon({ isFolder, kind }: { isFolder: boolean; kind?: TreeNodeKind }) {
     if (isFolder && !kind) {
@@ -169,9 +173,11 @@ function TreeBranch({
     onToggle(path: string): void;
     selectedPath?: string;
 }) {
-    const visibleChildren = foldSubsidiaryStreams
-        ? node.children.filter((c) => !isSubsidiaryStreamNode(c))
-        : node.children;
+    const visibleChildren = node.children.filter((c) => {
+        if (foldSubsidiaryStreams && isSubsidiaryStreamNode(c)) return false;
+        if (!forceExpand && isInternalStatelessContextNode(c)) return false;
+        return true;
+    });
     const hasChildren = visibleChildren.length > 0;
     const isOpen = forceExpand || expanded.has(node.path);
     const isSelected = selectedPath === node.path;

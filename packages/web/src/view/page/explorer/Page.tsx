@@ -6,13 +6,16 @@ import "./explorer.css";
 import { copyToClipboard } from "../../../app/Clipboard.js";
 import { useDomainSnapshot, useWebDomains } from "../../../app/domain/Context.js";
 import type { WebRoute } from "../../../app/Route.js";
+import { overviewAlerts } from "../../ReadModel.js";
 import {
     attachedStreamPath,
     buildExplorerSpaces,
     findExplorerNode,
+    isSubsidiaryStreamNode,
     relatedExplorerPaths,
     type ExplorerFilter,
     type ExplorerSpaceOption,
+    type ExplorerTreeNode,
 } from "./model/Tree.js";
 import { ExplorerViewModel, type ExplorerProjectionDiff } from "./model/ViewModel.js";
 import { resolveExplorerOverviewRenderer } from "./renderer/Registry.js";
@@ -42,6 +45,7 @@ export function ExplorerPage({
     route?: Extract<WebRoute, { page: "explorer" }>;
 }) {
     const domains = useWebDomains();
+    const overviewState = useDomainSnapshot(domains.overview);
     const instancesState = useDomainSnapshot(domains.instances);
     const contextState = useDomainSnapshot(domains.context);
     const explorer = useMemo(
@@ -89,7 +93,9 @@ export function ExplorerPage({
     );
     const isStream = header?.kind === "stream";
     const isInstanceFolder = Boolean(
-        selectedNode && !header && /^\/instances\/[^/]+$/u.test(selectedNode.path),
+        selectedNode &&
+        !header &&
+        (/^\/instances(?:\/[^/]+)?$/u.test(selectedNode.path) || selectedNode.path === "/contexts"),
     );
     const linkedStreamPath =
         selectedNode && !isStream ? attachedStreamPath(state.root, selectedNode.path) : undefined;
@@ -174,9 +180,9 @@ export function ExplorerPage({
         { count: state.root.streamCount, id: "streams", label: "Streams" },
     ];
     const related = header
-        ? relatedExplorerPaths(header.path)
+        ? relatedExplorerPaths(state.root, header.path)
         : isInstanceFolder && selectedNode
-          ? relatedExplorerPaths(selectedNode.path)
+          ? relatedExplorerPaths(state.root, selectedNode.path)
           : [];
     const breadcrumbs = selectedNode
         ? selectedNode.path
@@ -368,6 +374,69 @@ export function ExplorerPage({
                                         </button>
                                     ) : null}
                                 </div>
+                                {(() => {
+                                    const ov = overviewState.overview;
+                                    const readyCount = instancesState.instances.filter(
+                                        (i) => i.snapshot.status === "ready",
+                                    ).length;
+                                    const alerts = ov ? overviewAlerts(ov) : [];
+                                    return (
+                                        <div className="explorer-summary-strip">
+                                            <div className="explorer-summary-item">
+                                                <span className="explorer-summary-label">
+                                                    Health
+                                                </span>
+                                                <span className="explorer-summary-value">
+                                                    {ov?.health ?? "unknown"}
+                                                </span>
+                                            </div>
+                                            <div className="explorer-summary-item">
+                                                <span className="explorer-summary-label">
+                                                    Instances
+                                                </span>
+                                                <span className="explorer-summary-value">
+                                                    {readyCount} / {instancesState.instances.length}{" "}
+                                                    ready
+                                                </span>
+                                            </div>
+                                            <div className="explorer-summary-item">
+                                                <span className="explorer-summary-label">
+                                                    Alerts
+                                                </span>
+                                                <span className="explorer-summary-value">
+                                                    {alerts.length}
+                                                </span>
+                                            </div>
+                                            <div className="explorer-summary-item">
+                                                <span className="explorer-summary-label">
+                                                    Quick Jump
+                                                </span>
+                                                <div className="explorer-action-row">
+                                                    <button
+                                                        className="explorer-link-btn"
+                                                        onClick={() =>
+                                                            void explorer.select(
+                                                                "/control/overview",
+                                                            )
+                                                        }
+                                                        type="button"
+                                                    >
+                                                        Overview →
+                                                    </button>
+                                                    <button
+                                                        className="explorer-link-btn"
+                                                        onClick={() =>
+                                                            void explorer.select("/instances")
+                                                        }
+                                                        type="button"
+                                                    >
+                                                        Instances →
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    );
+                                })()}
                                 <ChildrenTable
                                     nodes={state.root.children}
                                     onSelect={(p) => void explorer.select(p)}
@@ -821,14 +890,10 @@ function ChildrenTable({
     nodes,
     onSelect,
 }: {
-    nodes: readonly {
-        readonly errorCount: number;
-        readonly header?: { readonly kind: string; readonly status: string };
-        readonly path: string;
-        readonly totalCount: number;
-    }[];
+    nodes: readonly ExplorerTreeNode[];
     onSelect(path: string): void;
 }) {
+    const visibleNodes = nodes.filter((child) => !isSubsidiaryStreamNode(child));
     return (
         <div className="explorer-table-wrap">
             <table className="explorer-table">
@@ -841,7 +906,7 @@ function ChildrenTable({
                     </tr>
                 </thead>
                 <tbody>
-                    {nodes.map((child) => (
+                    {visibleNodes.map((child) => (
                         <tr
                             className="explorer-table-clickable"
                             key={child.path}

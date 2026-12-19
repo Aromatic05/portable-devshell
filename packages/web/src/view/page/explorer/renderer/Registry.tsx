@@ -23,6 +23,21 @@ import type { ExplorerStreamEntry } from "../model/ViewModel.js";
 import { AccessPanel } from "../shell/AccessPanel.js";
 import { StreamPanel } from "../shell/StreamPanel.js";
 import { ConfigEditorView } from "./ConfigEditor.js";
+import {
+    ContextsListView,
+    ControlOverviewView,
+    ControlServerView,
+    DebugLeasesView,
+    DebugPatchesView,
+    DebugRuntimeView,
+    ExtensionDetailView,
+    ExtensionsListView,
+    InstancesListView,
+    NetworkDirectView,
+    NetworkPeersView,
+    NetworkReverseView,
+    StructuredJson,
+} from "./PartitionRenderers.js";
 
 export interface ExplorerNodeContext {
     readonly activeSpace: ExplorerSpaceOption;
@@ -51,15 +66,6 @@ export interface ExplorerNodeContext {
 }
 
 export type ExplorerNodeRenderer = (ctx: ExplorerNodeContext) => ReactNode;
-
-function formatCompactValue(value: JsonValue): string {
-    if (value === null) return "null";
-    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-        return String(value);
-    }
-    if (Array.isArray(value)) return value.length === 0 ? "[]" : `[${value.length} items]`;
-    return `{${Object.keys(value).length} keys}`;
-}
 
 function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const domains = useWebDomains();
@@ -866,8 +872,8 @@ function GenericOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                         {Object.entries(ctx.stateSnapshot).map(([key, value]) => (
                             <tr key={key}>
                                 <td className="explorer-mono">{key}</td>
-                                <td className="explorer-mono explorer-muted">
-                                    {formatCompactValue(value)}
+                                <td>
+                                    <StructuredJson value={value} />
                                 </td>
                             </tr>
                         ))}
@@ -953,6 +959,18 @@ const RENDERER_REGISTRY: readonly RegisteredRenderer[] = [
         render: (ctx) => <InstanceOverviewView ctx={ctx} />,
     },
     {
+        match: (node) => node.path === "/instances",
+        render: (ctx) => <InstancesListView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/control/overview",
+        render: (ctx) => <ControlOverviewView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/control/server",
+        render: (ctx) => <ControlServerView ctx={ctx} />,
+    },
+    {
         match: (node) =>
             node.path === "/control/auth" || (node.header?.definitionId.includes("auth") ?? false),
         render: (ctx) => <AccessOverviewView ctx={ctx} />,
@@ -967,6 +985,42 @@ const RENDERER_REGISTRY: readonly RegisteredRenderer[] = [
         match: (node) =>
             node.path === "/artifacts" || node.header?.definitionId === "artifacts.control",
         render: (ctx) => <ArtifactsOverviewView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/extensions",
+        render: (ctx) => <ExtensionsListView ctx={ctx} />,
+    },
+    {
+        match: (node) => /^\/extensions\/[^/]+$/u.test(node.path),
+        render: (ctx) => <ExtensionDetailView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/contexts",
+        render: (ctx) => <ContextsListView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/network/reverse",
+        render: (ctx) => <NetworkReverseView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/network/peers",
+        render: (ctx) => <NetworkPeersView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/network/direct",
+        render: (ctx) => <NetworkDirectView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/debug/leases",
+        render: (ctx) => <DebugLeasesView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/debug/patches",
+        render: (ctx) => <DebugPatchesView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/debug/runtime",
+        render: (ctx) => <DebugRuntimeView ctx={ctx} />,
     },
     {
         match: (node) =>

@@ -25,6 +25,26 @@ export const ROOT_EXPLORER_SPACE: ExplorerSpaceOption = Object.freeze({
     label: "root",
 });
 
+const ROOT_PARTITION_ORDER: Readonly<Record<string, number>> = {
+    control: 1,
+    instances: 2,
+    config: 3,
+    extensions: 4,
+    network: 5,
+    contexts: 6,
+    artifacts: 7,
+    debug: 8,
+};
+
+function compareTreeNodes(parentPath: string, a: MutableNode, b: MutableNode): number {
+    if (parentPath === "/") {
+        const oa = ROOT_PARTITION_ORDER[a.name] ?? 99;
+        const ob = ROOT_PARTITION_ORDER[b.name] ?? 99;
+        if (oa !== ob) return oa - ob;
+    }
+    return a.name.localeCompare(b.name);
+}
+
 export function buildExplorerSpaces(
     instances: readonly { readonly name: string }[],
     contexts: readonly { readonly ctxId: string }[],
@@ -37,7 +57,8 @@ export function buildExplorerSpaces(
             kind: "instance",
             label: `instance:${name}`,
         }));
-    const ctxs = [...contexts]
+    const ctxs = contexts
+        .filter(({ ctxId }) => !ctxId.startsWith("stateless-"))
         .sort((a, b) => a.ctxId.localeCompare(b.ctxId))
         .map(({ ctxId }): ExplorerSpaceOption => ({
             as: `ctx:${ctxId}`,
@@ -77,7 +98,7 @@ export function buildExplorerTree(
     }
     const freeze = (node: MutableNode): ExplorerTreeNode => {
         const children = [...node.children.values()]
-            .sort((a, b) => a.name.localeCompare(b.name))
+            .sort((a, b) => compareTreeNodes(node.path, a, b))
             .map(freeze);
         let errorCount = node.header?.status === "error" ? 1 : 0;
         let streamCount = node.header?.kind === "stream" ? 1 : 0;
@@ -145,34 +166,31 @@ export function findExplorerNode(
 }
 
 export function relatedExplorerPaths(
+    root: ExplorerTreeNode,
     path: string,
 ): readonly { readonly label: string; readonly path: string }[] {
+    const candidates: { readonly label: string; readonly path: string }[] = [];
     const inst = /^\/instances\/([^/]+)$/u.exec(path);
-    if (inst)
-        return [
-            { label: "Config", path: `/config/instances/${inst[1]}` },
-            { label: "Logs", path: `/instances/${inst[1]}/logs` },
-        ];
+    if (inst) candidates.push({ label: "Config", path: `/config/instances/${inst[1]}` });
     const cfgInst = /^\/config\/instances\/([^/]+)$/u.exec(path);
-    if (cfgInst) return [{ label: "Runtime", path: `/instances/${cfgInst[1]}` }];
+    if (cfgInst) candidates.push({ label: "Runtime", path: `/instances/${cfgInst[1]}` });
     const ext = /^\/extensions\/([^/]+)$/u.exec(path);
-    if (ext)
-        return [
-            { label: "Config", path: `/config/extensions/${ext[1]}` },
-            { label: "Events", path: `/extensions/${ext[1]}/events` },
-        ];
+    if (ext) candidates.push({ label: "Config", path: `/config/extensions/${ext[1]}` });
     const cfgExt = /^\/config\/extensions\/([^/]+)$/u.exec(path);
-    if (cfgExt) return [{ label: "Extension", path: `/extensions/${cfgExt[1]}` }];
-    return [];
+    if (cfgExt) candidates.push({ label: "Extension", path: `/extensions/${cfgExt[1]}` });
+    return candidates.filter((c) => findExplorerNode(root, c.path)?.header !== undefined);
 }
 
 export function isSubsidiaryStreamNode(node: ExplorerTreeNode): boolean {
     return (
         node.header?.kind === "stream" &&
         (node.name === "events" || node.name === "logs") &&
-        !node.path.startsWith("/debug/") &&
         node.children.length === 0
     );
+}
+
+export function isInternalStatelessContextNode(node: ExplorerTreeNode): boolean {
+    return /^\/contexts\/stateless-/u.test(node.path);
 }
 
 export function attachedStreamPath(root: ExplorerTreeNode, path: string): string | undefined {

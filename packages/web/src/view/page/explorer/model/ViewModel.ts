@@ -385,7 +385,18 @@ export class ExplorerViewModel {
             Input.isRecord(getMethod?.inputSchema) && Array.isArray(getMethod.inputSchema.required)
                 ? getMethod.inputSchema.required
                 : [];
-        if (!getMethod || required.length > 0 || node?.header?.kind === "stream") return;
+        const props =
+            Input.isRecord(getMethod?.inputSchema) &&
+            Input.isRecord(getMethod.inputSchema.properties)
+                ? Object.keys(getMethod.inputSchema.properties)
+                : [];
+        const expectsId =
+            path === "/extensions" ||
+            path === "/instances" ||
+            path === "/contexts" ||
+            props.some((k) => /^(extensionId|instance|ctxId|id|name)$/u.test(k));
+        if (!getMethod || required.length > 0 || expectsId || node?.header?.kind === "stream")
+            return;
         try {
             const snapshot = await this.#client.invoke(
                 path,

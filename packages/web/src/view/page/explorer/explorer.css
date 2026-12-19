@@ -1385,8 +1385,9 @@ main.page-explorer {
 
 .explorer-config-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 0.65rem 1rem;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 0.75rem 1rem;
+    align-items: start;
 }
 
 .explorer-config-field {
@@ -1403,18 +1404,190 @@ main.page-explorer {
     font-weight: 550;
 }
 
+.explorer-config-label-title {
+    font-weight: 600;
+    color: var(--md-sys-color-on-surface);
+}
+
+.explorer-config-toggle {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    padding: 0.5rem 0.65rem;
+    border-radius: var(--md-sys-shape-corner-sm);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    background: var(--md-sys-color-surface-container-lowest);
+    cursor: pointer;
+}
+
+.explorer-config-toggle input[type="checkbox"] {
+    margin-top: 0.15rem;
+    width: 16px;
+    height: 16px;
+    accent-color: var(--md-sys-color-primary);
+    flex-shrink: 0;
+}
+
+.explorer-config-toggle-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.12rem;
+    font-size: var(--md-sys-typescale-body-small-size);
+}
+
+.explorer-config-tier {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    padding: 0.75rem 0.85rem;
+    border-radius: var(--md-sys-shape-corner-md);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    background: var(--md-sys-color-surface-container-low);
+}
+
+.explorer-config-tier.primary {
+    border-color: color-mix(
+        in srgb,
+        var(--md-sys-color-primary) 28%,
+        var(--md-sys-color-outline-variant)
+    );
+}
+
+.explorer-config-tier.advanced {
+    background: transparent;
+    border-style: dashed;
+    opacity: 0.92;
+}
+
+.explorer-config-tier-head,
+.explorer-config-tier-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+
+.explorer-config-tier-summary {
+    cursor: pointer;
+    list-style: none;
+}
+
+.explorer-config-tier-summary::-webkit-details-marker {
+    display: none;
+}
+
+.explorer-config-tier-summary-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+}
+
+.explorer-config-tier-title {
+    margin: 0;
+    font-size: var(--md-sys-typescale-title-small-size, 0.92rem);
+    font-weight: 650;
+    color: var(--md-sys-color-on-surface);
+}
+
+.explorer-config-tier-desc {
+    margin: 0;
+    font-size: var(--md-sys-typescale-body-small-size);
+    color: var(--md-sys-color-on-surface-variant);
+}
+
+.explorer-config-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding-top: 0.45rem;
+    border-top: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.explorer-config-subblock {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding-top: 0.45rem;
+    border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 60%, transparent);
+}
+
+.explorer-config-subhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.explorer-config-subhead-title {
+    font-size: var(--md-sys-typescale-label-large-size);
+    font-weight: 600;
+}
+
 .explorer-config-group {
     border: 1px solid var(--md-sys-color-outline-variant);
     border-radius: var(--md-sys-shape-corner-md);
-    background: var(--md-sys-color-surface-container-low);
+    background: var(--md-sys-color-surface-container-lowest);
     overflow: hidden;
 }
 
 .explorer-config-group-title {
     cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
     padding: 0.5rem 0.75rem;
     font-size: var(--md-sys-typescale-label-large-size);
     font-weight: 600;
+}
+
+.explorer-config-group-meta {
+    font-size: var(--md-sys-typescale-label-small-size);
+    font-weight: 500;
+    color: var(--md-sys-color-on-surface-variant);
+}
+
+.explorer-chip-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+}
+
+.explorer-chip-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.explorer-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.15rem 0.5rem;
+    border-radius: var(--md-sys-shape-corner-full);
+    background: var(--md-sys-color-secondary-container);
+    color: var(--md-sys-color-on-secondary-container);
+    font-size: var(--md-sys-typescale-label-medium-size);
+}
+
+.explorer-chip-remove {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    padding: 0 0.1rem;
+    font-size: 0.9rem;
+    line-height: 1;
+}
+
+.explorer-chip-add {
+    display: flex;
+    gap: 0.4rem;
+}
+
+.explorer-chip-add .explorer-compact-input {
+    flex: 1 1 auto;
+    min-width: 0;
 }
 
 .explorer-config-group-body {
@@ -1485,4 +1658,87 @@ main.page-explorer {
 .explorer-btn:disabled {
     opacity: 0.55;
     cursor: not-allowed;
+}
+
+.explorer-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.explorer-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.explorer-section-head h3 {
+    margin: 0;
+    font-size: var(--md-sys-typescale-label-large-size);
+    font-weight: 650;
+}
+
+.explorer-action-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.explorer-alert-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+}
+
+.explorer-nested-details {
+    font-size: var(--md-sys-typescale-body-small-size);
+}
+
+.explorer-nested-details > summary {
+    cursor: pointer;
+    user-select: none;
+}
+
+.explorer-nested-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin-top: 0.35rem;
+    padding-left: 0.75rem;
+    border-left: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.explorer-nested-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.explorer-summary-item,
+.explorer-metric {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.2rem;
+    min-width: 0;
+}
+
+.explorer-summary-label,
+.explorer-metric-label {
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--md-sys-color-on-surface-variant);
+}
+
+.explorer-summary-value,
+.explorer-metric-value {
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: var(--md-sys-color-on-surface);
 }
