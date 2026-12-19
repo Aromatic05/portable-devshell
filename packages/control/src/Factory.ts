@@ -62,6 +62,7 @@ import {
     buildCapabilityObjectDefinition,
     createCodeRuntime,
     createObjectCore,
+    parseWorkerMethod,
     registerEventStreams,
     resolveConfiguredInstanceObjectId,
 } from "./object/Public.js";
@@ -730,6 +731,7 @@ export class ControlFactory {
                 disposeCapabilityHandlers?.();
                 disposeCapabilityHandlers = undefined;
             });
+            const { dispatcher } = objectCore;
             const mountedInstCaps = new Map<string, string>();
             const mountedCtrlCaps = new Map<string, string>();
             const workerHandlers: (() => void)[] = [];
@@ -740,7 +742,7 @@ export class ControlFactory {
                 disposeCapabilityHandlers?.();
                 for (const dispose of workerHandlers.splice(0)) dispose();
                 disposeCapabilityHandlers = syncCapabilityObjectHandlers({
-                    dispatcher: objectCore.dispatcher,
+                    dispatcher,
                     extensions,
                     isExtensionEnabled: isExtensionEnabledOnInstance,
                     resolveInstanceId: resolveConfiguredInstanceId,
@@ -792,13 +794,14 @@ export class ControlFactory {
                     for (const { definition } of toolRegistry.list(inst.name, {
                         includeDisabledMcp: true,
                     })) {
-                        const sep = definition.name.indexOf("_");
-                        if (sep <= 0 || sep === definition.name.length - 1) continue;
-                        const ns = definition.name.slice(0, sep);
+                        const parsed = parseWorkerMethod(definition.name);
+                        if (!parsed) continue;
+                        const { namespace: ns, method } = parsed;
                         const list = grouped.get(ns) ?? [];
-                        list.push({ method: definition.name.slice(sep + 1), tool: definition });
+                        list.push({ method, tool: definition });
                         grouped.set(ns, list);
                     }
+                    const tools = createToolTransport(internalEndpoint, inst.name);
                     for (const [ns, items] of grouped) {
                         const capabilityId = `worker.${ns}`;
                         const defId = `${capabilityId}.${instanceId}`;
@@ -821,21 +824,25 @@ export class ControlFactory {
                         if (!curDef || JSON.stringify(curDef) !== JSON.stringify(def))
                             objectCore.registry.registerDefinition(def);
                         workerHandlers.push(
-                            objectCore.dispatcher.registerHandler(defId, async (handle, method, input, ctx) => {
+                            dispatcher.registerHandler(defId, async (node, method, input, ctx) => {
                                 const space = ctx.principal.effectiveSpace;
                                 const ctxId =
-                                    space.kind === "context" && !space.stateless ? space.ctxId : undefined;
+                                    space.kind === "context" && !space.stateless
+                                        ? space.ctxId
+                                        : undefined;
+                                const env = contexts.api.registry;
                                 const workspace = ctxId
-                                    ? (await contexts.api.registry.resolveEnvironment(ctxId, inst.name))?.workspace
-                                    : handle.workspace;
+                                    ? (await env.resolveEnvironment(ctxId, inst.name))?.workspace
+                                    : node.workspace;
+                                const name = `${ns}_${method}`;
                                 if (!workspace)
-                                    throw Errors.invalidTarget(`Worker tool ${ns}_${method} requires a workspace.`);
-                                return createToolTransport(internalEndpoint, inst.name).callStreaming(
-                                    `${ns}_${method}`,
-                                    input ?? {},
-                                    workspace,
-                                    { ctxId, signal: ctx.signal },
-                                );
+                                    throw Errors.invalidTarget(
+                                        `Worker tool ${name} requires a workspace.`,
+                                    );
+                                return tools.callStreaming(name, input ?? {}, workspace, {
+                                    ctxId,
+                                    signal: ctx.signal,
+                                });
                             }),
                         );
                         nextInst.set(`${instanceId}:${capabilityId}`, defId);

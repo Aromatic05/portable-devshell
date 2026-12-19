@@ -47,7 +47,7 @@ export {
 } from "./route/ObjectRoute.js";
 export { createCodeRouteModule } from "./route/CodeRoute.js";
 export { installCodeTools } from "./sandbox/Tool.js";
-export { buildCapabilityObjectDefinition } from "./route/Providers.js";
+export { buildCapabilityObjectDefinition, parseWorkerMethod } from "./route/Providers.js";
 
 const m = (
     name: string,
