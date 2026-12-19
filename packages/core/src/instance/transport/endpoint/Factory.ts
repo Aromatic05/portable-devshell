@@ -1,4 +1,3 @@
-import { ReverseChannel } from "./channel/reverse/Channel.js";
 import {
     createPortClient,
     Endpoint,
@@ -8,8 +7,8 @@ import {
 import type { TransportConnection } from "./Connection.js";
 import { LocalConnection, LocalChannel } from "./channel/Local.js";
 import { SshConnection, SshChannel } from "./channel/Ssh.js";
-import { DockerConnection, DockerChannel } from "./channel/Docker.js";
-import { PodmanConnection, PodmanChannel } from "./channel/Podman.js";
+import { ContainerConnection } from "./channel/worker/Container.js";
+import { Worker } from "./channel/worker/index.js";
 import type { SpawnFunction } from "./channel/worker/Command.js";
 
 export type TransportFactoryOptions =
@@ -40,7 +39,7 @@ export class TransportFactory {
             connectChannel: async (signal) => {
                 const attached = connection.takeAttached();
                 if (attached !== undefined) {
-                    const channel = new ReverseChannel(
+                    const channel = new Worker<PortClient>(
                         createPortClient(endpoint, workerHost, "core"),
                     );
                     channel.attach(attached);
@@ -54,23 +53,34 @@ export class TransportFactory {
 
     static create(options: Extract<TransportFactoryOptions, { type: "local" }>): LocalChannel;
     static create(options: Extract<TransportFactoryOptions, { type: "ssh" }>): SshChannel;
-    static create(options: Extract<TransportFactoryOptions, { type: "docker" }>): DockerChannel;
-    static create(options: Extract<TransportFactoryOptions, { type: "podman" }>): PodmanChannel;
-    static create(options: Extract<TransportFactoryOptions, { type: "reverse" }>): ReverseChannel;
+    static create(
+        options: Extract<TransportFactoryOptions, { type: "docker" | "podman" }>,
+    ): Worker<ContainerConnection>;
+    static create(
+        options: Extract<TransportFactoryOptions, { type: "reverse" }>,
+    ): Worker<PortClient>;
     static create(
         options: TransportFactoryOptions,
-    ): LocalChannel | SshChannel | DockerChannel | PodmanChannel | ReverseChannel {
+    ): LocalChannel | SshChannel | Worker<ContainerConnection> | Worker<PortClient> {
         switch (options.type) {
             case "reverse":
-                return new ReverseChannel(options.connection);
+                return new Worker(options.connection);
             case "local":
                 return new LocalConnection(options).channel;
             case "ssh":
                 return new SshConnection(options).channel;
             case "docker":
-                return new DockerConnection({ ...options, binary: options.dockerBinary }).channel;
+                return new ContainerConnection({
+                    ...options,
+                    binary: options.dockerBinary ?? "docker",
+                    provider: "docker",
+                }).channel;
             case "podman":
-                return new PodmanConnection({ ...options, binary: options.podmanBinary }).channel;
+                return new ContainerConnection({
+                    ...options,
+                    binary: options.podmanBinary ?? "podman",
+                    provider: "podman",
+                }).channel;
         }
     }
 }

@@ -1,12 +1,12 @@
 import type { WorkerRuntime } from "../Command.js";
 import {
+    openWorkerChannel,
     runWorkerCommand,
     type WorkerChannelOptions,
     type WorkerCommandName,
     type WorkerCommandOptions,
     type WorkerCommandResult,
 } from "../Command.js";
-import { WorkerBinary } from "../../Binary.js";
 import { ContainerInstall } from "../../provision/install/provider/Container.js";
 import { createContainerWorkerEnvironment } from "../../../transport/endpoint/channel/worker/Container.js";
 
@@ -21,18 +21,10 @@ export class ContainerExecution implements WorkerRuntime {
     async connectChannel(options: WorkerChannelOptions) {
         this.#validateEnvironment(options.env);
         await this.#install.ensureReady("connectChannel");
-        const built = new WorkerBinary(await this.#install.resolveExecutable()).buildCommand(
-            "transport",
-            options.instanceName,
-        );
-        return await this.#install.connection.openChannel(
-            "connectChannel",
-            [built.command, ...built.args],
-            {
-                env: options.env,
-                instance: options.instanceName,
-                interactiveSession: options.interactiveSession,
-            },
+        return await openWorkerChannel(
+            this.#install.connection,
+            await this.#install.resolveExecutable(),
+            options,
         );
     }
 

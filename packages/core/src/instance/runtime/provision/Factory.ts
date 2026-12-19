@@ -10,7 +10,7 @@ import { SshExecution, type SshExecutionOptions } from "../execution/provider/Ss
 import { ContainerInstall } from "./install/provider/Container.js";
 import type { ContainerAdoptionIdentity } from "./container/Adoption.js";
 
-export interface WorkerRuntimeFactoryLocalOptions extends Omit<
+interface WorkerRuntimeFactoryLocalOptions extends Omit<
     LocalExecutionOptions,
     "install" | "workerBinary" | "spawnFunction"
 > {
@@ -18,7 +18,7 @@ export interface WorkerRuntimeFactoryLocalOptions extends Omit<
     spawnFunction?: SpawnFunction;
 }
 
-export interface WorkerRuntimeFactorySshOptions extends Omit<
+interface WorkerRuntimeFactorySshOptions extends Omit<
     SshExecutionOptions,
     "install" | "workerBinary" | "spawnFunction"
 > {
@@ -26,7 +26,7 @@ export interface WorkerRuntimeFactorySshOptions extends Omit<
     spawnFunction?: SpawnFunction;
 }
 
-export interface WorkerRuntimeFactoryDockerOptions {
+interface WorkerRuntimeFactoryDockerOptions {
     type: "docker";
     container: InstanceContainerConfig;
     adoption?: ContainerAdoptionIdentity;
@@ -34,7 +34,7 @@ export interface WorkerRuntimeFactoryDockerOptions {
     spawnFunction?: SpawnFunction;
 }
 
-export interface WorkerRuntimeFactoryPodmanOptions {
+interface WorkerRuntimeFactoryPodmanOptions {
     type: "podman";
     container: InstanceContainerConfig;
     adoption?: ContainerAdoptionIdentity;
@@ -67,26 +67,18 @@ export class WorkerRuntimeFactory {
                     workerBinary,
                 });
             case "docker":
-                return new ContainerExecution(
-                    new ContainerInstall({
-                        connection: TransportFactory.create(options).getConnection(),
-                        binary: options.dockerBinary ?? "docker",
-                        container: options.container,
-                        adoption: options.adoption,
-                        provider: "docker",
-                        spawnFunction: options.spawnFunction,
-                        workerBinary,
-                    }),
-                );
             case "podman":
                 return new ContainerExecution(
                     new ContainerInstall({
                         connection: TransportFactory.create(options).getConnection(),
-                        binary: options.podmanBinary ?? "podman",
+                        binary:
+                            (options.type === "docker"
+                                ? options.dockerBinary
+                                : options.podmanBinary) ?? options.type,
                         container: options.container,
                         adoption: options.adoption,
-                        keepIdUserNamespace: true,
-                        provider: "podman",
+                        ...(options.type === "podman" ? { keepIdUserNamespace: true } : {}),
+                        provider: options.type,
                         spawnFunction: options.spawnFunction,
                         workerBinary,
                     }),

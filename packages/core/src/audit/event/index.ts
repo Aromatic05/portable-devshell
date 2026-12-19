@@ -1,6 +1,5 @@
 import type { InstanceEventRecord } from "@portable-devshell/shared";
-import type { AuditDatabase } from "../database/index.js";
-import type { AuditSequenceStore } from "../RecordStore.js";
+import type { AuditDatabase, AuditSequenceStore } from "../database/index.js";
 
 export class AuditEventStore {
     #closing = false;

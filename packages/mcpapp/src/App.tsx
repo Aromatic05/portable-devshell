@@ -31,7 +31,7 @@ declare const __MCPAPP_VERSION__: string;
 
 type ConnectionStatus = "connecting" | "connected" | "disconnected";
 type ConnectedApp = App & { onclose?: () => void; close(): Promise<void> };
-export type McpAppViewKind = "workspace" | "interaction" | "toolcall";
+type McpAppViewKind = "workspace" | "interaction" | "toolcall";
 
 export function AppView({ view = "workspace" }: { view?: McpAppViewKind } = {}) {
     return view === "toolcall" ? <ToolCallInline /> : <LiveAppView view={view} />;
@@ -170,28 +170,33 @@ function LiveAppView({ view }: { view: "workspace" | "interaction" }) {
             ) as ConnectedApp;
             currentApp = app;
             hostRef.current = app;
-            app.onhostcontextchanged = (context) => {
-                if (!active || currentApp !== app || hostRef.current !== app) return;
-                if (context.theme === "light" || context.theme === "dark")
-                    applyDocumentTheme(context.theme);
-                if (context.styles?.variables) applyHostStyleVariables(context.styles.variables);
-                if (context.styles?.css?.fonts) applyHostFonts(context.styles.css.fonts);
+            const syncDisplayMode = () => {
                 const hostContext = app.getHostContext();
                 setDisplayMode(hostContext?.displayMode ?? "inline");
                 setFullscreenAvailable(
                     hostContext?.availableDisplayModes?.includes("fullscreen") === true,
                 );
             };
+            const applyCtxId = (nextCtxId: unknown) => {
+                if (typeof nextCtxId !== "string") return;
+                if (contextRef.current !== nextCtxId) {
+                    replaceSession(undefined, nextCtxId);
+                    clearMcpAppSession();
+                }
+                setCtxId(nextCtxId);
+            };
+            app.onhostcontextchanged = (context) => {
+                if (!active || currentApp !== app || hostRef.current !== app) return;
+                if (context.theme === "light" || context.theme === "dark")
+                    applyDocumentTheme(context.theme);
+                if (context.styles?.variables) applyHostStyleVariables(context.styles.variables);
+                if (context.styles?.css?.fonts) applyHostFonts(context.styles.css.fonts);
+                syncDisplayMode();
+            };
             app.ontoolinput = (input) => {
                 if (!active || currentApp !== app || hostRef.current !== app) return;
                 const value = input.arguments as Record<string, unknown> | undefined;
-                if (typeof value?.ctxId === "string") {
-                    if (contextRef.current !== value.ctxId) {
-                        replaceSession(undefined, value.ctxId);
-                        clearMcpAppSession();
-                    }
-                    setCtxId(value.ctxId);
-                }
+                applyCtxId(value?.ctxId);
             };
             app.ontoolresult = (result) => {
                 if (!active || currentApp !== app || hostRef.current !== app) return;
@@ -202,13 +207,7 @@ function LiveAppView({ view }: { view: "workspace" | "interaction" }) {
                     return;
                 }
                 const content = result.structuredContent as Record<string, unknown> | undefined;
-                if (typeof content?.ctxId === "string") {
-                    if (contextRef.current !== content.ctxId) {
-                        replaceSession(undefined, content.ctxId);
-                        clearMcpAppSession();
-                    }
-                    setCtxId(content.ctxId);
-                }
+                applyCtxId(content?.ctxId);
             };
             // Host teardown is final for this view, not a connection error.
             const disconnect = () => {
@@ -226,11 +225,7 @@ function LiveAppView({ view }: { view: "workspace" | "interaction" }) {
                 .connect()
                 .then(() => {
                     if (!active || currentApp !== app || hostRef.current !== app) return;
-                    const hostContext = app.getHostContext();
-                    setDisplayMode(hostContext?.displayMode ?? "inline");
-                    setFullscreenAvailable(
-                        hostContext?.availableDisplayModes?.includes("fullscreen") === true,
-                    );
+                    syncDisplayMode();
                     refreshGlobals();
                     setStatus("connected");
                     stopSize = app.setupSizeChangedNotifications();
@@ -646,14 +641,7 @@ function LiveAppView({ view }: { view: "workspace" | "interaction" }) {
         >
             <header className="workspace-head">
                 <span className="workspace-name">
-                    DevShell{" "}
-                    <span>
-                        {view === "workspace"
-                            ? "Workspace"
-                            : view === "interaction"
-                              ? "Interaction"
-                              : "ToolCall"}
-                    </span>
+                    DevShell <span>{view === "workspace" ? "Workspace" : "Interaction"}</span>
                 </span>
                 <span className="workspace-toolbar">
                     {view === "workspace" && (

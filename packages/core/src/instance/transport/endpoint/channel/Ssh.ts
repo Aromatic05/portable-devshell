@@ -7,9 +7,15 @@ import { join } from "node:path";
 import { createRemoteError, runtimeErrorCodes } from "@portable-devshell/shared";
 import { parseArgsStringToArgv } from "string-argv";
 
-import { type ChannelCommandOptions, type CommandOptions } from "./worker/Command.js";
 import type { WorkerCommandInteractiveSession } from "../../../Api.js";
-import { type SpawnFunction, type ProviderCommandContext } from "./worker/Command.js";
+import {
+    isInternalWorkerEnvironmentKey,
+    shellEscape,
+    type ChannelCommandOptions,
+    type CommandOptions,
+    type ProviderCommandContext,
+    type SpawnFunction,
+} from "./worker/Command.js";
 import { createCommandContext } from "./worker/Error.js";
 import { ProcessRunner } from "./worker/Process.js";
 
@@ -376,14 +382,6 @@ export class SshConnection implements WorkerConnection {
     }
 }
 
-function isInternalWorkerEnvironmentKey(key: string): boolean {
-    return (
-        key === "DEVSHELL_WORKER_INTERNAL_INSTANCE" ||
-        key === "DEVSHELL_WORKER_INTERNAL_WORKSPACE" ||
-        key === "DEVSHELL_WORKER_INTERNAL_SECURITY_MODE"
-    );
-}
-
 function parseSshCommand(command: string): [string, ...string[]] {
     const parsed = parseArgsStringToArgv(command).filter((entry) => entry.length > 0);
     if (parsed.length === 0) {
@@ -391,10 +389,6 @@ function parseSshCommand(command: string): [string, ...string[]] {
     }
 
     return [parsed[0], ...parsed.slice(1)];
-}
-
-function shellEscape(value: string): string {
-    return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
 export class SshChannel extends Worker<SshConnection> {}

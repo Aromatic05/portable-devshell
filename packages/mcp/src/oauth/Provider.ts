@@ -38,9 +38,3 @@ export class McpAuthProviderToken {
 function digest(token: string): Buffer {
     return createHash("sha256").update(token).digest();
 }
-
-export class McpAuthProviderNone {
-    authorize(): true {
-        return true;
-    }
-}

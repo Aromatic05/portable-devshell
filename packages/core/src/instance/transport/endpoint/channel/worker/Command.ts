@@ -65,8 +65,8 @@ export async function waitForCommandResult(
                     operation: context.operation,
                     provider: context.provider,
                     ...(signal === null ? {} : { signal }),
-                    ...(stderr.length === 0 ? {} : { stderrTail: tail(stderr) }),
-                    ...(stdout.length === 0 ? {} : { stdoutTail: tail(stdout) }),
+                    ...(stderr.length === 0 ? {} : { stderrTail: tailCommandOutput(stderr) }),
+                    ...(stdout.length === 0 ? {} : { stdoutTail: tailCommandOutput(stdout) }),
                     exitCode: code,
                 },
                 exitCode: code,
@@ -80,8 +80,20 @@ export async function waitForCommandResult(
 
 const COMMAND_OUTPUT_TAIL_LIMIT = 4000;
 
-function tail(value: string): string {
+export function tailCommandOutput(value: string): string {
     return value.length <= COMMAND_OUTPUT_TAIL_LIMIT
         ? value
         : value.slice(-COMMAND_OUTPUT_TAIL_LIMIT);
+}
+
+export function isInternalWorkerEnvironmentKey(key: string): boolean {
+    return (
+        key === "DEVSHELL_WORKER_INTERNAL_INSTANCE" ||
+        key === "DEVSHELL_WORKER_INTERNAL_WORKSPACE" ||
+        key === "DEVSHELL_WORKER_INTERNAL_SECURITY_MODE"
+    );
+}
+
+export function shellEscape(value: string): string {
+    return `'${value.replaceAll("'", `'\\''`)}'`;
 }

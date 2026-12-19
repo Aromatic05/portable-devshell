@@ -7,9 +7,7 @@ import {
     type JsonValue,
 } from "@portable-devshell/shared";
 
-import type { ProviderCommandContext } from "./Command.js";
-
-const COMMAND_OUTPUT_TAIL_LIMIT = 4000;
+import { tailCommandOutput, type ProviderCommandContext } from "./Command.js";
 
 export function createProviderError(
     context: ProviderCommandContext,
@@ -62,10 +60,10 @@ function buildCommandDiagnostic(
         provider: context.provider,
         ...(typeof result.signal === "string" ? { signal: result.signal } : {}),
         ...(typeof result.stderr === "string" && result.stderr.length > 0
-            ? { stderrTail: tail(result.stderr) }
+            ? { stderrTail: tailCommandOutput(result.stderr) }
             : {}),
         ...(typeof result.stdout === "string" && result.stdout.length > 0
-            ? { stdoutTail: tail(result.stdout) }
+            ? { stdoutTail: tailCommandOutput(result.stdout) }
             : {}),
         ...(typeof result.exitCode === "number" || result.exitCode === null
             ? { exitCode: result.exitCode }
@@ -105,12 +103,6 @@ function readCauseMessage(error: unknown): string | undefined {
         typeof error.message === "string"
         ? error.message
         : undefined;
-}
-
-function tail(value: string): string {
-    return value.length <= COMMAND_OUTPUT_TAIL_LIMIT
-        ? value
-        : value.slice(-COMMAND_OUTPUT_TAIL_LIMIT);
 }
 
 export function toJsonDetails(details: CommandDiagnostic): JsonValue {

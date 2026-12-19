@@ -1,5 +1,7 @@
 import type { McpAppSession } from "./Session.js";
 
+import { record } from "./ToolCallModel.js";
+
 export interface McpAppItem {
     id: string;
     title: string;
@@ -249,12 +251,6 @@ function isSnapshot(value: unknown): value is McpAppSnapshot {
         Array.isArray(presentation?.work) &&
         Array.isArray(presentation.background)
     );
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? (value as Record<string, unknown>)
-        : undefined;
 }
 
 export class McpAppReadError extends Error {

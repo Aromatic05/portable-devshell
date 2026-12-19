@@ -1,6 +1,6 @@
 import type { InstanceName } from "@portable-devshell/shared";
 
-import type { AuditSequenceStore } from "../RecordStore.js";
+import type { AuditSequenceStore } from "../database/index.js";
 import type { InstanceLogEntry, LogQuery } from "../Api.js";
 
 export class LogStoreInstance {

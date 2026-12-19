@@ -76,7 +76,7 @@ export function safeValue(value: unknown, depth = 0): unknown {
     );
 }
 
-export const toolTitles: Record<string, string> = {
+const toolTitles: Record<string, string> = {
     bash_run: "Run command",
     file_read: "Read files",
     file_grep: "Search content",

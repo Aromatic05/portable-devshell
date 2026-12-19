@@ -216,44 +216,27 @@ function FileReadView({ result }: ToolCallPresentation): ReactNode {
             const ref = string(imgMeta.imageRef);
             const caption = imageCaption(path, imgMeta, imgIndex, images.length);
             const meta = images.length > 1 ? imageMetaText(imgMeta) : undefined;
-            if (ref && imageSlots && ref in imageSlots) {
-                return { slotIndex, ref, caption, meta, state: imageSlots[ref]! };
-            }
-            if (ref) {
-                const byRef = resultImages.find((candidate) => candidate.imageRef === ref);
-                if (byRef) {
-                    return {
-                        slotIndex,
-                        ref,
-                        caption,
-                        meta,
-                        state: { status: "loaded", image: byRef } as const,
-                    };
-                }
-            }
+            const byRef = ref
+                ? resultImages.find((candidate) => candidate.imageRef === ref)
+                : undefined;
             const positional = resultImages[slotIndex];
-            if (positional && (!positional.imageRef || !ref || positional.imageRef === ref)) {
-                return {
-                    slotIndex,
-                    ref,
-                    caption,
-                    meta,
-                    state: { status: "loaded", image: positional } as const,
-                };
-            }
-            if (slotIndex === 0 && output?.activityImageStatus === "loading") {
-                return { slotIndex, ref, caption, meta, state: { status: "loading" } as const };
-            }
-            if (slotIndex === 0 && string(output?.activityImageError)) {
-                return {
-                    slotIndex,
-                    ref,
-                    caption,
-                    meta,
-                    state: { status: "error", error: string(output?.activityImageError)! } as const,
-                };
-            }
-            return { slotIndex, ref, caption, meta, state: undefined };
+            const matched =
+                byRef ??
+                (positional && (!positional.imageRef || !ref || positional.imageRef === ref)
+                    ? positional
+                    : undefined);
+            const activityError = slotIndex === 0 ? string(output?.activityImageError) : undefined;
+            const state: ToolCallImageSlot | undefined =
+                ref && imageSlots && ref in imageSlots
+                    ? imageSlots[ref]
+                    : matched
+                      ? { status: "loaded", image: matched }
+                      : slotIndex === 0 && output?.activityImageStatus === "loading"
+                        ? { status: "loading" }
+                        : activityError
+                          ? { status: "error", error: activityError }
+                          : undefined;
+            return { slotIndex, ref, caption, meta, state };
         });
         const visibleSlots = resolvedSlots.filter(
             (slot): slot is typeof slot & { state: ToolCallImageSlot } => slot.state !== undefined,

@@ -16,23 +16,6 @@ export function throwIfMcpEndpointAborted(signal: AbortSignal | undefined): void
     }
 }
 
-export async function waitForMcpEndpointAbortable<T>(
-    operation: Promise<T>,
-    signal: AbortSignal | undefined,
-): Promise<T> {
-    throwIfMcpEndpointAborted(signal);
-    if (signal === undefined) {
-        return await operation;
-    }
-    return await new Promise<T>((resolve, reject) => {
-        const onAbort = () => reject(mcpEndpointCancellationError(signal.reason));
-        signal.addEventListener("abort", onAbort, { once: true });
-        void operation
-            .then(resolve, reject)
-            .finally(() => signal.removeEventListener("abort", onAbort));
-    });
-}
-
 function mcpEndpointCancellationError(reason: unknown) {
     return createRemoteError({
         code: runtimeErrorCodes.toolCallCancelled,

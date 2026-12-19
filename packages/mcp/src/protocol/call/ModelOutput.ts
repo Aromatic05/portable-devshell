@@ -125,7 +125,7 @@ export function projectMcpModelOutput(
         else if (toolName === "code_eval" && Input.isRecord(result))
             result = projectCodeEval(result, budget, content);
         else if (toolName === "task_inspect" && Input.isRecord(result))
-            result = projectTaskInspect(result, budget, content);
+            result = projectStringField(result, "text", "middle", budget, content);
         else if (toolName === "task_manage" && Input.isRecord(result))
             result = projectTaskManage(result, budget, content);
         else if (toolName === "file_read" && Input.isRecord(result))
@@ -276,28 +276,99 @@ function projectBash(
     };
 }
 
-function projectTaskInspect(
+function filterRecords(value: readonly JsonValue[]): RecordValue[] {
+    return value.filter((entry): entry is RecordValue => Input.isRecord(entry));
+}
+
+function projectStringField(
     value: RecordValue,
+    field: string,
+    mode: "head" | "middle",
     budget: number,
     content: CallToolResult["content"],
 ): RecordValue {
-    const text = typeof value.text === "string" ? value.text : "";
+    const text = typeof value[field] === "string" ? value[field] : "";
     if (text.length === 0) return value;
     let capacity = Math.max(
         0,
-        budget - resultBytes({ ...value, text: "", truncated: true }, content) - 128,
+        budget - resultBytes({ ...value, [field]: "", truncated: true }, content) - 128,
     );
     for (let attempt = 0; attempt < 8; attempt++) {
-        const nextText = shorten(text, capacity, "middle");
+        const nextText = shorten(text, capacity, mode);
         const result: RecordValue = {
             ...value,
-            text: nextText,
+            [field]: nextText,
             ...(nextText !== text ? { truncated: true } : {}),
         };
         if (resultBytes(result, content) <= budget) return result;
         capacity = Math.floor(capacity * 0.7);
     }
-    return { ...value, text: "", truncated: true };
+    return { ...value, [field]: "", truncated: true };
+}
+
+function trimTailEntries<T extends JsonValue>(
+    value: RecordValue,
+    items: readonly T[],
+    listKey: string,
+    omittedKey: string,
+    budget: number,
+    content: CallToolResult["content"],
+): RecordValue {
+    const originalCount = items.length;
+    const kept = [...items];
+    const project = (): RecordValue => {
+        const omitted = originalCount - kept.length;
+        return {
+            ...value,
+            [listKey]: kept,
+            ...(omitted > 0 ? { [omittedKey]: omitted, truncated: true } : {}),
+        };
+    };
+    let projected = project();
+    while (resultBytes(projected, content) > budget && kept.length > 0) {
+        const step = Math.max(1, Math.floor(kept.length / 4));
+        kept.splice(Math.max(0, kept.length - step), step);
+        projected = project();
+    }
+    return projected;
+}
+
+function projectFilesByBudget(
+    value: RecordValue,
+    files: RecordValue[],
+    budget: number,
+    content: CallToolResult["content"],
+    renderFile: (file: RecordValue, fileBudget: number, demand: number) => RecordValue,
+): RecordValue | undefined {
+    const demands = files.map((file) =>
+        typeof file.content === "string" ? Buffer.byteLength(file.content, "utf8") : 0,
+    );
+    const shellBytes = resultBytes(
+        {
+            ...value,
+            files: files.map((file) =>
+                typeof file.content === "string" ? { ...file, content: "" } : file,
+            ),
+        },
+        content,
+    );
+    let capacity = Math.max(16 * Math.max(1, files.length), budget - shellBytes - 256);
+    for (let attempt = 0; attempt < 12; attempt++) {
+        const budgets = allocateByteBudgets(demands, capacity);
+        const rendered = files.map((file, index) =>
+            typeof file.content === "string"
+                ? renderFile(file, budgets[index] ?? 0, demands[index] ?? 0)
+                : file,
+        );
+        const projected = { ...value, files: rendered };
+        const currentBytes = resultBytes(projected, content);
+        if (currentBytes <= budget) return projected;
+        capacity = Math.max(
+            0,
+            Math.min(Math.floor(capacity * 0.85), capacity - (currentBytes - budget) - 64),
+        );
+    }
+    return undefined;
 }
 
 function projectTaskManage(
@@ -307,9 +378,7 @@ function projectTaskManage(
 ): RecordValue {
     if (!Array.isArray(value.tasks)) return value;
     const originalCount = value.tasks.length;
-    const tasks = value.tasks
-        .filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry))
-        .map((entry) => ({ ...entry }));
+    const tasks = filterRecords(value.tasks).map((entry) => ({ ...entry }));
     for (const entry of tasks) {
         if (typeof entry.command === "string" && Buffer.byteLength(entry.command, "utf8") > 128)
             entry.command = shorten(entry.command, 128, "head");
@@ -345,27 +414,10 @@ function projectFileRead(
     content: CallToolResult["content"],
 ): RecordValue {
     if (!Array.isArray(value.files)) return value;
-    const files = value.files.filter((entry): entry is Record<string, JsonValue> =>
-        Input.isRecord(entry),
-    );
-    const demands = files.map((file) =>
-        typeof file.content === "string" ? Buffer.byteLength(file.content, "utf8") : 0,
-    );
-    const shellBytes = resultBytes(
-        {
-            ...value,
-            files: files.map((file) =>
-                typeof file.content === "string" ? { ...file, content: "" } : file,
-            ),
-        },
-        content,
-    );
-    let capacity = Math.max(16 * Math.max(1, files.length), budget - shellBytes - 256);
-    for (let attempt = 0; attempt < 12; attempt++) {
-        const budgets = allocateByteBudgets(demands, capacity);
-        const rendered = files.map((file, index) => {
-            if (typeof file.content !== "string") return file;
-            const fileBudget = budgets[index] ?? 0;
+    const files = filterRecords(value.files);
+    return (
+        projectFilesByBudget(value, files, budget, content, (file, fileBudget, demand) => {
+            const text = file.content as string;
             // The worker supplies the exact expanded ranges for numbered text
             // too. A bare next line would lose disjoint ranges and add context.
             if (
@@ -374,12 +426,9 @@ function projectFileRead(
                     typeof file.rawWindowSelector === "string" &&
                     file.mediaType !== "application/pdf")
             ) {
-                if ((demands[index] ?? 0) <= fileBudget) return file;
-                const clip = clipRawFileRead(
-                    file.content,
-                    file.rawWindowSelector,
-                    fileBudget,
-                    (line) => Buffer.byteLength(line, "utf8"),
+                if (demand <= fileBudget) return file;
+                const clip = clipRawFileRead(text, file.rawWindowSelector, fileBudget, (line) =>
+                    Buffer.byteLength(line, "utf8"),
                 );
                 // An indivisible first line is retained rather than emitting a self-continuation.
                 return clip === undefined
@@ -397,16 +446,10 @@ function projectFileRead(
                 file.view === "metadata" ||
                 file.mediaType === "application/pdf"
             ) {
-                const preview = shorten(file.content, fileBudget, "head");
-                return preview === file.content
-                    ? file
-                    : {
-                          ...file,
-                          content: preview,
-                          truncated: true,
-                      };
+                const preview = shorten(text, fileBudget, "head");
+                return preview === text ? file : { ...file, content: preview, truncated: true };
             }
-            const read = shortenNumberedLines(file.content, fileBudget, /^\d+:/u);
+            const read = shortenNumberedLines(text, fileBudget, /^\d+:/u);
             // Numbered lines are indivisible: an empty preview would offer
             // the same selector forever. Let the existing soft-budget fallback
             // retain this file when even its first line cannot fit.
@@ -416,24 +459,15 @@ function projectFileRead(
                     ? typeof file.nextSelector === "string"
                         ? file.nextSelector
                         : undefined
-                    : continuationSelector(file.content, read.nextLine, file.nextSelector);
+                    : continuationSelector(text, read.nextLine, file.nextSelector);
             return {
                 ...file,
                 content: read.text,
                 truncated: true,
                 ...(nextSelector === undefined ? {} : { nextSelector }),
             };
-        });
-        const projected = { ...value, files: rendered };
-        const currentBytes = resultBytes(projected, content);
-        if (currentBytes <= budget) return projected;
-        capacity = Math.max(
-            0,
-            Math.min(Math.floor(capacity * 0.85), capacity - (currentBytes - budget) - 64),
-        );
-    }
-    // Prefer the original evidence over an empty page that cannot advance.
-    return value;
+        }) ?? value
+    );
 }
 
 function projectFileGrep(
@@ -442,53 +476,18 @@ function projectFileGrep(
     content: CallToolResult["content"],
 ): RecordValue {
     if (!Array.isArray(value.files)) return value;
-    const files = value.files.filter((entry): entry is Record<string, JsonValue> =>
-        Input.isRecord(entry),
-    );
+    const files = filterRecords(value.files);
     const summaryMode =
         value.outputMode === "files" ||
         value.outputMode === "count" ||
         files.every((file) => typeof file.content !== "string");
     if (summaryMode) {
-        if (typeof value.nextCursor === "string") {
-            return value;
-        }
-        const originalCount = files.length;
-        const kept = [...files];
-        const project = (): RecordValue => {
-            const omitted = originalCount - kept.length;
-            return {
-                ...value,
-                files: kept,
-                ...(omitted > 0 ? { omittedFiles: omitted, truncated: true } : {}),
-            };
-        };
-        let projected = project();
-        while (resultBytes(projected, content) > budget && kept.length > 0) {
-            const step = Math.max(1, Math.floor(kept.length / 4));
-            kept.splice(Math.max(0, kept.length - step), step);
-            projected = project();
-        }
-        return projected;
+        if (typeof value.nextCursor === "string") return value;
+        return trimTailEntries(value, files, "files", "omittedFiles", budget, content);
     }
-    const demands = files.map((file) =>
-        typeof file.content === "string" ? Buffer.byteLength(file.content, "utf8") : 0,
-    );
-    const shellBytes = resultBytes(
-        {
-            ...value,
-            files: files.map((file) =>
-                typeof file.content === "string" ? { ...file, content: "" } : file,
-            ),
-        },
-        content,
-    );
-    let capacity = Math.max(16 * Math.max(1, files.length), budget - shellBytes - 256);
-    for (let attempt = 0; attempt < 12; attempt++) {
-        const budgets = allocateByteBudgets(demands, capacity);
-        const rendered = files.map((file, index) => {
-            if (typeof file.content !== "string") return file;
-            const read = shortenNumberedLines(file.content, budgets[index] ?? 0, /^[ *]\d+:/u);
+    return (
+        projectFilesByBudget(value, files, budget, content, (file, fileBudget) => {
+            const read = shortenNumberedLines(file.content as string, fileBudget, /^[ *]\d+:/u);
             if (!read.omitted) return file;
             const nextLine =
                 read.nextLine ?? (typeof file.nextLine === "number" ? file.nextLine : undefined);
@@ -498,24 +497,11 @@ function projectFileGrep(
                 truncated: true,
                 ...(nextLine === undefined ? {} : { nextLine }),
             };
-        });
-        const projected = { ...value, files: rendered };
-        const currentBytes = resultBytes(projected, content);
-        if (currentBytes <= budget) return projected;
-        capacity = Math.max(
-            0,
-            Math.min(Math.floor(capacity * 0.85), capacity - (currentBytes - budget) - 64),
-        );
-    }
-    return {
-        ...value,
-        files: files.map((file) => ({
-            ...file,
-            content: "",
-            truncated: true,
-            nextLine: 1,
-        })),
-    };
+        }) ?? {
+            ...value,
+            files: files.map((file) => ({ ...file, content: "", truncated: true, nextLine: 1 })),
+        }
+    );
 }
 
 function projectFileGlob(
@@ -541,23 +527,7 @@ function projectFileGlob(
         } while (patterns.length > 0 && resultBytes(projected, content) > budget);
         return projected;
     }
-    const originalCount = value.entries.length;
-    const entries = [...value.entries];
-    const project = (): RecordValue => {
-        const omitted = originalCount - entries.length;
-        return {
-            ...value,
-            entries,
-            ...(omitted > 0 ? { omittedEntries: omitted, truncated: true } : {}),
-        };
-    };
-    let projected = project();
-    while (resultBytes(projected, content) > budget && entries.length > 0) {
-        const step = Math.max(1, Math.floor(entries.length / 4));
-        entries.splice(Math.max(0, entries.length - step), step);
-        projected = project();
-    }
-    return projected;
+    return trimTailEntries(value, value.entries, "entries", "omittedEntries", budget, content);
 }
 
 // A projected string is embedded in JSON. Bound the escaped payload, excluding
@@ -585,30 +555,12 @@ function projectCodeEval(
     content: CallToolResult["content"],
 ): RecordValue {
     if (value.mode === "describe") {
-        const dts = typeof value.dts === "string" ? value.dts : "";
-        if (dts.length === 0) return value;
-        let capacity = Math.max(
-            0,
-            budget - resultBytes({ ...value, dts: "", truncated: true }, content) - 128,
-        );
-        for (let attempt = 0; attempt < 8; attempt++) {
-            const nextDts = shorten(dts, capacity, "head");
-            const result: RecordValue = {
-                ...value,
-                dts: nextDts,
-                ...(nextDts !== dts ? { truncated: true } : {}),
-            };
-            if (resultBytes(result, content) <= budget) return result;
-            capacity = Math.floor(capacity * 0.7);
-        }
-        return { ...value, dts: "", truncated: true };
+        return projectStringField(value, "dts", "head", budget, content);
     }
 
     if (value.mode !== "eval") return value;
 
-    const rawLogs = Array.isArray(value.logs)
-        ? value.logs.filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry))
-        : [];
+    const rawLogs = Array.isArray(value.logs) ? filterRecords(value.logs) : [];
     const hasValue = value.hasValue === true && value.value !== undefined;
     const baseMeta = Input.isRecord(value.meta) ? value.meta : {};
     const serializedValue = !hasValue
@@ -687,9 +639,7 @@ function projectFileEdit(
 ): RecordValue {
     if (!Array.isArray(value.operations)) return value;
     const originalCount = value.operations.length;
-    const operations = value.operations
-        .filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry))
-        .map((operation) => ({ ...operation }));
+    const operations = filterRecords(value.operations).map((operation) => ({ ...operation }));
     for (let index = operations.length - 1; index >= 0; index--) {
         if (typeof operations[index]?.diff === "string") {
             delete operations[index].diff;

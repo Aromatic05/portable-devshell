@@ -1,12 +1,12 @@
 import type { WorkerRuntime } from "../Command.js";
 import type { WorkerCommandInteractiveSession } from "../../../Api.js";
 import {
+    openWorkerChannel,
     runWorkerCommand,
     type WorkerChannelOptions,
     type WorkerCommandName,
     type WorkerCommandOptions,
 } from "../Command.js";
-import { WorkerBinary } from "../../Binary.js";
 import { SshInstall, type SshInstallOptions } from "../../provision/install/provider/Ssh.js";
 
 export interface SshExecutionOptions extends SshInstallOptions {
@@ -24,17 +24,10 @@ export class SshExecution implements WorkerRuntime {
     }
 
     async connectChannel(options: WorkerChannelOptions) {
-        const built = new WorkerBinary(
+        return await openWorkerChannel(
+            this.#install.connection,
             await this.#install.resolveExecutable(options.interactiveSession),
-        ).buildCommand("transport", options.instanceName);
-        return await this.#install.connection.openChannel(
-            "connectChannel",
-            [built.command, ...built.args],
-            {
-                env: options.env,
-                instance: options.instanceName,
-                interactiveSession: options.interactiveSession,
-            },
+            options,
         );
     }
 

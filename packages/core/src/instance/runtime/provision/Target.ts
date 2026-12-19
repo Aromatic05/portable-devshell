@@ -5,9 +5,10 @@ import {
     type RemoteError,
 } from "@portable-devshell/shared";
 
-import type {
-    CommandOptions,
-    ProviderCommandContext,
+import {
+    tailCommandOutput,
+    type CommandOptions,
+    type ProviderCommandContext,
 } from "../../transport/endpoint/channel/worker/Command.js";
 import { createCommandContext } from "../../transport/endpoint/channel/worker/Error.js";
 import type { WorkerConnection } from "../../transport/endpoint/channel/worker/index.js";
@@ -169,10 +170,10 @@ export function createWorkerTargetProbeFailedError(
             operation: context.operation,
             provider: context.provider,
             ...(typeof input.result?.stderr === "string" && input.result.stderr.length > 0
-                ? { stderrTail: tail(input.result.stderr) }
+                ? { stderrTail: tailCommandOutput(input.result.stderr) }
                 : {}),
             ...(typeof input.result?.stdout === "string" && input.result.stdout.length > 0
-                ? { stdoutTail: tail(input.result.stdout) }
+                ? { stdoutTail: tailCommandOutput(input.result.stdout) }
                 : {}),
         },
         message: `Worker target probe failed for provider ${context.provider}.`,
@@ -270,11 +271,4 @@ function normalizeUnameArch(rawArch: string): WorkerTargetArch | undefined {
         default:
             return undefined;
     }
-}
-
-const COMMAND_OUTPUT_TAIL_LIMIT = 4000;
-function tail(value: string): string {
-    return value.length <= COMMAND_OUTPUT_TAIL_LIMIT
-        ? value
-        : value.slice(-COMMAND_OUTPUT_TAIL_LIMIT);
 }

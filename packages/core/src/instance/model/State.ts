@@ -30,8 +30,7 @@ import {
     mcpAppReentryDefinition,
     mcpAppOpenDefinition,
 } from "../mcpapp/Definition.js";
-import { installMcpAppOpen } from "../mcpapp/Open.js";
-import { installMcpAppAction } from "../mcpapp/index.js";
+import { installMcpAppAction, installMcpAppOpen } from "../mcpapp/index.js";
 import { installMcpAppReentry } from "../mcpapp/Reentry.js";
 import type { TerminalRuntime } from "../../terminal/Api.js";
 import { createTerminalRuntime } from "../../terminal/index.js";

@@ -6,14 +6,12 @@ import {
     type ToolCallContext,
 } from "@portable-devshell/shared";
 
-import { readWorkerAbortReason } from "./AbortReason.js";
-
-export interface WorkerToolSchedulerToolLimit {
+interface WorkerToolSchedulerToolLimit {
     maxRunning?: number;
     queueDepth?: number;
 }
 
-export interface WorkerToolSchedulerPoolLimits {
+interface WorkerToolSchedulerPoolLimits {
     maxRunning: number;
     queueDepth: number;
     maxRunningPerSession: number;
@@ -25,21 +23,21 @@ export type WorkerToolSchedulerCallClass =
 
 export const DEFAULT_MAX_OBSERVATIONS = 16;
 
-export const DEFAULT_READONLY_POOL_LIMITS: WorkerToolSchedulerPoolLimits = {
+const DEFAULT_READONLY_POOL_LIMITS: WorkerToolSchedulerPoolLimits = {
     maxRunning: 16,
     maxRunningPerSession: 8,
     queueDepth: 64,
     queueDepthPerSession: 32,
 };
 
-export const DEFAULT_ORCHESTRATION_POOL_LIMITS: WorkerToolSchedulerPoolLimits = {
+const DEFAULT_ORCHESTRATION_POOL_LIMITS: WorkerToolSchedulerPoolLimits = {
     maxRunning: 8,
     maxRunningPerSession: 4,
     queueDepth: 16,
     queueDepthPerSession: 8,
 };
 
-export const DEFAULT_URGENT_POOL_LIMITS: WorkerToolSchedulerPoolLimits = {
+const DEFAULT_URGENT_POOL_LIMITS: WorkerToolSchedulerPoolLimits = {
     maxRunning: 8,
     maxRunningPerSession: 4,
     queueDepth: 32,
@@ -59,7 +57,7 @@ export interface WorkerToolSchedulerLimits {
     byTool: Record<string, WorkerToolSchedulerToolLimit>;
 }
 
-export interface WorkerToolSchedulerRequest {
+interface WorkerToolSchedulerRequest {
     callId: string;
     instanceName: InstanceName;
     ctxId?: string;
@@ -137,7 +135,7 @@ function resolveFairnessKey(request: WorkerToolSchedulerRequest): string | undef
     return request.fairnessKey ?? request.ctxId;
 }
 
-export const defaultWorkerToolSchedulerLimits: WorkerToolSchedulerLimits = {
+const defaultWorkerToolSchedulerLimits: WorkerToolSchedulerLimits = {
     byTool: {
         bash_run: {
             maxRunning: 8,
@@ -163,7 +161,7 @@ export const defaultWorkerToolSchedulerLimits: WorkerToolSchedulerLimits = {
     urgentPool: DEFAULT_URGENT_POOL_LIMITS,
 };
 
-export class WorkerToolSchedulerFullError extends Error {
+class WorkerToolSchedulerFullError extends Error {
     readonly code = runtimeErrorCodes.toolSchedulerFull;
     readonly details: SchedulerDetails;
 
@@ -528,74 +526,46 @@ export class WorkerToolCallScheduler {
         return true;
     }
 
-    #snapshot(
-        request: WorkerToolSchedulerRequest,
-        callClass: WorkerToolSchedulerCallClass,
-    ): {
-        accepted: number;
-        queued: number;
-        running: number;
-        contextAccepted: number;
-        contextQueued: number;
-        contextRunning: number;
-        toolAccepted: number;
-        toolQueued: number;
-        toolRunning: number;
-        observationsAccepted: number;
-        observationsRunning: number;
-    } {
-        const activeEntries = [...this.#entries.values()].filter(
-            (entry) => !terminalStates.has(entry.state),
-        );
-        const observationEntries = activeEntries.filter(
-            (entry) => resolveCallClass(entry.request) === "observation",
-        );
-        const entries = activeEntries.filter(
-            (entry) => resolveCallClass(entry.request) === callClass,
-        );
-        const queuedEntries = entries.filter(
-            (entry) => entry.state === "reserved" || entry.state === "queued",
-        );
-        const runningEntries = entries.filter((entry) => entry.state === "running");
-        const toolEntries = entries.filter((entry) => entry.request.toolName === request.toolName);
-        const toolQueuedEntries = queuedEntries.filter(
-            (entry) => entry.request.toolName === request.toolName,
-        );
-        const toolRunningEntries = runningEntries.filter(
-            (entry) => entry.request.toolName === request.toolName,
-        );
+    #snapshot(request: WorkerToolSchedulerRequest, callClass: WorkerToolSchedulerCallClass) {
         const fairnessKey = resolveFairnessKey(request);
-        const contextEntries =
-            fairnessKey === undefined
-                ? []
-                : entries.filter((entry) => resolveFairnessKey(entry.request) === fairnessKey);
-        const contextQueuedEntries =
-            fairnessKey === undefined
-                ? []
-                : queuedEntries.filter(
-                      (entry) => resolveFairnessKey(entry.request) === fairnessKey,
-                  );
-        const contextRunningEntries =
-            fairnessKey === undefined
-                ? []
-                : runningEntries.filter(
-                      (entry) => resolveFairnessKey(entry.request) === fairnessKey,
-                  );
-
-        return {
-            accepted: entries.length,
-            queued: queuedEntries.length,
-            running: runningEntries.length,
-            contextAccepted: contextEntries.length,
-            contextQueued: contextQueuedEntries.length,
-            contextRunning: contextRunningEntries.length,
-            toolAccepted: toolEntries.length,
-            toolQueued: toolQueuedEntries.length,
-            toolRunning: toolRunningEntries.length,
-            observationsAccepted: observationEntries.length,
-            observationsRunning: observationEntries.filter((entry) => entry.state === "running")
-                .length,
+        const counts = {
+            accepted: 0,
+            queued: 0,
+            running: 0,
+            contextAccepted: 0,
+            contextQueued: 0,
+            contextRunning: 0,
+            toolAccepted: 0,
+            toolQueued: 0,
+            toolRunning: 0,
+            observationsAccepted: 0,
+            observationsRunning: 0,
         };
+        for (const entry of this.#entries.values()) {
+            if (terminalStates.has(entry.state)) continue;
+            const entryClass = resolveCallClass(entry.request);
+            const isRunning = entry.state === "running";
+            const isQueued = entry.state === "reserved" || entry.state === "queued";
+            if (entryClass === "observation") {
+                counts.observationsAccepted++;
+                if (isRunning) counts.observationsRunning++;
+            }
+            if (entryClass !== callClass) continue;
+            counts.accepted++;
+            if (isQueued) counts.queued++;
+            if (isRunning) counts.running++;
+            if (entry.request.toolName === request.toolName) {
+                counts.toolAccepted++;
+                if (isQueued) counts.toolQueued++;
+                if (isRunning) counts.toolRunning++;
+            }
+            if (fairnessKey !== undefined && resolveFairnessKey(entry.request) === fairnessKey) {
+                counts.contextAccepted++;
+                if (isQueued) counts.contextQueued++;
+                if (isRunning) counts.contextRunning++;
+            }
+        }
+        return counts;
     }
 
     #poolLimits(
@@ -639,33 +609,8 @@ export class WorkerToolCallScheduler {
     }
 }
 
-export function resolveWorkerToolSchedulerLimits(
-    input?: Partial<WorkerToolSchedulerLimits>,
-): WorkerToolSchedulerLimits {
-    return {
-        byTool: {
-            ...defaultWorkerToolSchedulerLimits.byTool,
-            ...(input?.byTool ?? {}),
-        },
-        maxObservations: input?.maxObservations ?? defaultWorkerToolSchedulerLimits.maxObservations,
-        maxRunning: input?.maxRunning ?? defaultWorkerToolSchedulerLimits.maxRunning,
-        maxRunningPerSession:
-            input?.maxRunningPerSession ?? defaultWorkerToolSchedulerLimits.maxRunningPerSession,
-        orchestrationPool: {
-            ...DEFAULT_ORCHESTRATION_POOL_LIMITS,
-            ...(input?.orchestrationPool ?? {}),
-        },
-        queueDepth: input?.queueDepth ?? defaultWorkerToolSchedulerLimits.queueDepth,
-        queueDepthPerSession:
-            input?.queueDepthPerSession ?? defaultWorkerToolSchedulerLimits.queueDepthPerSession,
-        queueTimeoutMs: input?.queueTimeoutMs ?? defaultWorkerToolSchedulerLimits.queueTimeoutMs,
-        readonlyPool: {
-            ...DEFAULT_READONLY_POOL_LIMITS,
-            ...(input?.readonlyPool ?? {}),
-        },
-        urgentPool: {
-            ...DEFAULT_URGENT_POOL_LIMITS,
-            ...(input?.urgentPool ?? {}),
-        },
-    };
+function readWorkerAbortReason(reason: unknown): string {
+    if (typeof reason === "string" && reason.length > 0) return reason;
+    if (reason instanceof Error && reason.message.length > 0) return reason.message;
+    return "client cancelled";
 }

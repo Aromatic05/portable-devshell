@@ -4,6 +4,15 @@ export type McpResultFormat = "structured" | "lightweight";
 
 export const DEFAULT_LIGHTWEIGHT_MAX_SYNC_WAIT_MS = 45_000;
 
+const LIGHTWEIGHT_DEFAULTS = {
+    appEnabled: false,
+    lightweight: true,
+    exposeProvenance: false,
+    resultFormat: "lightweight",
+    defaultFileEditResultDetail: "diff",
+    defaultMaxSyncWaitMs: DEFAULT_LIGHTWEIGHT_MAX_SYNC_WAIT_MS,
+} as const;
+
 export interface McpModePolicy {
     readonly mode: ControlMcpContextMode;
     /** Whether clients must explicitly pass `ctxId` on non-bootstrap tool calls. */
@@ -54,12 +63,7 @@ export const MCP_MODE_POLICIES: Readonly<Record<ControlMcpContextMode, McpModePo
         externalBindingKind: "antigravity.google/conversation_id",
         hideContextId: true,
         stripClientCtxId: true,
-        appEnabled: false,
-        lightweight: true,
-        exposeProvenance: false,
-        resultFormat: "lightweight",
-        defaultFileEditResultDetail: "diff",
-        defaultMaxSyncWaitMs: DEFAULT_LIGHTWEIGHT_MAX_SYNC_WAIT_MS,
+        ...LIGHTWEIGHT_DEFAULTS,
         instructions:
             "Call environ_info with the user's absolute workspace path before other tools. The client conversation binds the Context automatically; do not pass ctxId. Results are available as text; no MCP App.",
     },
@@ -69,12 +73,7 @@ export const MCP_MODE_POLICIES: Readonly<Record<ControlMcpContextMode, McpModePo
         stateless: false,
         hideContextId: false,
         stripClientCtxId: false,
-        appEnabled: false,
-        lightweight: true,
-        exposeProvenance: false,
-        resultFormat: "lightweight",
-        defaultFileEditResultDetail: "diff",
-        defaultMaxSyncWaitMs: DEFAULT_LIGHTWEIGHT_MAX_SYNC_WAIT_MS,
+        ...LIGHTWEIGHT_DEFAULTS,
         instructions:
             "Call environ_info with the user's absolute workspace path. Retain the returned ctxId and pass it to subsequent context-bound tools. No MCP App.",
     },
@@ -84,12 +83,7 @@ export const MCP_MODE_POLICIES: Readonly<Record<ControlMcpContextMode, McpModePo
         stateless: true,
         hideContextId: true,
         stripClientCtxId: true,
-        appEnabled: false,
-        lightweight: true,
-        exposeProvenance: false,
-        resultFormat: "lightweight",
-        defaultFileEditResultDetail: "diff",
-        defaultMaxSyncWaitMs: DEFAULT_LIGHTWEIGHT_MAX_SYNC_WAIT_MS,
+        ...LIGHTWEIGHT_DEFAULTS,
         instructions:
             "Call bash_run, file_read, file_edit, file_glob, file_grep and task_input, task_inspect, task_manage directly using absolute Worker paths. bash_run and task_manage create require absolute cwd. Use returned cursors and task IDs for follow-up calls. No workspace initialization or ctxId.",
     },

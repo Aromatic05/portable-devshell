@@ -7,6 +7,21 @@ import {
 import type { ApprovalApi } from "../../approval/Api.js";
 import type { TaskApi } from "../../task/Api.js";
 
+/** The Workspace open tool enters the Instance review, execute and audit pipeline. */
+export function installMcpAppOpen(hooks: ToolCallHooks): () => void {
+    return hooks.registerExecute("mcpapp_open", async (_callId, _input, value, signal) => {
+        signal?.throwIfAborted();
+        const ctxId = value.context.ctxId;
+        if (value.context.source !== "mcp" || !ctxId)
+            throw createRemoteError({
+                code: contextErrorCodes.invalid,
+                message: "An authenticated MCP Context is required.",
+                retryable: false,
+            });
+        return { status: "ready", ctxId };
+    });
+}
+
 /** The Instance owns this Execute; Hook and Audit stages are never bypassed. */
 export function installMcpAppAction(
     hooks: ToolCallHooks,

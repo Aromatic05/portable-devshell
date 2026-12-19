@@ -64,19 +64,6 @@ export interface McpAppAction {
     confirmation?: { message: string };
 }
 
-export interface McpAppActionRequest {
-    itemId: string;
-    actionId: string;
-    expectedRevision?: number;
-    requestId?: string;
-}
-
-export interface McpAppActionResult {
-    status: "applied" | "stale";
-    snapshot: McpAppSnapshot;
-    effect?: McpAppActionEffect;
-}
-
 export type McpAppActionEffect = McpAppReentryDirective;
 
 export interface McpAppReentryDirective {

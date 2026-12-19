@@ -14,7 +14,7 @@ import {
     mcpAppIsToolCallResourceUri,
     mcpAppIsHashedWorkspaceResourceUri,
     mcpAppIsHashedInteractionResourceUri,
-} from "./app/App.js";
+} from "./app/Resource.js";
 
 const inlineToolCalls = new Set(["artifact_viewImage", "bash_run", "file_edit", "file_read"]);
 

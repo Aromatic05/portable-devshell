@@ -1,4 +1,5 @@
 import {
+    Input,
     createArtifactTransport,
     createApprovalTransport,
     createInstanceRuntimeTransport,
@@ -8,10 +9,10 @@ import {
     type Endpoint,
     type ApprovalRequest,
     type GoalSnapshot,
+    type JsonValue,
     type WaitRecord,
     type InstanceEventRecord,
 } from "@portable-devshell/shared";
-import { mcpAppModelContext } from "./ModelContext.js";
 import {
     readMcpAppActivity,
     readMcpAppActivityImage,
@@ -19,7 +20,12 @@ import {
 } from "./Activity.js";
 import { projectMcpAppReentry } from "./ReentryView.js";
 import type { McpAppActionStore } from "./ActionStore.js";
-import type { McpAppReentryDirective, McpAppSnapshot, McpAppWorkItem } from "./model/Contract.js";
+import type {
+    McpAppHostModelContext,
+    McpAppReentryDirective,
+    McpAppSnapshot,
+    McpAppWorkItem,
+} from "./model/Contract.js";
 
 /** Present authoritative Instance snapshots without retaining another domain state. */
 export function projectMcpAppSnapshot(input: {
@@ -327,4 +333,49 @@ export function createMcpAppViewModel(endpoint: Endpoint, actions?: McpAppAction
         return { approvalId, originalInput: pending.originalInput };
     };
     return { snapshot, watch, activity, activityOutput, activityImage, approvalInput };
+}
+
+function compactEntries(items: unknown[], keys: readonly string[]): Record<string, unknown>[] {
+    return items.flatMap((value) => {
+        const item = Input.asRecord(value);
+        if (item === undefined) return [];
+        const picked: Record<string, unknown> = {};
+        for (const key of keys) picked[key] = item[key];
+        return [Input.compact(picked)];
+    });
+}
+
+function mcpAppModelContext(
+    snapshot: McpAppSnapshot,
+    domain: { goal?: unknown; tasks: unknown[]; background: unknown[] },
+): McpAppHostModelContext {
+    const state = {
+        background: compactEntries(domain.background, [
+            "detachedAt",
+            "goalId",
+            "kind",
+            "result",
+            "status",
+            "taskId",
+        ]),
+        ctxId: snapshot.ctxId,
+        goal: domain.goal ?? null,
+        instance: snapshot.instance,
+        tasks: compactEntries(domain.tasks, [
+            "checkpoint",
+            "currentItem",
+            "status",
+            "taskId",
+            "title",
+        ]),
+    } as unknown as JsonValue;
+    return {
+        content: [
+            {
+                type: "text",
+                text: `portable-devshell durable McpApp state:\n${JSON.stringify(state, null, 2)}`,
+            },
+        ],
+        structuredContent: { portableDevshellMcpApp: state },
+    };
 }

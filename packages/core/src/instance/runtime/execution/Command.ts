@@ -39,6 +39,19 @@ export function runWorkerCommand(
     });
 }
 
+export function openWorkerChannel(
+    connection: WorkerConnection,
+    executable: string,
+    options: WorkerChannelOptions,
+): Promise<Channel> {
+    const built = new WorkerBinary(executable).buildCommand("transport", options.instanceName);
+    return connection.openChannel("connectChannel", [built.command, ...built.args], {
+        env: options.env,
+        instance: options.instanceName,
+        interactiveSession: options.interactiveSession,
+    });
+}
+
 export interface WorkerRuntime {
     connectChannel(options: WorkerChannelOptions): Promise<Channel>;
     retireProviderResources?(): Promise<void>;
@@ -84,30 +97,25 @@ export class WorkerCommandClient {
         );
     }
     status(): Promise<WorkerCommandResult> {
-        return this.#runtime.runWorkerCommand("status", {
-            instanceName: this.#instanceName,
-            env: this.#env,
-        });
+        return this.#run("status");
     }
     stop(): Promise<WorkerCommandResult> {
-        return this.#runtime.runWorkerCommand("stop", {
-            instanceName: this.#instanceName,
-            env: this.#env,
-        });
+        return this.#run("stop");
     }
     logs(): Promise<WorkerCommandResult> {
-        return this.#runtime.runWorkerCommand("logs", {
-            instanceName: this.#instanceName,
-            env: this.#env,
-        });
+        return this.#run("logs");
     }
     retireRuntime(): Promise<WorkerCommandResult> {
-        return this.#runtime.runWorkerCommand("retire", {
-            instanceName: this.#instanceName,
-            env: this.#env,
-        });
+        return this.#run("retire");
     }
     async retireProviderResources(): Promise<void> {
         await this.#runtime.retireProviderResources?.();
+    }
+
+    #run(command: WorkerCommandName): Promise<WorkerCommandResult> {
+        return this.#runtime.runWorkerCommand(command, {
+            instanceName: this.#instanceName,
+            env: this.#env,
+        });
     }
 }
