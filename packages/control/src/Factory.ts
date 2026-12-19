@@ -5,6 +5,7 @@ import {
     ControlPathHome,
     CONTROL_PROTOCOL_RANGE,
     Endpoint,
+    Errors,
     Rpc,
     connectControlChannel,
     controlErrorCodes,
@@ -18,6 +19,7 @@ import {
     resolveEffectiveInstanceId,
     resolveInstanceControlPermissions,
     resolveRemoteInstanceAcl,
+    type JsonValue,
 } from "@portable-devshell/shared";
 import {
     objects as capabilityObjectPoint,
@@ -725,8 +727,13 @@ export class ControlFactory {
             });
             const mountedInstCaps = new Map<string, string>();
             const mountedCtrlCaps = new Map<string, string>();
+            const workerHandlers: (() => void)[] = [];
+            objectCoreCleanups.push(() => {
+                for (const dispose of workerHandlers.splice(0)) dispose();
+            });
             const syncCapabilitiesNow = () => {
                 disposeCapabilityHandlers?.();
+                for (const dispose of workerHandlers.splice(0)) dispose();
                 disposeCapabilityHandlers = syncCapabilityObjectHandlers({
                     dispatcher: objectCore.dispatcher,
                     extensions,
@@ -767,6 +774,74 @@ export class ControlFactory {
                         objectCore.registry.upsertControlObject(objectId, def.id, "active");
                     }
                 }
+                for (const inst of configured) {
+                    const instanceId = resolveConfiguredInstanceObjectId(inst);
+                    if (!objectCore.registry.getInstanceById(instanceId)) continue;
+                    const grouped = new Map<
+                        string,
+                        Array<{
+                            method: string;
+                            tool: ReturnType<typeof toolRegistry.list>[number]["definition"];
+                        }>
+                    >();
+                    for (const { definition } of toolRegistry.list(inst.name, {
+                        includeDisabledMcp: true,
+                    })) {
+                        const sep = definition.name.indexOf("_");
+                        if (sep <= 0 || sep === definition.name.length - 1) continue;
+                        const ns = definition.name.slice(0, sep);
+                        const list = grouped.get(ns) ?? [];
+                        list.push({ method: definition.name.slice(sep + 1), tool: definition });
+                        grouped.set(ns, list);
+                    }
+                    for (const [ns, items] of grouped) {
+                        const capabilityId = `worker.${ns}`;
+                        const defId = `${capabilityId}.${instanceId}`;
+                        const def = {
+                            id: defId,
+                            kind: "capability" as const,
+                            methods: items.map(({ method, tool }) => ({
+                                inputSchema: tool.inputSchema as JsonValue,
+                                mutating: tool.requiredCapabilities?.some(
+                                    (c) => c === "write" || c === "execute" || c === "manage",
+                                ),
+                                name: method,
+                                requiresWorkspace: true,
+                                summary: tool.description,
+                                visibility: "context" as const,
+                            })),
+                            scope: "instance" as const,
+                        };
+                        const curDef = objectCore.registry.getDefinition(defId);
+                        if (!curDef || JSON.stringify(curDef) !== JSON.stringify(def))
+                            objectCore.registry.registerDefinition(def);
+                        workerHandlers.push(
+                            objectCore.dispatcher.registerHandler(defId, async (handle, method, input, ctx) => {
+                                const space = ctx.principal.effectiveSpace;
+                                const ctxId =
+                                    space.kind === "context" && !space.stateless ? space.ctxId : undefined;
+                                const workspace = ctxId
+                                    ? (await contexts.api.registry.resolveEnvironment(ctxId, inst.name))?.workspace
+                                    : handle.workspace;
+                                if (!workspace)
+                                    throw Errors.invalidTarget(`Worker tool ${ns}_${method} requires a workspace.`);
+                                return createToolTransport(internalEndpoint, inst.name).callStreaming(
+                                    `${ns}_${method}`,
+                                    input ?? {},
+                                    workspace,
+                                    { ctxId, signal: ctx.signal },
+                                );
+                            }),
+                        );
+                        nextInst.set(`${instanceId}:${capabilityId}`, defId);
+                        objectCore.registry.upsertCapability({
+                            capabilityId,
+                            definitionId: defId,
+                            instanceId,
+                            status: "active",
+                        });
+                    }
+                }
                 for (const key of mountedInstCaps.keys()) {
                     if (!nextInst.has(key)) {
                         const i = key.indexOf(":");
@@ -794,14 +869,15 @@ export class ControlFactory {
                 if (event.kind === "config") {
                     syncConfigInstanceNodes();
                     contexts.api.registry.syncObjectRegistry?.();
-                    syncCapabilitiesNow();
                     toolRegistry.refreshCatalog?.();
+                    syncCapabilitiesNow();
                 } else if (event.kind === "instance" && event.detail !== undefined) {
                     contexts.api.registry.syncObjectRegistry?.();
                     syncCapabilitiesNow();
                 }
             };
             objectCoreCleanups.push(extensions.onChange(syncCapabilitiesNow));
+            objectCoreCleanups.push(toolRegistry.onCatalogChange(syncCapabilitiesNow));
             const code = createCodeRuntime({
                 config: getConfig,
                 contexts: contexts.api,

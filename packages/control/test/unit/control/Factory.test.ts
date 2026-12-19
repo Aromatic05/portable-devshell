@@ -3,10 +3,11 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
-import { createDefaultControlConfig } from "@portable-devshell/shared";
+import { createDefaultControlConfig, Endpoint, normalizeConfigDraft, Stream } from "@portable-devshell/shared";
 import { ControlFactory, resolveControlExtensionAssetLimits } from "../../../src/Factory.ts";
 import { ControlConfig } from "../../../src/config/index.ts";
 import { ControlInstances } from "../../../src/instance/index.ts";
+import { modelInContext, OWNER } from "../object/ObjectTestHarness.ts";
 import { McpRuntimeFactory } from "../../../src/server/mcp/Runtime.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 
@@ -104,4 +105,63 @@ test("Control Factory closes composed MCP and HTTP owners if runtime attachment 
         await instances.close();
         await rm(homeDirectory, { recursive: true, force: true });
     }
+});
+
+test("Factory isolates live worker catalogs and resolves the workspace from the calling space", async (t) => {
+    const homeDirectory = await createTestTempDirectory("control-worker-catalog");
+    const config = new ControlConfig();
+    config.set(normalizeConfigDraft({
+        instances: ["alpha", "beta"].map((name) => ({ name, provider: "local" as const })),
+        mcp: { enabled: false },
+        web: { enabled: false },
+    }));
+    const instances = new ControlInstances();
+    await instances.load(config.require());
+    const { state } = await new ControlFactory({ builtinExtensionSources: [] }).create({
+        config, instances, homeDirectory,
+        socketPath: join(homeDirectory, "control.sock"),
+        restart: async () => {},
+        shutdown: async () => {},
+    });
+    const worker = new Endpoint({ host: "alpha" });
+    t.after(async () => {
+        worker.close();
+        await state.close();
+        await instances.close();
+        await rm(homeDirectory, { recursive: true, force: true });
+    });
+    await state.initialize();
+    const { dispatcher, registry } = state.objectCore!;
+    const path = "/instances/alpha/worker.sample";
+    const schema = { type: "object" } as const;
+    for (const [instance, name] of [["alpha", "sample_read"], ["beta", "sample_write"]] as const) {
+        instances.registry.get(instance)!.toolDefinitions.register([{
+            name, group: "sample", description: name, requiredCapabilities: [],
+            inputSchema: schema, outputSchema: schema,
+        }]);
+    }
+    await Promise.resolve();
+    assert.deepEqual(dispatcher.describeObject(OWNER, path)!.methods.map((m) => m.name), ["read"]);
+    const id = registry.getInstanceByName("alpha")!.id;
+    const { ctxId } = await state.contexts.api.registry.create({
+        principal: "test", environments: [{ instance: "alpha", workspace: "/bound" }],
+    });
+    const tools = new Stream(worker.bind("tool"));
+    tools.onOpen((stream, _name, message) => stream.close(message));
+    t.mock.method(state.internalEndpoint, "connect", () => worker.bind("client").connect("alpha", "tool"));
+    const principal = modelInContext(ctxId, id, "alpha");
+    assert.deepEqual(await dispatcher.invoke(principal, path, "read", {}), {
+        ctxId, input: {}, toolName: "sample_read", workspace: "/bound",
+    });
+    await assert.rejects(dispatcher.invoke(OWNER, path, "read", {}), /requires a workspace/u);
+    const unbound = await state.contexts.api.registry.create({
+        principal: "test", environments: [{ instance: "alpha" }],
+    });
+    await assert.rejects(
+        dispatcher.invoke(modelInContext(unbound.ctxId, id, "alpha"), path, "read", {}),
+        /requires a workspace/u,
+    );
+    assert.deepEqual(await dispatcher.invoke(OWNER, path, "read", {}, { workspace: "/explicit" }), {
+        input: {}, toolName: "sample_read", workspace: "/explicit",
+    });
 });
