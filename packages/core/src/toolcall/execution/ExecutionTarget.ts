@@ -34,8 +34,7 @@ import type {
 } from "@portable-devshell/shared";
 import { createErrorFromBody } from "./Error.js";
 import { assertMcpOutboundResult, mcpOutboundResult } from "./Presentation.js";
-import { attachToolCallErrorPayload, readToolCallErrorPayload } from "./ErrorPayload.js";
-import { interpretTerminalValue, runOutboundPipeline, runOutboundReview } from "./hook/Outbound.js";
+import { attachToolCallErrorPayload, readToolCallErrorPayload } from "@portable-devshell/shared";
 import type { ToolCallHookSequenceApi } from "../Api.js";
 import { getErrorCode } from "./Error.js";
 import { normalizeToolSchedulerError, readNonRunningSchedulerStatus } from "./Error.js";
@@ -958,25 +957,23 @@ async function persistPostOutboundFileReadImages(
                 nextImages.push(imageValue);
                 continue;
             }
-            const block = survivingSlots.get(currentSlot);
-            if (block === undefined || !isArtifactImageMediaType(block.mimeType)) {
+            const pushStripped = () => {
                 const stripped = stripImageAuditRefs(imageRecord);
                 if (stripped !== imageRecord) {
                     fileMutated = true;
                     mutated = true;
                 }
                 nextImages.push(stripped);
+            };
+            const block = survivingSlots.get(currentSlot);
+            if (block === undefined || !isArtifactImageMediaType(block.mimeType)) {
+                pushStripped();
                 continue;
             }
             try {
                 const bytes = Buffer.from(block.data, "base64");
                 if (bytes.length === 0) {
-                    const stripped = stripImageAuditRefs(imageRecord);
-                    if (stripped !== imageRecord) {
-                        fileMutated = true;
-                        mutated = true;
-                    }
-                    nextImages.push(stripped);
+                    pushStripped();
                     continue;
                 }
                 const stored = await persistImage(bytes, block.mimeType);
@@ -991,12 +988,7 @@ async function persistPostOutboundFileReadImages(
                 mutated = true;
             } catch (error) {
                 console.warn("Failed to persist file_read presentation image:", error);
-                const stripped = stripImageAuditRefs(imageRecord);
-                if (stripped !== imageRecord) {
-                    fileMutated = true;
-                    mutated = true;
-                }
-                nextImages.push(stripped);
+                pushStripped();
             }
         }
         nextFiles.push(fileMutated ? { ...file, images: nextImages } : fileValue);
@@ -1171,4 +1163,45 @@ export function classifyToolCall(toolName: string, input: JsonValue): WorkerTool
     if (isReadOnlyTool(toolName)) return "readonly";
     if (isUrgentTool(toolName)) return "urgent";
     return "standard";
+}
+
+async function runOutboundReview(
+    hooks: ToolCallHookSequenceApi,
+    input: Parameters<ToolCallHookSequenceApi["review"]>[0],
+): Promise<void> {
+    try {
+        await hooks.review(input);
+    } catch (error) {
+        console.warn(error instanceof Error ? error : new Error(String(error)));
+    }
+}
+
+async function runOutboundPipeline(
+    hooks: ToolCallHookSequenceApi,
+    input: Parameters<ToolCallHookSequenceApi["rewrite"]>[0],
+): Promise<ToolCallHookValue> {
+    const value = await hooks.rewrite(input);
+    await runOutboundReview(hooks, { ...input, value });
+    return value;
+}
+
+async function interpretTerminalValue(
+    value: ToolCallHookValue,
+    onProgress?: (progress: JsonValue) => void,
+): Promise<{ error?: Error; result?: JsonValue }> {
+    if (value.kind === "error") {
+        const body = (value.payload as Record<string, JsonValue>)
+            .error as unknown as RemoteErrorBody;
+        return {
+            error: attachToolCallErrorPayload(createErrorFromBody(body), value.payload),
+        };
+    }
+    if (value.kind === "progress") {
+        try {
+            onProgress?.(value.payload);
+        } catch (error) {
+            console.warn(error instanceof Error ? error : new Error(String(error)));
+        }
+    }
+    return { result: value.payload };
 }

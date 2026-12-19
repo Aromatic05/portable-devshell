@@ -82,20 +82,26 @@ export function toEventData(
     ) as Record<string, JsonValue>;
 }
 
-export function createStatusChangedEventData(
-    previous: InstanceSnapshot,
-    next: InstanceSnapshot,
-): Record<string, JsonValue> {
-    return toEventData({
+function snapshotEventBase(next: InstanceSnapshot): Record<string, JsonValue | undefined> {
+    return {
         connectionState: next.connectionState,
         daemonState: next.daemonState,
         lastErrorCode: next.lastErrorCode,
         lastErrorMessage: next.lastErrorMessage,
         pid: next.pid,
-        previousDaemonState: previous.daemonState,
-        previousStatus: previous.status,
         ready: next.ready,
         status: next.status,
+    };
+}
+
+export function createStatusChangedEventData(
+    previous: InstanceSnapshot,
+    next: InstanceSnapshot,
+): Record<string, JsonValue> {
+    return toEventData({
+        ...snapshotEventBase(next),
+        previousDaemonState: previous.daemonState,
+        previousStatus: previous.status,
     });
 }
 
@@ -104,14 +110,8 @@ export function createConnectionChangedEventData(
     next: InstanceSnapshot,
 ): Record<string, JsonValue> {
     return toEventData({
-        connectionState: next.connectionState,
-        daemonState: next.daemonState,
-        lastErrorCode: next.lastErrorCode,
-        lastErrorMessage: next.lastErrorMessage,
-        pid: next.pid,
+        ...snapshotEventBase(next),
         previousConnectionState: previous.connectionState,
-        ready: next.ready,
-        status: next.status,
     });
 }
 
@@ -120,13 +120,7 @@ export function createReadyChangedEventData(
     next: InstanceSnapshot,
 ): Record<string, JsonValue> {
     return toEventData({
-        connectionState: next.connectionState,
-        daemonState: next.daemonState,
-        lastErrorCode: next.lastErrorCode,
-        lastErrorMessage: next.lastErrorMessage,
-        pid: next.pid,
+        ...snapshotEventBase(next),
         previousReady: previous.ready,
-        ready: next.ready,
-        status: next.status,
     });
 }

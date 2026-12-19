@@ -1,3 +1,5 @@
+import { shellEscape } from "../../../transport/endpoint/channel/worker/Command.js";
+
 export function buildInspectScript(
     homeDirectory: string,
     targetKey: string,
@@ -125,8 +127,4 @@ function hashFunctionScript(): string {
 
 export function buildRemoteExecutablePath(homeDirectory: string): string {
     return `${homeDirectory}/.devshell/bin/devshell-worker`;
-}
-
-function shellEscape(value: string): string {
-    return `'${value.replaceAll("'", `'\\''`)}'`;
 }

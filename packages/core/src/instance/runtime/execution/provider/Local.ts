@@ -1,11 +1,11 @@
 import type { WorkerRuntime } from "../Command.js";
 import {
+    openWorkerChannel,
     runWorkerCommand,
     type WorkerChannelOptions,
     type WorkerCommandName,
     type WorkerCommandOptions,
 } from "../Command.js";
-import { WorkerBinary } from "../../Binary.js";
 import { type SpawnFunction } from "../../../transport/endpoint/channel/worker/Command.js";
 import {
     createCommandContext,
@@ -27,17 +27,10 @@ export class LocalExecution implements WorkerRuntime {
     }
 
     async connectChannel(options: WorkerChannelOptions) {
-        const built = new WorkerBinary(
+        return await openWorkerChannel(
+            this.#install.connection,
             await this.#install.resolveActiveExecutable(options.env),
-        ).buildCommand("transport", options.instanceName);
-        return await this.#install.connection.openChannel(
-            "connectChannel",
-            [built.command, ...built.args],
-            {
-                env: options.env,
-                instance: options.instanceName,
-                interactiveSession: options.interactiveSession,
-            },
+            options,
         );
     }
 

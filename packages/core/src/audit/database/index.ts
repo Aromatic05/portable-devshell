@@ -22,9 +22,19 @@ import {
     startAuditWalCheckpoint,
     type AuditBackgroundTask,
 } from "./Background.js";
-import type { AuditRecordStore, AuditSequenceStore } from "../RecordStore.js";
 import { minimumAuditStorageBytes } from "./Limits.js";
 import { assertSqliteSchemaVersionSupported, readSqlitePragmaNumber } from "./Schema.js";
+
+export interface AuditRecordStore<TRecord> {
+    append(record: TRecord): Promise<void>;
+    readAll(): TRecord[];
+}
+
+export interface AuditSequenceStore<TRecord> extends AuditRecordStore<TRecord> {
+    readFromSeq(fromSeq: number, limit?: number, maxDecodedBytes?: number): TRecord[];
+    readHighWater(): number;
+    readTail(limit: number, maxDecodedBytes?: number): TRecord[];
+}
 
 export type AuditRecordCollection = "events" | "logs" | "toolCalls";
 
@@ -104,7 +114,15 @@ export class AuditDatabase {
     ): AuditSequenceStore<TRecord> {
         this.#assertOpen();
         validateStoreOptions(options);
-        return new AuditRecordStoreSqlite(this, collection, options);
+        return {
+            append: (record) => this.appendRecord(collection, record, options),
+            readAll: () => this.readRecords<TRecord>(collection),
+            readFromSeq: (fromSeq, limit, maxDecodedBytes) =>
+                this.readSequenceRecords<TRecord>(collection, fromSeq, limit, maxDecodedBytes),
+            readHighWater: () => this.readHighWater(collection),
+            readTail: (limit, maxDecodedBytes) =>
+                this.readTailRecords<TRecord>(collection, limit, maxDecodedBytes),
+        };
     }
 
     stateStore<TValue>(namespace: string): StateStore<TValue> {
@@ -164,7 +182,14 @@ export class AuditDatabase {
 
     toolCallStore(options: AuditStoreOptions<ToolCallRecord>): AuditToolCallRecordStore {
         this.#assertOpen();
-        return new AuditToolCallRecordStoreSqlite(this, options);
+        return {
+            append: (record) => this.appendRecord("toolCalls", record, options),
+            hasCall: (callId) => this.hasToolCallRecord(callId),
+            readAll: () => this.readRecords<ToolCallRecord>("toolCalls"),
+            readQuery: (query, queryOptions) => this.readToolCallRecords(query, queryOptions),
+            readFailureSummary: (sinceMs, untilMs) =>
+                this.readToolCallFailureSummary(sinceMs, untilMs),
+        };
     }
 
     close(): Promise<void> {
@@ -254,31 +279,21 @@ export class AuditDatabase {
         maxDecodedBytes?: number,
     ): TRecord[] {
         this.#assertOpen();
-        if (!Number.isSafeInteger(limit) || limit < 1) {
-            throw new TypeError(`Invalid audit tail limit: ${limit}`);
-        }
-        if (
-            maxDecodedBytes !== undefined &&
-            (!Number.isSafeInteger(maxDecodedBytes) || maxDecodedBytes < 1)
-        ) {
-            throw new TypeError(`Invalid audit decoded byte limit: ${maxDecodedBytes}.`);
+        assertPositiveInt(limit, `Invalid audit tail limit: ${limit}`);
+        if (maxDecodedBytes !== undefined) {
+            assertPositiveInt(
+                maxDecodedBytes,
+                `Invalid audit decoded byte limit: ${maxDecodedBytes}.`,
+            );
         }
         const statement = this.#database.prepare(
             "SELECT payload, body, body_codec AS bodyCodec FROM audit_records WHERE collection = ? AND occurred_at_ms >= ? ORDER BY id DESC LIMIT ?",
         );
-        const records: TRecord[] = [];
-        let decodedBytes = 0;
-        for (const value of statement.iterate(collection, this.#retentionCutoff(), limit)) {
-            const record = decodeStoredRecord<TRecord>(
-                collection,
-                value as unknown as AuditStoredRow,
-            );
-            records.push(record);
-            if (collection === "logs" && maxDecodedBytes !== undefined) {
-                decodedBytes += decodedLogMessageBytes(record);
-                if (decodedBytes >= maxDecodedBytes) break;
-            }
-        }
+        const records = decodeBoundedRows<TRecord>(
+            collection,
+            statement.iterate(collection, this.#retentionCutoff(), limit),
+            maxDecodedBytes,
+        );
         records.reverse();
         return records;
     }
@@ -293,14 +308,14 @@ export class AuditDatabase {
         if (!Number.isSafeInteger(fromSeq) || fromSeq < 0) {
             throw new TypeError(`Invalid audit sequence start: ${fromSeq}.`);
         }
-        if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) {
-            throw new TypeError(`Invalid audit sequence limit: ${limit}.`);
+        if (limit !== undefined) {
+            assertPositiveInt(limit, `Invalid audit sequence limit: ${limit}.`);
         }
-        if (
-            maxDecodedBytes !== undefined &&
-            (!Number.isSafeInteger(maxDecodedBytes) || maxDecodedBytes < 1)
-        ) {
-            throw new TypeError(`Invalid audit decoded byte limit: ${maxDecodedBytes}.`);
+        if (maxDecodedBytes !== undefined) {
+            assertPositiveInt(
+                maxDecodedBytes,
+                `Invalid audit decoded byte limit: ${maxDecodedBytes}.`,
+            );
         }
         const collectionSql = auditCollectionSql(collection);
         const statement = this.#database.prepare(
@@ -312,20 +327,11 @@ export class AuditDatabase {
             limit === undefined
                 ? [this.#retentionCutoff(), fromSeq]
                 : [this.#retentionCutoff(), fromSeq, limit];
-        const records: TRecord[] = [];
-        let decodedBytes = 0;
-        for (const value of statement.iterate(...parameters)) {
-            const record = decodeStoredRecord<TRecord>(
-                collection,
-                value as unknown as AuditStoredRow,
-            );
-            records.push(record);
-            if (collection === "logs" && maxDecodedBytes !== undefined) {
-                decodedBytes += decodedLogMessageBytes(record);
-                if (decodedBytes >= maxDecodedBytes) break;
-            }
-        }
-        return records;
+        return decodeBoundedRows<TRecord>(
+            collection,
+            statement.iterate(...parameters),
+            maxDecodedBytes,
+        );
     }
 
     /** Bounded log lookup, indexed by ToolCall instead of scanning Instance history. */
@@ -931,64 +937,26 @@ export class AuditDatabase {
     }
 }
 
-class AuditRecordStoreSqlite<TRecord> implements AuditSequenceStore<TRecord> {
-    constructor(
-        readonly database: AuditDatabase,
-        readonly collection: AuditRecordCollection,
-        readonly options: AuditStoreOptions<TRecord>,
-    ) {}
-
-    append(record: TRecord): Promise<void> {
-        return this.database.appendRecord(this.collection, record, this.options);
-    }
-
-    readAll(): TRecord[] {
-        return this.database.readRecords<TRecord>(this.collection);
-    }
-
-    readFromSeq(fromSeq: number, limit?: number, maxDecodedBytes?: number): TRecord[] {
-        return this.database.readSequenceRecords<TRecord>(
-            this.collection,
-            fromSeq,
-            limit,
-            maxDecodedBytes,
-        );
-    }
-
-    readHighWater(): number {
-        return this.database.readHighWater(this.collection);
-    }
-
-    readTail(limit: number, maxDecodedBytes?: number): TRecord[] {
-        return this.database.readTailRecords<TRecord>(this.collection, limit, maxDecodedBytes);
-    }
+function assertPositiveInt(value: number, message: string): void {
+    if (!Number.isSafeInteger(value) || value < 1) throw new TypeError(message);
 }
 
-class AuditToolCallRecordStoreSqlite implements AuditToolCallRecordStore {
-    constructor(
-        readonly database: AuditDatabase,
-        readonly options: AuditStoreOptions<ToolCallRecord>,
-    ) {}
-
-    append(record: ToolCallRecord): Promise<void> {
-        return this.database.appendRecord("toolCalls", record, this.options);
+function decodeBoundedRows<TRecord>(
+    collection: AuditRecordCollection,
+    rows: Iterable<unknown>,
+    maxDecodedBytes?: number,
+): TRecord[] {
+    const records: TRecord[] = [];
+    let decodedBytes = 0;
+    for (const value of rows) {
+        const record = decodeStoredRecord<TRecord>(collection, value as unknown as AuditStoredRow);
+        records.push(record);
+        if (collection === "logs" && maxDecodedBytes !== undefined) {
+            decodedBytes += decodedLogMessageBytes(record);
+            if (decodedBytes >= maxDecodedBytes) break;
+        }
     }
-
-    hasCall(callId: string): boolean {
-        return this.database.hasToolCallRecord(callId);
-    }
-
-    readAll(): ToolCallRecord[] {
-        return this.database.readRecords<ToolCallRecord>("toolCalls");
-    }
-
-    readQuery(query: ToolCallQuery, options?: { deferFirstByteLimit: boolean }): ToolCallRecord[] {
-        return this.database.readToolCallRecords(query, options);
-    }
-
-    readFailureSummary(sinceMs: number, untilMs: number): AuditToolCallFailureSummary {
-        return this.database.readToolCallFailureSummary(sinceMs, untilMs);
-    }
+    return records;
 }
 
 function normalizeTimestamp(value: number | string): number {

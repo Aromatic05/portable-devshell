@@ -2,6 +2,7 @@ import {
     routeModule,
     createRemoteError,
     STREAM_GAP_CODE,
+    Input,
     type JsonValue,
     type ControlPortDefinition,
     type ControlStreamMessage,
@@ -40,6 +41,20 @@ export function createTerminalRouteModule(
     if (!Number.isSafeInteger(maxUnackedBytes) || maxUnackedBytes < 1) {
         throw new TypeError("Terminal maxUnackedBytes must be a positive safe integer.");
     }
+    const ownedSession = (terminalId: string) => {
+        const session = options.sessions.get(terminalId);
+        assertInstance(session.instance, options.instance);
+        return session;
+    };
+    const resolveAttach = (payload: JsonValue | undefined) => {
+        const input = readAttachInput(payload);
+        const session = ownedSession(input.terminalId);
+        assertGeneration(session.generation, input.generation, input.terminalId);
+        if (session.pty === false && input.takeover === true) {
+            throw invalidInput("Pipe tasks are read-only and do not support takeover.");
+        }
+        return { input, session };
+    };
     return routeModule(
         "terminal",
         {
@@ -48,15 +63,8 @@ export function createTerminalRouteModule(
                 const input = readOpenInput(request.payload);
                 return (await options.sessions.open({
                     backend: options.backend,
-                    cols: input.cols,
-                    ...(input.command === undefined ? {} : { command: input.command }),
-                    ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
+                    ...input,
                     instance: options.instance,
-                    ...(input.name === undefined ? {} : { name: input.name }),
-                    ...(input.persistent === undefined ? {} : { persistent: input.persistent }),
-                    rows: input.rows,
-                    ...(input.shell === undefined ? {} : { shell: input.shell }),
-                    workspace: input.workspace,
                 })) as unknown as JsonValue;
             },
             list: async () => {
@@ -66,16 +74,14 @@ export function createTerminalRouteModule(
             get: async (request) => {
                 await ensureRecovered();
                 const input = readIdentity(request.payload);
-                const session = options.sessions.get(input.terminalId);
-                assertInstance(session.instance, options.instance);
+                const session = ownedSession(input.terminalId);
                 assertGeneration(session.generation, input.generation, input.terminalId);
                 return session as unknown as JsonValue;
             },
             inspect: async (request) => {
                 await ensureRecovered();
                 const input = readIdentity(request.payload);
-                const session = options.sessions.get(input.terminalId);
-                assertInstance(session.instance, options.instance);
+                ownedSession(input.terminalId);
                 return (await options.sessions.inspect(
                     input.terminalId,
                     input.generation,
@@ -84,8 +90,7 @@ export function createTerminalRouteModule(
             kill: async (request) => {
                 await ensureRecovered();
                 const input = readVersionedIdentity(request.payload);
-                const session = options.sessions.get(input.terminalId);
-                assertInstance(session.instance, options.instance);
+                ownedSession(input.terminalId);
                 return (await options.sessions.kill(
                     input.terminalId,
                     input.generation,
@@ -95,7 +100,6 @@ export function createTerminalRouteModule(
             directOffer: async (request) => {
                 await ensureRecovered();
                 const payload = readRecord(request.payload);
-                const input = readAttachInput(request.payload);
                 const sdp = readString(payload.sdp, "sdp");
                 if (sdp.trim().length === 0) {
                     throw invalidInput("Terminal sdp must be a non-empty string.");
@@ -111,12 +115,7 @@ export function createTerminalRouteModule(
                     }
                     stunServers = rawStun;
                 }
-                const current = options.sessions.get(input.terminalId);
-                assertInstance(current.instance, options.instance);
-                assertGeneration(current.generation, input.generation, input.terminalId);
-                if (current.pty === false && input.takeover === true) {
-                    throw invalidInput("Pipe tasks are read-only and do not support takeover.");
-                }
+                const { input } = resolveAttach(payload);
                 if (options.backend.directOffer === undefined) {
                     throw createRemoteError({
                         code: controlErrorCodes.methodNotFound,
@@ -137,13 +136,7 @@ export function createTerminalRouteModule(
         {
             attach: async (stream, request, context) => {
                 await ensureRecovered();
-                const input = readAttachInput(request.payload);
-                const current = options.sessions.get(input.terminalId);
-                assertInstance(current.instance, options.instance);
-                assertGeneration(current.generation, input.generation, input.terminalId);
-                if (current.pty === false && input.takeover === true) {
-                    throw invalidInput("Pipe tasks are read-only and do not support takeover.");
-                }
+                const { input, session: current } = resolveAttach(request.payload);
                 let sendTail = Promise.resolve();
                 let terminal = false;
                 let endedFlag = false;
@@ -260,7 +253,7 @@ export function createTerminalRouteModule(
                         identity.version,
                     );
                     if (event.name === "input") {
-                        await attachment.write(readStringField(event.payload, "data"));
+                        await attachment.write(readString(payload.data, "data"));
                         await stream.send({
                             name: "inputAccepted",
                             payload: {
@@ -469,10 +462,9 @@ function readOpenInput(value: JsonValue | undefined): TerminalOpenInput {
 function readAttachInput(value: JsonValue | undefined): TerminalAttachInput {
     const payload = readRecord(value);
     return {
+        ...readIdentity(payload),
         fromSeq: readIntegerField(payload, "fromSeq"),
         ...(payload.takeover === true ? { takeover: true } : {}),
-        generation: readIntegerField(payload, "generation"),
-        terminalId: readStringField(payload, "terminalId"),
     };
 }
 
@@ -483,7 +475,7 @@ function readIdentity(value: JsonValue | undefined): {
     const payload = readRecord(value);
     return {
         generation: readIntegerField(payload, "generation"),
-        terminalId: readStringField(payload, "terminalId"),
+        terminalId: readString(payload.terminalId, "terminalId"),
     };
 }
 
@@ -494,8 +486,7 @@ function readVersionedIdentity(value: JsonValue | undefined): {
 } {
     const payload = readRecord(value);
     return {
-        generation: readIntegerField(payload, "generation"),
-        terminalId: readStringField(payload, "terminalId"),
+        ...readIdentity(payload),
         version: readIntegerField(payload, "version"),
     };
 }
@@ -507,10 +498,8 @@ function readAckIdentity(value: Record<string, JsonValue>): {
     version: number;
 } {
     return {
-        generation: readIntegerField(value, "generation"),
-        terminalId: readString(value.terminalId, "terminalId"),
+        ...readVersionedIdentity(value),
         throughSeq: readIntegerField(value, "throughSeq"),
-        version: readIntegerField(value, "version"),
     };
 }
 
@@ -521,22 +510,14 @@ function readStreamIdentity(value: Record<string, JsonValue>): {
     version: number;
 } {
     return {
+        ...readVersionedIdentity(value),
         clientSeq: readIntegerField(value, "clientSeq"),
-        generation: readIntegerField(value, "generation"),
-        terminalId: readString(value.terminalId, "terminalId"),
-        version: readIntegerField(value, "version"),
     };
 }
 
 function readRecord(value: JsonValue | undefined): Record<string, JsonValue> {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
-        throw invalidInput("Terminal input must be an object.");
-    }
+    if (!Input.isRecord(value)) throw invalidInput("Terminal input must be an object.");
     return value;
-}
-
-function readStringField(value: JsonValue | undefined, field: string): string {
-    return readString(readRecord(value)[field], field);
 }
 
 function readString(value: JsonValue | undefined, field: string): string {

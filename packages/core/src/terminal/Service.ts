@@ -448,28 +448,17 @@ export class TerminalSessionService implements TerminalSessionApi {
             ...(workspace === undefined ? {} : { workspace }),
         };
         this.#sessions.set(terminalId, session);
-        session.processSubscriptions.push(
+        for (const unsubscribe of [
             process.onData((data, sourceSeq) => this.#append(session, data, sourceSeq)),
-        );
-        const unsubscribeControlLost = process.onControlLost?.(() => {
-            session.controller = undefined;
-        });
-        if (unsubscribeControlLost !== undefined) {
-            session.processSubscriptions.push(unsubscribeControlLost);
-        }
-        const unsubscribeMetadata = process.onMetadataChange?.((update) =>
-            this.#applyMetadata(session, update),
-        );
-        if (unsubscribeMetadata !== undefined) {
-            session.processSubscriptions.push(unsubscribeMetadata);
-        }
-        const unsubscribeError = process.onError?.((error) => this.#failProcess(session, error));
-        if (unsubscribeError !== undefined) {
-            session.processSubscriptions.push(unsubscribeError);
-        }
-        session.processSubscriptions.push(
+            process.onControlLost?.(() => {
+                session.controller = undefined;
+            }),
+            process.onMetadataChange?.((update) => this.#applyMetadata(session, update)),
+            process.onError?.((error) => this.#failProcess(session, error)),
             process.onExit((exit) => this.#finishProcess(session, exit)),
-        );
+        ]) {
+            if (unsubscribe !== undefined) session.processSubscriptions.push(unsubscribe);
+        }
         return descriptor(session);
     }
 
@@ -568,15 +557,11 @@ export class TerminalSessionService implements TerminalSessionApi {
             session.pendingKillExit = { ...exit };
             return;
         }
-        session.exit = { ...exit };
-        if (session.state === "running") session.state = "exited";
-        session.version += 1;
-        for (const attachment of [...session.attachments]) {
-            if (!attachment.detached) attachment.onExit?.({ ...exit });
-        }
-        this.#unsubscribeProcess(session);
-        this.#disposeProcess(session);
-        this.#pruneTerminalHistory(session.instance);
+        this.#finalizeProcess(
+            session,
+            { ...exit },
+            session.state === "running" ? "exited" : session.state,
+        );
     }
 
     async #killProcess(session: TerminalSessionRecord): Promise<void> {
@@ -597,9 +582,16 @@ export class TerminalSessionService implements TerminalSessionApi {
 
     #completeKilled(session: TerminalSessionRecord): void {
         if (session.exit !== undefined) return;
-        const exit = { exitCode: -1, signal: 0 };
+        this.#finalizeProcess(session, { exitCode: -1, signal: 0 }, "killed");
+    }
+
+    #finalizeProcess(
+        session: TerminalSessionRecord,
+        exit: TerminalProcessExit,
+        state: TerminalSessionRecord["state"],
+    ): void {
         session.exit = exit;
-        session.state = "killed";
+        session.state = state;
         session.version += 1;
         for (const attachment of [...session.attachments]) {
             if (!attachment.detached) attachment.onExit?.({ ...exit });

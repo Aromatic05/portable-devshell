@@ -183,12 +183,7 @@ export class WorkerInstanceConnection {
                 connectionState: "connected",
             });
         } catch (error) {
-            const wrappedError = wrapWorkerCommandError(
-                error,
-                runtimeErrorCodes.workerHandshakeFailed,
-                `Worker handshake failed for instance ${this.#config.name}.`,
-                this.#config.name,
-            );
+            const wrappedError = this.#wrapHandshakeError(error);
             this.closeTransport();
             this.#handshake = undefined;
             await this.#applyStateUpdate({
@@ -197,15 +192,7 @@ export class WorkerInstanceConnection {
                 lastErrorCode: getErrorCode(wrappedError, runtimeErrorCodes.workerHandshakeFailed),
                 lastErrorMessage: readErrorMessage(wrappedError),
             });
-            if (wrappedError !== error) throw wrappedError;
-            if (isKnownErrorCode(error)) throw error;
-            throw createRemoteError({
-                code: runtimeErrorCodes.workerHandshakeFailed,
-                cause: error,
-                message: `Worker handshake failed for instance ${this.#config.name}.`,
-                retryable: false,
-                details: { instance: this.#config.name },
-            });
+            this.#throwHandshakeError(error, wrappedError);
         }
     }
 
@@ -671,12 +658,7 @@ export class WorkerInstanceConnection {
             // A reply (including failure) belongs to the exact link and
             // refresh that issued it, not whichever gateway is current now.
             if (!isCurrent()) return this.#snapshot();
-            const wrappedError = wrapWorkerCommandError(
-                error,
-                runtimeErrorCodes.workerHandshakeFailed,
-                `Worker handshake failed for instance ${this.#config.name}.`,
-                this.#config.name,
-            );
+            const wrappedError = this.#wrapHandshakeError(error);
             this.closeTransport();
             const failureOwner = this.#connectionOwner;
             const isFailureCurrent = () =>
@@ -700,22 +682,7 @@ export class WorkerInstanceConnection {
                 },
                 isFailureCurrent,
             );
-
-            if (wrappedError !== error) {
-                throw wrappedError;
-            }
-
-            if (isKnownErrorCode(error)) {
-                throw error;
-            }
-
-            throw createRemoteError({
-                code: runtimeErrorCodes.workerHandshakeFailed,
-                cause: error,
-                message: `Worker handshake failed for instance ${this.#config.name}.`,
-                retryable: false,
-                details: { instance: this.#config.name },
-            });
+            this.#throwHandshakeError(error, wrappedError);
         }
     }
 
@@ -920,6 +887,27 @@ export class WorkerInstanceConnection {
         } finally {
             this.#intentionalTransportCloseDepth -= 1;
         }
+    }
+
+    #wrapHandshakeError(error: unknown): unknown {
+        return wrapWorkerCommandError(
+            error,
+            runtimeErrorCodes.workerHandshakeFailed,
+            `Worker handshake failed for instance ${this.#config.name}.`,
+            this.#config.name,
+        );
+    }
+
+    #throwHandshakeError(error: unknown, wrappedError: unknown): never {
+        if (wrappedError !== error) throw wrappedError;
+        if (isKnownErrorCode(error)) throw error;
+        throw createRemoteError({
+            code: runtimeErrorCodes.workerHandshakeFailed,
+            cause: error,
+            message: `Worker handshake failed for instance ${this.#config.name}.`,
+            retryable: false,
+            details: { instance: this.#config.name },
+        });
     }
 }
 async function delay(ms: number): Promise<void> {

@@ -405,12 +405,7 @@ export class WaitService {
             }
             this.#accept(stored);
             if (!isDeepStrictEqual(stored, document)) throw error;
-            return createRemoteError({
-                code: "wait.commitDurabilityUnconfirmed",
-                cause: error,
-                message: "Wait state is committed, but crash durability is unconfirmed.",
-                retryable: false,
-            });
+            return durabilityUnconfirmed(error);
         }
         this.#records = next;
         this.#notifications = notifications;
@@ -423,12 +418,7 @@ export class WaitService {
                     await handle.close();
                 }
             } catch (error) {
-                return createRemoteError({
-                    code: "wait.commitDurabilityUnconfirmed",
-                    cause: error,
-                    message: "Wait state is committed, but crash durability is unconfirmed.",
-                    retryable: false,
-                });
+                return durabilityUnconfirmed(error);
             }
         }
     }
@@ -526,6 +516,15 @@ function readDocument(filePath: string): WaitDocument {
 
 function readString(value: JsonValue, field: string): string | undefined {
     return Input.isRecord(value) && typeof value[field] === "string" ? value[field] : undefined;
+}
+
+function durabilityUnconfirmed(cause: unknown) {
+    return createRemoteError({
+        code: "wait.commitDurabilityUnconfirmed",
+        cause,
+        message: "Wait state is committed, but crash durability is unconfirmed.",
+        retryable: false,
+    });
 }
 
 async function delay(ms: number, signal?: AbortSignal): Promise<void> {

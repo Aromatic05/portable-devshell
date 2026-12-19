@@ -10,7 +10,6 @@ import type {
 } from "@portable-devshell/shared";
 
 export const GOAL_EXECUTION_LEASE_MS = 60 * 1_000;
-export const GOAL_MAX_CONTINUATIONS = 0;
 const GOAL_CONTINUATION_CLAIM_TTL_MS = 5 * 60 * 1_000;
 const GOAL_CONTINUATION_RETRY_MS = 5 * 60 * 1_000;
 const MAX_TERMINAL_GOALS = 256;
@@ -524,15 +523,6 @@ function normalizeStoredGoal(value: unknown): GoalRecord {
         createdByCtxId: requiredStoredString(value.createdByCtxId, "createdByCtxId"),
         goalId: requiredStoredString(value.goalId, "goalId"),
         lastAgentActivityAt: requiredStoredString(value.lastAgentActivityAt, "lastAgentActivityAt"),
-        ...(typeof value.lastControlAt === "string" && value.lastControlAt.length > 0
-            ? { lastControlAt: value.lastControlAt }
-            : {}),
-        ...(typeof value.lastExecutionAt === "string" && value.lastExecutionAt.length > 0
-            ? { lastExecutionAt: value.lastExecutionAt }
-            : {}),
-        ...(typeof value.lastReentryAt === "string" && value.lastReentryAt.length > 0
-            ? { lastReentryAt: value.lastReentryAt }
-            : {}),
         lastProgressAt: requiredStoredString(value.lastProgressAt, "lastProgressAt"),
         noActionStreak: optionalNonNegativeInteger(value.noActionStreak),
         objective: requiredText(value.objective, "objective", GOAL_OBJECTIVE_LIMIT),
@@ -541,9 +531,6 @@ function normalizeStoredGoal(value: unknown): GoalRecord {
         stagnationStreak: optionalNonNegativeInteger(value.stagnationStreak),
         status: storedStatus,
         updatedAt: requiredStoredString(value.updatedAt, "updatedAt"),
-        ...(typeof value.workspace === "string" && value.workspace.length > 0
-            ? { workspace: value.workspace }
-            : {}),
     };
     for (const key of [
         "continuationAttemptedAt",
@@ -552,8 +539,12 @@ function normalizeStoredGoal(value: unknown): GoalRecord {
         "continuationClaimId",
         "continuationMessageId",
         "continuationRetryAfter",
+        "lastControlAt",
+        "lastExecutionAt",
+        "lastReentryAt",
         "lastStreakEvaluatedReentryAt",
         "note",
+        "workspace",
     ] as const) {
         const field = value[key];
         if (typeof field === "string" && field.length > 0) record[key] = field;

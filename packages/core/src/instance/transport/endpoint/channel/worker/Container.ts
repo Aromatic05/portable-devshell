@@ -3,7 +3,12 @@ import {
     runtimeErrorCodes,
     type InstanceContainerConfig,
 } from "@portable-devshell/shared";
-import { type ChannelCommandOptions, type CommandOptions, type SpawnFunction } from "./Command.js";
+import {
+    isInternalWorkerEnvironmentKey,
+    type ChannelCommandOptions,
+    type CommandOptions,
+    type SpawnFunction,
+} from "./Command.js";
 import { createCommandContext } from "./Error.js";
 import { ProcessRunner } from "./Process.js";
 import { Worker, type WorkerConnection } from "./index.js";
@@ -278,14 +283,6 @@ function normalizeProviderProcessEnvironment(
         }
     }
     return normalized;
-}
-
-function isInternalWorkerEnvironmentKey(key: string): boolean {
-    return (
-        key === "DEVSHELL_WORKER_INTERNAL_INSTANCE" ||
-        key === "DEVSHELL_WORKER_INTERNAL_WORKSPACE" ||
-        key === "DEVSHELL_WORKER_INTERNAL_SECURITY_MODE"
-    );
 }
 
 function isMissingContainerMessage(value: string): boolean {
