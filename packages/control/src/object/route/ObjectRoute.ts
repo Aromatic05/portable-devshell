@@ -11,9 +11,14 @@ import {
     Input,
     type ControlObjectSpec,
 } from "@portable-devshell/shared";
-import type { ObjectCoreRuntime } from "./Api.js";
-import type { ObjectRegistry, ObjectRegistryChangeEvent } from "./Registry.js";
-import type { StreamEvent, StreamNode, StreamReadResult, StreamRetention } from "./Storage.js";
+import type { ObjectCoreRuntime } from "../Api.js";
+import type { ObjectRegistry, ObjectRegistryChangeEvent } from "../core/Registry.js";
+import type {
+    StreamEvent,
+    StreamNode,
+    StreamReadResult,
+    StreamRetention,
+} from "../core/Storage.js";
 import {
     CONTROL_ROOT_UUID,
     ObjectError,
@@ -24,7 +29,7 @@ import {
     type ObjectHandle,
     type Principal,
     type VisibleObjectEntry,
-} from "./Types.js";
+} from "../Types.js";
 
 export interface ObjectRouteModuleOptions {
     readonly objectCore: ObjectCoreRuntime;

@@ -20,13 +20,12 @@ import {
     resolveRemoteInstanceAcl,
 } from "@portable-devshell/shared";
 import {
-    compileCapabilityToObjectDefinition,
     objects as capabilityObjectPoint,
     type CanonicalCapabilityObjectDescriptor,
 } from "@portable-devshell/extension/capability";
 import { ReverseConnections } from "@portable-devshell/core";
 import { createExtensionRuntime } from "./extension/index.js";
-import { CodeExtensionObjectService, syncCapabilityObjectHandlers } from "./extension/Public.js";
+import { syncCapabilityObjectHandlers } from "./extension/Public.js";
 import type { ExtensionRuntime } from "./extension/Api.js";
 import { ExtensionArtifactCapabilityControl } from "./extension/api/cap/artifact/index.js";
 import { ExtensionAssetCapabilityControl } from "./extension/api/cap/asset/index.js";
@@ -53,6 +52,7 @@ import type { ControlConfig } from "./config/index.js";
 import type { ControlInstances } from "./instance/index.js";
 import { createInstanceAccessors, readInstanceRemoteAcl } from "./instance/Public.js";
 import {
+    buildCapabilityObjectDefinition,
     createCodeRuntime,
     createObjectCore,
     registerEventStreams,
@@ -738,7 +738,7 @@ export class ControlFactory {
                 const configured = getConfig().instances;
                 for (const registration of extensions.listDeclarations(capabilityObjectPoint.id)) {
                     const decl = registration.declaration as CanonicalCapabilityObjectDescriptor;
-                    const def = compileCapabilityToObjectDefinition(decl);
+                    const def = buildCapabilityObjectDefinition(decl, registration.extensionId);
                     const curDef = objectCore.registry.getDefinition(def.id);
                     if (!curDef || JSON.stringify(curDef) !== JSON.stringify(def))
                         objectCore.registry.registerDefinition(def);
@@ -810,12 +810,6 @@ export class ControlFactory {
                 instanceEditor,
                 instances: options.instances.registry,
                 objectCore,
-                providers: [
-                    new CodeExtensionObjectService(extensions, () => composedState?.secretService, {
-                        isExtensionEnabled: isExtensionEnabledOnInstance,
-                        resolveInstanceId: resolveConfiguredInstanceId,
-                    }),
-                ],
                 toolRegistry,
             });
             const state = new ControlState({

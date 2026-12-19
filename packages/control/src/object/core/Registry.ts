@@ -25,7 +25,7 @@ import {
     type DevObjectStatus,
     type InstanceObjectRecord,
     type ObjectDefinition,
-} from "./Types.js";
+} from "../Types.js";
 
 export type ObjectRegistryChangeKind =
     | "capability"
@@ -202,6 +202,9 @@ export class ObjectRegistry {
 
     getDefinition(definitionId: string): ObjectDefinition | undefined {
         return this.#definitions.get(definitionId);
+    }
+    listDefinitions(): readonly ObjectDefinition[] {
+        return sorted(this.#definitions.values(), (d) => d.id);
     }
     getControlObject(objectId: string): DevObject | undefined {
         return this.#controlObjects.get(objectId);

@@ -13,6 +13,7 @@ import type {
     ProjectedSpaceView,
     SpaceProjection,
 } from "./Projection.js";
+import type { CodeMethodInvocationContext } from "../Api.js";
 import type { ObjectRegistry } from "./Registry.js";
 import {
     ObjectError,
@@ -39,7 +40,7 @@ import {
     type Principal,
     type VisibleMethodEntry,
     type VisibleObjectEntry,
-} from "./Types.js";
+} from "../Types.js";
 
 export interface ObjectInvokeOptions {
     readonly portContext?: ControlPortContext;
@@ -105,17 +106,40 @@ const notFound = (
     code: ObjectErrorCode = "object.notFound",
 ): AuthDecision => Input.compact<AuthDecision>({ allowed: false, code, layer, reason, ...extra });
 
+export interface ObjectHandleOps {
+    close?(handleId: string): Promise<void>;
+    invoke(
+        handleId: string,
+        method: string,
+        input: JsonValue,
+        context: CodeMethodInvocationContext,
+    ): Promise<JsonValue | undefined>;
+    open(target: JsonValue, context: CodeMethodInvocationContext): Promise<string>;
+}
+
 export class ObjectDispatcher {
     readonly #registry: ObjectRegistry;
     readonly #projection: SpaceProjection;
     readonly #onAuthAudit?: (event: ObjectAuthAuditEvent) => void;
     readonly #handlers = new Map<string, ObjectMethodHandler>();
     readonly #streamHandlers = new Map<string, ObjectStreamHandler>();
+    readonly #handleOps = new Map<string, ObjectHandleOps>();
 
     constructor(options: ObjectDispatcherOptions) {
         this.#registry = options.registry;
         this.#projection = options.projection;
         this.#onAuthAudit = options.onAuthAudit;
+    }
+
+    registerHandleOps(definitionId: string, ops: ObjectHandleOps): () => void {
+        this.#handleOps.set(definitionId, ops);
+        return () => {
+            if (this.#handleOps.get(definitionId) === ops) this.#handleOps.delete(definitionId);
+        };
+    }
+
+    getHandleOps(definitionId: string): ObjectHandleOps | undefined {
+        return this.#handleOps.get(definitionId);
     }
 
     registerHandler(definitionId: string, handler: ObjectMethodHandler): () => void {

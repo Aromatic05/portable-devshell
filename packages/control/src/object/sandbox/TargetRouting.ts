@@ -9,13 +9,13 @@ import {
     type ControlConfig,
     type JsonValue,
 } from "@portable-devshell/shared";
-import type { ContextApi } from "../context/Api.js";
-import type { InstanceRegistry } from "../instance/Api.js";
+import type { ContextApi } from "../../context/Api.js";
+import type { InstanceRegistry } from "../../instance/Api.js";
 import type {
     CodeExecutionPrincipal,
     CodeInstanceTargetResolution,
     CodeMethodInvocationContext,
-} from "./Api.js";
+} from "../Api.js";
 
 export interface CodeTargetRoutingOptions {
     readonly config?: () => ControlConfig;
@@ -43,12 +43,9 @@ const invalidTarget = (message: string, details: Record<string, JsonValue>) =>
         retryable: false,
     });
 
-export function isAbsoluteWorkerPath(value: string): boolean {
-    return (
-        !value.includes("\0") &&
-        (value.startsWith("/") || /^[a-zA-Z]:[\\/]/u.test(value) || value.startsWith("\\\\"))
-    );
-}
+export const isAbsoluteWorkerPath = (value: string): boolean =>
+    !value.includes("\0") &&
+    (value.startsWith("/") || /^[a-zA-Z]:[\\/]/u.test(value) || value.startsWith("\\\\"));
 
 function normalizeWorkspacePath(value: string): string {
     const trimmed = value.trim();
@@ -62,23 +59,21 @@ function normalizeWorkspacePath(value: string): string {
 
 export function createCodeTargetRouting(options: CodeTargetRoutingOptions = {}) {
     const { config, contexts, instances } = options;
-    const findConfigured = (name: string) =>
-        config?.().instances.find((item) => item.name === name);
+    const findCfg = (name: string) => config?.().instances.find((item) => item.name === name);
     const hasInstance = (name: string) =>
-        instances?.get(name) !== undefined || findConfigured(name) !== undefined;
+        instances?.get(name) !== undefined || findCfg(name) !== undefined;
     const securityMode = (name: string) =>
-        instances?.get(name)?.config.securityMode ?? findConfigured(name)?.security.mode;
+        instances?.get(name)?.config.securityMode ?? findCfg(name)?.security.mode;
     const isLocalInstance = (name: string) =>
-        (instances?.get(name)?.config.provider ?? findConfigured(name)?.provider) === "local";
+        (instances?.get(name)?.config.provider ?? findCfg(name)?.provider) === "local";
 
     const entryRemoteAcl = (entry?: string): readonly string[] | undefined => {
-        if (entry === undefined || (instances === undefined && config === undefined))
-            return undefined;
+        if (!entry || (!instances && !config)) return undefined;
         const fromReg = instances?.get(entry)?.config.remoteAcl;
         if (fromReg !== undefined) return fromReg;
-        const cfg = findConfigured(entry);
+        const cfg = findCfg(entry);
         if (!cfg?.enabled) return [];
-        return instances !== undefined && instances.list().length > 0 ? [] : cfg.security.remote;
+        return instances && instances.list().length > 0 ? [] : cfg.security.remote;
     };
 
     const isRemoteAllowed = (entry: string | undefined, target: string): boolean =>
@@ -94,54 +89,46 @@ export function createCodeTargetRouting(options: CodeTargetRoutingOptions = {}) 
     };
 
     const assertAvailable = async (ctxId: string | undefined, name: string): Promise<void> => {
-        if (ctxId !== undefined && contexts !== undefined)
-            await contexts.registry.assertInstanceAvailable(ctxId, name);
+        if (ctxId && contexts) await contexts.registry.assertInstanceAvailable(ctxId, name);
     };
 
-    const resolveTarget = async (
+    const resolveRemote = async (
         autoRemote: boolean | undefined,
         ctxId: string | undefined,
         entry: string | undefined,
         mode: "handleOnly" | "soft" | "strict",
         target: string,
     ): Promise<string | undefined> => {
-        const hasCtx = ctxId !== undefined && contexts !== undefined;
+        const reg = ctxId ? contexts?.registry : undefined;
         let resolved: string | undefined;
         if (mode === "handleOnly" || autoRemote !== true) {
-            if (!hasCtx) {
+            if (!reg) {
                 if (mode === "soft") return undefined;
                 throw new Error(
-                    mode === "handleOnly"
-                        ? "Model Code Mode cannot resolve remote instance handles without an active Context."
-                        : "Model Code Mode cannot resolve remote instances without an active Context.",
+                    `Model Code Mode cannot resolve remote ${mode === "handleOnly" ? "instance handles" : "instances"} without an active Context.`,
                 );
             }
             try {
-                resolved = await contexts.registry.resolveRemoteInstanceHandle(ctxId, target);
+                resolved = await reg.resolveRemoteInstanceHandle(ctxId!, target);
             } catch (err) {
                 if (mode !== "soft") throw err;
                 if (hasInstance(target)) resolved = target;
             }
-        } else if (hasInstance(target)) {
-            resolved = target;
-        } else if (hasCtx) {
-            try {
-                resolved = await contexts.registry.resolveRemoteInstanceHandle(ctxId, target);
-            } catch {
-                /* not a handle */
-            }
+        } else {
+            resolved = hasInstance(target)
+                ? target
+                : await reg?.resolveRemoteInstanceHandle(ctxId!, target).catch(() => undefined);
         }
         if (mode === "soft") {
-            if (!resolved || resolved === "host" || !isRemoteAllowed(entry, resolved))
-                return undefined;
-            try {
-                await assertAvailable(ctxId, resolved);
-                return resolved;
-            } catch {
+            if (!resolved || resolved === "host" || !isRemoteAllowed(entry, resolved)) {
                 return undefined;
             }
+            return await assertAvailable(ctxId, resolved).then(
+                () => resolved,
+                () => undefined,
+            );
         }
-        if (resolved === undefined) {
+        if (!resolved) {
             assertRemoteAllowed(entry, target);
             throw invalidTarget(`Instance ${target} is unavailable.`, { instance: target });
         }
@@ -150,29 +137,53 @@ export function createCodeTargetRouting(options: CodeTargetRoutingOptions = {}) 
         return resolved;
     };
 
+    const resolveTargetInstance = async (
+        principal: CodeExecutionPrincipal,
+        active: string | undefined,
+        requested: string | undefined,
+    ): Promise<string | undefined> => {
+        if (requested === undefined || principal.audience === "native") return requested ?? active;
+        if (
+            principal.instance &&
+            (requested === "current" ||
+                (principal.autoRemote === true && requested === principal.instance))
+        ) {
+            await assertAvailable(principal.ctxId, principal.instance);
+            return principal.instance;
+        }
+        return (await resolveRemote(
+            principal.autoRemote,
+            principal.ctxId,
+            active,
+            "strict",
+            requested,
+        ))!;
+    };
+
     return {
         assertRemoteAllowed,
         entryRemoteAcl,
         hasRemoteAccess: (entry?: string) => hasRemoteInstanceAccess(entryRemoteAcl(entry)),
         isLocalInstance,
         isRemoteAllowed,
+        resolveTargetInstance,
 
         resolveCatalogInstance(
             principal: CodeExecutionPrincipal,
             active: string | undefined,
             label: string | undefined,
         ): string | undefined {
-            if (label === undefined) return active;
-            if (principal.audience === "native") return label;
-            if (label === "current" || (principal.autoRemote === true && label === active))
+            if (label === undefined || principal.audience === "native") return label ?? active;
+            if (label === "current" || (principal.autoRemote === true && label === active)) {
                 return active;
+            }
             const { ctxId } = principal;
             if (principal.autoRemote === true && hasInstance(label)) {
                 assertRemoteAllowed(active, label);
-                if (ctxId !== undefined) contexts?.registry.visibleInstance(ctxId, { name: label });
+                if (ctxId) contexts?.registry.visibleInstance(ctxId, { name: label });
                 return label;
             }
-            if (ctxId === undefined || contexts === undefined) {
+            if (!ctxId || !contexts) {
                 assertRemoteAllowed(active, label);
                 throw new Error(`Instance ${label} is unavailable.`);
             }
@@ -181,43 +192,17 @@ export function createCodeTargetRouting(options: CodeTargetRoutingOptions = {}) 
             return inst;
         },
 
-        async resolveTargetInstance(
-            principal: CodeExecutionPrincipal,
-            active: string | undefined,
-            requested: string | undefined,
-        ): Promise<string | undefined> {
-            if (requested === undefined) return active;
-            if (principal.audience === "native") return requested;
-            if (
-                (requested === "current" ||
-                    (principal.autoRemote === true && requested === principal.instance)) &&
-                principal.instance !== undefined
-            ) {
-                await assertAvailable(principal.ctxId, principal.instance);
-                return principal.instance;
-            }
-            return (await resolveTarget(
-                principal.autoRemote,
-                principal.ctxId,
-                active,
-                "strict",
-                requested,
-            ))!;
-        },
-
         async revalidateResolvedInstance(
             principal: CodeExecutionPrincipal,
             active: string | undefined,
             canonical: string,
         ): Promise<void> {
             if (principal.audience === "native") return;
-            const cfg = findConfigured(canonical);
-            const activeRuntime =
+            const cfg = findCfg(canonical);
+            const ok =
                 (cfg === undefined || cfg.enabled) &&
-                (instances !== undefined
-                    ? instances.get(canonical) !== undefined
-                    : cfg !== undefined);
-            if ((instances !== undefined || config !== undefined) && !activeRuntime) {
+                (instances ? instances.get(canonical) !== undefined : cfg !== undefined);
+            if ((instances || config) && !ok) {
                 throw invalidTarget(`Instance ${canonical} is unavailable.`, {
                     instance: canonical,
                 });
@@ -229,8 +214,7 @@ export function createCodeTargetRouting(options: CodeTargetRoutingOptions = {}) 
                 principal.ctxId &&
                 contexts &&
                 principal.autoRemote !== true &&
-                (await contexts.registry.resolveEnvironment(principal.ctxId, canonical)) ===
-                    undefined
+                !(await contexts.registry.resolveEnvironment(principal.ctxId, canonical))
             ) {
                 throw invalidTarget(
                     `No workspace is attached to remote instance ${canonical} in the current Context.`,
@@ -250,10 +234,11 @@ export function createCodeTargetRouting(options: CodeTargetRoutingOptions = {}) 
                 throw new TypeError("code_eval workspace must be an absolute path.");
             }
             let attached: string | undefined;
-            if (o.principal.audience === "model" && o.resolvedInstance !== undefined) {
-                if (o.resolvedInstance === o.activeInstance) attached = o.activeWorkspace;
-                else if (o.activeInstance !== undefined && o.principal.ctxId !== undefined) {
-                    if (o.principal.autoRemote === true && contexts?.environment.attachAutoRemote) {
+            if (o.principal.audience === "model" && o.resolvedInstance) {
+                if (o.resolvedInstance === o.activeInstance) {
+                    attached = o.activeWorkspace;
+                } else if (o.activeInstance && o.principal.ctxId && contexts) {
+                    if (o.principal.autoRemote === true && contexts.environment.attachAutoRemote) {
                         attached = (
                             await contexts.environment.attachAutoRemote(
                                 o.principal.ctxId,
@@ -262,18 +247,18 @@ export function createCodeTargetRouting(options: CodeTargetRoutingOptions = {}) 
                                 o.signal,
                             )
                         ).workspace;
-                    } else if (
-                        o.principal.autoRemote !== true &&
-                        contexts?.registry.resolveEnvironment
-                    ) {
+                    } else if (o.principal.autoRemote !== true) {
                         const env = await contexts.registry.resolveEnvironment(
                             o.principal.ctxId,
                             o.resolvedInstance,
                         );
-                        if (env?.workspace === undefined) {
+                        if (!env?.workspace) {
                             throw createRemoteError({
                                 code: contextErrorCodes.workspaceRequired,
-                                details: { ctxId: o.principal.ctxId, instance: o.resolvedInstance },
+                                details: {
+                                    ctxId: o.principal.ctxId,
+                                    instance: o.resolvedInstance,
+                                },
                                 message:
                                     "No workspace is attached to this remote instance for the current Context. Attach it with environ_remote command='attach' and an absolute workspace first.",
                                 retryable: false,
@@ -286,7 +271,7 @@ export function createCodeTargetRouting(options: CodeTargetRoutingOptions = {}) 
             const selected =
                 o.requestedWorkspace ??
                 attached ??
-                (o.resolvedInstance === o.activeInstance || o.resolvedInstance === undefined
+                (o.resolvedInstance === o.activeInstance || !o.resolvedInstance
                     ? o.activeWorkspace
                     : undefined) ??
                 (o.principal.audience === "native" &&
@@ -322,23 +307,21 @@ export function createCodeTargetRouting(options: CodeTargetRoutingOptions = {}) 
             activeWorkspace: string | undefined,
             signal: AbortSignal,
         ): NonNullable<CodeMethodInvocationContext["resolveInstanceTarget"]> {
-            return async (
-                target: string,
-                opts?: { autoAttach?: boolean },
-            ): Promise<CodeInstanceTargetResolution | undefined> => {
-                if (target === "host" || active === undefined) return undefined;
+            return async (target, opts): Promise<CodeInstanceTargetResolution | undefined> => {
+                if (target === "host" || !active) return undefined;
                 if (target === "current" || target === active) {
-                    try {
-                        await assertAvailable(principal.ctxId, active);
-                    } catch {
-                        return undefined;
-                    }
-                    return {
-                        instance: active,
-                        ...(activeWorkspace === undefined ? {} : { workspace: activeWorkspace }),
-                    };
+                    const ok = await assertAvailable(principal.ctxId, active).then(
+                        () => true,
+                        () => false,
+                    );
+                    return ok
+                        ? {
+                              instance: active,
+                              ...(activeWorkspace ? { workspace: activeWorkspace } : {}),
+                          }
+                        : undefined;
                 }
-                const resolved = await resolveTarget(
+                const resolved = await resolveRemote(
                     principal.autoRemote,
                     principal.ctxId,
                     active,
@@ -351,26 +334,20 @@ export function createCodeTargetRouting(options: CodeTargetRoutingOptions = {}) 
                         principal.ctxId,
                         resolved,
                     );
-                    if (env?.workspace !== undefined)
-                        return { instance: resolved, workspace: env.workspace };
+                    if (env?.workspace) return { instance: resolved, workspace: env.workspace };
                     if (
                         opts?.autoAttach &&
                         principal.autoRemote === true &&
                         resolved !== active &&
                         contexts.environment.attachAutoRemote
                     ) {
-                        const attached = await contexts.environment.attachAutoRemote(
+                        const { workspace } = await contexts.environment.attachAutoRemote(
                             principal.ctxId,
                             active,
                             resolved,
                             signal,
                         );
-                        return {
-                            instance: resolved,
-                            ...(attached.workspace === undefined
-                                ? {}
-                                : { workspace: attached.workspace }),
-                        };
+                        return { instance: resolved, ...(workspace ? { workspace } : {}) };
                     }
                 }
                 return { instance: resolved };
@@ -381,36 +358,30 @@ export function createCodeTargetRouting(options: CodeTargetRoutingOptions = {}) 
             input: Record<string, JsonValue>,
             ctx: CodeMethodInvocationContext,
         ): Promise<{ label: string; name: string }> {
-            const handle =
-                typeof input.handle === "string" && input.handle.length > 0
-                    ? input.handle
-                    : undefined;
-            const name =
-                typeof input.name === "string" && input.name.length > 0 ? input.name : undefined;
+            const str = (v: JsonValue | undefined) =>
+                typeof v === "string" && v.length > 0 ? v : undefined;
+            const handle = str(input.handle);
+            const name = str(input.name);
             if (ctx.audience === "native") {
-                if (name !== undefined) return { label: name, name };
+                if (name) return { label: name, name };
                 throw new TypeError('Missing required string field "name".');
             }
-            const entry =
-                (ctx as { readonly entryInstance?: string }).entryInstance ?? ctx.instance;
-            if (handle !== undefined) {
-                if (handle === "current" && entry !== undefined) {
+            const entry = ctx.entryInstance ?? ctx.instance;
+            if (handle) {
+                if (handle === "current" && entry) {
                     await assertAvailable(ctx.ctxId, entry);
                     return { label: "current", name: entry };
                 }
                 return {
                     label: handle,
-                    name: (await resolveTarget(false, ctx.ctxId, entry, "handleOnly", handle))!,
+                    name: (await resolveRemote(false, ctx.ctxId, entry, "handleOnly", handle))!,
                 };
             }
-            if (
-                (name === undefined || name === "current" || name === entry) &&
-                entry !== undefined
-            ) {
+            if ((name === undefined || name === "current" || name === entry) && entry) {
                 await assertAvailable(ctx.ctxId, entry);
                 return { label: ctx.autoRemote === true ? entry : "current", name: entry };
             }
-            if (name !== undefined && ctx.autoRemote === true) {
+            if (name && ctx.autoRemote === true) {
                 assertRemoteAllowed(entry, name);
                 await assertAvailable(ctx.ctxId, name);
                 return { label: name, name };

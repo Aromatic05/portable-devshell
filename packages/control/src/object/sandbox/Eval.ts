@@ -13,37 +13,62 @@ import {
     Input,
 } from "@portable-devshell/shared";
 
-import { resolveDefaultLocalInstance } from "../extension/Public.js";
-import type { InstanceRegistry } from "../instance/Api.js";
+import { resolveDefaultLocalInstance } from "../../extension/Public.js";
+import type { InstanceRegistry } from "../../instance/Api.js";
 import type {
     CodeEvalOptions,
     CodeExecutionPrincipal,
+    CodeObjectDescriptor,
     CodeObjectProvider,
     CodeRuntime,
     CodeServiceOptions,
-} from "./Api.js";
-import { DescriptorCatalog } from "./DescriptorCatalog.js";
-import { HandleSession } from "./HandleSession.js";
-import { buildBootstrapCatalog } from "./model/Bridge.js";
-import { QuickJsEngine, type QuickJsHostBridge } from "./runtime/Engine.js";
-import { emitCodeModeLarkGrammar } from "./schema/LarkGrammarEmitter.js";
-import { validateMethodInput } from "./schema/Validate.js";
-import { createCodeTargetRouting, type CodeTargetRouting } from "./Routing.js";
-import { resolveCodeEvalTimeoutMs } from "./Timeout.js";
+} from "../Api.js";
+import { HandleSession } from "../core/Lease.js";
+import { validateMethodCallInput } from "../core/Projection.js";
+import {
+    emitCodeModeLarkGrammar,
+    emitMethodDts,
+    emitObjectDts,
+    emitOverviewDts,
+} from "../schema/Emit.js";
+import { buildBootstrapCatalog } from "./Bootstrap.js";
+import { QuickJsEngine, type QuickJsHostBridge } from "./Engine.js";
+import { resolveCodeEvalTimeoutMs } from "./ModuleCache.js";
+import { createCodeTargetRouting, type CodeTargetRouting } from "./TargetRouting.js";
 
-const opt = <T extends Record<string, unknown>>(
-    o: T,
-): { [K in keyof T]?: Exclude<T[K], undefined> } => {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(o)) if (v !== undefined) out[k] = v;
-    return out as { [K in keyof T]?: Exclude<T[K], undefined> };
+const mergeByName = <T extends { readonly name: string }>(
+    base: readonly T[] = [],
+    next: readonly T[] = [],
+): T[] => {
+    const map = new Map(base.map((item) => [item.name, item]));
+    for (const item of next) if (!map.has(item.name)) map.set(item.name, item);
+    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
 };
 
-const hasStringWorkspace = (v: unknown): boolean =>
-    Input.isRecord(v) && typeof v.workspace === "string";
+function renderDts(
+    descriptors: readonly CodeObjectDescriptor[],
+    target?: string,
+    filter?: string,
+): string {
+    const normalized = target?.trim();
+    if (!normalized) return emitOverviewDts(descriptors, filter);
+    const dot = normalized.indexOf(".");
+    const objId = dot === -1 ? normalized : normalized.slice(0, dot);
+    const methodName = dot === -1 ? undefined : normalized.slice(dot + 1);
+    const obj = descriptors.find((d) => d.id === objId);
+    if (!obj) {
+        return `// Namespace "${objId}" is not available.\n// Available: ${descriptors.map((d) => d.id).join(", ") || "(none)"}`;
+    }
+    if (methodName === undefined) return emitObjectDts(obj, filter);
+    const method = obj.methods.find((m) => m.name === methodName);
+    if (!method) {
+        return `// Method "${objId}.${methodName}" is not available.\n// Available on devshell.${objId}: ${obj.methods.map((m) => m.name).join(", ") || "(none)"}`;
+    }
+    return emitMethodDts(obj, method);
+}
 
 export class CodeService implements CodeRuntime {
-    readonly #catalog: DescriptorCatalog;
+    readonly #providers: Set<CodeObjectProvider>;
     #cachedGrammar?: { readonly fingerprint: string; readonly grammar: string };
     readonly #config?: () => ControlConfig;
     readonly #endpoint?: Endpoint;
@@ -52,13 +77,13 @@ export class CodeService implements CodeRuntime {
     readonly #targets: CodeTargetRouting;
 
     constructor(options: CodeServiceOptions = {}) {
-        this.#catalog = new DescriptorCatalog(options.providers);
+        this.#providers = new Set(options.providers);
         this.#config = options.config;
         this.#endpoint = options.endpoint;
         this.#engine = new QuickJsEngine(options.limits);
         this.#instances = options.instances;
         this.#targets = createCodeTargetRouting(
-            opt({
+            Input.compact({
                 config: options.config,
                 contexts: options.contexts,
                 instances: options.instances,
@@ -67,7 +92,10 @@ export class CodeService implements CodeRuntime {
     }
 
     registerProvider(provider: CodeObjectProvider): () => void {
-        return this.#catalog.register(provider);
+        this.#providers.add(provider);
+        return () => {
+            this.#providers.delete(provider);
+        };
     }
 
     describe(request: CodeDescribeRequest, principal: CodeExecutionPrincipal): CodeDescribeResult {
@@ -77,14 +105,16 @@ export class CodeService implements CodeRuntime {
             principal.instance === undefined
                 ? this.#resolveDefaultNativeInstance()
                 : undefined;
-        return this.#catalog.describe(
-            defaultInstance === undefined ? request : { ...request, instance: defaultInstance },
-            principal,
-        );
+        const targetInstance = request.instance ?? defaultInstance ?? principal.instance;
+        const descriptors = this.#collect(principal, targetInstance);
+        return {
+            dts: renderDts(descriptors, request.target, request.filter),
+            namespaces: descriptors.map((d) => d.id),
+        };
     }
 
     larkGrammar(): string {
-        const objects = this.#catalog.collectGlobal();
+        const objects = this.#collectGlobal();
         const fingerprint = objects
             .map(
                 (o) =>
@@ -118,7 +148,7 @@ export class CodeService implements CodeRuntime {
                 ? workingDirectory
                 : undefined);
 
-        const descriptors = this.#catalog.collect(principal, activeInstance);
+        const descriptors = this.#collect(principal, activeInstance);
         const remoteAccess =
             principal.audience === "model" && activeInstance !== undefined
                 ? this.#targets.hasRemoteAccess(activeInstance)
@@ -131,11 +161,10 @@ export class CodeService implements CodeRuntime {
         >();
         const recordObservedTask = (value: JsonValue | undefined) => {
             if (!Input.isRecord(value)) return;
-            const rawTask = value.task;
-            const taskObj = Input.isRecord(rawTask) ? rawTask : undefined;
+            const taskObj = Input.isRecord(value.task) ? value.task : undefined;
             const taskId =
-                typeof rawTask === "string"
-                    ? rawTask
+                typeof value.task === "string"
+                    ? value.task
                     : typeof taskObj?.id === "string"
                       ? taskObj.id
                       : typeof value.taskId === "string"
@@ -143,20 +172,24 @@ export class CodeService implements CodeRuntime {
                         : undefined;
             if (!taskId) return;
             const prev = observedTasks.get(taskId);
-            const cursor = typeof value.cursor === "string" ? value.cursor : prev?.cursor;
-            const status =
-                typeof taskObj?.status === "string"
-                    ? taskObj.status
-                    : typeof value.termination === "string"
-                      ? value.termination
-                      : prev?.status;
-            observedTasks.set(taskId, { taskId, ...opt({ cursor, status }) });
+            observedTasks.set(taskId, {
+                taskId,
+                ...Input.compact({
+                    cursor: typeof value.cursor === "string" ? value.cursor : prev?.cursor,
+                    status:
+                        typeof taskObj?.status === "string"
+                            ? taskObj.status
+                            : typeof value.termination === "string"
+                              ? value.termination
+                              : prev?.status,
+                }),
+            });
         };
 
         const requireDescriptor = (objectId: string, instance?: string) => {
-            const descriptor = this.#catalog
-                .collect(principal, instance)
-                .find((obj) => obj.id === objectId);
+            const descriptor = this.#collect(principal, instance).find(
+                (obj) => obj.id === objectId,
+            );
             if (descriptor === undefined) {
                 throw new TypeError(
                     `Namespace devshell.${objectId} is not available in this session.`,
@@ -169,7 +202,7 @@ export class CodeService implements CodeRuntime {
             deadlineMs: startedAt + effectiveTimeoutMs,
             parentCallId: callId,
             principal,
-            ...opt({ remoteAccess, workingDirectory }),
+            ...Input.compact({ remoteAccess, workingDirectory }),
             revalidateHandle: async ({ instance, objectId }) => {
                 if (instance !== undefined && principal.audience === "model") {
                     await this.#targets.revalidateResolvedInstance(
@@ -201,7 +234,7 @@ export class CodeService implements CodeRuntime {
             );
             signal.throwIfAborted();
             const workspace = await this.#targets.resolveTargetWorkspace({
-                ...opt({
+                ...Input.compact({
                     activeInstance,
                     activeWorkspace,
                     requestedWorkspace,
@@ -231,14 +264,14 @@ export class CodeService implements CodeRuntime {
                   ? "current"
                   : activeInstance;
         const objectsFor = (label?: string) =>
-            this.#catalog.collect(
+            this.#collect(
                 principal,
                 this.#targets.resolveCatalogInstance(principal, activeInstance, label),
             );
 
         const bridge: QuickJsHostBridge = {
             catalog: buildBootstrapCatalog({
-                ...opt({
+                ...Input.compact({
                     activeInstance: activeInstanceLabel,
                     activeWorkspace,
                     autoRemote: principal.autoRemote === true ? true : undefined,
@@ -258,7 +291,7 @@ export class CodeService implements CodeRuntime {
                     objects: objectsFor(label).filter((obj) => obj.scopeLevel === "instance"),
                 }).objects,
             help: (target, filter, label, handleId) =>
-                this.#catalog.renderDts(
+                renderDts(
                     handleId !== undefined && target !== undefined
                         ? [session.handleDescriptor(target, handleId)]
                         : objectsFor(label),
@@ -270,19 +303,15 @@ export class CodeService implements CodeRuntime {
                 const method = descriptor.methods.find((m) => m.name === call.method);
                 if (method === undefined)
                     throw new TypeError(`Unknown method devshell.${call.objectId}.${call.method}.`);
-                const validatedInput = validateMethodInput(call.objectId, method, call.input);
-                if (
-                    (method.requiresWorkspace ?? descriptor.requiresWorkspace) === true &&
-                    workspace === undefined &&
-                    !hasStringWorkspace(validatedInput)
-                ) {
-                    throw new TypeError(
-                        `Method devshell.${call.objectId}.${call.method} requires an active workspace.`,
-                    );
-                }
-                const provider = this.#catalog.findProvider(call.objectId, principal, instance);
+                const validatedInput = validateMethodCallInput(call.objectId, method, call.input, {
+                    ...(descriptor.requiresWorkspace === undefined
+                        ? {}
+                        : { objectRequiresWorkspace: descriptor.requiresWorkspace }),
+                    ...(workspace === undefined ? {} : { workspace }),
+                });
+                const provider = this.#findProvider(call.objectId, principal, instance);
                 const invocationContext = session.buildInvocationContext({
-                    ...opt({ instance, workspace }),
+                    ...Input.compact({ instance, workspace }),
                     signal: call.signal,
                 });
                 call.signal.throwIfAborted();
@@ -299,10 +328,10 @@ export class CodeService implements CodeRuntime {
                 const { descriptor, instance, workspace } = await resolveObjectCall(call);
                 if (descriptor.callable !== true)
                     throw new TypeError(`devshell.${call.objectId} is not callable.`);
-                const provider = this.#catalog.findProvider(call.objectId, principal, instance);
+                const provider = this.#findProvider(call.objectId, principal, instance);
                 return await session.openHandle({
                     descriptor,
-                    ...opt({ instance, workspace }),
+                    ...Input.compact({ instance, workspace }),
                     objectId: call.objectId,
                     provider,
                     signal: call.signal,
@@ -345,7 +374,11 @@ export class CodeService implements CodeRuntime {
 
         const output = await this.#engine.evaluate({
             bridge,
-            ...opt({ filename: request.filename, onLog: options.onLog, signal: options.signal }),
+            ...Input.compact({
+                filename: request.filename,
+                onLog: options.onLog,
+                signal: options.signal,
+            }),
             onClose: () => session.closeAll(),
             source: request.source,
             timeoutDetails: () =>
@@ -371,7 +404,7 @@ export class CodeService implements CodeRuntime {
     #resolveDefaultNativeInstance(): string | undefined {
         const config = this.#config?.();
         const resolved = resolveDefaultLocalInstance(
-            opt({
+            Input.compact({
                 configuredDefault: config?.control.defaultInstance,
                 configuredInstances: config?.instances,
                 instances: this.#instances,
@@ -386,5 +419,55 @@ export class CodeService implements CodeRuntime {
             });
         }
         return resolved.defaultInstance;
+    }
+
+    #collect(principal: CodeExecutionPrincipal, instance?: string): CodeObjectDescriptor[] {
+        const merged = new Map<string, CodeObjectDescriptor>();
+        const allowed = principal.audience === "model" ? principal.allowedExtensions : undefined;
+        const forAud = <T extends { readonly audiences: readonly string[] }>(items: readonly T[]) =>
+            items.filter((m) => m.audiences.includes(principal.audience));
+        for (const provider of this.#providers) {
+            for (const d of provider.describe(principal, instance)) {
+                if (d.extensionId && allowed && !allowed.includes(d.extensionId)) continue;
+                const methods = forAud(d.methods);
+                if ((methods.length === 0 && d.callable !== true) || merged.has(d.id)) continue;
+                merged.set(d.id, {
+                    ...d,
+                    ...(d.handleMethods ? { handleMethods: forAud(d.handleMethods) } : {}),
+                    methods,
+                });
+            }
+        }
+        return [...merged.values()].sort((a, b) => a.id.localeCompare(b.id));
+    }
+
+    #collectGlobal(): CodeObjectDescriptor[] {
+        const merged = new Map<string, CodeObjectDescriptor>();
+        for (const provider of this.#providers) {
+            for (const d of provider.describeGlobal()) {
+                if (d.methods.length === 0 && d.callable !== true) continue;
+                const prev = merged.get(d.id);
+                const handleMethods = mergeByName(prev?.handleMethods, d.handleMethods);
+                const { handleMethods: _omit, ...base } = prev ?? d;
+                merged.set(d.id, {
+                    ...base,
+                    ...(prev?.callable || d.callable ? { callable: true } : {}),
+                    methods: mergeByName(prev?.methods, d.methods),
+                    ...(handleMethods.length > 0 ? { handleMethods } : {}),
+                });
+            }
+        }
+        return [...merged.values()].sort((a, b) => a.id.localeCompare(b.id));
+    }
+
+    #findProvider(
+        objectId: string,
+        principal: CodeExecutionPrincipal,
+        instance?: string,
+    ): CodeObjectProvider {
+        for (const provider of this.#providers) {
+            if (provider.owns(objectId, principal, instance)) return provider;
+        }
+        throw new TypeError(`Namespace devshell.${objectId} is not available.`);
     }
 }

@@ -1,9 +1,21 @@
 import { deriveLegacyInstanceUuid, type ControlInstanceConfig } from "@portable-devshell/shared";
-import type { CreateObjectCoreOptions, ObjectCoreRuntime } from "./Api.js";
-import { ObjectDispatcher } from "./Dispatcher.js";
-import { RevocationLeaseManager } from "./Lease.js";
-import { SpaceProjection } from "./Projection.js";
-import { ObjectRegistry, type StateNode } from "./Registry.js";
+import type {
+    CodeObjectProvider,
+    CodeRuntime,
+    CreateCodeRuntimeOptions,
+    CreateObjectCoreOptions,
+    ObjectCoreRuntime,
+} from "./Api.js";
+import { ObjectDispatcher } from "./core/Dispatcher.js";
+import { RevocationLeaseManager } from "./core/Lease.js";
+import { SpaceProjection } from "./core/Projection.js";
+import { ObjectRegistry, type StateNode } from "./core/Registry.js";
+import {
+    createControlCodeObjectProvider,
+    createObjectCoreCapabilityProvider,
+    ToolCallCodeObjectProvider,
+} from "./route/Providers.js";
+import { CodeService } from "./sandbox/Eval.js";
 import type { ObjectDefinition, ObjectMethodDescriptor } from "./Types.js";
 
 export {
@@ -20,17 +32,36 @@ export {
     ownerPrincipalFromControlSubject,
     spaceKeyOf,
 } from "./Types.js";
-export { ObjectRegistry, statelessContextIdForInstance } from "./Registry.js";
-export { SpaceProjection } from "./Projection.js";
-export { ObjectDispatcher, evaluateCapabilityMethodAccess } from "./Dispatcher.js";
-export { RevocationLeaseManager } from "./Lease.js";
+export { ObjectRegistry, statelessContextIdForInstance } from "./core/Registry.js";
+export { SpaceProjection, validateMethodInput } from "./core/Projection.js";
+export { ObjectDispatcher, evaluateCapabilityMethodAccess } from "./core/Dispatcher.js";
+export { RevocationLeaseManager } from "./core/Lease.js";
 export {
     attachObjectChangeStream,
     attachStreamNode,
     createObjectRouteModule,
     registerControlObjects,
     registerEventStreams,
-} from "./Route.js";
+} from "./route/ObjectRoute.js";
+export { createCodeRouteModule } from "./route/CodeRoute.js";
+export { CodeService } from "./sandbox/Eval.js";
+export { createCodeTargetRouting } from "./sandbox/TargetRouting.js";
+export { codeEvalDefinition, codeEvalToolName, installCodeTools } from "./sandbox/Tool.js";
+export {
+    buildCapabilityObjectDefinition,
+    createControlCodeObjectProvider,
+    createObjectCoreCapabilityProvider,
+    ToolCallCodeObjectProvider,
+} from "./route/Providers.js";
+export {
+    emitCodeModeLarkGrammar,
+    emitObjectDts,
+    emitOverviewDts,
+    formatMethodSignature,
+    schemaToTsType,
+} from "./schema/Emit.js";
+export { DEFAULT_QUICKJS_LIMITS, QuickJsEngine } from "./sandbox/Engine.js";
+export { QuickJsModuleCache } from "./sandbox/ModuleCache.js";
 
 const m = (
     name: string,
@@ -104,4 +135,36 @@ export function createObjectCore(options: CreateObjectCoreOptions = {}): ObjectC
         projection,
         registry,
     };
+}
+
+export function createCodeRuntime(options: CreateCodeRuntimeOptions): CodeRuntime {
+    const providers: CodeObjectProvider[] = [
+        new ToolCallCodeObjectProvider({
+            endpoint: options.endpoint,
+            toolRegistry: options.toolRegistry,
+        }),
+        createControlCodeObjectProvider({
+            config: options.config,
+            contexts: options.contexts,
+            endpoint: options.endpoint,
+            extensionControl: options.extensionControl,
+            instanceCreate: options.instanceCreate,
+            instanceEditor: options.instanceEditor,
+            instances: options.instances,
+            ...(options.objectCore === undefined ? {} : { objectCore: options.objectCore }),
+        }),
+        ...(options.objectCore === undefined
+            ? []
+            : [createObjectCoreCapabilityProvider(options.objectCore)]),
+        ...(options.providers ?? []),
+    ];
+    return new CodeService({
+        ...(options.config === undefined ? {} : { config: options.config }),
+        contexts: options.contexts,
+        endpoint: options.endpoint,
+        instances: options.instances,
+        ...(options.limits === undefined ? {} : { limits: options.limits }),
+        ...(options.objectCore === undefined ? {} : { objectCore: options.objectCore }),
+        providers,
+    });
 }

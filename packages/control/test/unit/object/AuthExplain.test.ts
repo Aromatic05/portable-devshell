@@ -15,9 +15,8 @@ import {
     type AuthExplainResult,
     type JsonValue,
 } from "@portable-devshell/shared";
-import type { CodeObjectProvider } from "../../../src/code/Api.js";
-import { createCodeRouteModule } from "../../../src/code/Route.js";
-import { CodeService } from "../../../src/code/Service.js";
+import type { CodeObjectProvider } from "../../../src/object/Api.js";
+import { CodeService, createCodeRouteModule } from "../../../src/object/Public.js";
 import {
     ModelCommandBroker,
     extractExplicitInstanceArg,

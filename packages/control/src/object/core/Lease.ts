@@ -1,4 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { Input, type JsonValue } from "@portable-devshell/shared";
+import type {
+    CodeExecutionPrincipal,
+    CodeMethodInvocationContext,
+    CodeObjectDescriptor,
+    CodeObjectProvider,
+} from "../Api.js";
+import { validateMethodCallInput } from "./Projection.js";
 import type { ObjectRegistry, ObjectRegistryChangeEvent } from "./Registry.js";
 
 export type RevocationLeaseState = "active" | "committed" | "notified" | "confirmed-stopped";
@@ -301,4 +309,179 @@ function matchesDependency(
     if (event.kind === "policy" || event.kind === "control")
         return event.ctxId === undefined || dep.ctxId === undefined || event.ctxId === dep.ctxId;
     return (event.kind === "instance" || event.kind === "capability") && instanceIds.size === 0;
+}
+
+export interface HandleSessionOptions {
+    readonly deadlineMs?: number;
+    readonly parentCallId: string;
+    readonly principal: CodeExecutionPrincipal;
+    readonly remoteAccess?: boolean;
+    readonly revalidateHandle?: (entry: {
+        readonly instance?: string;
+        readonly objectId: string;
+    }) => Promise<CodeObjectDescriptor> | CodeObjectDescriptor;
+    readonly resolveModelInstanceTarget?: (
+        signal: AbortSignal,
+    ) => NonNullable<CodeMethodInvocationContext["resolveInstanceTarget"]>;
+    readonly workingDirectory?: string;
+}
+
+export class HandleSession {
+    readonly #handles: Array<{
+        readonly descriptor: CodeObjectDescriptor;
+        readonly handleId: string;
+        readonly instance?: string;
+        readonly objectId: string;
+        readonly pending: Set<Promise<JsonValue | undefined>>;
+        readonly provider: CodeObjectProvider;
+        readonly workspace?: string;
+    }> = [];
+    #closed = false;
+
+    constructor(private readonly options: HandleSessionOptions) {}
+
+    buildInvocationContext(o: {
+        readonly instance?: string;
+        readonly signal: AbortSignal;
+        readonly workspace?: string;
+    }): CodeMethodInvocationContext {
+        const {
+            deadlineMs,
+            parentCallId,
+            principal,
+            remoteAccess,
+            resolveModelInstanceTarget,
+            workingDirectory,
+        } = this.options;
+        return Object.freeze(
+            Input.compact({
+                allowedExtensions: principal.allowedExtensions
+                    ? [...principal.allowedExtensions]
+                    : undefined,
+                audience: principal.audience,
+                autoRemote: principal.autoRemote === true ? true : undefined,
+                ctxId: principal.ctxId,
+                deadlineMs,
+                entryInstance: principal.instance,
+                instance: o.instance,
+                localOwner: principal.localOwner,
+                parentCallId,
+                remoteAccess,
+                requestId: principal.requestId,
+                resolveInstanceTarget:
+                    principal.audience === "model"
+                        ? resolveModelInstanceTarget?.(o.signal)
+                        : undefined,
+                signal: o.signal,
+                toolCtxId: principal.toolCtxId,
+                workingDirectory,
+                workspace: o.workspace,
+            }),
+        ) as unknown as CodeMethodInvocationContext;
+    }
+
+    async openHandle(o: {
+        readonly descriptor: CodeObjectDescriptor;
+        readonly instance?: string;
+        readonly objectId: string;
+        readonly provider: CodeObjectProvider;
+        readonly signal: AbortSignal;
+        readonly target: JsonValue;
+        readonly workspace?: string;
+    }): Promise<string> {
+        if (!o.provider.openHandle) {
+            throw new TypeError(`devshell.${o.objectId} does not support opening handles.`);
+        }
+        o.signal.throwIfAborted();
+        const handleId = await o.provider.openHandle(
+            o.objectId,
+            o.target,
+            this.buildInvocationContext(o),
+        );
+        if (this.#closed) {
+            await o.provider.closeHandle?.(o.objectId, handleId);
+            throw new Error("Code handle session is closed.");
+        }
+        this.#handles.push({
+            descriptor: o.descriptor,
+            handleId,
+            ...Input.compact({ instance: o.instance, workspace: o.workspace }),
+            objectId: o.objectId,
+            pending: new Set(),
+            provider: o.provider,
+        });
+        return handleId;
+    }
+
+    handleDescriptor(objectId: string, handleId: string): CodeObjectDescriptor {
+        return this.#requireHandle(objectId, handleId).descriptor;
+    }
+
+    async invokeHandle(o: {
+        readonly handleId: string;
+        readonly input: JsonValue;
+        readonly method: string;
+        readonly objectId: string;
+        readonly signal: AbortSignal;
+    }): Promise<JsonValue | undefined> {
+        const entry = this.#requireHandle(o.objectId, o.handleId);
+        const live = this.options.revalidateHandle
+            ? await this.options.revalidateHandle({
+                  ...Input.compact({ instance: entry.instance }),
+                  objectId: entry.objectId,
+              })
+            : entry.descriptor;
+        if (!entry.provider.invokeHandle) {
+            throw new TypeError(`devshell.${o.objectId} does not support handle methods.`);
+        }
+        const handleMethods = live.handleMethods ?? entry.descriptor.handleMethods;
+        if (handleMethods) {
+            const method = handleMethods.find((c) => c.name === o.method);
+            if (!method) {
+                throw new TypeError(
+                    `Unknown handle method devshell.${o.objectId}(...).${o.method}.`,
+                );
+            }
+            validateMethodCallInput(o.objectId, method, o.input, {
+                handle: true,
+                ...Input.compact({
+                    objectRequiresWorkspace: live.requiresWorkspace,
+                    workspace: entry.workspace,
+                }),
+            });
+        }
+        o.signal.throwIfAborted();
+        const pending = entry.provider.invokeHandle(
+            o.objectId,
+            o.handleId,
+            o.method,
+            o.input,
+            this.buildInvocationContext({
+                ...Input.compact({ instance: entry.instance, workspace: entry.workspace }),
+                signal: o.signal,
+            }),
+        );
+        entry.pending.add(pending);
+        try {
+            return await pending;
+        } finally {
+            entry.pending.delete(pending);
+        }
+    }
+
+    async closeAll(): Promise<void> {
+        this.#closed = true;
+        await Promise.allSettled(
+            this.#handles.splice(0).map(async (entry) => {
+                await Promise.allSettled(entry.pending);
+                await entry.provider.closeHandle?.(entry.objectId, entry.handleId);
+            }),
+        );
+    }
+
+    #requireHandle(objectId: string, handleId: string) {
+        const entry = this.#handles.find((c) => c.objectId === objectId && c.handleId === handleId);
+        if (!entry) throw new Error(`Handle ${handleId} on devshell.${objectId} is not active.`);
+        return entry;
+    }
 }

@@ -33,7 +33,6 @@ const anyTarget =
 const controlDomains = [
     "artifact",
     "auth",
-    "code",
     "context",
     "extension",
     "instance",
@@ -103,7 +102,6 @@ for (const owner of coreDomains) {
 
 const controlPublicDomains = [
     "artifact",
-    "code",
     "context",
     "debug",
     "extension",
@@ -134,7 +132,6 @@ rules.push({
     forbidden: (candidate, entry) =>
         [
             "artifact",
-            "code",
             "config",
             "context",
             "debug",

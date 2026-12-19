@@ -104,6 +104,7 @@ export type ObjectRef =
 export interface ObjectMethodDescriptor {
     readonly audiences?: readonly ("native" | "model")[];
     readonly description?: string;
+    readonly example?: string;
     readonly inputSchema?: JsonValue;
     readonly maintenanceWhenDisabled?: boolean;
     readonly mutating?: boolean;
@@ -114,9 +115,16 @@ export interface ObjectMethodDescriptor {
     readonly visibility: ObjectVisibility;
 }
 export interface ObjectDefinition {
+    readonly callable?: boolean;
+    readonly callableExample?: string;
+    readonly callableInterface?: string;
+    readonly callableSignature?: string;
+    readonly extensionId?: string;
+    readonly handleMethods?: readonly ObjectMethodDescriptor[];
     readonly id: string;
     readonly kind: DevObjectKind;
     readonly methods: readonly ObjectMethodDescriptor[];
+    readonly requiresWorkspace?: boolean;
     readonly scope: "context" | "control" | "instance";
     readonly summary?: string;
 }

@@ -24,15 +24,17 @@ import {
 } from "@portable-devshell/shared";
 import { InstanceToolCatalog } from "../../../../core/src/instance/model/Tools.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
-import type { CodeObjectDescriptor, CodeObjectProvider } from "../../../src/code/Api.ts";
-import { createControlCodeObjectProvider } from "../../../src/code/Public.ts";
-import { ToolCallCodeObjectProvider } from "../../../src/code/registry/ToolCallProvider.ts";
-import { CodeService } from "../../../src/code/Service.ts";
-import { createCodeTargetRouting } from "../../../src/code/Routing.ts";
-import { installCodeTools } from "../../../src/code/tool/Installer.ts";
+import type { CodeObjectDescriptor, CodeObjectProvider } from "../../../src/object/Api.ts";
+import {
+    CodeService,
+    ToolCallCodeObjectProvider,
+    createCodeTargetRouting,
+    createControlCodeObjectProvider,
+    createObjectCoreCapabilityProvider,
+    installCodeTools,
+} from "../../../src/object/Public.ts";
 import { ContextRegistry } from "../../../src/context/registry/index.ts";
 import { ModelCommandBroker } from "../../../src/extension/api/point/cli/command/Broker.ts";
-import { CodeExtensionObjectService } from "../../../src/extension/api/point/code/Service.ts";
 import { SandboxCapabilityDispatcher } from "../../../src/extension/sandbox/bridge/CapabilityDispatcher.ts";
 import { InstanceRegistry } from "../../../src/instance/Registry.ts";
 import type { ObjectRegistry, Principal } from "../../../src/object/Api.js";
@@ -1311,41 +1313,11 @@ test("per-instance [extensions.<id>] hot-disable via capability.objects keeps La
     }));
 
     const calls: string[] = [];
-    const extProvider = new CodeExtensionObjectService(
-        {
-            acquireRegistration: async () => ({
-                extensionId: "artifact",
-                lease: { release() {} } as never,
-                registration: {
-                    binding: {
-                        invoke: async (method: string) => {
-                            calls.push(method);
-                            return { method, ok: true };
-                        },
-                    },
-                    declaration: artifactCap.descriptor as never,
-                    id: "artifact",
-                    pointId: capabilityObjects.id,
-                },
-            }),
-            listDeclarations: () => [
-                {
-                    declaration: artifactCap.descriptor as never,
-                    extensionId: "artifact",
-                    generation: "gen-1",
-                    id: "artifact",
-                    pointId: capabilityObjects.id,
-                },
-            ],
-        },
-        undefined,
-        {
-            isExtensionEnabled: (n, extId) => {
-                const f = cfg.instances.find((i) => i.name === n);
-                return f === undefined ? true : isInstanceExtensionEnabled(f.extensions, extId);
-            },
-        },
-    );
+    core.dispatcher.registerHandler("artifact", (h, method) => {
+        calls.push(method);
+        return { maintenance: h.disabledMaintenanceFacet === true, method, ok: true };
+    });
+    const extProvider = createObjectCoreCapabilityProvider(core);
     const code = new CodeService({ providers: [extProvider] }),
         modelObj = modelInContext("ctx-ext-toggle", UUID_A, "box-a");
     const modelCodeP = {
@@ -1390,7 +1362,7 @@ test("per-instance [extensions.<id>] hot-disable via capability.objects keeps La
                 {},
                 { ...modelCodeP, parentCallId: "m-dis", signal: new AbortController().signal },
             ),
-        hasCode(controlErrorCodes.invalidTarget),
+        NOT_FOUND,
     );
 
     const ownerDts = code.describe({ target: "artifact" }, ownerCodeP).dts;
@@ -1401,7 +1373,7 @@ test("per-instance [extensions.<id>] hot-disable via capability.objects keeps La
     );
     assert.deepEqual(
         await core.dispatcher.invoke(OWNER, "/instances/box-a/artifact", "revoke", {}),
-        { maintenance: true, method: "revoke" },
+        { maintenance: true, method: "revoke", ok: true },
     );
     assert.deepEqual(
         await extProvider.invoke(
@@ -1410,7 +1382,7 @@ test("per-instance [extensions.<id>] hot-disable via capability.objects keeps La
             {},
             { ...ownerCodeP, parentCallId: "o-maint", signal: new AbortController().signal },
         ),
-        { method: "revoke", ok: true },
+        { maintenance: true, method: "revoke", ok: true },
     );
     await assert.rejects(
         () =>
@@ -1420,7 +1392,7 @@ test("per-instance [extensions.<id>] hot-disable via capability.objects keeps La
                 {},
                 { ...ownerCodeP, parentCallId: "o-deny", signal: new AbortController().signal },
             ),
-        hasCode(controlErrorCodes.ownerAccessDenied),
+        DENIED,
     );
 
     const brokerEp = bindRunningToolCall(t, "box-a", {
@@ -1472,5 +1444,5 @@ test("per-instance [extensions.<id>] hot-disable via capability.objects keeps La
         )?.exitCode,
         127,
     );
-    assert.deepEqual(calls, ["revoke"]);
+    assert.deepEqual(calls, ["revoke", "revoke"]);
 });
