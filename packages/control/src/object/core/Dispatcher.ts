@@ -171,7 +171,10 @@ export class ObjectDispatcher {
         const resolved = this.#resolveTarget(principal, path);
         if (!resolved.ok) return { ...resolved.decision, method };
         trace?.push("space", "path");
-        return this.#evaluateMethod(principal, resolved.handle, method, trace);
+        const operation = this.#registry
+            .getDefinition(resolved.handle.definitionId)
+            ?.authorizationMethods?.find((m) => m.name === method);
+        return this.#evaluateMethod(principal, resolved.handle, method, trace, operation);
     }
     recordAudit(principal: Principal, path: string, method: string, decision: AuthDecision): void {
         this.#audit(principal, decision, path, method, decision.targetUuid);

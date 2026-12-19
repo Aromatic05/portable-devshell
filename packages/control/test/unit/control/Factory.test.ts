@@ -161,6 +161,17 @@ test("reload flags unapplied instance changes and preserves a pending restart", 
     assert.partialDeepStrictEqual(await reload(), { restartControlRequired: true });
 });
 
+test("instance authorization operations are not advertised as RPC handlers", async (t) => {
+    const { dispatcher } = await createFactory(t);
+    const methods = dispatcher.describeObject(OWNER, "/instances")!.methods.map((m) => m.name);
+    assert.equal(dispatcher.explain(OWNER, "/instances", "list").allowed, true);
+    assert.equal(methods.includes("list"), false);
+    assert.ok(methods.includes("listInstances"));
+    assert.partialDeepStrictEqual(await dispatcher.invoke(OWNER, "/instances", "listInstances", {}), [
+        { name: "dev-local" },
+    ]);
+});
+
 test("instance objects update configuration and retain owner maintenance after disable", async (t) => {
     const { dispatcher, instances } = await createFactory(t);
     const path = "/instances/dev-local";
