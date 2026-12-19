@@ -10,7 +10,9 @@ import {
     createObjectCore,
     createObjectRouteModule,
     registerControlObjects,
+    registerEventStreams,
 } from "../../../src/object/Public.js";
+import { OWNER } from "./ObjectTestHarness.js";
 import type { ConfigDomainSchemaProvider } from "../../../src/config/Api.js";
 import {
     createConfigControlObject,
@@ -277,4 +279,17 @@ test("stream replay detects eviction, rejects replaced UUID, and closes on revoc
     });
     core.registry.stream(path, "events", "replacement", quota);
     await assert.rejects(async () => await open(), /matching UUID/);
+});
+
+test("stream pagination requires the seed UUID and returns the preceding page in order", async (t) => {
+    const core = createObjectCore();
+    t.after(() => core.dispose());
+    const path = "/debug/events";
+    const stream = registerEventStreams(core)(path);
+    for (const type of ["first", "second", "third"]) stream.append(type, "info", null);
+    const { uuid, events } = stream.read({ limit: 1 });
+    const cursor = { beforeSeq: events[0]!.seq, limit: 2 };
+    const read = (input: JsonValue) => core.dispatcher.invoke(OWNER, path, "read", input);
+    await assert.rejects(read(cursor), /Stream identity changed/u);
+    assert.deepEqual(await read({ ...cursor, uuid }), stream.read({ fromSeq: 1, limit: 2 }));
 });

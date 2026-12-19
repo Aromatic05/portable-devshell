@@ -69,7 +69,9 @@ export function registerEventStreams(
             const stream = core.registry.getStream(handle.uuid);
             if (!stream) throw new Error(`Stream not found: ${handle.path}`);
             if (
-                (query.fromSeq !== undefined || query.uuid !== undefined) &&
+                (query.fromSeq !== undefined ||
+                    query.beforeSeq !== undefined ||
+                    query.uuid !== undefined) &&
                 query.uuid !== handle.uuid
             ) {
                 throw new Error("Stream identity changed");
@@ -299,10 +301,12 @@ interface AttachStreamNodeOptions {
     ) => { readonly payload: JsonValue; readonly seq?: number };
     readonly formatSeed?: (page: StreamReadResult) => JsonValue;
     readonly fromSeq?: number;
+    readonly level?: string;
     readonly limit?: number;
     readonly onExternalChange?: (closeIfDenied: () => void) => () => void;
     readonly perEventAfterSeed?: boolean;
     readonly signal?: AbortSignal;
+    readonly type?: string;
 }
 
 export async function attachStreamNode(
@@ -354,7 +358,9 @@ export async function attachStreamNode(
                 const requested = cursor;
                 const page = source.read({
                     fromSeq: cursor,
+                    ...(options.level === undefined ? {} : { level: options.level }),
                     ...(options.limit === undefined ? {} : { limit: options.limit }),
+                    ...(options.type === undefined ? {} : { type: options.type }),
                 });
                 if (page.gap) {
                     cursor = page.oldestSeq;
@@ -381,9 +387,14 @@ export async function attachStreamNode(
                 }
                 const isSingleLiveEvent =
                     seeded && page.events.length === 1 && page.events[0]!.seq === page.headSeq;
-                cursor = (page.events.at(-1)?.seq ?? page.headSeq) + 1;
+                const hadSeed = seeded;
+                cursor =
+                    (!hadSeed && requested === undefined
+                        ? page.headSeq
+                        : (page.events.at(-1)?.seq ?? page.headSeq)) + 1;
                 seeded = true;
                 pending = cursor <= page.headSeq;
+                if (hadSeed && page.events.length === 0) continue;
                 if (isSingleLiveEvent) {
                     await sendEvent(page.events[0]!, false);
                 } else {
@@ -452,8 +463,11 @@ function watchEvents(
     void attachStreamNode(stream, source, {
         authorize,
         fromSeq: payload.fromSeq as number | undefined,
+        level: typeof payload.level === "string" ? payload.level : undefined,
+        limit: typeof payload.limit === "number" ? payload.limit : undefined,
         onExternalChange: (check) => core.registry.onChange(check),
         signal,
+        type: typeof payload.type === "string" ? payload.type : undefined,
     });
 }
 

@@ -206,21 +206,22 @@ export class ObjectStorage {
 
     readEvents(
         uuid: string,
-        from: number,
+        cursor: number,
         limit: number,
         level?: string,
         type?: string,
+        before = false,
     ): StreamEvent[] {
-        return this.#database
+        const rows = this.#database
             .prepare(
                 `SELECT seq, at, level, type, data_json
                  FROM stream_events
-                 WHERE stream_uuid = ? AND seq >= ?
+                 WHERE stream_uuid = ? AND seq ${before ? "<" : ">="} ?
                    AND (? IS NULL OR level = ?)
                    AND (? IS NULL OR type = ?)
-                 ORDER BY seq LIMIT ?`,
+                 ORDER BY seq ${before ? "DESC" : "ASC"} LIMIT ?`,
             )
-            .all(uuid, from, level ?? null, level ?? null, type ?? null, type ?? null, limit)
+            .all(uuid, cursor, level ?? null, level ?? null, type ?? null, type ?? null, limit)
             .map((row) => ({
                 at: String(row.at),
                 data: JSON.parse(String(row.data_json)) as JsonValue,
@@ -228,6 +229,7 @@ export class ObjectStorage {
                 seq: Number(row.seq),
                 type: String(row.type),
             }));
+        return before ? rows.reverse() : rows;
     }
 
     oldestEventSeq(uuid: string, head: number): number {
@@ -317,6 +319,7 @@ export class StreamNode {
 
     read(
         options: {
+            readonly beforeSeq?: number;
             readonly fromSeq?: number;
             readonly level?: string;
             readonly limit?: number;
@@ -324,16 +327,27 @@ export class StreamNode {
         } = {},
     ): StreamReadResult {
         if (this.#closed) throw new Error("Removed stream");
+        if (options.fromSeq !== undefined && options.beforeSeq !== undefined)
+            throw new RangeError("Cannot combine fromSeq and beforeSeq");
         const limit = options.limit ?? 100;
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
             throw new RangeError("Invalid stream page size");
         const oldestSeq = this.#storage.oldestEventSeq(this.uuid, this.#head);
-        const from = options.fromSeq ?? Math.max(oldestSeq, this.#head - limit + 1);
-        if (!Number.isSafeInteger(from) || from < 1) throw new RangeError("Invalid stream cursor");
-        const gap = from < oldestSeq || from > this.#head + 1;
+        const reverse = options.beforeSeq !== undefined || options.fromSeq === undefined;
+        const cursor = reverse ? (options.beforeSeq ?? this.#head + 1) : options.fromSeq!;
+        if (!Number.isSafeInteger(cursor) || cursor < 1)
+            throw new RangeError("Invalid stream cursor");
+        const gap = !reverse && (cursor < oldestSeq || cursor > this.#head + 1);
         const events = gap
             ? []
-            : this.#storage.readEvents(this.uuid, from, limit, options.level, options.type);
+            : this.#storage.readEvents(
+                  this.uuid,
+                  cursor,
+                  limit,
+                  options.level,
+                  options.type,
+                  reverse,
+              );
         return { events, gap, headSeq: this.#head, oldestSeq, uuid: this.uuid };
     }
 
