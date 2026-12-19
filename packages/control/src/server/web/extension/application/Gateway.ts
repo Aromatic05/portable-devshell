@@ -70,7 +70,11 @@ export class ExtensionWebGateway {
             trim: true,
         });
         this.#extensions = options.extensions;
-        this.#loginPath = normalizeLoginPath(options.loginPath);
+        const trimmedLoginPath = options.loginPath.trim();
+        if (!trimmedLoginPath.startsWith("/")) {
+            throw new TypeError("Extension Web login path must be absolute.");
+        }
+        this.#loginPath = `${trimmedLoginPath.replace(/\/+$/u, "")}/`;
     }
 
     install(http: HttpHost, sessions: ControlWebSessionService): () => void {
@@ -81,12 +85,23 @@ export class ExtensionWebGateway {
                 return;
             }
             if (!sessions.authorize(request)) {
-                if (isBrowserEntryRequest(request, target.suffix)) {
-                    redirectToLogin(
-                        response,
-                        this.#loginPath,
-                        this.#returnPath(request.url ?? "/"),
-                    );
+                const method = (request.method ?? "GET").toUpperCase();
+                const suffixPath = new URL(target.suffix, "http://localhost").pathname;
+                if (
+                    (method === "GET" || method === "HEAD") &&
+                    suffixPath !== "/api" &&
+                    !suffixPath.startsWith("/api/")
+                ) {
+                    const url = new URL(request.url ?? "/", "http://localhost");
+                    const returnTo = pathMatchesPrefix(url.pathname, this.#basePath)
+                        ? url.pathname + url.search
+                        : `${this.#basePath}${url.pathname === "/" ? "/" : `/${url.pathname.replace(/^\/+/, "")}`}${url.search}`;
+                    const login = new URL(this.#loginPath, "http://localhost");
+                    login.searchParams.set("returnTo", returnTo);
+                    response.statusCode = 302;
+                    response.setHeader("Cache-Control", "no-store");
+                    response.setHeader("Location", `${login.pathname}${login.search}`);
+                    response.end();
                     return;
                 }
                 writeError(response, 401, "Unauthorized");
@@ -217,13 +232,6 @@ export class ExtensionWebGateway {
             removeUpgrade();
             removeHttp();
         };
-    }
-
-    #returnPath(value: string): string {
-        const url = new URL(value, "http://localhost");
-        if (pathMatchesPrefix(url.pathname, this.#basePath)) return url.pathname + url.search;
-        const suffix = url.pathname === "/" ? "/" : `/${url.pathname.replace(/^\/+/, "")}`;
-        return `${this.#basePath}${suffix}${url.search}`;
     }
 
     #hasApplication(applicationId: string): boolean {
@@ -536,28 +544,6 @@ function writeError(response: ServerResponse, statusCode: number, message: strin
     response.statusCode = statusCode;
     response.setHeader("Content-Type", "application/json; charset=utf-8");
     response.end(JSON.stringify({ error: message }));
-}
-
-function isBrowserEntryRequest(request: IncomingMessage, suffix: string): boolean {
-    const method = (request.method ?? "GET").toUpperCase();
-    if (method !== "GET" && method !== "HEAD") return false;
-    const pathname = new URL(suffix, "http://localhost").pathname;
-    return pathname !== "/api" && !pathname.startsWith("/api/");
-}
-
-function redirectToLogin(response: ServerResponse, loginPath: string, returnTo: string): void {
-    const login = new URL(loginPath, "http://localhost");
-    login.searchParams.set("returnTo", returnTo);
-    response.statusCode = 302;
-    response.setHeader("Cache-Control", "no-store");
-    response.setHeader("Location", `${login.pathname}${login.search}`);
-    response.end();
-}
-
-function normalizeLoginPath(value: string): string {
-    const trimmed = value.trim();
-    if (!trimmed.startsWith("/")) throw new TypeError("Extension Web login path must be absolute.");
-    return `${trimmed.replace(/\/+$/u, "")}/`;
 }
 
 function pathMatchesPrefix(pathname: string, prefix: string): boolean {

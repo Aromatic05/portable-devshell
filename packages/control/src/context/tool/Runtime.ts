@@ -22,7 +22,6 @@ import {
     environmentInfoToolName,
     remoteEnvironmentToolName,
 } from "./Definition.js";
-import { readEnvironmentInfoInput, readRemoteEnvironmentInput } from "./Input.js";
 
 type CurrentMemory = {
     name: string;
@@ -129,7 +128,11 @@ class ContextToolRuntime {
             if (!resolution.created) record = await this.#touchContext(record, context);
             await this.#contexts.cleanup.reconcile(record.ctxId);
 
-            const generation = this.#requireGeneration(context.instance);
+            const generation = leaseInstanceOrThrow(
+                this.#options.leaseInstance,
+                context.instance,
+                " Inform the user that the instance must be restored before continuing.",
+            );
             try {
                 const process = await this.#options.process(context.instance).snapshot();
                 const worker = process.worker;
@@ -471,14 +474,6 @@ class ContextToolRuntime {
         }
         return { comments, loaded: true };
     }
-
-    #requireGeneration(instance: string): { release(): void } {
-        return leaseInstanceOrThrow(
-            this.#options.leaseInstance,
-            instance,
-            " Inform the user that the instance must be restored before continuing.",
-        );
-    }
 }
 
 /**
@@ -550,4 +545,77 @@ function assertRemoteArguments(
         message: `${error} Use command='help' for the current command catalog.`,
         retryable: false,
     });
+}
+
+function invalidToolArguments(message: string) {
+    return createRemoteError({
+        code: controlErrorCodes.invalidTarget,
+        message,
+        retryable: false,
+    });
+}
+
+function optionalToolString(value: JsonValue | undefined, field: string): string | undefined {
+    return value === undefined || value === null
+        ? undefined
+        : Input.string(value, field, { trim: true }, invalidToolArguments);
+}
+
+function requiredToolString(value: JsonValue | undefined, field: string): string {
+    const normalized = optionalToolString(value, field);
+    if (normalized === undefined) throw invalidToolArguments(`${field} is required.`);
+    return normalized;
+}
+
+function readEnvironmentInfoInput(
+    input: JsonValue,
+    allowContextId: boolean,
+): { ctxId?: string; workspace: string } {
+    if (
+        !Input.isRecord(input) ||
+        Object.keys(input).some(
+            (key) => key !== "workspace" && (!allowContextId || key !== "ctxId"),
+        )
+    ) {
+        throw invalidToolArguments(
+            allowContextId
+                ? "environ_info requires workspace and accepts an optional ctxId."
+                : "environ_info accepts only workspace when Context authority is externally bound.",
+        );
+    }
+    const ctxId = allowContextId ? optionalToolString(input.ctxId, "ctxId") : undefined;
+    const workspace = requiredToolString(input.workspace, "workspace");
+    return { ...(ctxId === undefined ? {} : { ctxId }), workspace };
+}
+
+function readRemoteEnvironmentInput(
+    input: JsonValue,
+    allowContextId: boolean,
+): { command: string; ctxId?: string; handle?: string; workspace?: string } {
+    if (
+        !Input.isRecord(input) ||
+        Object.keys(input).some(
+            (key) =>
+                key !== "command" &&
+                key !== "handle" &&
+                key !== "workspace" &&
+                (!allowContextId || key !== "ctxId"),
+        )
+    ) {
+        throw invalidToolArguments(
+            allowContextId
+                ? "environ_remote accepts command plus optional ctxId, handle, and workspace."
+                : "environ_remote accepts command plus optional handle and workspace when Context authority is externally bound.",
+        );
+    }
+    const command = requiredToolString(input.command, "command");
+    const ctxId = allowContextId ? optionalToolString(input.ctxId, "ctxId") : undefined;
+    const handle = optionalToolString(input.handle, "handle");
+    const workspace = optionalToolString(input.workspace, "workspace");
+    return {
+        command,
+        ...(ctxId === undefined ? {} : { ctxId }),
+        ...(handle === undefined ? {} : { handle }),
+        ...(workspace === undefined ? {} : { workspace }),
+    };
 }

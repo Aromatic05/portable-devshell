@@ -1,9 +1,14 @@
 import {
+    MASKED_CONFIG_TOKEN,
     applyConfigMcpPatch,
     applyConfigWebPatch,
+    normalizeConfigDraft,
     normalizeConfigGlobalDraft,
+    parseConfigDraft,
     parseConfigUpdateMcpRequest,
     parseConfigUpdateWebRequest,
+    toConfigView,
+    type ConfigDraft,
     type ControlConfig,
     type JsonValue,
 } from "@portable-devshell/shared";
@@ -11,7 +16,6 @@ import { diffConfigPaths, parseConfigPath, setConfigPathValue } from "../Path.js
 import type { ConfigRuntimeChangeSet } from "../engine/Api.js";
 import type { ConfigApplyChange } from "../engine/Result.js";
 import { coupledRuntimeChanges, type ConfigEngine } from "../engine/index.js";
-import { ConfigDraftValidator } from "./Draft.js";
 import { ConfigBatchEditor, type ConfigBatchInstancePort } from "./Batch.js";
 
 export interface ConfigEditorCoordinatorOptions {
@@ -21,13 +25,11 @@ export interface ConfigEditorCoordinatorOptions {
 
 export class ConfigEditorCoordinator {
     readonly #engine: ConfigEngine;
-    readonly #drafts: ConfigDraftValidator;
     readonly #batch: ConfigBatchEditor;
 
     constructor(options: ConfigEditorCoordinatorOptions) {
         this.#engine = options.engine;
         this.#batch = new ConfigBatchEditor(this.#engine, options.instances);
-        this.#drafts = new ConfigDraftValidator(this.#engine);
     }
 
     getConfigView(): JsonValue {
@@ -35,7 +37,18 @@ export class ConfigEditorCoordinator {
     }
 
     validateConfigDraft(params: JsonValue | undefined): JsonValue {
-        return this.#drafts.validate(params);
+        const stripped =
+            typeof params === "object" && params !== null && !Array.isArray(params)
+                ? (({ restartControlRequired: _r, ...rest }) => rest)(params)
+                : params;
+        const draft = this.#engine.readInput(() => parseConfigDraft(stripped));
+        const config = this.#engine.readInput(() =>
+            normalizeConfigDraft(resolveMaskedDraftTokens(draft, this.#engine.current)),
+        );
+        return toConfigView(
+            this.#engine.validateConfig(config),
+            this.#engine.restartControlRequired,
+        ) as unknown as JsonValue;
     }
 
     async updateConfig(params: JsonValue | undefined): Promise<JsonValue> {
@@ -142,4 +155,26 @@ export class ConfigEditorCoordinator {
             preflight,
         );
     }
+}
+
+function resolveMaskedDraftTokens(draft: ConfigDraft, current: ControlConfig): ConfigDraft {
+    const webAuth = current.web.auth;
+    const web =
+        draft.web?.token === MASKED_CONFIG_TOKEN && webAuth.mode === "token"
+            ? { ...draft.web, token: webAuth.token }
+            : draft.web;
+    const mcp =
+        draft.mcp?.oauth2?.token === MASKED_CONFIG_TOKEN && current.mcp.oauth2.approval === "token"
+            ? {
+                  ...draft.mcp,
+                  oauth2: { ...draft.mcp.oauth2, token: current.mcp.oauth2.token },
+              }
+            : draft.mcp;
+    const instances = draft.instances?.map((instance) => {
+        if (instance.mcp?.token !== MASKED_CONFIG_TOKEN) return instance;
+        const existing = current.instances.find((candidate) => candidate.name === instance.name);
+        if (existing?.mcp.auth.mode !== "token") return instance;
+        return { ...instance, mcp: { ...instance.mcp, token: existing.mcp.auth.token } };
+    });
+    return { ...draft, mcp, web, instances };
 }

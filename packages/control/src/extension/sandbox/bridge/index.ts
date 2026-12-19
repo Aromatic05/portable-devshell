@@ -55,19 +55,16 @@ import {
     type SandboxCapabilityOp,
 } from "./Protocol.js";
 import { SandboxWatchdog } from "./Watchdog.js";
-import {
-    DEFAULT_EXTENSION_SANDBOX_EXTERNAL_MEMORY_LIMIT_MB,
-    DEFAULT_EXTENSION_SANDBOX_RESOURCE_LIMITS,
-    extensionSandboxExecArgv,
-    sandboxWorkerModuleUrl,
-} from "./WorkerBootstrap.js";
 import { ExtensionSandboxWorkerProcessBridge } from "./WorkerProcesses.js";
 import { ExtensionSandboxWorkerSessions } from "./WorkerSessions.js";
 
-export {
-    DEFAULT_EXTENSION_SANDBOX_EXTERNAL_MEMORY_LIMIT_MB,
-    DEFAULT_EXTENSION_SANDBOX_RESOURCE_LIMITS,
-} from "./WorkerBootstrap.js";
+export const DEFAULT_EXTENSION_SANDBOX_RESOURCE_LIMITS: Readonly<ResourceLimits> = Object.freeze({
+    maxOldGenerationSizeMb: 128,
+    maxYoungGenerationSizeMb: 16,
+    stackSizeMb: 4,
+});
+
+export const DEFAULT_EXTENSION_SANDBOX_EXTERNAL_MEMORY_LIMIT_MB = 128;
 
 export interface ExtensionSandboxHostOptions {
     artifacts: ExtensionArtifactCapability;
@@ -156,13 +153,14 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
         this.#logger = options.logger;
         this.#onFault = options.onFault;
 
-        const externalMemoryLimitBytes =
-            positiveMegabytes(
-                options.externalMemoryLimitMb ?? DEFAULT_EXTENSION_SANDBOX_EXTERNAL_MEMORY_LIMIT_MB,
-                "Extension sandbox external memory limit",
-            ) *
-            1024 *
-            1024;
+        const externalMemoryLimitMb =
+            options.externalMemoryLimitMb ?? DEFAULT_EXTENSION_SANDBOX_EXTERNAL_MEMORY_LIMIT_MB;
+        if (!Number.isFinite(externalMemoryLimitMb) || externalMemoryLimitMb <= 0) {
+            throw new RangeError(
+                "Extension sandbox external memory limit must be greater than zero.",
+            );
+        }
+        const externalMemoryLimitBytes = externalMemoryLimitMb * 1024 * 1024;
         const healthCheckIntervalMs = positiveMilliseconds(
             options.healthCheckIntervalMs ?? DEFAULT_HEALTH_CHECK_INTERVAL_MS,
             "Extension sandbox health check interval",
@@ -359,12 +357,19 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             this.#configCoreUnsubscribe = this.#configCore?.onChange((change) =>
                 this.#send({ change, type: "configCoreChange" }),
             );
-            worker = factory(sandboxWorkerModuleUrl(), {
-                env: { ...process.env, ESBUILD_WORKER_THREADS: "0" },
-                execArgv: extensionSandboxExecArgv(),
-                resourceLimits: options.resourceLimits ?? DEFAULT_EXTENSION_SANDBOX_RESOURCE_LIMITS,
-                workerData,
-            });
+            worker = factory(
+                new URL(
+                    import.meta.url.endsWith(".ts") ? "../Worker.ts" : "../Worker.js",
+                    import.meta.url,
+                ),
+                {
+                    env: { ...process.env, ESBUILD_WORKER_THREADS: "0" },
+                    execArgv: extensionSandboxExecArgv(),
+                    resourceLimits:
+                        options.resourceLimits ?? DEFAULT_EXTENSION_SANDBOX_RESOURCE_LIMITS,
+                    workerData,
+                },
+            );
             ready = new Promise<ExtensionSandboxReadyDescriptor>((resolve, reject) => {
                 this.#readyReject = reject;
                 this.#readyTimer = setTimeout(() => {
@@ -665,15 +670,11 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             () => undefined,
             () => undefined,
         );
-        await Promise.race([termination, delay(WORKER_TERMINATE_WAIT_MS)]);
+        await Promise.race([
+            termination,
+            new Promise<void>((resolve) => setTimeout(resolve, WORKER_TERMINATE_WAIT_MS)),
+        ]);
     }
-}
-
-function positiveMegabytes(value: number, label: string): number {
-    if (!Number.isFinite(value) || value <= 0) {
-        throw new RangeError(`${label} must be greater than zero.`);
-    }
-    return value;
 }
 
 function positiveMilliseconds(value: number, label: string): number {
@@ -683,6 +684,40 @@ function positiveMilliseconds(value: number, label: string): number {
     return value;
 }
 
-async function delay(ms: number): Promise<void> {
-    await new Promise<void>((resolve) => setTimeout(resolve, ms));
+function extensionSandboxExecArgv(): string[] {
+    const inherited: string[] = [];
+    if (import.meta.url.endsWith(".ts")) {
+        inherited.push(
+            "--enable-source-maps",
+            "--disable-warning=ExperimentalWarning",
+            `--import=${new URL("../SourceLoader.mjs", import.meta.url).href}`,
+        );
+    } else {
+        for (let index = 0; index < process.execArgv.length; index += 1) {
+            const argument = process.execArgv[index]!;
+            if (
+                argument === "--enable-source-maps" ||
+                argument.startsWith("--import=") ||
+                argument.startsWith("--loader=") ||
+                argument.startsWith("--experimental-loader=") ||
+                argument.startsWith("--require=")
+            ) {
+                inherited.push(argument);
+            } else if (
+                ["--import", "--loader", "--experimental-loader", "--require", "-r"].includes(
+                    argument,
+                )
+            ) {
+                const value = process.execArgv[++index];
+                if (value !== undefined) inherited.push(argument, value);
+            }
+        }
+    }
+    return [
+        ...inherited,
+        "--permission",
+        "--allow-fs-read=*",
+        "--allow-fs-write=*",
+        "--disable-warning=SecurityWarning",
+    ];
 }

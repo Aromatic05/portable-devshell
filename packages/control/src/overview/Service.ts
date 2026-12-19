@@ -1,9 +1,6 @@
 import type { OperationalOverview, OperationalOverviewAlert } from "@portable-devshell/shared";
 
-import {
-    OperationalOverviewSystemCollector,
-    type OperationalOverviewSystemCollection,
-} from "./collector/System.js";
+import { OperationalOverviewSystemCollector } from "./collector/System.js";
 import {
     createCollectionFailure,
     isAttentionSnapshot,
@@ -55,7 +52,10 @@ export class OperationalOverviewService implements OperationalOverviewRuntime {
                             await this.#options.instanceCollector.collect(descriptor, now),
                     ),
             ),
-            this.#collectSystem(),
+            this.#systemCollector.collect().catch((error: unknown) => ({
+                alerts: [createCollectionFailure(undefined, "controller resources", error)],
+                system: undefined,
+            })),
             this.#collectOAuthApprovals(),
         ]);
         const alerts = collections.flatMap((collection) => collection.alerts);
@@ -105,19 +105,6 @@ export class OperationalOverviewService implements OperationalOverviewRuntime {
             health: readOperationalHealth(alerts),
             instances,
         };
-    }
-
-    async #collectSystem(): Promise<{
-        alerts: OperationalOverviewAlert[];
-        system?: OperationalOverviewSystemCollection["system"];
-    }> {
-        try {
-            return await this.#systemCollector.collect();
-        } catch (error) {
-            return {
-                alerts: [createCollectionFailure(undefined, "controller resources", error)],
-            };
-        }
     }
 
     async #collectOAuthApprovals(): Promise<{

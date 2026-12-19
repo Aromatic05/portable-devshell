@@ -451,7 +451,9 @@ export class ControlRouteRegistry {
         });
         this.#hosts = this.#build();
         this.#unsubscribeInstances = objectCore.registry.onChange((event) => {
-            if (event.kind === "instance") this.#rebuild();
+            if (event.kind !== "instance") return;
+            this.#hosts = this.#build();
+            for (const listener of this.#listeners) listener();
         });
     }
 
@@ -469,11 +471,6 @@ export class ControlRouteRegistry {
         this.#disposeObjectHandlers = undefined;
         this.#ownedObjectCore?.dispose();
         this.#unsubscribeInstances();
-    }
-
-    #rebuild(): void {
-        this.#hosts = this.#build();
-        for (const listener of this.#listeners) listener();
     }
 
     #build(): readonly ControlHostDefinition[] {

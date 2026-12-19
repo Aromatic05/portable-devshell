@@ -6,7 +6,6 @@ import type {
     ExtensionWorkerProcessStartInput,
     ExtensionWorkerResourcePath,
 } from "@portable-devshell/extension/worker";
-import type { MessageStream } from "@portable-devshell/shared";
 import type { InstanceRegistry } from "../../../../instance/Api.js";
 
 interface ProcessLease {
@@ -84,7 +83,18 @@ export class ExtensionWorkerProcessControl implements ExtensionWorkerProcessCapa
                 throw controller.signal.reason;
             }
             signal?.removeEventListener("abort", abort);
-            return processHandle(stream, release);
+            return {
+                read: () => stream.read(),
+                write: (bytes) => stream.write(bytes),
+                finish: () => stream.finish(),
+                close: async () => {
+                    try {
+                        await stream.cancel({ message: "Extension Worker process closed." });
+                    } finally {
+                        release();
+                    }
+                },
+            };
         } catch (error) {
             release();
             throw error;
@@ -136,19 +146,4 @@ export class ExtensionWorkerProcessControl implements ExtensionWorkerProcessCapa
             ...segments,
         );
     }
-}
-
-function processHandle(stream: MessageStream, release: () => void): ExtensionWorkerProcess {
-    return {
-        read: () => stream.read(),
-        write: (bytes) => stream.write(bytes),
-        finish: () => stream.finish(),
-        close: async () => {
-            try {
-                await stream.cancel({ message: "Extension Worker process closed." });
-            } finally {
-                release();
-            }
-        },
-    };
 }

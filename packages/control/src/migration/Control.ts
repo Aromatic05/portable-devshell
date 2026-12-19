@@ -280,7 +280,15 @@ function protocolCompatibility(
         // The installer stops old Control/Worker before replacing their code.
         // A range mismatch is diagnostic for live peers, not a veto on the
         // replacement of an offline program with migrated persistent state.
-        compatible: protocolRangesOverlap(normalizedCandidate, normalizedCurrent),
+        compatible:
+            Protocol.compareVersion(
+                parseProtocolVersion(normalizedCandidate.min),
+                parseProtocolVersion(normalizedCurrent.max),
+            ) <= 0 &&
+            Protocol.compareVersion(
+                parseProtocolVersion(normalizedCurrent.min),
+                parseProtocolVersion(normalizedCandidate.max),
+            ) <= 0,
         current: normalizedCurrent,
     };
 }
@@ -348,7 +356,15 @@ async function readProtocolModuleRange(
     const exports = (await import(pathToFileURL(modulePath).href)) as Record<string, unknown>;
     const range = exports[rangeExport];
     if (range !== undefined) {
-        return validateProtocolRangeValue(range, `${surface} current`);
+        const label = `${surface} current`;
+        if (typeof range !== "object" || range === null || Array.isArray(range)) {
+            throw new Error(`${label} protocol range must be an object.`);
+        }
+        const parsed = range as { max?: unknown; min?: unknown };
+        if (typeof parsed.min !== "string" || typeof parsed.max !== "string") {
+            throw new Error(`${label} protocol range requires string min and max.`);
+        }
+        return validateProtocolRange({ max: parsed.max, min: parsed.min }, label);
     }
     const version = exports[versionExport];
     if (typeof version === "string") {
@@ -363,17 +379,6 @@ async function readProtocolModuleRange(
     throw new Error(`Current ${surface} protocol contract does not expose a supported range.`);
 }
 
-function validateProtocolRangeValue(value: unknown, label: string): ControlUpdateProtocolRange {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
-        throw new Error(`${label} protocol range must be an object.`);
-    }
-    const range = value as { max?: unknown; min?: unknown };
-    if (typeof range.min !== "string" || typeof range.max !== "string") {
-        throw new Error(`${label} protocol range requires string min and max.`);
-    }
-    return validateProtocolRange({ max: range.max, min: range.min }, label);
-}
-
 function validateProtocolRange(
     range: ControlUpdateProtocolRange,
     label: string,
@@ -384,20 +389,6 @@ function validateProtocolRange(
         throw new Error(`${label} protocol range min must not exceed max.`);
     }
     return { max: range.max, min: range.min };
-}
-
-function protocolRangesOverlap(
-    left: ControlUpdateProtocolRange,
-    right: ControlUpdateProtocolRange,
-): boolean {
-    return (
-        compareProtocolVersions(left.min, right.max) <= 0 &&
-        compareProtocolVersions(right.min, left.max) <= 0
-    );
-}
-
-function compareProtocolVersions(left: string, right: string): number {
-    return Protocol.compareVersion(parseProtocolVersion(left), parseProtocolVersion(right));
 }
 
 function parseProtocolVersion(value: string): readonly [number, number, number] {

@@ -10,7 +10,6 @@ import {
 import type { Instance } from "@portable-devshell/core";
 import type { InstanceEditorCoordinatorOptions } from "../Options.js";
 import type { StateNode } from "../../../object/Api.js";
-import type { InstanceRetirementHooks } from "./Hooks.js";
 
 export interface InstanceCleanupDebtRecord {
     /** Controller retirement record identity; not a remote Worker identifier. */
@@ -597,5 +596,59 @@ function cleanupTargetDescription(instance: ControlConfig["instances"][number]):
             return "reverse Worker (enrolled instance name: " + instance.name + ")";
         case "local":
             return "this Control host";
+    }
+}
+
+type InstanceRetirementHook = (instance: ControlConfig["instances"][number]) => Promise<void>;
+
+export class InstanceRetirementHooks {
+    readonly #deleteHooks = new Set<InstanceRetirementHook>();
+    readonly #disableHooks = new Set<InstanceRetirementHook>();
+    readonly #generationHooks = new Set<InstanceRetirementHook>();
+
+    #register(set: Set<InstanceRetirementHook>, hook: InstanceRetirementHook): () => void {
+        set.add(hook);
+        return () => set.delete(hook);
+    }
+
+    async #run(
+        set: Set<InstanceRetirementHook>,
+        instance: ControlConfig["instances"][number],
+    ): Promise<unknown[]> {
+        const failures: unknown[] = [];
+        for (const retire of [...set]) {
+            await retire(instance).catch((error) => failures.push(error));
+        }
+        return failures;
+    }
+
+    registerInstanceDeleteRetirement(retire: InstanceRetirementHook): () => void {
+        return this.#register(this.#deleteHooks, retire);
+    }
+
+    registerInstanceDisableRetirement(retire: InstanceRetirementHook): () => void {
+        return this.#register(this.#disableHooks, retire);
+    }
+
+    registerInstanceGenerationRetirement(retire: InstanceRetirementHook): () => void {
+        return this.#register(this.#generationHooks, retire);
+    }
+
+    async retireGenerationResources(instance: ControlConfig["instances"][number]): Promise<void> {
+        const failures = await this.#run(this.#generationHooks, instance);
+        if (failures.length > 0) {
+            throw new AggregateError(
+                failures,
+                `Instance ${instance.name} generation retirement was incomplete.`,
+            );
+        }
+    }
+
+    async retireDisable(instance: ControlConfig["instances"][number]): Promise<unknown[]> {
+        return await this.#run(this.#disableHooks, instance);
+    }
+
+    async retireDelete(instance: ControlConfig["instances"][number]): Promise<unknown[]> {
+        return await this.#run(this.#deleteHooks, instance);
     }
 }

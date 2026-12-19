@@ -154,10 +154,12 @@ export class ReverseDirectHost {
             listenPort: port,
         });
         if (candidates.length === 0 && options?.allowEmpty !== true) return undefined;
+        const payload = String(Date.now() + DEFAULT_TTL_SEC * 1000);
+        const mac = createHmac("sha256", this.#probeSecret).update(payload).digest("base64url");
         return {
             acceptsDiag: true,
             candidates,
-            probeToken: this.#issueProbeToken(DEFAULT_TTL_SEC),
+            probeToken: `${payload}.${mac}`,
             spkiSha256,
             ttlSec: DEFAULT_TTL_SEC,
             type: "endpoints",
@@ -180,13 +182,6 @@ export class ReverseDirectHost {
         }
         response.statusCode = 404;
         response.end();
-    }
-
-    #issueProbeToken(ttlSec: number): string {
-        const expiresAtMs = Date.now() + ttlSec * 1000;
-        const payload = String(expiresAtMs);
-        const mac = createHmac("sha256", this.#probeSecret).update(payload).digest("base64url");
-        return `${payload}.${mac}`;
     }
 
     #verifyProbeToken(token: string): boolean {

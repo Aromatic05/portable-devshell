@@ -4,28 +4,27 @@ import {
 } from "../api/point/capability/index.js";
 import {
     executionEnvironmentExtensionPointDefinition,
-    executionSandboxExtensionPointDefinition,
-} from "../api/point/execution/Declaration.js";
-import {
     executionEnvironmentSandboxCodec,
+    executionSandboxExtensionPointDefinition,
     executionSandboxSandboxCodec,
 } from "../api/point/execution/Sandbox.js";
-import { skillEntriesExtensionPointDefinition } from "../api/point/skill/Declaration.js";
-import { skillEntriesSandboxCodec } from "../api/point/skill/Sandbox.js";
+import {
+    skillEntriesExtensionPointDefinition,
+    skillEntriesSandboxCodec,
+} from "../api/point/skill/Sandbox.js";
 import {
     toolCallReviewExtensionPointDefinition,
-    toolCallRewriteExtensionPointDefinition,
-} from "../api/point/toolcall/Declaration.js";
-import {
     toolCallReviewSandboxCodec,
+    toolCallRewriteExtensionPointDefinition,
     toolCallRewriteSandboxCodec,
 } from "../api/point/toolcall/Sandbox.js";
 import { tuiPagesExtensionPointDefinition, tuiPagesSandboxCodec } from "../api/point/tui/index.js";
 import {
     webApplicationsExtensionPointDefinition,
+    webApplicationsSandboxCodec,
     webPagesExtensionPointDefinition,
-} from "../api/point/web/Declaration.js";
-import { webApplicationsSandboxCodec, webPagesSandboxCodec } from "../api/point/web/Sandbox.js";
+    webPagesSandboxCodec,
+} from "../api/point/web/Sandbox.js";
 import { ExtensionSandboxPointCodecRegistry } from "../sandbox/bridge/PointCodec.js";
 import { ExtensionPointRegistry } from "./PointRegistry.js";
 

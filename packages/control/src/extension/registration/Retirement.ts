@@ -89,19 +89,10 @@ export class ExtensionRetirementTracker {
 
 async function settleDrains(tasks: Promise<void>[], message: string): Promise<void> {
     const settled = await Promise.allSettled(tasks);
-    const failures = uniqueFailures(
-        settled.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
-    );
+    const failures = [
+        ...new Set(
+            settled.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
+        ),
+    ];
     if (failures.length > 0) throw new AggregateError(failures, message);
-}
-
-function uniqueFailures(failures: readonly unknown[]): unknown[] {
-    const unique: unknown[] = [];
-    const seen = new Set<unknown>();
-    for (const failure of failures) {
-        if (seen.has(failure)) continue;
-        seen.add(failure);
-        unique.push(failure);
-    }
-    return unique;
 }

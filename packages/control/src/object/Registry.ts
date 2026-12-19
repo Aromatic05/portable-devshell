@@ -520,8 +520,22 @@ export class ObjectRegistry {
         const renamed = existing !== undefined && existing.name !== input.name;
         if (renamed && this.#instanceIdByName.get(existing.name) === id)
             this.#instanceIdByName.delete(existing.name);
+        const mountEntries = input.controlMounts ? Object.entries(input.controlMounts) : [];
+        let controlMounts: Readonly<Record<string, readonly string[]>> | undefined;
+        if (mountEntries.length > 0) {
+            const out = Object.create(null) as Record<string, readonly string[]>;
+            for (const [objectId, methods] of mountEntries) {
+                if (objectId === "contexts")
+                    throw new Error(
+                        'Control mount "contexts" cannot be delegated into Context spaces.',
+                    );
+                assertSegment(objectId, "control mount objectId");
+                defineOwn(out, objectId, Object.freeze([...new Set(methods)]));
+            }
+            controlMounts = Object.freeze(out);
+        }
         const next = freezeCompact<InstanceObjectRecord>({
-            controlMounts: freezeControlMounts(input.controlMounts),
+            controlMounts,
             enabled: input.enabled,
             id,
             name: input.name,
@@ -815,18 +829,3 @@ const normalizeUuid = (value: string): string => {
     if (!isValidInstanceUuid(t)) throw new Error(`Invalid object UUID: ${value}`);
     return t;
 };
-
-function freezeControlMounts(
-    source?: Readonly<Record<string, readonly string[]>>,
-): Readonly<Record<string, readonly string[]>> | undefined {
-    const entries = source ? Object.entries(source) : [];
-    if (entries.length === 0) return undefined;
-    const out = Object.create(null) as Record<string, readonly string[]>;
-    for (const [objectId, methods] of entries) {
-        if (objectId === "contexts")
-            throw new Error('Control mount "contexts" cannot be delegated into Context spaces.');
-        assertSegment(objectId, "control mount objectId");
-        defineOwn(out, objectId, Object.freeze([...new Set(methods)]));
-    }
-    return Object.freeze(out);
-}

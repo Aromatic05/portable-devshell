@@ -432,7 +432,9 @@ export class ArtifactTransferService {
             .map((t) => t.record.transferId);
         for (const transferId of transferIds) {
             await this.cancelTransfer(transferId);
-            await this.#waitForTerminalOrRemoval(transferId);
+            const current = this.#transfers.get(transferId);
+            if (current !== undefined && !isArtifactTransferTerminal(current.record.status))
+                await this.#enqueueWaiter(transferId);
         }
     }
 
@@ -462,12 +464,6 @@ export class ArtifactTransferService {
         return isArtifactTransferTerminal(current.status)
             ? current
             : await this.#enqueueWaiter(transferId);
-    }
-
-    async #waitForTerminalOrRemoval(transferId: string): Promise<void> {
-        const current = this.#transfers.get(transferId);
-        if (current !== undefined && !isArtifactTransferTerminal(current.record.status))
-            await this.#enqueueWaiter(transferId);
     }
 
     #enqueueWaiter(transferId: string): Promise<ArtifactTransferRecord> {
@@ -518,16 +514,6 @@ export class ArtifactTransferService {
         );
     }
 
-    #resolveTransferWaiters(record: ArtifactTransferRecord): void {
-        const waiters = this.#transferWaiters.get(record.transferId);
-        if (waiters === undefined) return;
-        this.#transferWaiters.delete(record.transferId);
-        const stored = this.#transfers.get(record.transferId);
-        const projected =
-            stored === undefined ? structuredClone(record) : this.#projectTransferRecord(stored);
-        for (const resolve of waiters) resolve(projected);
-    }
-
     #releaseLease(transferId: string): void {
         const lease = this.#leases.get(transferId);
         if (lease === undefined) return;
@@ -538,7 +524,13 @@ export class ArtifactTransferService {
     async #finalizeTerminal(record: ArtifactTransferRecord): Promise<void> {
         this.#releaseLease(record.transferId);
         await this.#compactTerminalHistory();
-        this.#resolveTransferWaiters(record);
+        const waiters = this.#transferWaiters.get(record.transferId);
+        if (waiters === undefined) return;
+        this.#transferWaiters.delete(record.transferId);
+        const stored = this.#transfers.get(record.transferId);
+        const projected =
+            stored === undefined ? structuredClone(record) : this.#projectTransferRecord(stored);
+        for (const resolve of waiters) resolve(projected);
     }
 
     async #compactTerminalHistory(): Promise<void> {
@@ -1235,16 +1227,26 @@ export class ArtifactTransferExecutor {
         transfer.record.status = cancelled ? "cancelled" : "failed";
         transfer.record.completedAt = now;
         transfer.record.updatedAt = now;
-        transfer.record.failure = cancelled
-            ? undefined
-            : ambiguous
-              ? {
-                    code: artifactErrorCodes.transferInterrupted,
-                    message:
-                        "Artifact transfer commit confirmation was lost and target state could not be verified.",
-                    retryable: true,
-                }
-              : failureFromError(error);
+        if (cancelled) {
+            transfer.record.failure = undefined;
+        } else if (ambiguous) {
+            transfer.record.failure = {
+                code: artifactErrorCodes.transferInterrupted,
+                message:
+                    "Artifact transfer commit confirmation was lost and target state could not be verified.",
+                retryable: true,
+            };
+        } else {
+            const body = toRemoteErrorBody(error);
+            transfer.record.failure =
+                body !== undefined
+                    ? { code: body.code, message: body.message, retryable: body.retryable }
+                    : {
+                          code: runtimeErrorCodes.providerFailed,
+                          message: error instanceof Error ? error.message : String(error),
+                          retryable: true,
+                      };
+        }
         await this.#options.persistTransfer(transfer);
         await this.#options.emitTransferEvent(
             transfer,
@@ -1312,14 +1314,3 @@ const isDefinitiveCommitRejection = (error: unknown): boolean => {
     const body = toRemoteErrorBody(error);
     return body !== undefined && DEFINITIVE_COMMIT_REJECTION_CODES.has(body.code);
 };
-
-function failureFromError(error: unknown) {
-    const body = toRemoteErrorBody(error);
-    return body !== undefined
-        ? { code: body.code, message: body.message, retryable: body.retryable }
-        : {
-              code: runtimeErrorCodes.providerFailed,
-              message: error instanceof Error ? error.message : String(error),
-              retryable: true,
-          };
-}

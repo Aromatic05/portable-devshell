@@ -64,8 +64,14 @@ export class ArtifactService implements ArtifactApi {
         });
         this.#recordStore = new ArtifactRecordStore(this.#objectRegistry);
         const shared = {
-            recordEvent: (instance: string, type: ArtifactEventType, data?: JsonValue) =>
-                this.#recordEvent(instance, type, data),
+            recordEvent: (instance: string, type: ArtifactEventType, data?: JsonValue) => {
+                if (this.#eventStream === undefined || this.#streamAbort?.signal.aborted) return;
+                const seq = this.#eventStream.append(type, "info", {
+                    instance,
+                    ...(data === undefined ? {} : { data }),
+                });
+                if (seq > this.#eventHistoryLimit && seq % 64 === 0) this.#objectRegistry.sweep();
+            },
             recordStore: this.#recordStore,
             resolveEndpoint: options.resolveEndpoint,
             ...Input.compact({
@@ -319,15 +325,6 @@ export class ArtifactService implements ArtifactApi {
 
     async waitForTransfer(transferId: string): Promise<ArtifactTransferRecord> {
         return await this.#transferService.waitForTransfer(transferId);
-    }
-
-    #recordEvent(instance: string, type: ArtifactEventType, data?: JsonValue): void {
-        if (this.#eventStream === undefined || this.#streamAbort?.signal.aborted) return;
-        const seq = this.#eventStream.append(type, "info", {
-            instance,
-            ...(data === undefined ? {} : { data }),
-        });
-        if (seq > this.#eventHistoryLimit && seq % 64 === 0) this.#objectRegistry.sweep();
     }
 }
 

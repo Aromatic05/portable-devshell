@@ -112,10 +112,11 @@ export class ContextRegistry implements ContextRegistryPort {
             this.#data = { archived, live };
             this.#initialized = true;
             const draft = structuredClone(this.#data);
-            const changed =
-                this.#expireOverdue(draft, this.#now()) ||
-                this.#collectAllSettled(draft) ||
-                this.#compactTerminalContexts(draft);
+            let changed = this.#expireOverdue(draft, this.#now());
+            for (const record of Object.values(draft.live)) {
+                if (this.#archiveIfSettled(draft, record)) changed = true;
+            }
+            if (this.#compactTerminalContexts(draft)) changed = true;
             if (changed) {
                 await this.#commitDraft(draft);
             }
@@ -293,8 +294,13 @@ export class ContextRegistry implements ContextRegistryPort {
                 )
                     throw invalidExternalBinding();
                 for (const ext of external.bindings)
-                    for (const prev of this.#archivedByExternal(ext, external.principal))
-                        affectedIds.add(prev.ctxId);
+                    for (const prev of Object.values(this.#data.archived)) {
+                        if (
+                            prev.principal === external.principal &&
+                            (prev.externalBindings ?? []).some((c) => sameExternalBinding(c, ext))
+                        )
+                            affectedIds.add(prev.ctxId);
+                    }
             }
             const result = await this.#mutate(
                 (draft) => {
@@ -812,17 +818,6 @@ export class ContextRegistry implements ContextRegistryPort {
         ];
     }
 
-    #archivedByExternal(
-        external: ContextExternalBinding,
-        principal: string,
-    ): ContextStoredRecord[] {
-        return Object.values(this.#data.archived).filter(
-            (r) =>
-                r.principal === principal &&
-                (r.externalBindings ?? []).some((c) => sameExternalBinding(c, external)),
-        );
-    }
-
     #peekRecord(ctxId: string): ContextStoredRecord | undefined {
         return this.#initialized && isCtxId(ctxId)
             ? (this.#data.live[ctxId] ?? this.#data.archived[ctxId])
@@ -1012,14 +1007,6 @@ export class ContextRegistry implements ContextRegistryPort {
         };
         delete draft.live[record.ctxId];
         return true;
-    }
-
-    #collectAllSettled(draft: StoredContextState): boolean {
-        let collected = false;
-        for (const record of Object.values(draft.live)) {
-            if (this.#archiveIfSettled(draft, record)) collected = true;
-        }
-        return collected;
     }
 
     #compactTerminalContexts(draft: StoredContextState): boolean {

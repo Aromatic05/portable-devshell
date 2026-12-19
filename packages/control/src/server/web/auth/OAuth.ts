@@ -152,9 +152,12 @@ export class ControlWebOAuthFlow {
         const challenge = createHash("sha256").update(verifier).digest("base64url");
         const requestUrl = new URL(request.url ?? "/", "http://127.0.0.1");
         const returnTo = safeReturnTo(requestUrl.searchParams.get("returnTo"), this.#basePath);
-        this.#prunePending();
+        const now = this.#now();
+        for (const [pendingState, pending] of this.#pending) {
+            if (pending.createdAt + STATE_TTL_MS <= now) this.#pending.delete(pendingState);
+        }
         this.#pending.set(state, {
-            createdAt: this.#now(),
+            createdAt: now,
             ...(returnTo === undefined ? {} : { returnTo }),
             verifier,
         });
@@ -166,7 +169,10 @@ export class ControlWebOAuthFlow {
         authorizationUrl.searchParams.set("redirect_uri", this.#redirectUri);
         authorizationUrl.searchParams.set("resource", this.resourceUrl.href);
         authorizationUrl.searchParams.set("response_type", "code");
-        authorizationUrl.searchParams.set("scope", this.#scope());
+        authorizationUrl.searchParams.set(
+            "scope",
+            ["openid", "offline_access", ...this.#options.config.requiredScopes].join(" ").trim(),
+        );
         authorizationUrl.searchParams.set("state", state);
 
         response.setHeader("Set-Cookie", this.#stateCookie(state, STATE_TTL_SECONDS));
@@ -238,12 +244,6 @@ export class ControlWebOAuthFlow {
         return `${Protocol.stripTrailingSlash(this.#resourceUrl.href)}/oauth/callback`;
     }
 
-    #scope(): string {
-        return ["openid", "offline_access", ...this.#options.config.requiredScopes]
-            .join(" ")
-            .trim();
-    }
-
     #providerConfig() {
         return {
             documentationUrl: this.#options.config.documentationUrl,
@@ -286,15 +286,6 @@ export class ControlWebOAuthFlow {
             throw new Error("Control Web OAuth client is not initialized.");
         }
         return this.#clientId;
-    }
-
-    #prunePending(): void {
-        const now = this.#now();
-        for (const [state, pending] of this.#pending) {
-            if (pending.createdAt + STATE_TTL_MS <= now) {
-                this.#pending.delete(state);
-            }
-        }
     }
 
     #stateCookie(value: string, maxAgeSeconds: number): string {

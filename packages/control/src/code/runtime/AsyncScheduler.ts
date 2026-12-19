@@ -119,7 +119,14 @@ export class AsyncScheduler {
             } finally {
                 if (deferred.alive) deferred.dispose();
                 this.drainPendingJobs();
-                this.#pumpQueue();
+                while (
+                    !this.#disposed &&
+                    !this.#options.signal.aborted &&
+                    this.#inFlight < this.#options.limits.maxConcurrentCalls &&
+                    this.#pendingQueue.length > 0
+                ) {
+                    this.#pendingQueue.shift()!();
+                }
                 this.#wake();
             }
         };
@@ -165,18 +172,6 @@ export class AsyncScheduler {
             if (deferred.alive) deferred.dispose();
         }
         this.#activeDeferreds.clear();
-    }
-
-    #pumpQueue(): void {
-        while (
-            !this.#disposed &&
-            !this.#options.signal.aborted &&
-            this.#inFlight < this.#options.limits.maxConcurrentCalls &&
-            this.#pendingQueue.length > 0
-        ) {
-            const next = this.#pendingQueue.shift()!;
-            next();
-        }
     }
 
     #wake(): void {

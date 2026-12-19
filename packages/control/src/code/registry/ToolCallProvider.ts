@@ -116,30 +116,41 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
         >();
 
         for (const { definition } of entries) {
-            const parsed = splitToolName(definition.name);
-            if (parsed === undefined) continue;
-            if (RESERVED_TOOL_NAMESPACES.has(parsed.namespace)) continue;
-            let bucket = grouped.get(parsed.namespace);
+            const separator = definition.name.indexOf("_");
+            if (separator <= 0 || separator === definition.name.length - 1) continue;
+            const namespace = definition.name.slice(0, separator);
+            const method = definition.name.slice(separator + 1);
+            if (
+                !/^[a-z][a-zA-Z0-9]*$/u.test(namespace) ||
+                !/^[a-zA-Z][a-zA-Z0-9_]*$/u.test(method) ||
+                RESERVED_TOOL_NAMESPACES.has(namespace)
+            ) {
+                continue;
+            }
+            let bucket = grouped.get(namespace);
             if (bucket === undefined) {
                 bucket = { methods: [], toolNames: new Map() };
-                grouped.set(parsed.namespace, bucket);
+                grouped.set(namespace, bucket);
             }
-            if (bucket.toolNames.has(parsed.method)) continue;
-            bucket.toolNames.set(parsed.method, definition.name);
+            if (bucket.toolNames.has(method)) continue;
+            bucket.toolNames.set(method, definition.name);
+            const trimmedDescription = definition.description?.trim() ?? "";
+            const firstLine =
+                trimmedDescription.length === 0
+                    ? ""
+                    : (trimmedDescription.split("\n", 1)[0] ?? "").trim();
             bucket.methods.push({
                 audiences: includeDisabledMcp ? ["native"] : ["native", "model"],
-                ...(definition.description !== undefined && definition.description.trim().length > 0
-                    ? { description: definition.description.trim() }
-                    : {}),
+                ...(trimmedDescription.length > 0 ? { description: trimmedDescription } : {}),
                 inputSchema: (definition.inputSchema ?? {
                     additionalProperties: true,
                     type: "object",
                 }) as JsonValue,
-                name: parsed.method,
+                name: method,
                 ...(definition.outputSchema === undefined
                     ? {}
                     : { outputSchema: definition.outputSchema as JsonValue }),
-                summary: firstSentence(definition.description),
+                summary: firstLine.length <= 160 ? firstLine : `${firstLine.slice(0, 157)}...`,
             });
         }
 
@@ -195,24 +206,6 @@ function clampToolWaitInputForDeadline(
         ...input,
         waitMs: maxWaitMs,
     };
-}
-
-function splitToolName(name: string): { method: string; namespace: string } | undefined {
-    const separator = name.indexOf("_");
-    if (separator <= 0 || separator === name.length - 1) return undefined;
-    const namespace = name.slice(0, separator);
-    const method = name.slice(separator + 1);
-    if (!/^[a-z][a-zA-Z0-9]*$/u.test(namespace)) return undefined;
-    if (!/^[a-zA-Z][a-zA-Z0-9_]*$/u.test(method)) return undefined;
-    return { method, namespace };
-}
-
-function firstSentence(text: string | undefined): string {
-    if (text === undefined || text.trim().length === 0) return "";
-    const trimmed = text.trim();
-    const newline = trimmed.indexOf("\n");
-    const line = newline === -1 ? trimmed : trimmed.slice(0, newline).trim();
-    return line.length <= 160 ? line : `${line.slice(0, 157)}...`;
 }
 
 function throwIfWorkerToolError(

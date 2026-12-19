@@ -67,7 +67,12 @@ export class ConfigBatchEditor {
         const plan =
             request.instance === undefined
                 ? undefined
-                : await this.#requireInstances().createPlan(request.instance, currentConfig);
+                : await (() => {
+                      if (this.#instances === undefined) {
+                          throw new Error("Instance Config updates are not available.");
+                      }
+                      return this.#instances.createPlan(request.instance, currentConfig);
+                  })();
         plan?.assertReady();
 
         const global = this.#engine.readInput(() =>
@@ -184,10 +189,5 @@ export class ConfigBatchEditor {
                 }
             },
         };
-    }
-
-    #requireInstances(): ConfigBatchInstancePort {
-        if (this.#instances !== undefined) return this.#instances;
-        throw new Error("Instance Config updates are not available.");
     }
 }

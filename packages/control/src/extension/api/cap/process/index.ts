@@ -204,17 +204,15 @@ class ManagedExtensionProcess implements ExtensionManagedProcess {
     }
 
     async terminate(signal = "SIGTERM"): Promise<void> {
-        this.#terminatePromise ??= this.#terminate(signal);
+        this.#terminatePromise ??= (async () => {
+            if (this.#closed) return;
+            this.#child.kill(signal as NodeJS.Signals);
+            if (await settlesWithin(this.closed, PROCESS_TERMINATE_GRACE_MS)) return;
+            if (!this.#closed) this.#child.kill("SIGKILL");
+            if (await settlesWithin(this.closed, PROCESS_TERMINATE_GRACE_MS)) return;
+            throw new Error("Managed process did not exit after SIGKILL.");
+        })();
         await this.#terminatePromise;
-    }
-
-    async #terminate(signal: string): Promise<void> {
-        if (this.#closed) return;
-        this.#child.kill(signal as NodeJS.Signals);
-        if (await settlesWithin(this.closed, PROCESS_TERMINATE_GRACE_MS)) return;
-        if (!this.#closed) this.#child.kill("SIGKILL");
-        if (await settlesWithin(this.closed, PROCESS_TERMINATE_GRACE_MS)) return;
-        throw new Error("Managed process did not exit after SIGKILL.");
     }
 
     #settle(exit: ExtensionProcessExit): void {

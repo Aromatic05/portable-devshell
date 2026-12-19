@@ -119,7 +119,15 @@ export function summarizeInstanceCreate(instance: ControlInstanceConfig): Instan
             : { approvalPolicy: structuredClone(instance.approvalPolicy) }),
         ...(instance.container === undefined
             ? {}
-            : { container: redactContainerSecrets(instance.container) }),
+            : {
+                  container: (() => {
+                      const copy = structuredClone(instance.container);
+                      if ("env" in copy && copy.env !== undefined) {
+                          copy.env = redactSecretRecord(copy.env);
+                      }
+                      return copy;
+                  })(),
+              }),
         ...(instance.dockerBinary === undefined ? {} : { dockerBinary: instance.dockerBinary }),
         ...(instance.env === undefined ? {} : { env: redactSecretRecord(instance.env) }),
         ...(instance.execution === undefined
@@ -158,14 +166,6 @@ export function summarizeInstanceCreate(instance: ControlInstanceConfig): Instan
         ...(instance.ssh === undefined ? {} : { ssh: { ...instance.ssh } }),
         ...(instance.tools === undefined ? {} : { tools: structuredClone(instance.tools) }),
     };
-}
-
-function redactContainerSecrets(
-    container: ControlInstanceConfig["container"],
-): NonNullable<ControlInstanceConfig["container"]> {
-    const copy = structuredClone(container!);
-    if ("env" in copy && copy.env !== undefined) copy.env = redactSecretRecord(copy.env);
-    return copy;
 }
 
 function redactExecution(
@@ -215,7 +215,17 @@ function readSshConfig(path: string, hosts: Set<string>, visited: Set<string>): 
         return;
     }
     for (const rawLine of source.split(/\r?\n/u)) {
-        const line = stripSshComment(rawLine).trim();
+        let quoted = false;
+        let commentIndex = rawLine.length;
+        for (let index = 0; index < rawLine.length; index += 1) {
+            const char = rawLine[index];
+            if (char === '"') quoted = !quoted;
+            else if (char === "#" && !quoted) {
+                commentIndex = index;
+                break;
+            }
+        }
+        const line = rawLine.slice(0, commentIndex).trim();
         if (line.length === 0) continue;
         const match = /^(\S+)\s+(.+)$/u.exec(line);
         if (match === null) continue;
@@ -249,16 +259,6 @@ function readSshConfig(path: string, hosts: Set<string>, visited: Set<string>): 
             for (const includedPath of includedPaths) readSshConfig(includedPath, hosts, visited);
         }
     }
-}
-
-function stripSshComment(line: string): string {
-    let quoted = false;
-    for (let index = 0; index < line.length; index += 1) {
-        const char = line[index];
-        if (char === '"') quoted = !quoted;
-        if (char === "#" && !quoted) return line.slice(0, index);
-    }
-    return line;
 }
 
 function splitSshWords(value: string): string[] {

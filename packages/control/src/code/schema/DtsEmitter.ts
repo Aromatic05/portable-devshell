@@ -109,7 +109,9 @@ export function schemaToTsType(
 }
 
 export function formatMethodSignature(method: CodeMethodDescriptor, prefix?: string): string {
-    const input = formatInputParam(method.inputSchema);
+    // Omitting the argument dispatches an empty object, even for non-object schemas.
+    const optional = Check(method.inputSchema as XSchema, {}) ? "?" : "";
+    const input = `input${optional}: ${schemaToTsType(method.inputSchema)}`;
     const output =
         method.outputSchema === undefined ? "unknown" : schemaToTsType(method.outputSchema);
     const name = prefix === undefined ? method.name : `${prefix}.${method.name}`;
@@ -144,7 +146,12 @@ export function emitMethodDts(
     ];
     const doc = method.description ?? method.summary;
     if (doc.length > 0) {
-        for (const commentLine of formatJsDocLines(doc)) {
+        const parts = doc.trim().replace(/\*\//gu, "*\\/").split(/\r?\n/u);
+        const commentLines =
+            parts.length === 1
+                ? [`/** ${parts[0]} */`]
+                : ["/**", ...parts.map((line) => (line.length === 0 ? " *" : ` * ${line}`)), " */"];
+        for (const commentLine of commentLines) {
             lines.push(`  ${commentLine}`);
         }
     }
@@ -313,12 +320,6 @@ export function emitOverviewDts(objects: readonly CodeObjectDescriptor[], filter
     return lines.join("\n");
 }
 
-function formatInputParam(schema: JsonValue): string {
-    // Omitting the argument dispatches an empty object, even for non-object schemas.
-    const optional = Check(schema as XSchema, {}) ? "?" : "";
-    return `input${optional}: ${schemaToTsType(schema)}`;
-}
-
 export function resolveJsonPointer(
     root: JsonValue | undefined,
     pointer: string,
@@ -410,11 +411,4 @@ function collectPropertyDescriptions(
 
 function sanitizeSingleLineComment(text: string): string {
     return text.replace(/\r?\n+/gu, " ").replace(/\*\//gu, "*\\/");
-}
-
-function formatJsDocLines(text: string): string[] {
-    const cleaned = text.trim().replace(/\*\//gu, "*\\/");
-    const parts = cleaned.split(/\r?\n/u);
-    if (parts.length === 1) return [`/** ${parts[0]} */`];
-    return ["/**", ...parts.map((line) => (line.length === 0 ? " *" : ` * ${line}`)), " */"];
 }

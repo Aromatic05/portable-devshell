@@ -38,7 +38,14 @@ export class ControlConfigValidator {
         try {
             return validateConfigSemantics(config);
         } catch (error) {
-            if (isStructuredConfigError(error)) throw error;
+            if (
+                typeof error === "object" &&
+                error !== null &&
+                "code" in error &&
+                typeof error.code === "string"
+            ) {
+                throw error;
+            }
             if (error instanceof ConfigInputError) {
                 throw configInputToRemoteError(error, controlErrorCodes.configValidationFailed);
             }
@@ -51,13 +58,4 @@ export class ControlConfigValidator {
             });
         }
     }
-}
-
-function isStructuredConfigError(error: unknown): error is { code: string } {
-    return (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        typeof error.code === "string"
-    );
 }

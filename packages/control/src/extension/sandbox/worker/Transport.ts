@@ -206,10 +206,12 @@ export class SandboxWorkerTransport {
             });
         } finally {
             this.#invocationControllers.delete(id);
-            this.#rejectInvocationInterfaceRequests(
-                id,
-                new Error("Extension sandbox invocation ended."),
-            );
+            const ended = new Error("Extension sandbox invocation ended.");
+            for (const [requestId, pending] of this.#interfaceRequests) {
+                if (pending.invocationId !== id) continue;
+                this.#interfaceRequests.delete(requestId);
+                pending.reject(ended);
+            }
         }
     }
 
@@ -296,14 +298,6 @@ export class SandboxWorkerTransport {
             case "processClosed":
                 handlers.onProcessClosed(message.processId, message.exit);
                 return;
-        }
-    }
-
-    #rejectInvocationInterfaceRequests(invocationId: string, error: Error): void {
-        for (const [id, pending] of this.#interfaceRequests) {
-            if (pending.invocationId !== invocationId) continue;
-            this.#interfaceRequests.delete(id);
-            pending.reject(error);
         }
     }
 }

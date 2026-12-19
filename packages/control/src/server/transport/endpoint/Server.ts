@@ -124,7 +124,12 @@ export class ControlTransportServer {
 
     async start(): Promise<void> {
         if (this.#startPromise !== undefined) return await this.#startPromise;
-        const start = this.#startAfterClose();
+        const start = (async () => {
+            if (this.#closePromise !== undefined) await this.#closePromise;
+            if (this.#started) return;
+            if (this.#startedListeners.length > 0) await this.#closeListeners();
+            await this.#startInternal();
+        })();
         this.#startPromise = start;
         try {
             await start;
@@ -148,18 +153,20 @@ export class ControlTransportServer {
         return this.#endpoint.forwardEnvelope(envelope);
     }
 
-    async #startAfterClose(): Promise<void> {
-        const close = this.#closePromise;
-        if (close !== undefined) await close;
-        if (this.#started) return;
-        if (this.#startedListeners.length > 0) await this.#closeListeners();
-        await this.#startInternal();
-    }
-
     async close(): Promise<void> {
         this.#stopping = true;
         if (this.#closePromise !== undefined) return await this.#closePromise;
-        const close = this.#closeAfterStart();
+        const close = (async () => {
+            await this.#startPromise?.catch(() => undefined);
+            this.#stopping = true;
+            this.#unsubscribeRouteChanges();
+            this.#closeConnections();
+            try {
+                await this.#closeListeners();
+            } finally {
+                this.#started = false;
+            }
+        })();
         this.#closePromise = close;
         try {
             await close;
@@ -204,7 +211,10 @@ export class ControlTransportServer {
 
     async #startInternal(): Promise<void> {
         this.#stopping = false;
-        this.#subscribeRoutes();
+        if (this.#unsubscribeRoutes === undefined) {
+            this.#syncPorts();
+            this.#unsubscribeRoutes = this.#routes.onChange(() => this.#syncPorts());
+        }
         try {
             for (const listener of this.#listeners) {
                 await listener.start((connection) => void this.#accept(connection));
@@ -225,28 +235,6 @@ export class ControlTransportServer {
             }
             throw error;
         }
-    }
-
-    async #closeAfterStart(): Promise<void> {
-        await this.#startPromise?.catch(() => undefined);
-        await this.#closeInternal();
-    }
-
-    async #closeInternal(): Promise<void> {
-        this.#stopping = true;
-        this.#unsubscribeRouteChanges();
-        this.#closeConnections();
-        try {
-            await this.#closeListeners();
-        } finally {
-            this.#started = false;
-        }
-    }
-
-    #subscribeRoutes(): void {
-        if (this.#unsubscribeRoutes !== undefined) return;
-        this.#syncPorts();
-        this.#unsubscribeRoutes = this.#routes.onChange(() => this.#syncPorts());
     }
 
     #unsubscribeRouteChanges(): void {

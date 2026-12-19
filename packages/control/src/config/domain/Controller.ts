@@ -66,7 +66,12 @@ export class ConfigDomainController {
         previous: Readonly<Record<string, JsonValue>>;
     }> {
         return await this.#mutationRunner.runExclusive(async () => {
-            this.#assertCurrentOwner();
+            const owner = this.#registry.get(this.#definition.id);
+            if (owner === undefined || !sameConfigOwner(owner.owner, this.#definition.owner)) {
+                throw new Error(
+                    `Config domain ${this.#definition.id} is not writable by this generation.`,
+                );
+            }
             const stored = await this.#store.read();
             const current = stored ?? this.#definition.defaultValue;
             if (current === undefined) {
@@ -84,15 +89,6 @@ export class ConfigDomainController {
                 previous,
             };
         });
-    }
-
-    #assertCurrentOwner(): void {
-        const current = this.#registry.get(this.#definition.id);
-        if (current === undefined || !sameConfigOwner(current.owner, this.#definition.owner)) {
-            throw new Error(
-                `Config domain ${this.#definition.id} is not writable by this generation.`,
-            );
-        }
     }
 }
 

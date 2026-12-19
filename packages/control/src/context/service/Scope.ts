@@ -146,9 +146,13 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                 if (committed) throw error;
                 const failures: unknown[] = [];
                 if (prepared !== undefined)
-                    await this.#releasePreparedWorkspace(ctxId, instance, prepared.workspace).catch(
-                        (failure) => failures.push(failure),
-                    );
+                    await this.#options.contextRegistry
+                        .recordEnvironmentCleanup(ctxId, {
+                            instance,
+                            kind: "alerts",
+                            workspace: prepared.workspace,
+                        })
+                        .catch((failure) => failures.push(failure));
                 await this.#options.cleanup
                     .reconcile(ctxId)
                     .catch((failure) => failures.push(failure));
@@ -374,7 +378,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                 await this.#options.cleanup.reconcile(ctxId);
             }
         };
-        const operation = this.#runShared(ctxId, async () => {
+        const operation = this.#contextLocks.runShared(ctxId, async () => {
             signal?.throwIfAborted();
             await this.#options.contextRegistry.assertInstanceAvailable(ctxId, targetInstance);
             const fastCached = this.#autoRemoteTouched.get(cacheKey);
@@ -394,7 +398,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                 }
                 this.#autoRemoteTouched.delete(cacheKey);
             }
-            return await this.#runForInstance(ctxId, targetInstance, async () => {
+            return await this.#instanceLocks.run(cacheKey, async () => {
                 signal?.throwIfAborted();
                 const previous = await this.#environment(ctxId, targetInstance);
                 if (previous?.workspace !== undefined) {
@@ -600,32 +604,12 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
         await this.#options.contextRegistry.attachEnvironment(ctxId, previous);
     }
 
-    async #releasePreparedWorkspace(
-        ctxId: string,
-        instance: string,
-        workspace: string,
-    ): Promise<void> {
-        await this.#options.contextRegistry.recordEnvironmentCleanup(ctxId, {
-            instance,
-            kind: "alerts",
-            workspace,
-        });
-    }
-
     async #run<T>(ctxId: string, operation: () => Promise<T>): Promise<T> {
         return await this.#contextLocks.runExclusive(ctxId, operation);
     }
 
-    async #runShared<T>(ctxId: string, operation: () => Promise<T>): Promise<T> {
-        return await this.#contextLocks.runShared(ctxId, operation);
-    }
-
     #instanceKey(ctxId: string, instance: string): string {
         return `${ctxId}\0${instance}`;
-    }
-
-    #runForInstance<T>(ctxId: string, instance: string, operation: () => Promise<T>): Promise<T> {
-        return this.#instanceLocks.run(this.#instanceKey(ctxId, instance), operation);
     }
 
     #recordAutoRemoteTouched(key: string, temporaryDirectory: string): void {

@@ -350,7 +350,12 @@ export class ReverseIngress {
             }
 
             const linkMode: ReverseLinkMode = isDirect ? "direct" : "relay";
-            const endpointScope = readEndpointScope(request, isDirect);
+            const rawScope = request.headers["x-devshell-endpoint-scope"];
+            const endpointScope: ReverseEndpointScope = !isDirect
+                ? "public"
+                : rawScope === "lan" || rawScope === "campus" || rawScope === "mesh"
+                  ? rawScope
+                  : "lan";
             const directEndpoint =
                 isDirect && typeof request.headers.host === "string"
                     ? request.headers.host
@@ -404,7 +409,18 @@ export class ReverseIngress {
                                       );
                                       return true;
                                   }
-                                  const summary = parseDirectProbeDiagnostic(text);
+                                  let summary: ReverseDirectProbeSummary | undefined;
+                                  if (text.startsWith("DSR2:diag:")) {
+                                      try {
+                                          summary = parseDirectProbeSummaryValue(
+                                              JSON.parse(
+                                                  text.slice("DSR2:diag:".length),
+                                              ) as unknown,
+                                          );
+                                      } catch {
+                                          summary = undefined;
+                                      }
+                                  }
                                   if (summary !== undefined) {
                                       this.#connections.updateProbeSummary(
                                           authentication.identity,
@@ -539,7 +555,14 @@ export class ReverseIngress {
                 "X-Accel-Buffering": "no",
             });
             response.flushHeaders();
-            const channel = new ReverseSseChannel(response, readLastEventId(request));
+            const rawAck =
+                request.headers["last-event-id"] ?? request.headers["x-devshell-downstream-ack"];
+            const ackValue = Array.isArray(rawAck) ? rawAck[0] : rawAck;
+            const parsedAck = ackValue === undefined ? 0 : Number(ackValue);
+            const channel = new ReverseSseChannel(
+                response,
+                Number.isSafeInteger(parsedAck) && parsedAck >= 0 ? parsedAck : 0,
+            );
             let ready = false;
             await this.#credentials.runAuthenticated(
                 authentication.identity.descriptor.config.name,
@@ -698,7 +721,14 @@ export class ReverseIngress {
 
     async #authenticateRequest(request: IncomingMessage): Promise<ReverseAuthentication> {
         const instance = readRequiredHeader(request, "x-devshell-instance");
-        const generation = parseGeneration(readRequiredHeader(request, "x-devshell-generation"));
+        const generation = Number(readRequiredHeader(request, "x-devshell-generation"));
+        if (!Number.isSafeInteger(generation) || generation <= 0) {
+            throw createRemoteError({
+                code: runtimeErrorCodes.reverseGenerationInvalid,
+                message: "Connection generation must be a positive integer.",
+                retryable: false,
+            });
+        }
         const token = readBearerToken(request.headers.authorization);
         const descriptor = await this.#credentials.authenticate(instance, token);
         return {
@@ -776,13 +806,6 @@ function readRequiredHeader(request: IncomingMessage, name: string): string {
     return value;
 }
 
-function readEndpointScope(request: IncomingMessage, isDirect: boolean): ReverseEndpointScope {
-    if (!isDirect) return "public";
-    const raw = request.headers["x-devshell-endpoint-scope"];
-    if (raw === "lan" || raw === "campus" || raw === "mesh") return raw;
-    return "lan";
-}
-
 function readBearerToken(authorization: string | undefined): string {
     const token = Http.readBearerToken(authorization);
     if (token === undefined) {
@@ -792,26 +815,6 @@ function readBearerToken(authorization: string | undefined): string {
         );
     }
     return token;
-}
-
-function parseGeneration(value: string): number {
-    const generation = Number(value);
-    if (!Number.isSafeInteger(generation) || generation <= 0) {
-        throw createRemoteError({
-            code: runtimeErrorCodes.reverseGenerationInvalid,
-            message: "Connection generation must be a positive integer.",
-            retryable: false,
-        });
-    }
-    return generation;
-}
-
-function readLastEventId(request: IncomingMessage): number {
-    const raw = request.headers["last-event-id"] ?? request.headers["x-devshell-downstream-ack"];
-    const value = Array.isArray(raw) ? raw[0] : raw;
-    if (value === undefined) return 0;
-    const parsed = Number(value);
-    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
 }
 
 function hasWebSocketProtocol(request: IncomingMessage, expected: string): boolean {
@@ -864,16 +867,6 @@ function writeUpgradeError(socket: Duplex, error: unknown): void {
 
 function readErrorCode(error: unknown): string {
     return Errors.code(error) ?? runtimeErrorCodes.reverseFrameInvalid;
-}
-
-function parseDirectProbeDiagnostic(text: string): ReverseDirectProbeSummary | undefined {
-    if (!text.startsWith("DSR2:diag:")) return undefined;
-    try {
-        const parsed = JSON.parse(text.slice("DSR2:diag:".length)) as unknown;
-        return parseDirectProbeSummaryValue(parsed);
-    } catch {
-        return undefined;
-    }
 }
 
 function parseDirectProbeSummaryValue(parsed: unknown): ReverseDirectProbeSummary | undefined {

@@ -139,8 +139,34 @@ export class ExtensionInstallService {
             }
 
             await extractArtifactDirectoryArchive(archivePath, stagingDirectory, this.#limits);
-            const manifest = await readStagedManifest(stagingDirectory);
-            assertInstallableManifest(manifest, builtinId);
+            const manifestPath = join(stagingDirectory, "devshell-extension.json");
+            const manifestMetadata = await lstat(manifestPath).catch((error: unknown) => {
+                throw extensionInstallError(
+                    "Extension bundle is missing devshell-extension.json.",
+                    error,
+                );
+            });
+            if (manifestMetadata.isSymbolicLink() || !manifestMetadata.isFile()) {
+                throw extensionInstallError("Extension manifest must be a regular file.");
+            }
+            let manifest: ExtensionManifest;
+            try {
+                manifest = parseExtensionManifest(
+                    JSON.parse(await readFile(manifestPath, "utf8")) as unknown,
+                );
+            } catch (error) {
+                throw extensionInstallError("Extension manifest is invalid.", error);
+            }
+            if (builtinId === undefined && BUILTIN_EXTENSION_IDS.has(manifest.id)) {
+                throw extensionInstallError(
+                    `Extension id ${manifest.id} is reserved for a builtin Extension.`,
+                );
+            }
+            if (builtinId !== undefined && manifest.id !== builtinId) {
+                throw extensionInstallError(
+                    `Builtin Extension source declares id ${manifest.id}, expected ${builtinId}.`,
+                );
+            }
             if (expectedExtensionId !== undefined && manifest.id !== expectedExtensionId) {
                 throw extensionInstallError(
                     `Extension bundle manifest id "${manifest.id}" does not match expected extension "${expectedExtensionId}".`,
@@ -149,7 +175,12 @@ export class ExtensionInstallService {
             releaseOperation = await this.#acquireOperation(manifest.id);
             await this.#host.waitForDrain(manifest.id);
             const digest = await hashExtensionDirectory(stagingDirectory, this.#limits);
-            const generation = generationName(manifest.version, digest);
+            const safeVersion =
+                manifest.version
+                    .replace(/[^A-Za-z0-9._-]+/gu, "_")
+                    .replace(/^[^A-Za-z0-9]+/u, "")
+                    .slice(0, 80) || "unknown";
+            const generation = `v${safeVersion}-${digest}`;
             const extensionDirectory = join(this.#paths.codeRoot, manifest.id);
             installedDirectory = this.#paths.generationDirectory(manifest.id, generation);
             await mkdir(extensionDirectory, { mode: 0o700, recursive: true });
@@ -306,34 +337,6 @@ export class ExtensionInstallService {
     }
 }
 
-async function readStagedManifest(directory: string): Promise<ExtensionManifest> {
-    const path = join(directory, "devshell-extension.json");
-    const metadata = await lstat(path).catch((error: unknown) => {
-        throw extensionInstallError("Extension bundle is missing devshell-extension.json.", error);
-    });
-    if (metadata.isSymbolicLink() || !metadata.isFile()) {
-        throw extensionInstallError("Extension manifest must be a regular file.");
-    }
-    try {
-        return parseExtensionManifest(JSON.parse(await readFile(path, "utf8")) as unknown);
-    } catch (error) {
-        throw extensionInstallError("Extension manifest is invalid.", error);
-    }
-}
-
-function assertInstallableManifest(manifest: ExtensionManifest, builtinId?: string): void {
-    if (builtinId === undefined && BUILTIN_EXTENSION_IDS.has(manifest.id)) {
-        throw extensionInstallError(
-            `Extension id ${manifest.id} is reserved for a builtin Extension.`,
-        );
-    }
-    if (builtinId !== undefined && manifest.id !== builtinId) {
-        throw extensionInstallError(
-            `Builtin Extension source declares id ${manifest.id}, expected ${builtinId}.`,
-        );
-    }
-}
-
 async function hashExtensionDirectory(
     root: string,
     limits: ExtensionInstallLimits,
@@ -412,15 +415,6 @@ async function hashExtensionDirectory(
 
     await walk(root, "");
     return hash.digest("hex");
-}
-
-function generationName(version: string, digest: string): string {
-    const safeVersion =
-        version
-            .replace(/[^A-Za-z0-9._-]+/gu, "_")
-            .replace(/^[^A-Za-z0-9]+/u, "")
-            .slice(0, 80) || "unknown";
-    return `v${safeVersion}-${digest}`;
 }
 
 async function requireRuntimeRecord(

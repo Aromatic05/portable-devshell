@@ -91,11 +91,8 @@ export function createExtensionControlObject(
         methods: {
             disable: ControlObject.ownerWrite(async (input, context) => {
                 requireLifecycleManagement(context);
-                const parsed = readDisable(input);
-                await port.disable(
-                    parsed.extensionId,
-                    parsed.cascade ? { cascade: true } : undefined,
-                );
+                const parsed = readExtensionFlag(input, "extension.disable", "cascade");
+                await port.disable(parsed.extensionId, parsed.flag ? { cascade: true } : undefined);
                 return (await requireRecord(port, parsed.extensionId)) as unknown as JsonValue;
             }),
             enable: ControlObject.ownerWrite(async (input, context) => {
@@ -109,7 +106,19 @@ export function createExtensionControlObject(
                     (await requireRecord(port, readExtensionId(input))) as unknown as JsonValue,
             ),
             install: ControlObject.ownerWrite(async (input, context) => {
-                requireLocalInstallManagement(context);
+                const pc = context.portContext;
+                if (
+                    !pc ||
+                    (pc.peer !== "cli" && pc.peer !== "tui") ||
+                    !isLocalHostControlSubject(pc.subject)
+                ) {
+                    throw createRemoteError({
+                        code: controlErrorCodes.extensionAccessDenied,
+                        message:
+                            "Installing extensions from local host paths is restricted to the local owner CLI or TUI.",
+                        retryable: false,
+                    });
+                }
                 const parsed = readInstallSource(input);
                 return (await port.install(
                     parsed.sourcePath,
@@ -146,11 +155,8 @@ export function createExtensionControlObject(
             }),
             remove: ControlObject.ownerWrite(async (input, context) => {
                 requireLifecycleManagement(context);
-                const parsed = readRemove(input);
-                return (await port.remove(
-                    parsed.extensionId,
-                    parsed.purge,
-                )) as unknown as JsonValue;
+                const parsed = readExtensionFlag(input, "extension.remove", "purge");
+                return (await port.remove(parsed.extensionId, parsed.flag)) as unknown as JsonValue;
             }),
             snapshot: ControlObject.ownerRead(
                 async (_input, context) =>
@@ -281,19 +287,6 @@ function requireLifecycleManagement(context: ControlObjectInvocationContext): vo
     });
 }
 
-function requireLocalInstallManagement(context: ControlObjectInvocationContext): void {
-    const pc = context.portContext;
-    if (pc && (pc.peer === "cli" || pc.peer === "tui") && isLocalHostControlSubject(pc.subject)) {
-        return;
-    }
-    throw createRemoteError({
-        code: controlErrorCodes.extensionAccessDenied,
-        message:
-            "Installing extensions from local host paths is restricted to the local owner CLI or TUI.",
-        retryable: false,
-    });
-}
-
 function readExtensionId(payload: JsonValue | undefined): string {
     const value = readRecord(payload, "Extension request");
     assertOnlyKeys(value, ["extensionId"], "Extension request");
@@ -355,27 +348,19 @@ function readInstallFromCatalog(payload: JsonValue | undefined): {
     };
 }
 
-function readDisable(payload: JsonValue | undefined): {
-    cascade: boolean;
+function readExtensionFlag(
+    payload: JsonValue | undefined,
+    label: string,
+    flagKey: string,
+): {
     extensionId: string;
+    flag: boolean;
 } {
-    const value = readRecord(payload, "extension.disable");
-    assertOnlyKeys(value, ["cascade", "extensionId"], "extension.disable");
-    return {
-        cascade: readOptionalBool(value.cascade, "extension.disable cascade"),
-        extensionId: readExtensionIdValue(value.extensionId),
-    };
-}
-
-function readRemove(payload: JsonValue | undefined): {
-    extensionId: string;
-    purge: boolean;
-} {
-    const value = readRecord(payload, "extension.remove");
-    assertOnlyKeys(value, ["extensionId", "purge"], "extension.remove");
+    const value = readRecord(payload, label);
+    assertOnlyKeys(value, ["extensionId", flagKey], label);
     return {
         extensionId: readExtensionIdValue(value.extensionId),
-        purge: readOptionalBool(value.purge, "extension.remove purge"),
+        flag: readOptionalBool(value[flagKey], `${label} ${flagKey}`),
     };
 }
 

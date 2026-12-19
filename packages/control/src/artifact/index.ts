@@ -36,8 +36,19 @@ class ArtifactRuntimeState implements ArtifactRuntime {
         });
         this.#service = new ArtifactService({
             directTransfer: options.config().control.artifactDirectTransfer,
-            resolveEndpoint: (name, authorityInstance) =>
-                this.#resolveEndpoint(name, authorityInstance),
+            resolveEndpoint: (name, authorityInstance) => {
+                if (name !== "host") return this.#instances.get(name)?.artifact;
+                if (
+                    authorityInstance === undefined ||
+                    !this.#hostTransferAuthorities.has(authorityInstance)
+                )
+                    return undefined;
+                return this.#bridge.endpointFor({
+                    authorityInstance,
+                    provider: "local",
+                    securityMode: "disabled",
+                });
+            },
             resolveInstanceId: (name) => {
                 if (name === "host") return undefined;
                 const runtime = this.#instances.get(name);
@@ -63,7 +74,20 @@ class ArtifactRuntimeState implements ArtifactRuntime {
                 return configured?.name;
             },
             objectRegistry: options.objectRegistry,
-            shareUrl: (token) => artifactShareUrl(this.#shareHttpBaseUrl, token),
+            shareUrl: (token) => {
+                if (this.#shareHttpBaseUrl === undefined) {
+                    throw createRemoteError({
+                        code: controlErrorCodes.configValidationFailed,
+                        message: "Artifact sharing requires a running HTTP listener.",
+                        retryable: false,
+                    });
+                }
+                const base = new URL(this.#shareHttpBaseUrl);
+                base.pathname = `${artifactShareRoute(base.toString())}/${encodeURIComponent(token)}`;
+                base.search = "";
+                base.hash = "";
+                return base.toString();
+            },
             storageDir: this.#controlPaths.artifactsDir,
         });
     }
@@ -84,9 +108,13 @@ class ArtifactRuntimeState implements ArtifactRuntime {
         const address = server.address;
         if (address === null || typeof address === "string")
             throw new Error("Artifact share route requires a running TCP listener.");
-        const base = new URL(
-            publicBaseUrl ?? `http://${normalizeArtifactHttpHost(address.address)}:${address.port}`,
-        );
+        const host =
+            address.address === "0.0.0.0" || address.address === "::"
+                ? "127.0.0.1"
+                : address.address.includes(":") && !address.address.startsWith("[")
+                  ? `[${address.address}]`
+                  : address.address;
+        const base = new URL(publicBaseUrl ?? `http://${host}:${address.port}`);
         if (base.port === "0") base.port = String(address.port);
         const uninstall = new ArtifactHttpRoute(this.service, {
             publicBaseUrl: base.toString(),
@@ -149,39 +177,8 @@ class ArtifactRuntimeState implements ArtifactRuntime {
             this.#hostTransferAuthorities.delete(authority);
         }
     }
-
-    #resolveEndpoint(name: string, authorityInstance?: string) {
-        if (name !== "host") return this.#instances.get(name)?.artifact;
-        if (authorityInstance === undefined || this.#bridge === undefined) return undefined;
-        if (!this.#hostTransferAuthorities.has(authorityInstance)) return undefined;
-        return this.#bridge.endpointFor({
-            authorityInstance,
-            provider: "local",
-            securityMode: "disabled",
-        });
-    }
 }
 
 export function createArtifactRuntime(options: ArtifactRuntimeOptions): ArtifactRuntime {
     return new ArtifactRuntimeState(options);
-}
-
-function artifactShareUrl(activeBase: URL | undefined, token: string): string {
-    if (activeBase === undefined) {
-        throw createRemoteError({
-            code: controlErrorCodes.configValidationFailed,
-            message: "Artifact sharing requires a running HTTP listener.",
-            retryable: false,
-        });
-    }
-    const base = new URL(activeBase);
-    base.pathname = `${artifactShareRoute(base.toString())}/${encodeURIComponent(token)}`;
-    base.search = "";
-    base.hash = "";
-    return base.toString();
-}
-
-function normalizeArtifactHttpHost(host: string): string {
-    if (host === "0.0.0.0" || host === "::") return "127.0.0.1";
-    return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
 }

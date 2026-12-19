@@ -1,3 +1,4 @@
+import { tokenizer, tokTypes } from "acorn";
 import type { CodeLogEntry, CodeLogLevel, JsonValue } from "@portable-devshell/shared";
 import { controlErrorCodes, createRemoteError } from "@portable-devshell/shared";
 import type { QuickJSContext, QuickJSHandle, QuickJSRuntime } from "quickjs-emscripten";
@@ -12,7 +13,6 @@ import {
 import { AsyncScheduler } from "./AsyncScheduler.js";
 import { QuickJsModuleCache, type QuickJsModuleLease } from "./ModuleCache.js";
 import { installHostPrimitives, type QuickJsHostBridge } from "./HostPrimitives.js";
-import { evaluateUserSource } from "./SourceEvaluator.js";
 import { formatQuickJsError, serializeFinalValue } from "./ValueCodec.js";
 
 export type { QuickJsHostBridge } from "./HostPrimitives.js";
@@ -153,12 +153,18 @@ export class QuickJsEngine {
                 message,
                 retryable: false,
             });
-        const buildTimeoutError = () =>
-            timeoutError(
-                syncCpuExceeded ? maxSyncCpuMs : timeoutMs,
-                syncCpuExceeded,
-                buildErrorDetails(logs, input.timeoutDetails?.()),
-            );
+        const buildTimeoutError = () => {
+            const limit = syncCpuExceeded ? maxSyncCpuMs : timeoutMs;
+            const details = buildErrorDetails(logs, input.timeoutDetails?.());
+            return createRemoteError({
+                code: controlErrorCodes.codeEvalTimeout,
+                ...(details === undefined ? {} : { details }),
+                message: syncCpuExceeded
+                    ? `Code execution exceeded synchronous CPU limit (${limit}ms).`
+                    : `Code execution timed out after ${limit}ms.`,
+                retryable: false,
+            });
+        };
 
         const checkExecution = () => {
             if (timedOut || syncCpuExceeded || Date.now() >= deadlineMs) throw buildTimeoutError();
@@ -380,25 +386,68 @@ function buildErrorDetails(
     return Object.keys(details).length === 0 ? undefined : details;
 }
 
-function timeoutError(
-    timeoutMs: number,
-    syncCpuExceeded = false,
-    details?: Record<string, JsonValue>,
-): Error {
-    return createRemoteError({
-        code: controlErrorCodes.codeEvalTimeout,
-        ...(details === undefined ? {} : { details }),
-        message: syncCpuExceeded
-            ? `Code execution exceeded synchronous CPU limit (${timeoutMs}ms).`
-            : `Code execution timed out after ${timeoutMs}ms.`,
-        retryable: false,
-    });
-}
-
 function cancelledError(): Error {
     return createRemoteError({
         code: controlErrorCodes.codeEvalCancelled,
         message: "Code execution was cancelled.",
         retryable: false,
     });
+}
+
+const JS_EVAL_FLAG_COMPILE_ONLY = 1 << 5;
+const JS_EVAL_FLAG_ASYNC = 1 << 7;
+
+function objectExpressionSource(source: string): string {
+    if (!source.includes(";") || !source.includes("{")) return source;
+    const tokens = tokenizer(source, { ecmaVersion: "latest", allowAwaitOutsideFunction: true });
+    try {
+        if (tokens.getToken().type !== tokTypes.braceL) return source;
+        let end = 0;
+        for (const token of tokens) {
+            if (token.type !== tokTypes.semi) end = token.type === tokTypes.braceR ? token.end : 0;
+        }
+        return end === 0 ? source : source.slice(0, end);
+    } catch (error) {
+        if (error instanceof SyntaxError) return source;
+        throw error;
+    }
+}
+
+function evaluateUserSource(
+    vm: QuickJSContext,
+    source: string,
+    filename: string,
+):
+    | { error: QuickJSHandle; unwrapValueProp?: undefined; value?: undefined }
+    | { error?: undefined; unwrapValueProp: boolean; value: QuickJSHandle } {
+    if (source.trim().length === 0) {
+        const empty = vm.evalCode(
+            "Promise.resolve(undefined)",
+            filename,
+            JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT,
+        );
+        return empty.error !== undefined
+            ? { error: empty.error }
+            : { unwrapValueProp: false, value: empty.value };
+    }
+    const asyncFlags = JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT | JS_EVAL_FLAG_ASYNC;
+    for (const candidate of [`(${objectExpressionSource(source)}\n)`, source]) {
+        const check = vm.evalCode(candidate, filename, asyncFlags | JS_EVAL_FLAG_COMPILE_ONLY);
+        if (check.error === undefined) {
+            check.value.dispose();
+            const evaluated = vm.evalCode(candidate, filename, asyncFlags);
+            return evaluated.error !== undefined
+                ? { error: evaluated.error }
+                : { unwrapValueProp: true, value: evaluated.value };
+        }
+        check.error.dispose();
+    }
+    const evaluated = vm.evalCode(
+        `(async () => {\n${source}\n})()`,
+        filename,
+        JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT,
+    );
+    return evaluated.error !== undefined
+        ? { error: evaluated.error }
+        : { unwrapValueProp: false, value: evaluated.value };
 }

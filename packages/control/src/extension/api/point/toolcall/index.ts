@@ -4,7 +4,6 @@ import {
     rewrite,
     type ToolCallExtensionDeclaration,
     type ToolCallReviewBinding,
-    type ToolCallReviewContext,
     type ToolCallReviewInvocation,
     type ToolCallRewriteBinding,
     type ToolCallRewriteInvocation,
@@ -76,7 +75,14 @@ export class ToolCallExtensionBinding {
                         direction: input.direction,
                         value: extensionValue(input.value),
                     };
-                    return await binding(invocation, reviewContext(extensionId, signal));
+                    return await binding(invocation, {
+                        signal,
+                        requestInterface: async (operation: string): Promise<never> => {
+                            throw new TypeError(
+                                `Unsupported ToolCall review interface operation for Extension ${extensionId ?? "unknown"}: ${operation}.`,
+                            );
+                        },
+                    });
                 },
             });
         }
@@ -212,19 +218,5 @@ function hookValue(
         kind: value.kind,
         payload: value.payload as JsonValue,
         toolName: value.toolName,
-    };
-}
-
-function reviewContext(
-    extensionId: string | undefined,
-    signal: AbortSignal,
-): ToolCallReviewContext {
-    return {
-        signal,
-        requestInterface: async (operation: string): Promise<never> => {
-            throw new TypeError(
-                `Unsupported ToolCall review interface operation for Extension ${extensionId ?? "unknown"}: ${operation}.`,
-            );
-        },
     };
 }

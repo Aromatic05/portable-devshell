@@ -1,5 +1,5 @@
 import { createServer } from "node:net";
-import type { Server, Socket } from "node:net";
+import type { Server } from "node:net";
 import { chmod } from "node:fs/promises";
 import {
     LocalChannel,
@@ -32,7 +32,15 @@ export class ControlSocketListener implements ControlTransportListener {
             return;
         }
         await removeControlIpcEndpoint(this.#socketPath);
-        const server = createServer((socket) => accept(this.#accept(socket)));
+        const server = createServer((socket) =>
+            accept({
+                admission: {
+                    allowedPeers: this.#allowedPeers,
+                    subject: this.#subject,
+                },
+                channel: LocalChannel.accept(socket),
+            }),
+        );
         this.#server = server;
         try {
             await new Promise<void>((resolve, reject) => {
@@ -65,16 +73,6 @@ export class ControlSocketListener implements ControlTransportListener {
 
     async removeEndpoint(): Promise<void> {
         await removeControlIpcEndpoint(this.#socketPath);
-    }
-
-    #accept(socket: Socket): ControlAcceptedChannel {
-        return {
-            admission: {
-                allowedPeers: this.#allowedPeers,
-                subject: this.#subject,
-            },
-            channel: LocalChannel.accept(socket),
-        };
     }
 }
 

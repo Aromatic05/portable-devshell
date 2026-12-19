@@ -137,7 +137,14 @@ export class ContextSecretStore implements ContextSecretStoreApi {
         if (existing !== undefined) this.#registry.removeControlObject(path);
         try {
             this.#registry.state(path, "context.secret", { key: input.key }, "secret-ephemeral", {
-                onDispose: () => this.#wipeEntry(input.ctxId, input.key, entry),
+                onDispose: () => {
+                    const current = this.#buckets.get(input.ctxId);
+                    if (current?.get(input.key) !== entry) return;
+                    this.#totalBytes -= entry.bytes.byteLength;
+                    entry.bytes.fill(0);
+                    current.delete(input.key);
+                    if (current.size === 0) this.#buckets.delete(input.ctxId);
+                },
                 ownerCtxId: input.ctxId,
             });
         } catch (error) {
@@ -230,15 +237,6 @@ export class ContextSecretStore implements ContextSecretStoreApi {
             }
         }
         return this.#buckets.get(ctxId);
-    }
-
-    #wipeEntry(ctxId: string, key: string, entry: StoredSecret): void {
-        const bucket = this.#buckets.get(ctxId);
-        if (bucket?.get(key) !== entry) return;
-        this.#totalBytes -= entry.bytes.byteLength;
-        entry.bytes.fill(0);
-        bucket.delete(key);
-        if (bucket.size === 0) this.#buckets.delete(ctxId);
     }
 }
 

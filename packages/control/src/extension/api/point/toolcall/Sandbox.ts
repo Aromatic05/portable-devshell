@@ -1,8 +1,9 @@
-import type { ExtensionJsonValue } from "@portable-devshell/extension";
+import type { ExtensionJsonValue, ExtensionPointDeclaration } from "@portable-devshell/extension";
 import {
     review,
     rewrite,
     type ToolCallContext,
+    type ToolCallExtensionDeclaration,
     type ToolCallReviewBinding,
     type ToolCallReviewContext,
     type ToolCallReviewInvocation,
@@ -15,6 +16,7 @@ import {
 import { Input } from "@portable-devshell/shared";
 
 import type {
+    ExtensionPointDefinition,
     ExtensionPointSandboxBridge,
     ExtensionPointSandboxInterfacePort,
     ExtensionPointSandboxInvocationContext,
@@ -22,6 +24,39 @@ import type {
     ExtensionPointValidationContext,
 } from "../../../registration/PointRegistry.js";
 import type { ExtensionSandboxPointCodec } from "../../../sandbox/bridge/PointCodec.js";
+
+export const toolCallReviewExtensionPointDefinition: ExtensionPointDefinition = Object.freeze({
+    createSandboxBinding: createToolCallReviewSandboxBinding,
+    id: review.id,
+    parseDeclaration: parseToolCallDeclaration,
+    validateBinding(binding: unknown, context: ExtensionPointValidationContext) {
+        validateToolCallReviewBinding(binding, context);
+    },
+});
+
+export const toolCallRewriteExtensionPointDefinition: ExtensionPointDefinition = Object.freeze({
+    createSandboxBinding: createToolCallRewriteSandboxBinding,
+    id: rewrite.id,
+    parseDeclaration: parseToolCallDeclaration,
+    validateBinding(binding: unknown, context: ExtensionPointValidationContext) {
+        validateToolCallRewriteBinding(binding, context);
+    },
+});
+
+function parseToolCallDeclaration(
+    declaration: ExtensionPointDeclaration,
+): ToolCallExtensionDeclaration {
+    const unknown = Object.keys(declaration).find((key) => key !== "hook" && key !== "id");
+    if (unknown !== undefined)
+        throw new TypeError(`ToolCall Extension Point declaration has unknown field ${unknown}.`);
+    const hook = declaration.hook;
+    if (typeof hook !== "string" || !/^(?!000)[0-9]{3}-[a-z][a-z0-9-]*$/u.test(hook)) {
+        throw new TypeError(
+            "ToolCall hook must match NNN-name with a priority from 001 through 999.",
+        );
+    }
+    return Object.freeze({ hook, id: declaration.id });
+}
 
 function createToolCallCodec(
     id: string,

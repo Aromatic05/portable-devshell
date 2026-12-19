@@ -45,7 +45,9 @@ export class SandboxWatchdog {
         ) {
             return;
         }
-        const delayMs = this.#memoryWatchDelayMs();
+        const delayMs = this.#options.isActive()
+            ? this.#options.memoryWatchIntervalMs
+            : Math.max(this.#options.memoryWatchIntervalMs, DEFAULT_IDLE_MEMORY_WATCH_INTERVAL_MS);
         this.#memoryWatchIsIdle = delayMs > this.#options.memoryWatchIntervalMs;
         this.#memoryWatchTimer = setTimeout(() => {
             this.#memoryWatchTimer = undefined;
@@ -76,7 +78,15 @@ export class SandboxWatchdog {
         }
         this.#healthTimer = setTimeout(() => {
             this.#healthTimer = undefined;
-            this.#checkHealth();
+            if (this.#options.isStopped()) return;
+            if (this.#options.hasPendingInvocations()) {
+                this.scheduleHealthCheck();
+                return;
+            }
+            const id = randomUUID();
+            this.#healthProbeId = id;
+            this.#options.sendHealthPing(id);
+            this.#armHealthDeadline(id);
         }, this.#options.healthCheckIntervalMs);
         this.#healthTimer.unref();
     }
@@ -105,12 +115,6 @@ export class SandboxWatchdog {
         this.#clearHealthProbe();
     }
 
-    #memoryWatchDelayMs(): number {
-        return this.#options.isActive()
-            ? this.#options.memoryWatchIntervalMs
-            : Math.max(this.#options.memoryWatchIntervalMs, DEFAULT_IDLE_MEMORY_WATCH_INTERVAL_MS);
-    }
-
     async #checkExternalMemory(): Promise<void> {
         if (this.#options.isStopped()) return;
         this.#memoryWatchInFlight = true;
@@ -136,18 +140,6 @@ export class SandboxWatchdog {
             this.#memoryWatchInFlight = false;
         }
         this.scheduleMemoryWatch();
-    }
-
-    #checkHealth(): void {
-        if (this.#options.isStopped()) return;
-        if (this.#options.hasPendingInvocations()) {
-            this.scheduleHealthCheck();
-            return;
-        }
-        const id = randomUUID();
-        this.#healthProbeId = id;
-        this.#options.sendHealthPing(id);
-        this.#armHealthDeadline(id);
     }
 
     #armHealthDeadline(id: string): void {

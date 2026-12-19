@@ -212,7 +212,7 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
         const offerPromise = new Promise<string>((resolveOffer, rejectOffer) => {
             const timer = setTimeout(() => {
                 this.#pendingOffers.delete(sessionId);
-                this.#clearPendingOpen(sessionId);
+                this.#clearPendingTimer(this.#pendingOpens, sessionId);
                 this.closeSession(sessionId);
                 rejectOffer(new Error(timeoutMessage));
             }, this.#offerTimeoutMs);
@@ -236,14 +236,14 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
             await this.#writeControl(child, buildPayload(sessionId));
             return { sdp: await offerPromise, sessionId };
         } catch (error) {
-            this.#clearPendingOffer(sessionId);
-            this.#clearPendingOpen(sessionId);
+            this.#clearPendingTimer(this.#pendingOffers, sessionId);
+            this.#clearPendingTimer(this.#pendingOpens, sessionId);
             throw error;
         }
     }
 
     closeSession(sessionId: string): void {
-        this.#clearPendingOpen(sessionId);
+        this.#clearPendingTimer(this.#pendingOpens, sessionId);
         const channel = this.#channels.get(sessionId);
         if (channel !== undefined) {
             this.#channels.delete(sessionId);
@@ -403,7 +403,15 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
                         if (active === undefined || active.killed || active.exitCode !== null) {
                             throw new Error("WebRTC bridge is not running.");
                         }
-                        await this.#writeData(active, sessionId, data);
+                        const sid = Buffer.from(sessionId, "utf8");
+                        const frame = Buffer.allocUnsafe(2 + sid.byteLength + data.byteLength);
+                        frame.writeUInt16BE(sid.byteLength, 0);
+                        sid.copy(frame, 2);
+                        Buffer.from(data.buffer, data.byteOffset, data.byteLength).copy(
+                            frame,
+                            2 + sid.byteLength,
+                        );
+                        await this.#writeFrame(active, KIND_DATA, frame);
                     },
                     () => {
                         if (this.#channels.get(sessionId) === channel) {
@@ -452,7 +460,7 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
             clearTimeout(pendingOffer.timer);
             pendingOffer.reject(new Error(rejectMessage));
         }
-        this.#clearPendingOpen(sessionId);
+        this.#clearPendingTimer(this.#pendingOpens, sessionId);
         const channel = this.#channels.get(sessionId);
         if (channel !== undefined) {
             this.#channels.delete(sessionId);
@@ -463,18 +471,6 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
     #writeControl(child: BridgeChild, payload: Record<string, unknown>): Promise<void> {
         const encoded = Buffer.from(JSON.stringify(payload), "utf8");
         return this.#writeFrame(child, KIND_CTRL_IN, encoded);
-    }
-
-    #writeData(child: BridgeChild, sessionId: string, data: Uint8Array): Promise<void> {
-        const sid = Buffer.from(sessionId, "utf8");
-        const payload = Buffer.allocUnsafe(2 + sid.byteLength + data.byteLength);
-        payload.writeUInt16BE(sid.byteLength, 0);
-        sid.copy(payload, 2);
-        Buffer.from(data.buffer, data.byteOffset, data.byteLength).copy(
-            payload,
-            2 + sid.byteLength,
-        );
-        return this.#writeFrame(child, KIND_DATA, payload);
     }
 
     #writeFrame(child: BridgeChild, kind: number, payload: Buffer): Promise<void> {
@@ -503,17 +499,10 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
         return operation;
     }
 
-    #clearPendingOffer(sessionId: string): void {
-        const pending = this.#pendingOffers.get(sessionId);
+    #clearPendingTimer(map: Map<string, { timer: NodeJS.Timeout }>, sessionId: string): void {
+        const pending = map.get(sessionId);
         if (pending === undefined) return;
-        this.#pendingOffers.delete(sessionId);
-        clearTimeout(pending.timer);
-    }
-
-    #clearPendingOpen(sessionId: string): void {
-        const pending = this.#pendingOpens.get(sessionId);
-        if (pending === undefined) return;
-        this.#pendingOpens.delete(sessionId);
+        map.delete(sessionId);
         clearTimeout(pending.timer);
     }
 

@@ -138,7 +138,18 @@ export class ControlWebSocketListener implements ControlTransportListener {
                     "get",
                     `${this.#basePath}/webrtc/config`,
                     async (request, response) => {
-                        await this.#handleWebRtcConfig(request, response);
+                        if (!this.#started) {
+                            writeJsonResponse(response, 503, { error: "Service Unavailable" });
+                            return;
+                        }
+                        if ((await this.#requireBrowserAccess(request, response)) === undefined)
+                            return;
+                        const enabled =
+                            this.#webrtc?.enabled === true && this.#webrtcBridge !== undefined;
+                        writeJsonResponse(response, 200, {
+                            enabled,
+                            stunServers: enabled ? [...(this.#webrtc?.stunServers ?? [])] : [],
+                        });
                     },
                 ),
             );
@@ -271,19 +282,6 @@ export class ControlWebSocketListener implements ControlTransportListener {
                 },
                 channel,
             });
-        });
-    }
-
-    async #handleWebRtcConfig(request: IncomingMessage, response: ServerResponse): Promise<void> {
-        if (!this.#started) {
-            writeJsonResponse(response, 503, { error: "Service Unavailable" });
-            return;
-        }
-        if ((await this.#requireBrowserAccess(request, response)) === undefined) return;
-        const enabled = this.#webrtc?.enabled === true && this.#webrtcBridge !== undefined;
-        writeJsonResponse(response, 200, {
-            enabled,
-            stunServers: enabled ? [...(this.#webrtc?.stunServers ?? [])] : [],
         });
     }
 

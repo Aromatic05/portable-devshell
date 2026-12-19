@@ -197,7 +197,12 @@ export function createOperationalOverviewSystemCollection(
     const cpu = normalizeCpuTimes(sample.cpu);
     const previousCpu =
         sample.previousCpu === undefined ? undefined : normalizeCpuTimes(sample.previousCpu);
-    const cpuPercent = calculateCpuPercent(previousCpu, cpu);
+    const cpuTotal = previousCpu === undefined ? cpu.total : cpu.total - previousCpu.total;
+    const cpuIdle = previousCpu === undefined ? cpu.idle : cpu.idle - previousCpu.idle;
+    const cpuPercent =
+        cpuTotal <= 0 || cpuIdle < 0 || cpuIdle > cpuTotal
+            ? undefined
+            : roundPercent(((cpuTotal - cpuIdle) * 100) / cpuTotal);
     const memoryTotalBytes = normalizeBytes(sample.totalMemoryBytes);
     const memoryAvailableBytes = Math.min(memoryTotalBytes, normalizeBytes(sample.freeMemoryBytes));
     const memoryPercent = usedPercent(memoryTotalBytes - memoryAvailableBytes, memoryTotalBytes);
@@ -205,7 +210,10 @@ export function createOperationalOverviewSystemCollection(
         cpuCount: Math.max(1, Math.floor(sample.cpuCount)),
         ...(cpuPercent === undefined ? {} : { cpuPercent }),
         diskPath: sample.diskPath,
-        load1m: normalizeLoad(sample.load1m),
+        load1m:
+            Number.isFinite(sample.load1m) && sample.load1m >= 0
+                ? Math.round(sample.load1m * 100) / 100
+                : undefined,
         memoryAvailableBytes,
         memoryPercent,
         memoryTotalBytes,
@@ -250,16 +258,6 @@ export function createOperationalOverviewSystemCollection(
     return { alerts, system };
 }
 
-function calculateCpuPercent(
-    previous: OperationalOverviewCpuTimes | undefined,
-    current: OperationalOverviewCpuTimes,
-): number | undefined {
-    const total = previous === undefined ? current.total : current.total - previous.total;
-    const idle = previous === undefined ? current.idle : current.idle - previous.idle;
-    if (total <= 0 || idle < 0 || idle > total) return undefined;
-    return roundPercent(((total - idle) * 100) / total);
-}
-
 function normalizeCpuTimes(value: OperationalOverviewCpuTimes): OperationalOverviewCpuTimes {
     return {
         idle: normalizeBytes(value.idle),
@@ -269,10 +267,6 @@ function normalizeCpuTimes(value: OperationalOverviewCpuTimes): OperationalOverv
 
 function normalizeBytes(value: number): number {
     return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
-}
-
-function normalizeLoad(value: number): number | undefined {
-    return Number.isFinite(value) && value >= 0 ? Math.round(value * 100) / 100 : undefined;
 }
 
 function usedPercent(used: number, total: number): number {

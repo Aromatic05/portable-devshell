@@ -219,7 +219,9 @@ export class ControlWebRuntime {
             this.#sessions = nextRuntime.sessions;
             this.#flow = nextRuntime.flow;
             this.#flowUninstall = nextFlowUninstall;
-            await this.#stopRetiredHost(previousHost).catch(reportRetiredWebHostFailure);
+            if (previousHost !== undefined && previousHost !== this.#host) {
+                await previousHost.dispose().catch(reportRetiredWebHostFailure);
+            }
             try {
                 previousFlow?.close();
             } catch (error) {
@@ -344,9 +346,17 @@ export class ControlWebRuntime {
         if (this.#auth.mode !== "oauth2" || publicBaseUrl === undefined) return undefined;
 
         const mcpHost = this.#options.mcp.host;
-        const reused = sameOrigin(publicBaseUrl, this.#options.mcp.publicBaseUrl)
-            ? mcpHost?.oauthProtectedResource
-            : undefined;
+        let sameMcpOrigin = false;
+        if (this.#options.mcp.publicBaseUrl !== undefined) {
+            try {
+                sameMcpOrigin =
+                    new URL(publicBaseUrl).origin ===
+                    new URL(this.#options.mcp.publicBaseUrl).origin;
+            } catch {
+                sameMcpOrigin = false;
+            }
+        }
+        const reused = sameMcpOrigin ? mcpHost?.oauthProtectedResource : undefined;
         const providerConfig = {
             documentationUrl: this.#auth.oauth2.documentationUrl,
             requiredScopes: [...this.#auth.oauth2.requiredScopes],
@@ -427,12 +437,6 @@ export class ControlWebRuntime {
             throw new AggregateError(failures, "Web Host rollback was incomplete.");
     }
 
-    async #stopRetiredHost(host: HttpHost | undefined): Promise<void> {
-        if (host !== undefined && host !== this.#host) {
-            await host.dispose();
-        }
-    }
-
     #applyConfig(config: ControlConfig): void {
         this.#webConfig = config.web;
         this.#mcpConfig = config.mcp;
@@ -441,29 +445,16 @@ export class ControlWebRuntime {
         this.#enabled = config.web.enabled;
         this.#network = config.network;
         this.#publicBaseUrl = config.web.enabled ? config.web.publicBaseUrl : undefined;
-        this.#trustProxy = shouldTrustWebProxy(config);
-    }
-}
-
-function shouldTrustWebProxy(config: ControlConfig): boolean {
-    if (config.network?.mode === "unified") {
-        return true;
-    }
-    const host = config.web.listenHost
-        .trim()
-        .toLowerCase()
-        .replace(/^\[|\]$/gu, "");
-    return (
-        host === "127.0.0.1" || host === "::1" || host === "localhost" || host.startsWith("127.")
-    );
-}
-
-function sameOrigin(left: string | undefined, right: string | undefined): boolean {
-    if (left === undefined || right === undefined) return false;
-    try {
-        return new URL(left).origin === new URL(right).origin;
-    } catch {
-        return false;
+        const host = config.web.listenHost
+            .trim()
+            .toLowerCase()
+            .replace(/^\[|\]$/gu, "");
+        this.#trustProxy =
+            config.network?.mode === "unified" ||
+            host === "127.0.0.1" ||
+            host === "::1" ||
+            host === "localhost" ||
+            host.startsWith("127.");
     }
 }
 

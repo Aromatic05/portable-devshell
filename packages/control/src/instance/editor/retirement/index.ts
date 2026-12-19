@@ -6,9 +6,12 @@ import {
     type JsonValue,
 } from "@portable-devshell/shared";
 import type { Instance } from "@portable-devshell/core";
-import { InstanceRetirementHooks } from "./Hooks.js";
 import type { InstanceEditorCoordinatorOptions } from "../Options.js";
-import { warnCommittedCleanupFailures, type InstanceCleanupDebt } from "./Debt.js";
+import {
+    InstanceRetirementHooks,
+    warnCommittedCleanupFailures,
+    type InstanceCleanupDebt,
+} from "./Debt.js";
 
 export function assertInstanceDeletable(
     _instanceName: string,

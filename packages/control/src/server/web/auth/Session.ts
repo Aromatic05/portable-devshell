@@ -91,7 +91,8 @@ export class ControlWebSessionService {
             });
         });
         const removeDelete = http.registerRawRoute("delete", sessionPath, (request, response) => {
-            this.#revoke(request);
+            const token = Http.readCookie(request.headers.cookie, SESSION_COOKIE_NAME);
+            if (token !== undefined) this.#deleteSession(token);
             response.setHeader("Set-Cookie", this.#cookie("", 0));
             writeNoContent(response);
         });
@@ -220,25 +221,20 @@ export class ControlWebSessionService {
             writeJsonError(response, 400, "Invalid JSON body.");
             return;
         }
-        if (code === undefined || code.length === 0 || !this.#consumePairCode(code)) {
+        let matchedKey: string | undefined;
+        if (code !== undefined && code.length > 0) {
+            this.#prunePairCodes();
+            for (const stored of this.#pairCodes.keys()) {
+                if (Http.constantTimeEquals(code, stored)) matchedKey = stored;
+            }
+        }
+        if (matchedKey === undefined) {
             writeJsonError(response, 401, "Invalid or expired pairing code.");
             return;
         }
+        this.#pairCodes.delete(matchedKey);
         this.setSessionCookie(response);
         Http.writeJson(response, 200, { auth: this.#auth.mode, authenticated: true });
-    }
-
-    #consumePairCode(candidate: string): boolean {
-        this.#prunePairCodes();
-        let matchedKey: string | undefined;
-        for (const stored of this.#pairCodes.keys()) {
-            if (Http.constantTimeEquals(candidate, stored)) {
-                matchedKey = stored;
-            }
-        }
-        if (matchedKey === undefined) return false;
-        this.#pairCodes.delete(matchedKey);
-        return true;
     }
 
     #prunePairCodes(): void {
@@ -292,13 +288,6 @@ export class ControlWebSessionService {
         }, delay);
         timer.unref?.();
         this.#expiryTimers.set(token, timer);
-    }
-
-    #revoke(request: IncomingMessage): void {
-        const token = Http.readCookie(request.headers.cookie, SESSION_COOKIE_NAME);
-        if (token !== undefined) {
-            this.#deleteSession(token);
-        }
     }
 
     #prune(): void {
