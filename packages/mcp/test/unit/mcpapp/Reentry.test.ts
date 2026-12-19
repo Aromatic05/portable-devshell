@@ -6,7 +6,7 @@ import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.t
 import { GoalService } from "../../../../core/src/task/goal/index.ts";
 import { mcpAppReentryDefinition } from "../../../../core/src/instance/mcpapp/Definition.ts";
 import { installMcpAppReentry } from "../../../../core/src/instance/mcpapp/Reentry.ts";
-import { McpEndpoint } from "../../../src/endpoint/Endpoint.ts";
+import { McpEndpoint } from "../../support/TestEndpoint.ts";
 import { McpAppActionStore } from "../../../src/mcpapp/ActionStore.ts";
 import { createTestContextRuntime } from "../../ContextRuntime.ts";
 import { TestToolSource } from "../../support/ToolSource.ts";

@@ -24,8 +24,8 @@ import type { EventStreamPort } from "../../shared/src/client/Stream.ts";
 import {
     McpEndpointDispatch,
     type McpEndpointDispatchOptions,
-} from "../src/endpoint/dispatch/Dispatch.ts";
-import { McpEndpoint, type McpEndpointOptions } from "../src/endpoint/Endpoint.ts";
+} from "../src/protocol/dispatch/Dispatch.ts";
+import { McpEndpoint, type McpEndpointOptions } from "./support/TestEndpoint.ts";
 import { McpHost } from "../src/server/Host.ts";
 import { McpServer } from "../src/server/index.ts";
 import { HttpHost } from "../src/testing/Http.ts";

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { asInstanceName, type ToolCallApi } from "@portable-devshell/shared";
 import { mcpAppActionDefinition } from "../../../../core/src/instance/mcpapp/Definition.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
-import { McpEndpoint } from "../../../src/endpoint/Endpoint.ts";
+import { McpEndpoint } from "../../support/TestEndpoint.ts";
 import { McpAppActionStore } from "../../../src/mcpapp/ActionStore.ts";
 import { createTestContextRuntime } from "../../ContextRuntime.ts";
 import { TestToolSource } from "../../support/ToolSource.ts";

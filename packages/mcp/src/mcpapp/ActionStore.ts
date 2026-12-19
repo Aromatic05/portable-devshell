@@ -111,16 +111,7 @@ export class McpAppActionStore {
         instance: string,
         resolved: McpAppResolvedAction,
     ): Promise<McpAppActionReceipt> {
-        return (await this.#change(resolved.actionId, (current) => {
-            if (current !== undefined) return current;
-            return this.#record({
-                actionId: resolved.actionId,
-                ctxId,
-                instance,
-                resolved,
-                status: "prepared",
-            });
-        }))!;
+        return (await this.prepareOnce(ctxId, instance, resolved)).receipt;
     }
 
     /** Reserve a receipt once across all endpoints sharing this store. */
@@ -141,13 +132,7 @@ export class McpAppActionStore {
                 resolved,
                 status: "prepared",
             });
-            this.#receipts.set(resolved.actionId, receipt);
-            try {
-                await this.#persist();
-            } catch (error) {
-                this.#receipts.delete(resolved.actionId);
-                throw error;
-            }
+            await this.#persistEntry(resolved.actionId, undefined, receipt);
             return { receipt: structuredClone(receipt), created: true };
         });
     }
@@ -334,9 +319,7 @@ export class McpAppActionStore {
     }
 
     async #suppress(matches: (receipt: McpAppActionReceipt) => boolean): Promise<void> {
-        await this.#run(async () => {
-            this.#assertInitialized();
-            const previous = new Map(this.#receipts);
+        await this.#persistBatch(() => {
             let changed = false;
             for (const [id, receipt] of this.#receipts) {
                 if (
@@ -348,14 +331,7 @@ export class McpAppActionStore {
                     changed = true;
                 }
             }
-            if (!changed) return;
-            try {
-                await this.#persist();
-            } catch (error) {
-                this.#receipts.clear();
-                for (const [id, receipt] of previous) this.#receipts.set(id, receipt);
-                throw error;
-            }
+            return changed;
         });
     }
 
@@ -392,16 +368,27 @@ export class McpAppActionStore {
     }
 
     async #revoke(matches: (receipt: McpAppActionReceipt) => boolean): Promise<void> {
+        const revokedIds: string[] = [];
+        await this.#persistBatch(
+            () => {
+                for (const [id, receipt] of this.#receipts)
+                    if (matches(receipt)) {
+                        this.#receipts.delete(id);
+                        revokedIds.push(id);
+                    }
+                return revokedIds.length > 0;
+            },
+            () => {
+                for (const id of revokedIds) this.#liveClaims.delete(id);
+            },
+        );
+    }
+
+    async #persistBatch(mutate: () => boolean, afterPersist?: () => void): Promise<void> {
         await this.#run(async () => {
             this.#assertInitialized();
             const previous = new Map(this.#receipts);
-            const revokedIds: string[] = [];
-            for (const [id, receipt] of this.#receipts)
-                if (matches(receipt)) {
-                    this.#receipts.delete(id);
-                    revokedIds.push(id);
-                }
-            if (revokedIds.length === 0) return;
+            if (!mutate()) return;
             try {
                 await this.#persist();
             } catch (error) {
@@ -409,7 +396,7 @@ export class McpAppActionStore {
                 for (const [id, receipt] of previous) this.#receipts.set(id, receipt);
                 throw error;
             }
-            for (const id of revokedIds) this.#liveClaims.delete(id);
+            afterPersist?.();
         });
     }
 
@@ -425,13 +412,7 @@ export class McpAppActionStore {
             const next = update(current);
             if (next === undefined) return undefined;
             if (next === current) return structuredClone(current);
-            this.#receipts.set(actionId, next);
-            try {
-                await this.#persist();
-            } catch (error) {
-                this.#receipts.set(actionId, current);
-                throw error;
-            }
+            await this.#persistEntry(actionId, current, next);
             return structuredClone(next);
         });
     }
@@ -446,16 +427,24 @@ export class McpAppActionStore {
             const after = update(before === undefined ? undefined : structuredClone(before));
             if (after === undefined)
                 return before === undefined ? undefined : structuredClone(before);
-            this.#receipts.set(actionId, after);
-            try {
-                await this.#persist();
-            } catch (error) {
-                if (before === undefined) this.#receipts.delete(actionId);
-                else this.#receipts.set(actionId, before);
-                throw error;
-            }
+            await this.#persistEntry(actionId, before, after);
             return structuredClone(after);
         });
+    }
+
+    async #persistEntry(
+        actionId: string,
+        before: McpAppActionReceipt | undefined,
+        after: McpAppActionReceipt,
+    ): Promise<void> {
+        this.#receipts.set(actionId, after);
+        try {
+            await this.#persist();
+        } catch (error) {
+            if (before === undefined) this.#receipts.delete(actionId);
+            else this.#receipts.set(actionId, before);
+            throw error;
+        }
     }
 
     #record(receipt: Omit<McpAppActionReceipt, "updatedAt">): McpAppActionReceipt {

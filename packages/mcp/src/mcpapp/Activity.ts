@@ -1,4 +1,5 @@
 import {
+    Input,
     type ArtifactImageContent,
     type ArtifactTransport,
     type ProcessTransport,
@@ -48,58 +49,46 @@ function protect(text: string, limit: number): string {
 }
 
 function object(value: unknown): Record<string, unknown> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? (value as Record<string, unknown>)
-        : undefined;
+    return Input.isRecord(value) ? value : undefined;
 }
 
-function safeValue(value: unknown, depth = 0): unknown {
-    if (typeof value === "string") return protect(value, 4_000);
-    if (depth >= 5) return "[nested value]";
-    if (Array.isArray(value))
-        return [
-            ...value.slice(0, 12).map((entry) => safeValue(entry, depth + 1)),
-            ...(value.length > 12 ? [`… ${value.length - 12} more entries`] : []),
-        ];
-    const data = object(value);
-    if (!data) return value;
-    return Object.fromEntries(
-        Object.entries(data)
-            .slice(0, 24)
-            .map(([key, entry]) => [
-                key,
-                isPresentationSecretKey(key)
-                    ? "[redacted]"
-                    : isPresentationBinaryPayload(key, entry)
-                      ? "[binary payload omitted]"
-                      : safeValue(entry, depth + 1),
-            ]),
-    );
-}
-
-function presentationValue(value: unknown, maximum: number): unknown {
-    let remaining = maximum;
+function sanitizeValue(
+    value: unknown,
+    options: {
+        maxDepth: number;
+        maxArray: number;
+        maxKeys: number;
+        morePrefix: string;
+        budget?: number;
+    },
+): unknown {
+    let remaining = options.budget;
     const visit = (entry: unknown, depth: number): unknown => {
-        if (remaining <= 0) return "[presentation limit reached]";
+        if (remaining !== undefined && remaining <= 0) return "[presentation limit reached]";
         if (typeof entry === "string") {
-            const text = protect(entry, Math.min(remaining, 4_000));
-            remaining -= text.length;
+            const text = protect(
+                entry,
+                remaining === undefined ? 4_000 : Math.min(remaining, 4_000),
+            );
+            if (remaining !== undefined) remaining -= text.length;
             return text;
         }
-        if (depth >= 6) return "[nested value]";
+        if (depth >= options.maxDepth) return "[nested value]";
         if (Array.isArray(entry)) {
             return [
-                ...entry.slice(0, 32).map((item) => visit(item, depth + 1)),
-                ...(entry.length > 32 ? [`${entry.length - 32} more entries`] : []),
+                ...entry.slice(0, options.maxArray).map((item) => visit(item, depth + 1)),
+                ...(entry.length > options.maxArray
+                    ? [`${options.morePrefix}${entry.length - options.maxArray} more entries`]
+                    : []),
             ];
         }
         const data = object(entry);
         if (!data) return entry;
         return Object.fromEntries(
             Object.entries(data)
-                .slice(0, 36)
+                .slice(0, options.maxKeys)
                 .map(([key, item]) => {
-                    remaining -= key.length;
+                    if (remaining !== undefined) remaining -= key.length;
                     if (isPresentationSecretKey(key)) return [key, "[redacted]"];
                     // Native image payloads never cross the Live audit boundary.
                     if (isPresentationBinaryPayload(key, item))
@@ -110,6 +99,12 @@ function presentationValue(value: unknown, maximum: number): unknown {
     };
     return visit(value, 0);
 }
+
+const safeValue = (value: unknown) =>
+    sanitizeValue(value, { maxDepth: 5, maxArray: 12, maxKeys: 24, morePrefix: "… " });
+
+const presentationValue = (value: unknown, budget: number) =>
+    sanitizeValue(value, { maxDepth: 6, maxArray: 32, maxKeys: 36, morePrefix: "", budget });
 
 function target(record: ToolCallRecord): string | undefined {
     const input = object(record.input);

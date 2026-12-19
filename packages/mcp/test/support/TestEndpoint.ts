@@ -3,11 +3,11 @@ import type { JsonValue } from "@portable-devshell/shared";
 import {
     McpEndpoint as ProtocolEndpoint,
     type McpEndpointOptions as ProtocolOptions,
-} from "../protocol/Endpoint.js";
-import { McpAppCall } from "../mcpapp/Call.js";
-import { McpAppActionStore } from "../mcpapp/ActionStore.js";
-import type { createMcpAppViewModel } from "../mcpapp/ViewModel.js";
-import type { McpEndpointCallContext } from "../protocol/Api.js";
+} from "../../src/protocol/Endpoint.ts";
+import { McpAppCall } from "../../src/mcpapp/Call.ts";
+import { McpAppActionStore } from "../../src/mcpapp/ActionStore.ts";
+import type { createMcpAppViewModel } from "../../src/mcpapp/ViewModel.ts";
+import type { McpEndpointCallContext } from "../../src/protocol/Api.ts";
 
 export interface McpEndpointOptions extends ProtocolOptions {
     mcpAppBootstrap?: (
@@ -50,4 +50,4 @@ export class McpEndpoint extends ProtocolEndpoint {
         });
     }
 }
-export { McpNativeToolResult, type McpEndpointResult } from "../protocol/Endpoint.js";
+export { McpNativeToolResult, type McpEndpointResult } from "../../src/protocol/Endpoint.ts";

@@ -1,7 +1,6 @@
 import { McpProtocolRuntime } from "./protocol/index.js";
 
 export * from "./oauth/Config.js";
-export * from "./oauth/Middleware.js";
 export * from "./oauth/Provider.js";
 export * from "./oauth/Route.js";
 export * from "./oauth/interaction/Approval.js";
@@ -20,6 +19,6 @@ export * from "./protocol/tool/Schema.js";
 export { McpProtocolRuntime };
 export { HttpHost } from "./testing/Http.js";
 
-export * from "./mcpapp/app/App.js";
+export * from "./mcpapp/app/Resource.js";
 export * from "./mcpapp/app/Lease.js";
 export * from "./mcpapp/app/Presence.js";
