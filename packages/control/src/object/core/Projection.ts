@@ -156,6 +156,10 @@ export class SpaceProjection {
                     masks: new Set(),
                 })
                 .get(ctxId)!;
+        const wrapRef = <T extends ObjectRef>(value: T) => {
+            const refId = `ref-${++this.#refSeq}`;
+            return Object.freeze({ ref: freezeCompact<T>(value), refId });
+        };
         if (ref.kind === "bind-control") {
             assertValidSegmentOrThrow(ref.objectId);
             if (ref.objectId === "contexts")
@@ -165,21 +169,15 @@ export class SpaceProjection {
                     'Control object "contexts" cannot be mounted into a Context space.',
                     { ctxId, objectId: ref.objectId },
                 );
-            const refId = `ref-${++this.#refSeq}`;
-            state.bindControls.set(
-                ref.objectId,
-                Object.freeze({
-                    ref: freezeCompact<Extract<ObjectRef, { kind: "bind-control" }>>({
-                        createdAt: ref.createdAt,
-                        kind: "bind-control",
-                        objectId: ref.objectId,
-                        permission: freezeCapabilityPermission(ref.permission),
-                    }),
-                    refId,
-                }),
-            );
+            const entry = wrapRef<Extract<ObjectRef, { kind: "bind-control" }>>({
+                createdAt: ref.createdAt,
+                kind: "bind-control",
+                objectId: ref.objectId,
+                permission: freezeCapabilityPermission(ref.permission),
+            });
+            state.bindControls.set(ref.objectId, entry);
             this.#commitPolicyChange(ctxId);
-            return refId;
+            return entry.refId;
         }
         const targetId = assertValidTargetUuid(ref.targetInstanceId);
         if (ref.kind === "mask") {
@@ -199,42 +197,30 @@ export class SpaceProjection {
                 `Instance ${targetId} is permanently masked in context ${ctxId}.`,
                 { ctxId, targetInstanceId: targetId },
             );
-        const refId = `ref-${++this.#refSeq}`;
+        let refId: string;
         if (ref.kind === "bind-bundle") {
             if (ref.alias !== undefined) this.#assertValidAlias(ctxId, targetId, ref.alias, state);
-            state.bindBundles.set(
-                targetId,
-                Object.freeze({
-                    ref: freezeCompact<Extract<ObjectRef, { kind: "bind-bundle" }>>({
-                        alias: ref.alias,
-                        createdAt: ref.createdAt,
-                        kind: "bind-bundle",
-                        permission: ref.permission
-                            ? freezeBundlePermission(ref.permission)
-                            : undefined,
-                        targetInstanceId: targetId,
-                        workspace: ref.workspace,
-                    }),
-                    refId,
-                }),
-            );
+            const entry = wrapRef<Extract<ObjectRef, { kind: "bind-bundle" }>>({
+                alias: ref.alias,
+                createdAt: ref.createdAt,
+                kind: "bind-bundle",
+                permission: ref.permission ? freezeBundlePermission(ref.permission) : undefined,
+                targetInstanceId: targetId,
+                workspace: ref.workspace,
+            });
+            state.bindBundles.set(targetId, entry);
+            refId = entry.refId;
         } else {
             assertValidSegmentOrThrow(ref.capabilityId);
-            state.bindCapabilities.set(
-                `${targetId}:${ref.capabilityId}`,
-                Object.freeze({
-                    ref: freezeCompact<Extract<ObjectRef, { kind: "bind-capability" }>>({
-                        capabilityId: ref.capabilityId,
-                        createdAt: ref.createdAt,
-                        kind: "bind-capability",
-                        permission: ref.permission
-                            ? freezeCapabilityPermission(ref.permission)
-                            : undefined,
-                        targetInstanceId: targetId,
-                    }),
-                    refId,
-                }),
-            );
+            const entry = wrapRef<Extract<ObjectRef, { kind: "bind-capability" }>>({
+                capabilityId: ref.capabilityId,
+                createdAt: ref.createdAt,
+                kind: "bind-capability",
+                permission: ref.permission ? freezeCapabilityPermission(ref.permission) : undefined,
+                targetInstanceId: targetId,
+            });
+            state.bindCapabilities.set(`${targetId}:${ref.capabilityId}`, entry);
+            refId = entry.refId;
         }
         this.#setReverseIndex(targetId, ctxId, true);
         this.#commitPolicyChange(ctxId, targetId);

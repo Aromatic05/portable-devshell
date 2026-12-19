@@ -1,4 +1,5 @@
 import {
+    Input,
     configInputError,
     defaultConfigNormalizeContext,
     normalizeConfigInstanceDraft,
@@ -113,82 +114,62 @@ export function normalizeInstanceCreateDraft(
 }
 
 export function summarizeInstanceCreate(instance: ControlInstanceConfig): InstanceCreateSummary {
-    return {
-        ...(instance.approvalPolicy === undefined
-            ? {}
-            : { approvalPolicy: structuredClone(instance.approvalPolicy) }),
-        ...(instance.container === undefined
-            ? {}
-            : {
-                  container: (() => {
-                      const copy = structuredClone(instance.container);
-                      if ("env" in copy && copy.env !== undefined) {
-                          copy.env = redactSecretRecord(copy.env);
-                      }
-                      return copy;
-                  })(),
-              }),
-        ...(instance.dockerBinary === undefined ? {} : { dockerBinary: instance.dockerBinary }),
-        ...(instance.env === undefined ? {} : { env: redactSecretRecord(instance.env) }),
-        ...(instance.execution === undefined
-            ? {}
-            : { execution: redactExecution(instance.execution) }),
-        ...(instance.logs === undefined ? {} : { logs: { ...instance.logs } }),
-        ...(instance.podmanBinary === undefined ? {} : { podmanBinary: instance.podmanBinary }),
+    const container =
+        instance.container === undefined ? undefined : structuredClone(instance.container);
+    if (container !== undefined && "env" in container && container.env !== undefined) {
+        container.env = redactSecretRecord(container.env);
+    }
+    return Input.compact({
+        approvalPolicy:
+            instance.approvalPolicy === undefined
+                ? undefined
+                : structuredClone(instance.approvalPolicy),
+        container,
+        dockerBinary: instance.dockerBinary,
         enabled: instance.enabled,
+        env: instance.env === undefined ? undefined : redactSecretRecord(instance.env),
+        execution:
+            instance.execution === undefined ? undefined : redactExecution(instance.execution),
+        logs: instance.logs === undefined ? undefined : { ...instance.logs },
         mcp: {
-            auth: {
+            auth: Input.compact({
                 mode: instance.mcp.auth.mode,
-                ...(instance.mcp.auth.mode === "oauth2"
-                    ? { oauth2: structuredClone(instance.mcp.auth.oauth2) }
-                    : {}),
-            },
+                oauth2:
+                    instance.mcp.auth.mode === "oauth2"
+                        ? structuredClone(instance.mcp.auth.oauth2)
+                        : undefined,
+            }),
             enabled: instance.mcp.enabled,
             path: instance.mcp.path,
         },
         name: instance.name,
+        podmanBinary: instance.podmanBinary,
         provider: instance.provider,
-        security: {
-            ...(instance.security.control === undefined
-                ? {}
-                : {
-                      control: {
-                          ...(instance.security.control.instances === undefined
-                              ? {}
-                              : {
-                                    instances: [...instance.security.control.instances],
-                                }),
-                      },
-                  }),
+        security: Input.compact({
+            control:
+                instance.security.control === undefined
+                    ? undefined
+                    : Input.compact({
+                          instances:
+                              instance.security.control.instances === undefined
+                                  ? undefined
+                                  : [...instance.security.control.instances],
+                      }),
             mode: instance.security.mode,
             remote: [...resolveRemoteInstanceAcl(instance.security.remote)],
-        },
-        ...(instance.ssh === undefined ? {} : { ssh: { ...instance.ssh } }),
-        ...(instance.tools === undefined ? {} : { tools: structuredClone(instance.tools) }),
-    };
+        }),
+        ssh: instance.ssh === undefined ? undefined : { ...instance.ssh },
+        tools: instance.tools === undefined ? undefined : structuredClone(instance.tools),
+    }) as InstanceCreateSummary;
 }
 
 function redactExecution(
     execution: NonNullable<ControlInstanceConfig["execution"]>,
 ): NonNullable<ControlInstanceConfig["execution"]> {
-    return {
-        ...(execution.environment === undefined
-            ? {}
-            : {
-                  environment: execution.environment.map((entry) => ({
-                      ...entry,
-                      content: "********",
-                  })),
-              }),
-        ...(execution.sandbox === undefined
-            ? {}
-            : {
-                  sandbox: {
-                      ...execution.sandbox,
-                      content: "********",
-                  },
-              }),
-    };
+    return Input.compact({
+        environment: execution.environment?.map((entry) => ({ ...entry, content: "********" })),
+        sandbox: execution.sandbox && { ...execution.sandbox, content: "********" },
+    });
 }
 
 function redactSecretRecord(record: Record<string, string>): Record<string, string> {

@@ -11,11 +11,7 @@ import {
 } from "@portable-devshell/shared";
 import type { ContextApi } from "../../context/Api.js";
 import type { InstanceRegistry } from "../../instance/Api.js";
-import type {
-    CodeExecutionPrincipal,
-    CodeInstanceTargetResolution,
-    CodeMethodInvocationContext,
-} from "../Api.js";
+import type { CodeExecutionPrincipal, CodeMethodInvocationContext } from "../Api.js";
 
 export type CodeTargetRouting = ReturnType<typeof createCodeTargetRouting>;
 
@@ -303,7 +299,7 @@ export function createCodeTargetRouting(
             activeWorkspace: string | undefined,
             signal: AbortSignal,
         ): NonNullable<CodeMethodInvocationContext["resolveInstanceTarget"]> {
-            return async (target, opts): Promise<CodeInstanceTargetResolution | undefined> => {
+            return async (target, opts) => {
                 if (target === "host" || !active) return undefined;
                 if (target === "current" || target === active) {
                     const ok = await assertAvailable(principal.ctxId, active).then(

@@ -192,28 +192,11 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             send: (message) => this.#send(message),
         });
         this.#dispatcher = new SandboxCapabilityDispatcher({
-            artifacts: options.artifacts,
-            assets: options.assets,
-            ...(options.config === undefined ? {} : { config: options.config }),
-            ...(options.configCore === undefined ? {} : { configCore: options.configCore }),
-            contextObserve: options.contextObserve,
-            ...(options.database === undefined ? {} : { database: options.database }),
-            instanceEventPublish: options.instanceEventPublish,
-            instanceManage: options.instanceManage,
-            instanceObserve: options.instanceObserve,
-            ...(options.isInstanceMasked === undefined
-                ? {}
-                : { isInstanceMasked: options.isInstanceMasked }),
+            ...options,
             processes: this.#processes,
-            ...(options.resolveInstancePolicy === undefined
-                ? {}
-                : { resolveInstancePolicy: options.resolveInstancePolicy }),
             resolveInvocationToken: (token) => this.#invocations.resolveToken(token),
-            ...(options.secrets === undefined ? {} : { secrets: options.secrets }),
             send: (message) => this.#send(message),
-            ...(options.objects === undefined ? {} : { objects: options.objects }),
             sessions: this.#sessions,
-            toolCallHistory: options.toolCallHistory,
             workerProcesses: this.#workerProcesses,
         });
         this.#invocations = new SandboxInvocationTracker({

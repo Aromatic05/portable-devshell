@@ -6,10 +6,18 @@ import {
     createToolTransport,
     extractToolResultPresentation,
     toConfigView,
+    type ControlConfig,
     type ControlInstanceAdminOperation,
     type Endpoint,
     type JsonValue,
 } from "@portable-devshell/shared";
+import type { ContextApi } from "../../context/Api.js";
+import type { ExtensionControlPort } from "../../extension/Api.js";
+import type {
+    InstanceCreatePort,
+    InstanceEditorPort,
+    InstanceRegistry,
+} from "../../instance/Api.js";
 import {
     compileCapabilityToCodeObject,
     compileCapabilityToObjectDefinition,
@@ -27,12 +35,10 @@ import type {
     CodeMethodInvocationContext,
     CodeObjectDescriptor,
     CodeObjectProvider,
-    ControlCodeObjectProviderOptions,
     ObjectCoreRuntime,
     ObjectDefinition,
     ObjectMethodDescriptor,
     Principal,
-    ToolCallCodeObjectProviderOptions,
 } from "../Api.js";
 import { evaluateCapabilityMethodAccess } from "../core/Dispatcher.js";
 import { createCodeTargetRouting } from "../sandbox/TargetRouting.js";
@@ -194,9 +200,16 @@ function redactModelInstanceIdentity(value: JsonValue, rawName: string, label: s
     return next;
 }
 
-export function createControlCodeObjectProvider(
-    options: ControlCodeObjectProviderOptions,
-): CodeObjectProvider {
+export function createControlCodeObjectProvider(options: {
+    readonly config?: () => ControlConfig;
+    readonly contexts?: ContextApi;
+    readonly endpoint: Endpoint;
+    readonly extensionControl?: ExtensionControlPort;
+    readonly instanceCreate?: InstanceCreatePort;
+    readonly instanceEditor?: InstanceEditorPort;
+    readonly instances: InstanceRegistry;
+    readonly objectCore?: ObjectCoreRuntime;
+}): CodeObjectProvider {
     const targets = createCodeTargetRouting(
         Input.compact({
             config: options.config,
@@ -749,7 +762,7 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
     readonly #endpoint: Endpoint;
     readonly #toolRegistry: ToolCallRegistry;
 
-    constructor(options: ToolCallCodeObjectProviderOptions) {
+    constructor(options: { readonly endpoint: Endpoint; readonly toolRegistry: ToolCallRegistry }) {
         this.#endpoint = options.endpoint;
         this.#toolRegistry = options.toolRegistry;
     }

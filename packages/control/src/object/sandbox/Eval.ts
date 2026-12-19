@@ -14,14 +14,16 @@ import {
 } from "@portable-devshell/shared";
 
 import { resolveDefaultLocalInstance } from "../../extension/Public.js";
+import type { ContextApi } from "../../context/Api.js";
 import type { InstanceRegistry } from "../../instance/Api.js";
 import type {
-    CodeEvalOptions,
     CodeExecutionPrincipal,
     CodeObjectDescriptor,
     CodeObjectProvider,
+    CodePort,
     CodeRuntime,
-    CodeServiceOptions,
+    ObjectCoreRuntime,
+    QuickJsEngineLimits,
 } from "../Api.js";
 import { HandleSession } from "../core/Lease.js";
 import { validateMethodCallInput } from "../core/Projection.js";
@@ -76,7 +78,17 @@ export class CodeService implements CodeRuntime {
     readonly #instances?: InstanceRegistry;
     readonly #targets: CodeTargetRouting;
 
-    constructor(options: CodeServiceOptions = {}) {
+    constructor(
+        options: {
+            readonly config?: () => ControlConfig;
+            readonly contexts?: ContextApi;
+            readonly endpoint?: Endpoint;
+            readonly instances?: InstanceRegistry;
+            readonly limits?: Partial<QuickJsEngineLimits>;
+            readonly objectCore?: ObjectCoreRuntime;
+            readonly providers?: readonly CodeObjectProvider[];
+        } = {},
+    ) {
         this.#providers = new Set(options.providers);
         this.#config = options.config;
         this.#endpoint = options.endpoint;
@@ -127,7 +139,10 @@ export class CodeService implements CodeRuntime {
         return this.#cachedGrammar.grammar;
     }
 
-    async eval(request: CodeEvalRequest, options: CodeEvalOptions): Promise<CodeEvalResult> {
+    async eval(
+        request: CodeEvalRequest,
+        options: Parameters<CodePort["eval"]>[1],
+    ): Promise<CodeEvalResult> {
         const callId = `code_${randomUUID()}`;
         const { principal } = options;
         const workingDirectory = request.workingDirectory ?? principal.workingDirectory;

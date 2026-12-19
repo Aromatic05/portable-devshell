@@ -1,10 +1,18 @@
-import { deriveLegacyInstanceUuid, type ControlInstanceConfig } from "@portable-devshell/shared";
+import {
+    deriveLegacyInstanceUuid,
+    type ControlConfig,
+    type ControlInstanceConfig,
+    type Endpoint,
+} from "@portable-devshell/shared";
+import type { ContextApi } from "../context/Api.js";
+import type { ExtensionControlPort } from "../extension/Api.js";
+import type { InstanceCreatePort, InstanceEditorPort, InstanceRegistry } from "../instance/Api.js";
+import type { ToolCallRegistry } from "../toolcall/Api.js";
 import type {
     CodeObjectProvider,
     CodeRuntime,
-    CreateCodeRuntimeOptions,
-    CreateObjectCoreOptions,
     ObjectCoreRuntime,
+    QuickJsEngineLimits,
 } from "./Api.js";
 import { ObjectDispatcher } from "./core/Dispatcher.js";
 import { RevocationLeaseManager } from "./core/Lease.js";
@@ -16,7 +24,7 @@ import {
     ToolCallCodeObjectProvider,
 } from "./route/Providers.js";
 import { CodeService } from "./sandbox/Eval.js";
-import type { ObjectDefinition, ObjectMethodDescriptor } from "./Types.js";
+import type { ObjectAuthAuditEvent, ObjectDefinition, ObjectMethodDescriptor } from "./Types.js";
 
 export {
     CONTROL_ROOT_UUID,
@@ -111,7 +119,13 @@ export function openRegistryState<T>(
     return registry.ensureState<T>(path, definitionId, initial, "sqlite");
 }
 
-export function createObjectCore(options: CreateObjectCoreOptions = {}): ObjectCoreRuntime {
+export function createObjectCore(
+    options: {
+        readonly database?: string;
+        readonly historyLimit?: number;
+        readonly onAuthAudit?: (event: ObjectAuthAuditEvent) => void;
+    } = {},
+): ObjectCoreRuntime {
     const registry = new ObjectRegistry(options.database, {
         ...(options.historyLimit === undefined ? {} : { historyLimit: options.historyLimit }),
     });
@@ -136,7 +150,19 @@ export function createObjectCore(options: CreateObjectCoreOptions = {}): ObjectC
     };
 }
 
-export function createCodeRuntime(options: CreateCodeRuntimeOptions): CodeRuntime {
+export function createCodeRuntime(options: {
+    readonly config?: () => ControlConfig;
+    readonly contexts?: ContextApi;
+    readonly endpoint: Endpoint;
+    readonly extensionControl?: ExtensionControlPort;
+    readonly instanceCreate?: InstanceCreatePort;
+    readonly instanceEditor?: InstanceEditorPort;
+    readonly instances: InstanceRegistry;
+    readonly limits?: Partial<QuickJsEngineLimits>;
+    readonly objectCore?: ObjectCoreRuntime;
+    readonly providers?: readonly CodeObjectProvider[];
+    readonly toolRegistry: ToolCallRegistry;
+}): CodeRuntime {
     const providers: CodeObjectProvider[] = [
         new ToolCallCodeObjectProvider({
             endpoint: options.endpoint,

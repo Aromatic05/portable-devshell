@@ -4,20 +4,13 @@ import type {
     CodeEvalRequest,
     CodeEvalResult,
     CodeLogEntry,
-    ControlConfig,
-    Endpoint,
     JsonValue,
 } from "@portable-devshell/shared";
 
-import type { ContextApi } from "../context/Api.js";
-import type { ExtensionControlPort } from "../extension/Api.js";
-import type { InstanceCreatePort, InstanceEditorPort, InstanceRegistry } from "../instance/Api.js";
-import type { ToolCallRegistry } from "../toolcall/Api.js";
 import type { ObjectDispatcher } from "./core/Dispatcher.js";
 import type { RevocationLeaseManager } from "./core/Lease.js";
 import type { SpaceProjection } from "./core/Projection.js";
 import type { ObjectRegistry } from "./core/Registry.js";
-import type { ObjectAuthAuditEvent } from "./Types.js";
 
 export type * from "./Types.js";
 export type * from "./core/Registry.js";
@@ -29,12 +22,6 @@ export type * from "./route/CodeRoute.js";
 export type * from "./sandbox/TargetRouting.js";
 export type { StreamEvent, StreamNode, StreamReadResult, StreamRetention } from "./core/Storage.js";
 
-export interface CreateObjectCoreOptions {
-    readonly database?: string;
-    readonly historyLimit?: number;
-    readonly onAuthAudit?: (event: ObjectAuthAuditEvent) => void;
-}
-
 export interface ObjectCoreRuntime {
     readonly dispatcher: ObjectDispatcher;
     readonly leases: RevocationLeaseManager;
@@ -44,7 +31,6 @@ export interface ObjectCoreRuntime {
 }
 
 export type CodeAudience = "model" | "native";
-export type CodeObjectScopeLevel = "control" | "instance";
 
 export interface CodeExecutionPrincipal {
     readonly allowedExtensions?: readonly string[];
@@ -81,13 +67,8 @@ export interface CodeObjectDescriptor {
     readonly id: string;
     readonly methods: readonly CodeMethodDescriptor[];
     readonly requiresWorkspace?: boolean;
-    readonly scopeLevel: CodeObjectScopeLevel;
+    readonly scopeLevel: "control" | "instance";
     readonly summary: string;
-}
-
-export interface CodeInstanceTargetResolution {
-    readonly instance: string;
-    readonly workspace?: string;
 }
 
 export interface CodeMethodInvocationContext extends CodeExecutionPrincipal {
@@ -101,7 +82,7 @@ export interface CodeMethodInvocationContext extends CodeExecutionPrincipal {
     readonly resolveInstanceTarget?: (
         target: string,
         options?: { autoAttach?: boolean },
-    ) => Promise<CodeInstanceTargetResolution | undefined>;
+    ) => Promise<{ readonly instance: string; readonly workspace?: string } | undefined>;
     readonly signal: AbortSignal;
 }
 
@@ -130,46 +111,21 @@ export interface CodeObjectProvider {
     owns(objectId: string, principal: CodeExecutionPrincipal, instance?: string): boolean;
 }
 
-export interface CodeEvalOptions {
-    readonly onLog?: (entry: CodeLogEntry) => void;
-    readonly principal: CodeExecutionPrincipal;
-    readonly signal?: AbortSignal;
-}
-
 export interface CodePort {
     describe(request: CodeDescribeRequest, principal: CodeExecutionPrincipal): CodeDescribeResult;
-    eval(request: CodeEvalRequest, options: CodeEvalOptions): Promise<CodeEvalResult>;
+    eval(
+        request: CodeEvalRequest,
+        options: {
+            readonly onLog?: (entry: CodeLogEntry) => void;
+            readonly principal: CodeExecutionPrincipal;
+            readonly signal?: AbortSignal;
+        },
+    ): Promise<CodeEvalResult>;
     larkGrammar?(): string;
 }
 
 export interface CodeRuntime extends CodePort {
     registerProvider(provider: CodeObjectProvider): () => void;
-}
-
-export interface CodeServiceOptions {
-    readonly config?: () => ControlConfig;
-    readonly contexts?: ContextApi;
-    readonly endpoint?: Endpoint;
-    readonly instances?: InstanceRegistry;
-    readonly limits?: Partial<QuickJsEngineLimits>;
-    readonly objectCore?: ObjectCoreRuntime;
-    readonly providers?: readonly CodeObjectProvider[];
-}
-
-export interface ControlCodeObjectProviderOptions {
-    readonly config?: () => ControlConfig;
-    readonly contexts?: ContextApi;
-    readonly endpoint: Endpoint;
-    readonly extensionControl?: ExtensionControlPort;
-    readonly instanceCreate?: InstanceCreatePort;
-    readonly instanceEditor?: InstanceEditorPort;
-    readonly instances: InstanceRegistry;
-    readonly objectCore?: ObjectCoreRuntime;
-}
-
-export interface ToolCallCodeObjectProviderOptions {
-    readonly endpoint: Endpoint;
-    readonly toolRegistry: ToolCallRegistry;
 }
 
 export interface QuickJsEngineLimits {
@@ -182,10 +138,4 @@ export interface QuickJsEngineLimits {
     readonly maxTimeoutMs: number;
     readonly maxValueBytes: number;
     readonly defaultTimeoutMs: number;
-}
-
-export interface CreateCodeRuntimeOptions extends ControlCodeObjectProviderOptions {
-    readonly limits?: Partial<QuickJsEngineLimits>;
-    readonly providers?: readonly CodeObjectProvider[];
-    readonly toolRegistry: ToolCallRegistry;
 }

@@ -42,7 +42,7 @@ import {
     type VisibleObjectEntry,
 } from "../Types.js";
 
-export interface ObjectInvokeOptions {
+interface ObjectInvokeOptions {
     readonly portContext?: ControlPortContext;
     readonly signal?: AbortSignal;
     readonly workspace?: string;
@@ -200,22 +200,13 @@ export class ObjectDispatcher {
         input: JsonValue,
         options: ObjectInvokeOptions = {},
     ): Promise<JsonValue | undefined> {
-        const { decision, displayPath, handle, reject } = this.#authorizeCall(
+        const { decision, displayPath, handle, handler } = this.#authorizeWithHandler(
             principal,
             target,
             method,
+            this.#handlers,
+            "handler",
         );
-        const handler = this.#handlers.get(handle.definitionId);
-        if (handler === undefined)
-            throw reject(
-                notFound(
-                    "path",
-                    `No handler registered for object definition "${handle.definitionId}".`,
-                    { method, path: displayPath, targetUuid: handle.uuid },
-                ),
-                displayPath,
-                handle.uuid,
-            );
         this.#audit(principal, decision, displayPath, method, handle.uuid);
         const targetHandle =
             principal.actor.kind === "owner" &&
@@ -223,12 +214,12 @@ export class ObjectDispatcher {
             options.workspace
                 ? Object.freeze({ ...handle, workspace: options.workspace })
                 : handle;
-        return await handler(targetHandle, method, input, {
-            decision,
-            ...(options.portContext === undefined ? {} : { portContext: options.portContext }),
-            principal,
-            signal: options.signal ?? options.portContext?.signal ?? new AbortController().signal,
-        });
+        return await handler(
+            targetHandle,
+            method,
+            input,
+            dispatchContext(principal, decision, options),
+        );
     }
 
     async subscribe(
@@ -238,36 +229,24 @@ export class ObjectDispatcher {
         input: JsonValue,
         options: ObjectInvokeOptions = {},
     ): Promise<void> {
-        const { decision, displayPath, handle, reject } = this.#authorizeCall(
+        const { decision, displayPath, handle, handler } = this.#authorizeWithHandler(
             principal,
             target,
             "subscribe",
+            this.#streamHandlers,
+            "stream handler",
             { name: "subscribe", visibility: "owner" },
         );
-        const handler = this.#streamHandlers.get(handle.definitionId);
-        if (handler === undefined)
-            throw reject(
-                notFound(
-                    "path",
-                    `No stream handler registered for object definition "${handle.definitionId}".`,
-                    { method: "subscribe", path: displayPath, targetUuid: handle.uuid },
-                ),
-                displayPath,
-                handle.uuid,
-            );
         this.#audit(principal, decision, displayPath, "subscribe", handle.uuid);
-        await handler(handle, stream, input, {
-            decision,
-            ...(options.portContext === undefined ? {} : { portContext: options.portContext }),
-            principal,
-            signal: options.signal ?? options.portContext?.signal ?? new AbortController().signal,
-        });
+        await handler(handle, stream, input, dispatchContext(principal, decision, options));
     }
 
-    #authorizeCall(
+    #authorizeWithHandler<H>(
         principal: Principal,
         target: string | ObjectHandle,
         method: string,
+        registry: ReadonlyMap<string, H>,
+        label: string,
         fallbackMethod?: ObjectMethodDescriptor,
     ) {
         const reject = (d: AuthDecision, p: string, uuid?: string): ObjectError => {
@@ -282,7 +261,19 @@ export class ObjectDispatcher {
         const displayPath = handle.resolvedPath ?? handle.path;
         const decision = this.#evaluateMethod(principal, handle, method, undefined, fallbackMethod);
         if (!decision.allowed) throw reject(decision, displayPath, handle.uuid);
-        return { decision, displayPath, handle, reject };
+        const handler = registry.get(handle.definitionId);
+        if (handler === undefined) {
+            throw reject(
+                notFound(
+                    "path",
+                    `No ${label} registered for object definition "${handle.definitionId}".`,
+                    { method, path: displayPath, targetUuid: handle.uuid },
+                ),
+                displayPath,
+                handle.uuid,
+            );
+        }
+        return { decision, displayPath, handle, handler };
     }
 
     #buildVisibleEntry(principal: Principal, handle: ObjectHandle): VisibleObjectEntry | undefined {
@@ -375,16 +366,7 @@ export class ObjectDispatcher {
         if (this.#registry.getDefinition("context") !== undefined) {
             if (principal.effectiveSpace.kind === "root") {
                 for (const m of view.contexts.values()) {
-                    results.push(
-                        mkContextHandle(
-                            view,
-                            m.context,
-                            m.path,
-                            m.path,
-                            m.context.ctxId,
-                            m.disabledMaintenanceFacet,
-                        ),
-                    );
+                    results.push(mkMountedContext(view, m, m.path));
                 }
             } else if (view.selfContext !== undefined) {
                 results.push(
@@ -513,16 +495,7 @@ export class ObjectDispatcher {
             }
             const ctxMount = view.contexts.get(parsed.ctxId);
             return ctxMount
-                ? ok(
-                      mkContextHandle(
-                          view,
-                          ctxMount.context,
-                          ctxMount.path,
-                          rawPath,
-                          ctxMount.context.ctxId,
-                          ctxMount.disabledMaintenanceFacet,
-                      ),
-                  )
+                ? ok(mkMountedContext(view, ctxMount, rawPath))
                 : fail(
                       notFound("path", `Context "${parsed.ctxId}" was not found.`, {
                           path: rawPath,
@@ -605,16 +578,7 @@ export class ObjectDispatcher {
             if (principal.effectiveSpace.kind === "root") {
                 const ctxMount = handle.ctxId ? view.contexts.get(handle.ctxId) : undefined;
                 return ctxMount && ctxMount.context.uuid === handle.uuid
-                    ? ok(
-                          mkContextHandle(
-                              view,
-                              ctxMount.context,
-                              ctxMount.path,
-                              displayPath,
-                              ctxMount.context.ctxId,
-                              ctxMount.disabledMaintenanceFacet,
-                          ),
-                      )
+                    ? ok(mkMountedContext(view, ctxMount, displayPath))
                     : stale(`Context handle "${displayPath}" is no longer available.`);
             }
             return view.selfContext &&
@@ -1104,6 +1068,33 @@ const hasOwnerRootAuthority = (actor: Actor): boolean =>
     actor.kind === "owner" ||
     actor.kind === "system" ||
     (actor.kind === "extension" && hasOwnerRootAuthority(actor.parentActor));
+const dispatchContext = (
+    principal: Principal,
+    decision: AuthDecision,
+    options: ObjectInvokeOptions,
+) => ({
+    decision,
+    ...(options.portContext === undefined ? {} : { portContext: options.portContext }),
+    principal,
+    signal: options.signal ?? options.portContext?.signal ?? new AbortController().signal,
+});
+const mkMountedContext = (
+    view: ProjectedSpaceView,
+    ctxMount: {
+        readonly context: ContextObjectRecord;
+        readonly disabledMaintenanceFacet?: boolean;
+        readonly path: string;
+    },
+    displayPath: string,
+): ObjectHandle =>
+    mkContextHandle(
+        view,
+        ctxMount.context,
+        ctxMount.path,
+        displayPath,
+        ctxMount.context.ctxId,
+        ctxMount.disabledMaintenanceFacet,
+    );
 const extractActorEntryInstanceId = (actor: Actor): string | undefined =>
     actor.kind === "mcp-client"
         ? actor.entryInstanceId.trim().toLowerCase()

@@ -1,6 +1,7 @@
 import { inspect } from "node:util";
 import { tokenizer, tokTypes } from "acorn";
 import {
+    Errors,
     controlErrorCodes,
     createRemoteError,
     type CodeLogEntry,
@@ -22,7 +23,6 @@ import {
     formatQuickJsError,
     resolveCodeEvalTimeoutMs,
     serializeFinalValue,
-    toErrorMessage,
     toQuickJsHandle,
     type QuickJsModuleLease,
 } from "./ModuleCache.js";
@@ -172,7 +172,7 @@ class AsyncScheduler {
                     }
                 });
             } catch (error) {
-                const errH = vm.newError(toErrorMessage(error));
+                const errH = vm.newError(Errors.message(error));
                 deferred.reject(errH);
                 errH.dispose();
             } finally {
@@ -274,39 +274,45 @@ function installHostPrimitives(
     bind("instanceObjects", (l) =>
         vm.newString(JSON.stringify(opts.bridge.instanceObjects(vm.getString(l!)))),
     );
-    bind("invoke", (p) => {
-        const payload = parseJson<Omit<Parameters<QuickJsHostBridge["invoke"]>[0], "signal">>(p!);
-        return opts.scheduler.bridgeAsync(
-            () => opts.bridge.invoke({ ...payload, signal: opts.signal }),
-            true,
-        );
-    });
-    bind("openHandle", (p) => {
-        const payload = parseJson<Omit<Parameters<QuickJsHostBridge["openHandle"]>[0], "signal">>(
-            p!,
-        );
-        return opts.scheduler.bridgeAsync(
-            () => opts.bridge.openHandle({ ...payload, signal: opts.signal }),
-            false,
-        );
-    });
-    bind("invokeHandle", (p, idH) => {
-        const handleId = vm.getString(idH!);
-        const payload = parseJson<
-            Omit<Parameters<QuickJsHostBridge["invokeHandle"]>[0], "handleId" | "signal">
-        >(p!);
-        return opts.scheduler.bridgeAsync(
-            () => opts.bridge.invokeHandle({ ...payload, handleId, signal: opts.signal }),
-            true,
-        );
-    });
-    bind("ready", (p) => {
-        const payload = vm.dump(p!) as { instance?: string; workspace?: string };
-        return opts.scheduler.bridgeAsync(
-            () => opts.bridge.ready({ ...payload, signal: opts.signal }),
-            false,
-        );
-    });
+    const bindAsync = <T>(
+        name: string,
+        countAsCall: boolean,
+        decode: (...args: QuickJSHandle[]) => T,
+        run: (arg: T) => Promise<JsonValue | undefined>,
+    ) =>
+        bind(name, (...args) => {
+            const decoded = decode(...args);
+            return opts.scheduler.bridgeAsync(() => run(decoded), countAsCall);
+        });
+    bindAsync(
+        "invoke",
+        true,
+        (p) => parseJson<Omit<Parameters<QuickJsHostBridge["invoke"]>[0], "signal">>(p!),
+        (payload) => opts.bridge.invoke({ ...payload, signal: opts.signal }),
+    );
+    bindAsync(
+        "openHandle",
+        false,
+        (p) => parseJson<Omit<Parameters<QuickJsHostBridge["openHandle"]>[0], "signal">>(p!),
+        (payload) => opts.bridge.openHandle({ ...payload, signal: opts.signal }),
+    );
+    bindAsync(
+        "invokeHandle",
+        true,
+        (p, idH) => ({
+            ...parseJson<
+                Omit<Parameters<QuickJsHostBridge["invokeHandle"]>[0], "handleId" | "signal">
+            >(p!),
+            handleId: vm.getString(idH!),
+        }),
+        (payload) => opts.bridge.invokeHandle({ ...payload, signal: opts.signal }),
+    );
+    bindAsync(
+        "ready",
+        false,
+        (p) => vm.dump(p!) as { instance?: string; workspace?: string },
+        (payload) => opts.bridge.ready({ ...payload, signal: opts.signal }),
+    );
     bind("sleep", (msH) => {
         const raw = vm.getNumber(msH!);
         const ms = Number.isFinite(raw) && raw > 0 ? Math.min(raw, opts.limits.maxTimeoutMs) : 0;
@@ -397,17 +403,19 @@ export class QuickJsEngine {
         const interrupted = new Promise<void>((r) => {
             interrupt = r;
         });
+        const evalCancelled = () =>
+            createRemoteError({
+                code: controlErrorCodes.codeEvalCancelled,
+                message: "Code execution was cancelled.",
+                retryable: false,
+            });
         const onOuterAbort = () => {
             interrupt();
             cancelled = true;
             execCtrl.abort(input.signal?.reason ?? new Error("Code execution was cancelled."));
         };
         if (input.signal?.aborted === true) {
-            throw createRemoteError({
-                code: controlErrorCodes.codeEvalCancelled,
-                message: "Code execution was cancelled.",
-                retryable: false,
-            });
+            throw evalCancelled();
         }
         input.signal?.addEventListener("abort", onOuterAbort, { once: true });
 
@@ -459,13 +467,7 @@ export class QuickJsEngine {
                     retryable: false,
                 });
             }
-            if (cancelled) {
-                throw createRemoteError({
-                    code: controlErrorCodes.codeEvalCancelled,
-                    message: "Code execution was cancelled.",
-                    retryable: false,
-                });
-            }
+            if (cancelled) throw evalCancelled();
         };
 
         let lease: QuickJsModuleLease | undefined;

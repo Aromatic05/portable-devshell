@@ -219,34 +219,28 @@ function resolvePrincipal(
 }
 
 function serializeVisibleObject(entry: VisibleObjectEntry): JsonValue {
-    return {
-        definition: {
+    return Input.compact({
+        definition: Input.compact({
             id: entry.definition.id,
             kind: entry.definition.kind,
             scope: entry.definition.scope,
-            ...(entry.definition.summary === undefined
-                ? {}
-                : { summary: entry.definition.summary }),
-        },
-        ...(entry.disabledMaintenanceFacet === true ? { disabledMaintenanceFacet: true } : {}),
-        handle: {
+            summary: entry.definition.summary,
+        }),
+        disabledMaintenanceFacet: entry.disabledMaintenanceFacet === true ? true : undefined,
+        handle: Input.compact({
+            ctxId: entry.handle.ctxId,
             definitionId: entry.handle.definitionId,
+            instanceId: entry.handle.instanceId,
+            instanceName: entry.handle.instanceName,
             kind: entry.handle.kind,
             objectId: entry.handle.objectId,
             path: entry.handle.path,
             uuid: entry.handle.uuid,
-            ...(entry.handle.ctxId === undefined ? {} : { ctxId: entry.handle.ctxId }),
-            ...(entry.handle.instanceId === undefined
-                ? {}
-                : { instanceId: entry.handle.instanceId }),
-            ...(entry.handle.instanceName === undefined
-                ? {}
-                : { instanceName: entry.handle.instanceName }),
-        },
+        }),
         methods: entry.methods
             .filter((m) => m.allowed)
             .map(({ descriptor }) => ({ ...descriptor, allowed: true })),
-    } as unknown as JsonValue;
+    }) as unknown as JsonValue;
 }
 
 function watchRoot(
@@ -340,6 +334,19 @@ export async function attachStreamNode(
         if (sending) return;
         sending = true;
         try {
+            const sendEvent = async (entry: StreamEvent, includeSeq: boolean) => {
+                const ev = options.formatEvent
+                    ? options.formatEvent(entry)
+                    : {
+                          payload: entry as unknown as JsonValue,
+                          ...(includeSeq ? { seq: entry.seq } : {}),
+                      };
+                await stream.send({
+                    name: "event",
+                    payload: ev.payload,
+                    ...(ev.seq === undefined ? {} : { seq: ev.seq }),
+                });
+            };
             while (pending && !closed) {
                 pending = false;
                 if (options.authorize && !options.authorize()) {
@@ -368,14 +375,7 @@ export async function attachStreamNode(
                 if (seeded && options.perEventAfterSeed) {
                     for (const entry of page.events) {
                         if (closed) return;
-                        const ev = options.formatEvent
-                            ? options.formatEvent(entry)
-                            : { payload: entry as unknown as JsonValue, seq: entry.seq };
-                        await stream.send({
-                            name: "event",
-                            payload: ev.payload,
-                            ...(ev.seq === undefined ? {} : { seq: ev.seq }),
-                        });
+                        await sendEvent(entry, true);
                         cursor = entry.seq + 1;
                     }
                     pending = (cursor ?? 1) <= page.headSeq;
@@ -387,15 +387,7 @@ export async function attachStreamNode(
                 seeded = true;
                 pending = cursor <= page.headSeq;
                 if (isSingleLiveEvent) {
-                    const entry = page.events[0]!;
-                    const ev = options.formatEvent
-                        ? options.formatEvent(entry)
-                        : { payload: entry as unknown as JsonValue };
-                    await stream.send({
-                        name: "event",
-                        payload: ev.payload,
-                        ...(ev.seq === undefined ? {} : { seq: ev.seq }),
-                    });
+                    await sendEvent(page.events[0]!, false);
                 } else {
                     await stream.send({
                         name: "seed",

@@ -115,7 +115,7 @@ export function assertCapabilityAccess(params: {
     });
 }
 
-export function withResolvedInstanceId<
+function withResolvedInstanceId<
     T extends Pick<CodeObjectInvocationContext, "instance" | "instanceId">,
 >(context: T, resolveInstanceId?: InstanceIdResolver, fallbackInstance?: string): T {
     const targetInstance = context.instance ?? fallbackInstance;

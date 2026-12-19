@@ -119,10 +119,6 @@ export function formatQuickJsError(vm: QuickJSContext, handle: QuickJSHandle): s
     return String(dumped);
 }
 
-export function toErrorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
-}
-
 export interface QuickJsModuleLease {
     readonly module: QuickJSWASMModule;
     release(discard?: boolean): void;

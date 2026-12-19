@@ -38,7 +38,7 @@ export class ConfigRegistry {
         this.#domains.set(definition.id, normalized);
     }
 
-    assertCanReplace(definition: ConfigDomainDefinition): void {
+    #normalizeForReplace(definition: ConfigDomainDefinition): ConfigDomainDefinition {
         const normalized = normalizeConfigDomainDefinition(definition);
         const existing = this.#domains.get(normalized.id);
         if (existing !== undefined && !sameConfigOwnerIdentity(existing.owner, normalized.owner)) {
@@ -46,16 +46,15 @@ export class ConfigRegistry {
                 `Config domain ${normalized.id} is already registered by ${formatOwner(existing.owner)}.`,
             );
         }
+        return normalized;
+    }
+
+    assertCanReplace(definition: ConfigDomainDefinition): void {
+        this.#normalizeForReplace(definition);
     }
 
     replace(definition: ConfigDomainDefinition): void {
-        const normalized = normalizeConfigDomainDefinition(definition);
-        const existing = this.#domains.get(normalized.id);
-        if (existing !== undefined && !sameConfigOwnerIdentity(existing.owner, normalized.owner)) {
-            throw new Error(
-                `Config domain ${normalized.id} is already registered by ${formatOwner(existing.owner)}.`,
-            );
-        }
+        const normalized = this.#normalizeForReplace(definition);
         this.#domains.set(normalized.id, normalized);
     }
 
