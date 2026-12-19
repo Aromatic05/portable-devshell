@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import {
     ControlPathHome,
@@ -392,7 +393,11 @@ export class ControlFactory {
             syncConfigInstanceNodes();
             const reloadConfig = async () =>
                 await configMutationRunner.runExclusive(async () => {
-                    await options.config.load(options.homeDirectory);
+                    const previous = getConfig();
+                    const pending = options.config.restartRequired;
+                    const next = await options.config.load(options.homeDirectory);
+                    if (pending || !isDeepStrictEqual(previous, next))
+                        options.config.markRestartRequired();
                     syncConfigInstanceNodes();
                     syncInstancesNow();
                     objectCore.registry.notify(

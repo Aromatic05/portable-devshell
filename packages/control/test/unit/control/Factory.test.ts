@@ -3,7 +3,12 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
-import { createDefaultControlConfig, Endpoint, normalizeConfigDraft, Stream } from "@portable-devshell/shared";
+import {
+    createDefaultControlConfig,
+    Endpoint,
+    normalizeConfigDraft,
+    Stream,
+} from "@portable-devshell/shared";
 import { ControlFactory, resolveControlExtensionAssetLimits } from "../../../src/Factory.ts";
 import { ControlConfig } from "../../../src/config/index.ts";
 import { ControlInstances } from "../../../src/instance/index.ts";
@@ -107,31 +112,59 @@ test("Control Factory closes composed MCP and HTTP owners if runtime attachment 
     }
 });
 
-test("Factory isolates live worker catalogs and resolves the workspace from the calling space", async (t) => {
-    const homeDirectory = await createTestTempDirectory("control-worker-catalog");
+async function createFactory(t: test.TestContext, names = ["dev-local"]) {
+    const homeDirectory = await createTestTempDirectory("control-factory");
     const config = new ControlConfig();
-    config.set(normalizeConfigDraft({
-        instances: ["alpha", "beta"].map((name) => ({ name, provider: "local" as const })),
-        mcp: { enabled: false },
-        web: { enabled: false },
-    }));
+    config.set(
+        normalizeConfigDraft({
+            instances: names.map((name) => ({ name, provider: "local" as const })),
+            mcp: { enabled: false },
+            web: { enabled: false },
+        }),
+    );
     const instances = new ControlInstances();
     await instances.load(config.require());
     const { state } = await new ControlFactory({ builtinExtensionSources: [] }).create({
-        config, instances, homeDirectory,
+        config,
+        instances,
+        homeDirectory,
         socketPath: join(homeDirectory, "control.sock"),
         restart: async () => {},
         shutdown: async () => {},
     });
-    const worker = new Endpoint({ host: "alpha" });
     t.after(async () => {
-        worker.close();
         await state.close();
         await instances.close();
         await rm(homeDirectory, { recursive: true, force: true });
     });
     await state.initialize();
-    const { dispatcher, registry } = state.objectCore!;
+    return { config, homeDirectory, instances, state, ...state.objectCore! };
+}
+
+test("network updates normalize the first patch and reject invalid modes before persistence", async (t) => {
+    const { config, dispatcher, homeDirectory } = await createFactory(t);
+    const update = (input: Record<string, string | boolean>) =>
+        dispatcher.invoke(OWNER, "/config/network", "update", input);
+    assert.equal(config.require().network, undefined);
+    await update({ direct: false });
+    await assert.rejects(update({ mode: "invalid" }), /network.mode/u);
+    const saved = await new ControlConfig().load(homeDirectory);
+    assert.equal(saved.network?.mode, "legacy");
+    assert.deepEqual(saved.network, config.require().network);
+});
+
+test("reload flags unapplied instance changes and preserves a pending restart", async (t) => {
+    const { config, dispatcher, homeDirectory } = await createFactory(t);
+    await config.store.write({ ...config.require(), instances: [] }, homeDirectory);
+    const reload = () => dispatcher.invoke(OWNER, "/config", "reload", {});
+    assert.partialDeepStrictEqual(await reload(), { instances: [], restartControlRequired: true });
+    assert.partialDeepStrictEqual(await reload(), { restartControlRequired: true });
+});
+
+test("Factory isolates live worker catalogs and resolves the workspace from the calling space", async (t) => {
+    const { state, instances, dispatcher, registry } = await createFactory(t, ["alpha", "beta"]);
+    const worker = new Endpoint({ host: "alpha" });
+    t.after(() => worker.close());
     const path = "/instances/alpha/worker.sample";
     const schema = { type: "object" } as const;
     for (const [instance, name] of [["alpha", "sample_read"], ["beta", "sample_write"]] as const) {
@@ -164,5 +197,4 @@ test("Factory isolates live worker catalogs and resolves the workspace from the 
     assert.deepEqual(await dispatcher.invoke(OWNER, path, "read", {}, { workspace: "/explicit" }), {
         input: {}, toolName: "sample_read", workspace: "/explicit",
     });
-    assert.equal(dispatcher.explain(OWNER, "/config/network", "update").allowed, true);
 });
