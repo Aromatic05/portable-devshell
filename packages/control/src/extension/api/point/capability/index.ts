@@ -235,7 +235,7 @@ export function createCapabilityObjectSandboxBinding(
     return Object.freeze(base);
 }
 
-export function validateCapabilityObjectBinding(
+function validateCapabilityObjectBinding(
     binding: unknown,
     context: ExtensionPointValidationContext,
 ): asserts binding is CodeObjectBinding {

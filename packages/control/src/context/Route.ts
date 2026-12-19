@@ -19,17 +19,6 @@ import {
     isOwnerPrincipal,
 } from "../object/Public.js";
 
-type ContextAdminRegistryPort = Pick<
-    ContextRecordSourcePort,
-    | "getEntryInstance"
-    | "list"
-    | "maskRemoteInstance"
-    | "objectRegistry"
-    | "referenceInstance"
-    | "snapshot"
-    | "validateForInstance"
->;
-
 export interface ContextAdminPort extends Pick<
     ContextApi,
     "disable" | "ensureAutoSession" | "detachInstance" | "reconcileInstance" | "renew" | "resolve"
@@ -38,7 +27,16 @@ export interface ContextAdminPort extends Pick<
         ContextEnvironmentPort,
         "attachRemote" | "maskRemote" | "prepareLocal"
     >;
-    readonly registry: ContextAdminRegistryPort;
+    readonly registry: Pick<
+        ContextRecordSourcePort,
+        | "getEntryInstance"
+        | "list"
+        | "maskRemoteInstance"
+        | "objectRegistry"
+        | "referenceInstance"
+        | "snapshot"
+        | "validateForInstance"
+    >;
 }
 
 export function createContextControlObject(

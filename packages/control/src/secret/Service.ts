@@ -26,7 +26,7 @@ import type {
 } from "./Api.js";
 import { defaultVisibilityForScope, validateSecretVisibility } from "./PersistentSecretStore.js";
 
-export interface SecretServiceOptions {
+interface SecretServiceOptions {
     readonly declaredSlots?: ExtensionSecretSlotReader;
     readonly endpoint: Endpoint;
     readonly instances: InstanceRegistry;

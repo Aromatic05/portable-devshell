@@ -59,7 +59,7 @@ export interface CliCommandPort {
     list(): readonly CliCommandDescriptor[];
 }
 
-export interface CliRouteModuleOptions {
+interface CliRouteModuleOptions {
     readonly configuredDefault?: () => string | undefined;
     readonly contexts?: Pick<ContextApi, "registry">;
     readonly instances?: Pick<InstanceRegistry, "list">;

@@ -18,16 +18,11 @@ import type { ConfigApplyChange } from "../engine/Result.js";
 import { coupledRuntimeChanges, type ConfigEngine } from "../engine/index.js";
 import { ConfigBatchEditor, type ConfigBatchInstancePort } from "./Batch.js";
 
-export interface ConfigEditorCoordinatorOptions {
-    engine: ConfigEngine;
-    instances?: ConfigBatchInstancePort;
-}
-
 export class ConfigEditorCoordinator {
     readonly #engine: ConfigEngine;
     readonly #batch: ConfigBatchEditor;
 
-    constructor(options: ConfigEditorCoordinatorOptions) {
+    constructor(options: { engine: ConfigEngine; instances?: ConfigBatchInstancePort }) {
         this.#engine = options.engine;
         this.#batch = new ConfigBatchEditor(this.#engine, options.instances);
     }

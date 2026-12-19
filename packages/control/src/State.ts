@@ -6,8 +6,6 @@ import {
 } from "@portable-devshell/shared";
 
 import type { ArtifactRuntime } from "./artifact/Api.js";
-import type { CodePort } from "./code/Api.js";
-import { installCodeTools } from "./code/Public.js";
 import type { ContextEnvironmentRetiredEvent, ContextRuntime } from "./context/Api.js";
 import { installContextTools } from "./context/Public.js";
 import { ModelCommandBroker } from "./extension/api/point/cli/command/Broker.js";
@@ -30,11 +28,12 @@ import { ContextSecretStore, SecretService } from "./secret/Public.js";
 import type { BuiltinExtensionSource } from "./extension/install/BuiltinSource.js";
 import type { InstanceRegistry, WorkspaceEnvStore } from "./instance/Api.js";
 import { createInstanceAccessors, isEntryInstanceAllowedTarget } from "./instance/Public.js";
-import type { ObjectCoreRuntime } from "./object/Api.js";
+import type { CodePort, ObjectCoreRuntime } from "./object/Api.js";
+import { installCodeTools } from "./object/Public.js";
 import type { ToolCallRegistry } from "./toolcall/Api.js";
 import { installInstanceToolDefinitions } from "./toolcall/index.js";
 
-export interface ControlStateOptions {
+interface ControlStateOptions {
     artifact: ArtifactRuntime;
     builtinExtensionSources?: readonly BuiltinExtensionSource[];
     code?: CodePort;

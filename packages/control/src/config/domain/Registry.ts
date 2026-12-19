@@ -2,7 +2,7 @@ import { Input } from "@portable-devshell/shared";
 import type { JsonValue } from "@portable-devshell/shared";
 import { Check, type XSchema } from "typebox/schema";
 
-export type ConfigDomainOwner =
+type ConfigDomainOwner =
     | { readonly kind: "core" }
     | {
           readonly extensionId: string;

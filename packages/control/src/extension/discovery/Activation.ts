@@ -42,7 +42,7 @@ export interface ExtensionGenerationActivatorOptions {
     sandboxResourceLimits?: ResourceLimits;
 }
 
-export interface ExtensionGenerationActivationInput {
+interface ExtensionGenerationActivationInput {
     capabilities: ExtensionCapabilitySet;
     codeDirectory: string;
     context: ExtensionContext;

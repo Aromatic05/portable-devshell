@@ -31,20 +31,12 @@ import type { SandboxCapabilityRequester, SandboxWorkerOpenInput } from "../brid
 import { createSandboxDatabaseCapability } from "../Database.js";
 import type { SandboxProcessRuntimeManager } from "./ProcessRuntime.js";
 
-export interface SandboxWorkerCapabilityClients {
-    readonly capabilities: ExtensionCapabilities;
-    readonly config?: ExtensionConfig;
-    handleConfigChange(change: ExtensionConfigChange): void;
-    handleConfigCoreChange(change: ExtensionConfigChange): void;
-    handleWorkerSessionClosed(sessionId: string): void;
-}
-
 export function createSandboxWorkerCapabilityClients(options: {
     declaredCapabilities: readonly ExtensionCapability[];
     hasConfig: boolean;
     processRuntime: SandboxProcessRuntimeManager;
     requestCapability: SandboxCapabilityRequester;
-}): SandboxWorkerCapabilityClients {
+}) {
     const configListeners = new Set<(change: ExtensionConfigChange) => void>();
     const configCoreListeners = new Set<(change: ExtensionConfigChange) => void>();
     const workerSessionClosures = new Map<string, () => void>();
@@ -191,13 +183,13 @@ export function createSandboxWorkerCapabilityClients(options: {
     return {
         capabilities,
         ...Input.compact({ config }),
-        handleConfigChange(change) {
+        handleConfigChange(change: ExtensionConfigChange) {
             for (const listener of [...configListeners]) listener(change);
         },
-        handleConfigCoreChange(change) {
+        handleConfigCoreChange(change: ExtensionConfigChange) {
             for (const listener of [...configCoreListeners]) listener(change);
         },
-        handleWorkerSessionClosed(sessionId) {
+        handleWorkerSessionClosed(sessionId: string) {
             const close = workerSessionClosures.get(sessionId);
             if (close === undefined) return;
             workerSessionClosures.delete(sessionId);

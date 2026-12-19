@@ -20,57 +20,17 @@ import { ExtensionPathLayout } from "../extension/state/Layout.js";
 import { emptyExtensionRegistry, parseExtensionRegistry } from "../extension/state/Model.js";
 import { inspectAuditMigration, migrateAuditState } from "./Audit.js";
 
-export interface ControlMigrationResult {
-    changed: boolean;
-    domains: readonly string[];
-}
-
-export interface ControlMigrationOptions {
+interface ControlMigrationOptions {
     homeDirectory?: string;
     environment?: NodeJS.ProcessEnv;
 }
 
-export interface ControlUpdatePreflightOptions extends ControlMigrationOptions {
-    currentApplicationDirectory?: string;
-    environment?: NodeJS.ProcessEnv;
-}
-
-export interface ControlUpdateProtocolRange {
+interface ControlUpdateProtocolRange {
     readonly max: string;
     readonly min: string;
 }
 
-export interface ControlUpdateProtocolCompatibility {
-    readonly candidate: ControlUpdateProtocolRange;
-    readonly compatible: boolean;
-    readonly current: ControlUpdateProtocolRange | null;
-}
-
-export type ControlUpdateRollbackBlocker = "persistentMigrationRequired";
-
-export interface ControlUpdatePreflightResult {
-    extensions: {
-        checkedGenerations: number;
-    };
-    migration: {
-        deferredAuditFiles: readonly string[];
-        domains: readonly string[];
-        required: boolean;
-    };
-    protocols: {
-        control: ControlUpdateProtocolCompatibility;
-        frame: ControlUpdateProtocolCompatibility;
-        worker: ControlUpdateProtocolCompatibility;
-    };
-    rollback: {
-        blockers: readonly ControlUpdateRollbackBlocker[];
-        feasible: boolean;
-    };
-}
-
-export async function migrateControlState(
-    options: ControlMigrationOptions = {},
-): Promise<ControlMigrationResult> {
+export async function migrateControlState(options: ControlMigrationOptions = {}) {
     await inspectAuditMigration(options.homeDirectory, options.environment);
     const config = await new ControlConfigStore().migrate(options.homeDirectory);
     const auditChanged = await migrateAuditState(options.homeDirectory, options.environment);
@@ -143,8 +103,8 @@ export async function inspectControlConfigOnDisk(
 }
 
 export async function preflightControlUpdate(
-    options: ControlUpdatePreflightOptions = {},
-): Promise<ControlUpdatePreflightResult> {
+    options: ControlMigrationOptions & { currentApplicationDirectory?: string } = {},
+) {
     const config = await new ControlConfigStore().inspectMigration(options.homeDirectory);
     const audit = await inspectAuditMigration(options.homeDirectory, options.environment);
     const protocols = await inspectProtocolCompatibility(options.currentApplicationDirectory);
@@ -217,7 +177,7 @@ export async function preflightControlUpdate(
     }
     const required = config.changed || audit.required;
     const domains = [...(config.changed ? ["config"] : []), ...(audit.required ? ["audit"] : [])];
-    const rollbackBlockers: ControlUpdateRollbackBlocker[] = required
+    const rollbackBlockers: "persistentMigrationRequired"[] = required
         ? ["persistentMigrationRequired"]
         : [];
     return {
@@ -243,9 +203,7 @@ const candidateProtocolRanges = {
     worker: WORKER_PROTOCOL_RANGE,
 } satisfies Record<ProtocolSurface, ControlUpdateProtocolRange>;
 
-async function inspectProtocolCompatibility(
-    currentApplicationDirectory: string | undefined,
-): Promise<ControlUpdatePreflightResult["protocols"]> {
+async function inspectProtocolCompatibility(currentApplicationDirectory: string | undefined) {
     const current =
         currentApplicationDirectory === undefined
             ? undefined
@@ -265,7 +223,7 @@ function protocolCompatibility(
     surface: ProtocolSurface,
     candidate: ControlUpdateProtocolRange,
     current: ControlUpdateProtocolRange | undefined,
-): ControlUpdateProtocolCompatibility {
+) {
     const normalizedCandidate = validateProtocolRange(candidate, `${surface} candidate`);
     if (current === undefined) {
         return {

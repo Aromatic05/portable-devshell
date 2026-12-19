@@ -21,7 +21,7 @@ import { chmod, mkdir, readdir, readFile, stat, unlink, utimes, writeFile } from
 import { join } from "node:path";
 import { artifactBlake3 } from "./host/Hash.js";
 
-export const MAX_ARTIFACT_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_ARTIFACT_IMAGE_BYTES = 10 * 1024 * 1024;
 
 const ARTIFACT_IMAGE_PAYLOAD_TTL_MS = 5 * 60 * 1000;
 
@@ -172,7 +172,7 @@ export class ArtifactImageService {
     }
 }
 
-export function detectArtifactImageMediaType(header: Uint8Array): ArtifactImageMediaType {
+function detectArtifactImageMediaType(header: Uint8Array): ArtifactImageMediaType {
     const bytes = Buffer.from(header);
     if (
         bytes.length >= 8 &&

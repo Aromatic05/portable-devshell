@@ -13,9 +13,9 @@ import type { JsonValue } from "@portable-devshell/shared";
 
 import type { ExtensionHost } from "../../../host/index.js";
 import { ToolCallSecretRewrite } from "../../interface/secret/index.js";
-
-type ToolCallHookContributor = Parameters<ToolCallHooks["registerContributor"]>[0];
-type ToolCallHookContribution = Awaited<ReturnType<ToolCallHookContributor>>;
+type ToolCallHookContribution = Awaited<
+    ReturnType<Parameters<ToolCallHooks["registerContributor"]>[0]>
+>;
 type ToolCallReviewHook = NonNullable<ToolCallHookContribution["reviews"]>[number];
 type ToolCallRewriteHook = NonNullable<ToolCallHookContribution["rewrites"]>[number];
 

@@ -39,7 +39,7 @@ export async function requireRecord(
         retryable: false,
     });
 }
-export interface ControlCatalogInstallOptions {
+export async function installOfficialExtensionInControl(options: {
     readonly cliCommands?: CliCommandPort;
     readonly configuredDefault?: string;
     readonly env?: NodeJS.ProcessEnv;
@@ -53,11 +53,7 @@ export interface ControlCatalogInstallOptions {
     readonly requestId?: string;
     readonly signal?: AbortSignal;
     readonly version?: string;
-}
-
-export async function installOfficialExtensionInControl(
-    options: ControlCatalogInstallOptions,
-): Promise<ExtensionCatalogInstallResult> {
+}): Promise<ExtensionCatalogInstallResult> {
     options.signal?.throwIfAborted();
     const entry = findOfficialExtensionById(options.extensionId);
     if (entry === undefined) {
@@ -175,7 +171,7 @@ export async function installOfficialExtensionInControl(
     }
 }
 
-export function buildOfficialRetryHint(
+function buildOfficialRetryHint(
     extensionId: string,
     options: { readonly instance?: string; readonly version?: string } = {},
 ): string {

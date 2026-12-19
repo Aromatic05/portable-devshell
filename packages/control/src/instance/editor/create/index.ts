@@ -21,7 +21,7 @@ import type { InstanceMcpRuntimePort } from "../../Api.js";
 import type { ObjectRegistry } from "../../../object/Api.js";
 import type { ConfigEngine } from "../../../config/engine/index.js";
 
-export interface InstanceCreateCoordinatorOptions {
+interface InstanceCreateCoordinatorOptions {
     assertCleanupSettled?: (instance: string, reconcile?: boolean) => Promise<void>;
     createRuntimeInstance(config: ControlConfig["instances"][number]): Instance;
     engine: ConfigEngine;

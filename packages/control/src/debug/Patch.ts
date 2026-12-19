@@ -10,7 +10,7 @@ import type {
 } from "@portable-devshell/shared";
 import { Worker } from "node:worker_threads";
 
-export interface DebugMethodAdapter {
+interface DebugMethodAdapter {
     project(args: readonly unknown[]): JsonValue;
     scope?(args: readonly unknown[]): DebugPatchScope | undefined;
     signal?(args: readonly unknown[]): AbortSignal | undefined;
@@ -28,12 +28,13 @@ interface MethodPatch {
     wrapper: (...args: unknown[]) => unknown;
 }
 
-interface HoldState {
-    release(): void;
-}
-
 interface ActivePatch {
-    holds: Map<string, HoldState>;
+    holds: Map<
+        string,
+        {
+            release(): void;
+        }
+    >;
     methods: MethodPatch[];
     program: DebugPatchProgram;
     summary: DebugPatchSummary;
@@ -46,12 +47,6 @@ type DebugDirective =
     | { action: "hold"; label?: string }
     | { action: "return"; value: JsonValue };
 
-export interface DebugPatchManagerOptions {
-    evaluationTimeoutMs?: number;
-    historyLimit?: number;
-    initializationTimeoutMs?: number;
-}
-
 export class DebugPatchManager {
     readonly #active = new Map<string, ActivePatch>();
     readonly #closingPrograms = new Set<Promise<void>>();
@@ -62,7 +57,13 @@ export class DebugPatchManager {
     readonly #targetPatch = new Map<string, string>();
     readonly #targets = new Map<string, DebugTarget>();
 
-    constructor(options: DebugPatchManagerOptions = {}) {
+    constructor(
+        options: {
+            evaluationTimeoutMs?: number;
+            historyLimit?: number;
+            initializationTimeoutMs?: number;
+        } = {},
+    ) {
         this.#evaluationTimeoutMs = options.evaluationTimeoutMs ?? 1_000;
         this.#historyLimit = options.historyLimit ?? 32;
         this.#initializationTimeoutMs = options.initializationTimeoutMs ?? 1_000;
@@ -447,18 +448,6 @@ function cloneSummary(summary: DebugPatchSummary): DebugPatchSummary {
     };
 }
 
-interface DebugPatchProgramOptions {
-    evaluationTimeoutMs: number;
-    initializationTimeoutMs: number;
-    onFault?(error: Error): void;
-}
-
-interface PendingEvaluation {
-    reject(error: Error): void;
-    resolve(value: JsonValue): void;
-    timer: NodeJS.Timeout;
-}
-
 type WorkerMessage =
     | { error: string; type: "initError" }
     | { type: "ready" }
@@ -510,17 +499,31 @@ try {
 
 const DEBUG_WORKER_TERMINATE_WAIT_MS = 1_000;
 
-export class DebugPatchProgram {
+class DebugPatchProgram {
     readonly #evaluationTimeoutMs: number;
     readonly #initializationTimeoutMs: number;
     readonly #onFault?: (error: Error) => void;
-    readonly #pending = new Map<string, PendingEvaluation>();
+    readonly #pending = new Map<
+        string,
+        {
+            reject(error: Error): void;
+            resolve(value: JsonValue): void;
+            timer: NodeJS.Timeout;
+        }
+    >();
     readonly #ready: Promise<void>;
     readonly #worker: Worker;
     #closing = false;
     #faulted = false;
 
-    constructor(source: string, options: DebugPatchProgramOptions) {
+    constructor(
+        source: string,
+        options: {
+            evaluationTimeoutMs: number;
+            initializationTimeoutMs: number;
+            onFault?(error: Error): void;
+        },
+    ) {
         this.#evaluationTimeoutMs = options.evaluationTimeoutMs;
         this.#initializationTimeoutMs = options.initializationTimeoutMs;
         this.#onFault = options.onFault;

@@ -47,7 +47,7 @@ import { WebApplicationCatalog } from "./web/extension/application/Gateway.js";
 import { WebExtensionPageService } from "./web/extension/page/Snapshot.js";
 import { ControlServerConfig } from "./Config.js";
 
-export interface ControlServerOptions {
+interface ControlServerOptions {
     config: () => ControlConfig;
     configEditor: ConfigEditorPort;
     configRegistry?: ConfigDomainSchemaProvider;

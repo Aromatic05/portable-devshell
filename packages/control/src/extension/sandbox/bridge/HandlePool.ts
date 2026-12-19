@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-export interface SandboxHandlePoolOptions<T> {
+interface SandboxHandlePoolOptions<T> {
     readonly acceptanceError?: () => Error | undefined;
     readonly closeItem?: (item: T) => Promise<void> | void;
     readonly closeErrorMessage: string;

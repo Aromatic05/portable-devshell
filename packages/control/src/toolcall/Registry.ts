@@ -528,18 +528,14 @@ function validateInstance(instance: string): void {
         throw new Error("ToolCall instance scope must be a non-empty instance name.");
 }
 
-export interface InstallInstanceToolDefinitionsOptions {
+/** Install Control registrations into every live Instance and project its catalog to MCP. */
+export function installInstanceToolDefinitions(options: {
     changes: { onChange(listener: () => void): () => void };
     hooks: ToolCallRegistry;
     instances: {
         list(): readonly InstanceToolCatalogSource[];
         onAdding(install: (instance: InstanceToolCatalogSource) => () => void): () => void;
     };
-}
-
-/** Install Control registrations into every live Instance and project its catalog to MCP. */
-export function installInstanceToolDefinitions(
-    options: InstallInstanceToolDefinitionsOptions,
-): () => void {
+}): () => void {
     return options.hooks.bind({ changes: options.changes, instances: options.instances });
 }

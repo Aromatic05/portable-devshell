@@ -103,7 +103,7 @@ export const toolCallRewriteSandboxCodec: ExtensionSandboxPointCodec = createToo
         encodeToolCallValue(await (binding as ToolCallRewriteBinding)(invocation, context)),
 );
 
-export function createToolCallReviewSandboxBinding(
+function createToolCallReviewSandboxBinding(
     descriptor: ExtensionJsonValue,
     context: ExtensionPointValidationContext,
     bridge: ExtensionPointSandboxBridge,
@@ -138,14 +138,14 @@ export function createToolCallRewriteSandboxBinding(
         );
 }
 
-export function validateToolCallReviewBinding(
+function validateToolCallReviewBinding(
     binding: unknown,
     context: ExtensionPointValidationContext,
 ): asserts binding is ToolCallReviewBinding {
     assertFunctionBinding(binding, context, review.id);
 }
 
-export function validateToolCallRewriteBinding(
+function validateToolCallRewriteBinding(
     binding: unknown,
     context: ExtensionPointValidationContext,
 ): asserts binding is ToolCallRewriteBinding {

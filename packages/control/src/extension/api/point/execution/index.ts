@@ -7,9 +7,6 @@ import {
 
 import type { ExtensionCatalogRegistration } from "../../../discovery/Catalog.js";
 import type { ExtensionRuntime } from "../../../Api.js";
-
-type ExecutionSelection = NonNullable<ControlExecutionConfig["environment"]>[number];
-type CompiledSelection = ExecutionSelection & { driver?: ExecutionDriverDescriptor };
 const BUILTIN_SANDBOXES = new Set(["bubblewrap", "landlock", "seatbelt", "auto"]);
 
 /** Compiles the selected Extension generation's driver descriptions into a
@@ -20,7 +17,9 @@ export async function resolveExecutionDrivers(
     extensions: Pick<ExtensionRuntime, "acquireRegistration" | "listDeclarations">,
     config: ControlExecutionConfig = {},
 ): Promise<ControlExecutionConfig> {
-    const environmentSelections: CompiledSelection[] = [];
+    const environmentSelections: (NonNullable<ControlExecutionConfig["environment"]>[number] & {
+        driver?: ExecutionDriverDescriptor;
+    })[] = [];
     for (const hook of config.environment ?? []) {
         // variables is a core primitive. All external providers must resolve
         // through an installed and enabled Extension generation.

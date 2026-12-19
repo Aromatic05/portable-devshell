@@ -8,7 +8,6 @@ import type {
     McpOAuthProtectedResource,
 } from "@portable-devshell/mcp";
 import type { ControlHttpLease } from "../../http/Api.js";
-type HttpHost = Pick<ControlHttpLease, "registerRawRoute" | "registerMiddleware">;
 import type { ControlWebOAuth2Config } from "@portable-devshell/shared";
 
 import type { ControlWebSessionService } from "./Session.js";
@@ -17,7 +16,7 @@ const STATE_COOKIE_NAME = "devshell_web_oauth_state";
 const STATE_TTL_MS = 10 * 60 * 1_000;
 const STATE_TTL_SECONDS = Math.floor(STATE_TTL_MS / 1_000);
 
-export interface ControlWebOAuthFlowOptions {
+interface ControlWebOAuthFlowOptions {
     basePath: string;
     config: ControlWebOAuth2Config;
     installProvider?: boolean;
@@ -34,18 +33,19 @@ interface OAuthEndpoints {
     tokenEndpoint: string;
 }
 
-interface PendingAuthorization {
-    createdAt: number;
-    returnTo?: string;
-    verifier: string;
-}
-
 export class ControlWebOAuthFlow {
     readonly #basePath: string;
     readonly #installProvider: boolean;
     readonly #now: () => number;
     readonly #options: ControlWebOAuthFlowOptions;
-    readonly #pending = new Map<string, PendingAuthorization>();
+    readonly #pending = new Map<
+        string,
+        {
+            createdAt: number;
+            returnTo?: string;
+            verifier: string;
+        }
+    >();
     readonly #resourceUrl: URL;
     #clientId?: string;
     #endpoints?: OAuthEndpoints;
@@ -103,7 +103,7 @@ export class ControlWebOAuthFlow {
         this.#releaseResource = undefined;
     }
 
-    install(http: HttpHost): () => void {
+    install(http: Pick<ControlHttpLease, "registerRawRoute" | "registerMiddleware">): () => void {
         const metadataPath = `/.well-known/oauth-protected-resource${this.#basePath}`;
         const removeMetadata = http.registerRawRoute("get", metadataPath, (_request, response) => {
             Http.writeJson(

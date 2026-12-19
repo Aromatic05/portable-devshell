@@ -9,15 +9,6 @@ import type { McpRuntimeFactory } from "./server/mcp/Runtime.js";
 import { ControlFactory } from "./Factory.js";
 import type { ControlServer } from "./server/index.js";
 
-export interface ControlOptions {
-    configStore?: ControlConfigStore;
-    homeDirectory?: string;
-    mcpWiringService?: McpRuntimeFactory;
-    factory?: ControlFactory;
-    startupDiagnostic?: (message: string) => void;
-    xdgRuntimeDir?: string;
-}
-
 export class Control {
     readonly #config: ControlConfig;
     readonly #homeDirectory?: string;
@@ -35,7 +26,16 @@ export class Control {
     #server?: ControlServer;
     #state?: ControlState;
 
-    constructor(options: ControlOptions = {}) {
+    constructor(
+        options: {
+            configStore?: ControlConfigStore;
+            homeDirectory?: string;
+            mcpWiringService?: McpRuntimeFactory;
+            factory?: ControlFactory;
+            startupDiagnostic?: (message: string) => void;
+            xdgRuntimeDir?: string;
+        } = {},
+    ) {
         this.#config = new ControlConfig({ store: options.configStore });
         this.#instances = new ControlInstances();
         this.#instances.onRecoveryFenceCleared(() => {

@@ -4,10 +4,10 @@ import type { ExtensionInstanceGenerationRetiredEvent } from "@portable-devshell
 
 import type { ExtensionRegistrationSet } from "./Registration.js";
 
-export type ExtensionGenerationState =
+type ExtensionGenerationState =
     "active" | "disposed" | "dispose-failed" | "draining" | "faulted" | "ready";
 
-export interface ExtensionGenerationOptions {
+interface ExtensionGenerationOptions {
     contextEnvironmentRetired?: (event: ExtensionContextEnvironmentRetiredEvent) => Promise<void>;
     dispose: () => Promise<void>;
     generation: string;

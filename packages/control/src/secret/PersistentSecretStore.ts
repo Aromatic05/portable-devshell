@@ -55,15 +55,7 @@ interface VaultFileDocument {
     readonly version: 1;
 }
 
-export interface PersistentSecretStoreOptions {
-    readonly directory: string;
-    readonly maxEntriesPerScope?: number;
-    readonly maxEntryBytes?: number;
-    readonly maxTotalBytes?: number;
-    readonly now?: () => number;
-}
-
-export function validatePersistentSecretScope(scope: string): string {
+function validatePersistentSecretScope(scope: string): string {
     if (
         scope === "control" ||
         EXTENSION_SCOPE_PATTERN.test(scope) ||
@@ -117,7 +109,13 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
     #loaded = false;
     #totalBytes = 0;
 
-    constructor(options: PersistentSecretStoreOptions) {
+    constructor(options: {
+        readonly directory: string;
+        readonly maxEntriesPerScope?: number;
+        readonly maxEntryBytes?: number;
+        readonly maxTotalBytes?: number;
+        readonly now?: () => number;
+    }) {
         this.#directory = options.directory;
         this.#keyPath = join(options.directory, "vault.key");
         this.#vaultPath = join(options.directory, "vault.json");

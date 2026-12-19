@@ -19,7 +19,6 @@ import type {
     EffectiveSpace,
     ObjectCoreRuntime,
     Principal,
-    ProjectedSpaceView,
 } from "../../object/Api.js";
 import {
     ObjectError,
@@ -28,33 +27,26 @@ import {
     statelessContextIdForInstance,
 } from "../../object/Public.js";
 
-export interface ResolvedDowngradeSpace {
+interface ResolvedDowngradeSpace {
     readonly ctxId: string;
     readonly entryInstanceId: string;
     readonly entryInstanceName: string;
     readonly space: Extract<EffectiveSpace, { kind: "context" }>;
     readonly stateless: boolean;
 }
-export interface ResolveDowngradeSpaceOptions {
+interface ResolveDowngradeSpaceOptions {
     readonly contexts?: Pick<ContextApi, "registry">;
     readonly objectCore: ObjectCoreRuntime;
     readonly resolveContextEntryInstance?: (ctxId: string) => string | undefined;
 }
-export interface DowngradedOwnerSpace {
-    readonly core: ObjectCoreRuntime;
-    readonly principal: Principal;
-    readonly resolved: ResolvedDowngradeSpace;
-    readonly view: ProjectedSpaceView;
-}
-export interface AuthControlObjectOptions {
+
+export function createAuthControlObject(options: {
     approvals(): McpOAuthApprovalService | undefined;
     contexts?: Pick<ContextApi, "registry">;
     objectCore?: ObjectCoreRuntime;
     resolveContextEntryInstance?(ctxId: string): string | undefined;
     status(): JsonValue;
-}
-
-export function createAuthControlObject(options: AuthControlObjectOptions): ControlObjectSpec {
+}): ControlObjectSpec {
     const approvals = () =>
         requirePort(options.approvals(), "MCP OAuth approvals are not available.");
     return ControlObject.define({
@@ -184,7 +176,7 @@ export function resolveDowngradedOwnerSpace(
     auditPath: string,
     method: string,
     denyCode: string,
-): DowngradedOwnerSpace {
+) {
     const owner = ownerPrincipalFromControlSubject(context.subject);
     if (!owner) {
         const reason = `${auditPath === "/control/code" ? "Code Mode" : "CLI"} --as downgrade requires Owner authority.`;
@@ -251,7 +243,7 @@ const DENY_CODES = new Set<string>([
     controlErrorCodes.instanceNotFound,
 ]);
 
-export function classifyAuditDenyError(
+function classifyAuditDenyError(
     error: unknown,
     path: string,
     method: string,
@@ -358,7 +350,7 @@ export const requireCli = (
     throw error;
 };
 
-export function readAuthExplainInput(payload?: JsonValue): AuthExplainRequest {
+function readAuthExplainInput(payload?: JsonValue): AuthExplainRequest {
     if (!Input.isRecord(payload)) {
         throw Errors.invalidTarget("auth.explain requires { path, method }.");
     }

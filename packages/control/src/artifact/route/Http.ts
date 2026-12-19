@@ -13,17 +13,18 @@ interface ByteRange {
     start: number;
 }
 
-interface ArtifactHttpRouteOptions {
-    publicBaseUrl?: string;
-}
-
 class UnsatisfiableRangeError extends Error {}
 
 export class ArtifactHttpRoute {
     readonly #routeBase: string;
     readonly #service: ArtifactService;
 
-    constructor(service: ArtifactService, options?: ArtifactHttpRouteOptions) {
+    constructor(
+        service: ArtifactService,
+        options?: {
+            publicBaseUrl?: string;
+        },
+    ) {
         this.#service = service;
         this.#routeBase = artifactShareRoute(options?.publicBaseUrl);
     }

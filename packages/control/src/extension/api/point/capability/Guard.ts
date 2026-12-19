@@ -16,14 +16,11 @@ import type { SecretServiceApi } from "../../../../secret/Api.js";
 import { dispatchSecretStoreRequest } from "../../../../secret/Public.js";
 import type { ExtensionHost } from "../../../host/index.js";
 
-export type CapabilityHostInterface = "secret.store";
-export type CapabilityHostInterfaceGrants = Readonly<
-    Record<string, readonly CapabilityHostInterface[]>
->;
-export const DEFAULT_CAPABILITY_HOST_INTERFACE_GRANTS: CapabilityHostInterfaceGrants =
-    Object.freeze({
-        secret: Object.freeze(["secret.store"] as const),
-    });
+type CapabilityHostInterface = "secret.store";
+type CapabilityHostInterfaceGrants = Readonly<Record<string, readonly CapabilityHostInterface[]>>;
+const DEFAULT_CAPABILITY_HOST_INTERFACE_GRANTS: CapabilityHostInterfaceGrants = Object.freeze({
+    secret: Object.freeze(["secret.store"] as const),
+});
 
 export function hasCapabilityHostInterface(
     extensionId: string | undefined,
@@ -131,7 +128,7 @@ export function withResolvedInstanceId<
     });
 }
 
-export interface AcquireAndInvokeCapabilityOptions {
+interface AcquireAndInvokeCapabilityOptions {
     readonly context: CodeObjectInvocationContext;
     readonly decl?: Pick<CodeObjectDeclaration, "id" | "methods" | "scopeLevel"> | undefined;
     readonly detailKey?: "objectId" | "toolName" | undefined;
@@ -238,18 +235,16 @@ export async function acquireAndInvokeCapability(
     }
 }
 
-export type LazyCapabilityBindingOptions = Omit<
-    AcquireAndInvokeCapabilityOptions,
-    "context" | "decl" | "extensionId" | "input" | "method" | "objectId"
-> & {
-    readonly authorizeMethod?: ((method: string) => void) | undefined;
-    readonly decl: Pick<CodeObjectDeclaration, "id" | "methods" | "scopeLevel">;
-    readonly extensionId: string;
-};
-
 /** Shared lazy-activation binding wrapper used across CLI, MCP, and ObjectDispatcher surfaces. */
 export function createLazyCapabilityBinding(
-    options: LazyCapabilityBindingOptions,
+    options: Omit<
+        AcquireAndInvokeCapabilityOptions,
+        "context" | "decl" | "extensionId" | "input" | "method" | "objectId"
+    > & {
+        readonly authorizeMethod?: ((method: string) => void) | undefined;
+        readonly decl: Pick<CodeObjectDeclaration, "id" | "methods" | "scopeLevel">;
+        readonly extensionId: string;
+    },
 ): CodeObjectBinding {
     return {
         invoke: async (method, input, invocation) => {

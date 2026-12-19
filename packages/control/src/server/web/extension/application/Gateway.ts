@@ -12,7 +12,6 @@ import type { Duplex } from "node:stream";
 
 import type { ControlHttpLease } from "../../../http/Api.js";
 import { serveContainedStaticFile } from "../../../http/Static.js";
-type HttpHost = Pick<ControlHttpLease, "registerRawPrefix" | "registerUpgradePrefix">;
 import type {
     WebApplicationBinding,
     WebApplicationDeclaration,
@@ -38,19 +37,13 @@ export class WebApplicationCatalog {
 import type { ExtensionRuntime } from "../../../../extension/Api.js";
 import type { ControlWebSessionService } from "../../auth/Session.js";
 
-export interface ExtensionWebGatewayOptions {
+interface ExtensionWebGatewayOptions {
     basePath: string;
     extensions: Pick<
         ExtensionRuntime,
         "acquireRegistration" | "generationDirectory" | "listDeclarations"
     >;
     loginPath: string;
-}
-
-interface ExtensionWebRequestTarget {
-    applicationId: string;
-    mountPath: string;
-    suffix: string;
 }
 
 interface ResolvedProxyTarget {
@@ -77,7 +70,10 @@ export class ExtensionWebGateway {
         this.#loginPath = `${trimmedLoginPath.replace(/\/+$/u, "")}/`;
     }
 
-    install(http: HttpHost, sessions: ControlWebSessionService): () => void {
+    install(
+        http: Pick<ControlHttpLease, "registerRawPrefix" | "registerUpgradePrefix">,
+        sessions: ControlWebSessionService,
+    ): () => void {
         const removeHttp = http.registerRawPrefix(this.#basePath, async (request, response) => {
             const target = parseExtensionTarget(request.url ?? "/", this.#basePath, false);
             if (target === undefined) {
@@ -262,11 +258,7 @@ export class ExtensionWebGateway {
     }
 }
 
-function parseExtensionTarget(
-    value: string,
-    basePath: string,
-    requirePrefix: boolean,
-): ExtensionWebRequestTarget | undefined {
+function parseExtensionTarget(value: string, basePath: string, requirePrefix: boolean) {
     const parsed = new URL(value, "http://localhost");
     const matchedPrefix = pathMatchesPrefix(parsed.pathname, basePath);
     if (requirePrefix && !matchedPrefix) return undefined;

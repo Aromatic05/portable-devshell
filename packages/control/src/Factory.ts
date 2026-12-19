@@ -46,7 +46,6 @@ import type { ExtensionInstallLimits } from "./extension/install/Policy.js";
 import { ExtensionConfigControl } from "./extension/api/cap/config/index.js";
 import { McpRuntimeFactory } from "./server/mcp/Runtime.js";
 import { createArtifactRuntime } from "./artifact/index.js";
-import { createCodeRuntime } from "./code/index.js";
 import { ControlServer } from "./server/index.js";
 import { ControlHttpServer } from "./server/http/index.js";
 import { ControlState } from "./State.js";
@@ -54,6 +53,7 @@ import type { ControlConfig } from "./config/index.js";
 import type { ControlInstances } from "./instance/index.js";
 import { createInstanceAccessors, readInstanceRemoteAcl } from "./instance/Public.js";
 import {
+    createCodeRuntime,
     createObjectCore,
     registerEventStreams,
     resolveConfiguredInstanceObjectId,
@@ -86,18 +86,18 @@ export function shouldLogAuthAuditEvent(event: ObjectAuthAuditEvent): boolean {
     return !QUIET_OWNER_ROOT_AUDIT_CALLS.has(`${event.path}#${event.method ?? ""}`);
 }
 
-export interface ControlFactoryOptions {
-    builtinExtensionSources?: readonly BuiltinExtensionSource[];
-    mcpFactory?: McpRuntimeFactory;
-    extensionSandbox?: boolean;
-}
-
 export class ControlFactory {
     readonly #builtinExtensionSources: readonly BuiltinExtensionSource[];
     readonly #mcpFactory: McpRuntimeFactory;
     readonly #extensionSandbox: boolean;
 
-    constructor(options: ControlFactoryOptions = {}) {
+    constructor(
+        options: {
+            builtinExtensionSources?: readonly BuiltinExtensionSource[];
+            mcpFactory?: McpRuntimeFactory;
+            extensionSandbox?: boolean;
+        } = {},
+    ) {
         this.#builtinExtensionSources = Object.freeze([
             ...(options.builtinExtensionSources ?? readBuiltinExtensionSources()),
         ]);

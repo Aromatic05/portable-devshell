@@ -37,7 +37,7 @@ import {
     type ArtifactSubServiceOptions,
 } from "./Source.js";
 
-export interface ArtifactTransferServiceOptions extends ArtifactSubServiceOptions {
+interface ArtifactTransferServiceOptions extends ArtifactSubServiceOptions {
     chunkBytes: number;
     commitProbeTimeoutMs?: number;
     directTransfer?: boolean;
@@ -674,7 +674,7 @@ interface RunLeaseState {
     workerLeaseRegistered: boolean;
 }
 
-export class ArtifactTransferExecutor {
+class ArtifactTransferExecutor {
     readonly #options: ArtifactTransferExecutorOptions;
     readonly #commitBarriers = new Set<Promise<void>>();
     readonly #controllers = new Map<string, AbortController>();

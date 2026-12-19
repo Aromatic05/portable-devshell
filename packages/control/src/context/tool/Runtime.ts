@@ -29,11 +29,6 @@ type CurrentMemory = {
     mailbox: string;
 };
 
-export interface ContextWorkspaceEnvLoader {
-    isRemoteAllowed(entryInstance: string, targetInstance: string): boolean;
-    resolve(instance: string, workspace: string): Promise<WorkspaceEnvRecord | undefined>;
-}
-
 type ContextToolOptions = {
     environment(instance: string): EnvironmentTransport;
     leaseInstance(instance: string): { release(): void };
@@ -45,7 +40,10 @@ type ContextToolOptions = {
     ): Promise<CurrentMemory | undefined>;
     modelCommands?(instance: string): readonly string[];
     process(instance: string): ProcessTransport;
-    workspaceEnv?: ContextWorkspaceEnvLoader;
+    workspaceEnv?: {
+        isRemoteAllowed(entryInstance: string, targetInstance: string): boolean;
+        resolve(instance: string, workspace: string): Promise<WorkspaceEnvRecord | undefined>;
+    };
 };
 
 const REMOTE_ENVIRONMENT_COMMANDS: JsonValue[] = [

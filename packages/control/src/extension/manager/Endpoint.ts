@@ -25,22 +25,20 @@ import type { InstanceRegistry } from "../../instance/Api.js";
 import type { ObjectRegistry } from "../../object/Api.js";
 import { attachObjectChangeStream } from "../../object/Public.js";
 
-export interface ExtensionControlObjectOptions {
-    cliCommands?: CliCommandPort;
-    configuredDefault?: () => string | undefined;
-    fetchImpl?: typeof fetch;
-    hostVersion?: string;
-    instances?: InstanceRegistry;
-    objectRegistry?: ObjectRegistry;
-    snapshot?: (context: ControlPortContext) => Promise<ExtensionSnapshot>;
-    tuiPages?: TuiPagePort;
-    webApplications?: WebApplicationCatalogPort;
-    webPages?: WebPagePort;
-}
-
 export function createExtensionControlObject(
     port: ExtensionControlPort,
-    control?: ExtensionControlObjectOptions,
+    control?: {
+        cliCommands?: CliCommandPort;
+        configuredDefault?: () => string | undefined;
+        fetchImpl?: typeof fetch;
+        hostVersion?: string;
+        instances?: InstanceRegistry;
+        objectRegistry?: ObjectRegistry;
+        snapshot?: (context: ControlPortContext) => Promise<ExtensionSnapshot>;
+        tuiPages?: TuiPagePort;
+        webApplications?: WebApplicationCatalogPort;
+        webPages?: WebPagePort;
+    },
 ): ControlObjectSpec {
     const revisioned = () => {
         const objectRegistry = requirePort(

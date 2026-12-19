@@ -23,19 +23,17 @@ import type {
 } from "@portable-devshell/extension/artifact";
 import type { ArtifactManagementApi, ArtifactOwnershipOptions } from "../../../../artifact/Api.js";
 
-export interface ExtensionArtifactCapabilityControlOptions {
-    allowed: boolean;
-    extensionId: string;
-    service: ArtifactManagementApi;
-}
-
 /** Public Artifact management capability backed by the Control-owned Artifact domain. */
 export class ExtensionArtifactCapabilityControl implements ExtensionArtifactCapability {
     readonly #allowed: boolean;
     readonly #extensionId: string;
     readonly #service: ArtifactManagementApi;
 
-    constructor(options: ExtensionArtifactCapabilityControlOptions) {
+    constructor(options: {
+        allowed: boolean;
+        extensionId: string;
+        service: ArtifactManagementApi;
+    }) {
         this.#allowed = options.allowed;
         this.#extensionId = options.extensionId;
         this.#service = options.service;

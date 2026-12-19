@@ -17,20 +17,18 @@ export interface ConfigDomainStatePort {
     write(value: Readonly<Record<string, JsonValue>>): Promise<void> | void;
 }
 
-export interface ConfigDomainControllerOptions {
-    definition: ConfigDomainDefinition;
-    mutationRunner: ControlConfigMutationRunner;
-    registry: ConfigRegistry;
-    store: ConfigDomainStatePort;
-}
-
 export class ConfigDomainController {
     readonly #definition: ConfigDomainDefinition;
     readonly #mutationRunner: ControlConfigMutationRunner;
     readonly #registry: ConfigRegistry;
     readonly #store: ConfigDomainStatePort;
 
-    constructor(options: ConfigDomainControllerOptions) {
+    constructor(options: {
+        definition: ConfigDomainDefinition;
+        mutationRunner: ControlConfigMutationRunner;
+        registry: ConfigRegistry;
+        store: ConfigDomainStatePort;
+    }) {
         this.#definition = normalizeConfigDomainDefinition(options.definition);
         this.#mutationRunner = options.mutationRunner;
         this.#registry = options.registry;

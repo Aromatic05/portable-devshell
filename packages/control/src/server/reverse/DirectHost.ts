@@ -20,7 +20,7 @@ const CONNECT_PATH = "/reverse/v1/connect";
 const DEFAULT_TTL_SEC = 300;
 const PROBE_TOKEN_SKEW_MS = 60_000;
 
-export interface ReverseDirectHostOptions {
+interface ReverseDirectHostOptions {
     readonly config: ControlNetworkConfig;
     readonly homeDirectory?: string;
     readonly onUpgrade: (

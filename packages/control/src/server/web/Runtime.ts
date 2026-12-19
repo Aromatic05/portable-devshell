@@ -38,20 +38,6 @@ import { ControlWebSessionService } from "./auth/Session.js";
 import { ControlWebSocketListener } from "./Socket.js";
 import { ExtensionWebGateway } from "./extension/application/Gateway.js";
 
-export interface ControlWebMcpPort {
-    readonly host?: Pick<McpHost, "oauthProtectedResource" | "server"> &
-        Partial<Pick<McpHost, "status">>;
-    readonly oauthApproval: ControlConfig["mcp"]["oauth2"];
-    readonly publicBaseUrl?: string;
-    oauthResource(
-        config: McpOAuth2Config,
-        publicBaseUrl: string,
-        storageDir: string,
-        approval: McpOAuthApprovalConfig,
-        trustProxy: boolean,
-    ): McpOAuthProtectedResource;
-}
-
 export interface ControlWebTransportPort {
     replaceListener(
         previous: ControlTransportListener,
@@ -59,12 +45,24 @@ export interface ControlWebTransportPort {
     ): Promise<void>;
 }
 
-export interface ControlWebRuntimeOptions {
+interface ControlWebRuntimeOptions {
     config: ControlConfig;
     extensions: ExtensionRuntime;
     homeDirectory?: string;
     http: ControlHttpServer;
-    mcp: ControlWebMcpPort;
+    mcp: {
+        readonly host?: Pick<McpHost, "oauthProtectedResource" | "server"> &
+            Partial<Pick<McpHost, "status">>;
+        readonly oauthApproval: ControlConfig["mcp"]["oauth2"];
+        readonly publicBaseUrl?: string;
+        oauthResource(
+            config: McpOAuth2Config,
+            publicBaseUrl: string,
+            storageDir: string,
+            approval: McpOAuthApprovalConfig,
+            trustProxy: boolean,
+        ): McpOAuthProtectedResource;
+    };
     oauthDirectory: string;
 }
 

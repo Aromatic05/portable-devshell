@@ -4,7 +4,6 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname } from "node:path";
 
 import type { ControlHttpLease } from "../../http/Api.js";
-type HttpHost = Pick<ControlHttpLease, "registerRawRoute">;
 import {
     CONTROL_WEB_BASE_PATH,
     type ControlWebAuthConfig,
@@ -19,17 +18,6 @@ const MAX_MOBILE_PAIR_BODY_BYTES = 4 * 1024;
 const MAX_TIMER_DELAY_MS = 24 * 60 * 60 * 1_000;
 const DEFAULT_MAX_SESSIONS = 16;
 const SESSION_COOKIE_NAME = "devshell_web_session";
-
-export interface ControlWebSessionServiceOptions {
-    auth?: ControlWebAuthConfig;
-    basePath?: string;
-    maxSessions?: number;
-    now?: () => number;
-    secureCookie?: boolean;
-    sessionTtlMs?: number;
-    storageFile?: string;
-    tokenFactory?: () => string;
-}
 
 export class ControlWebSessionService {
     readonly #auth: ControlWebAuthConfig;
@@ -47,7 +35,18 @@ export class ControlWebSessionService {
     readonly #pairCodes = new Map<string, number>();
     #installed = false;
 
-    constructor(options: ControlWebSessionServiceOptions = {}) {
+    constructor(
+        options: {
+            auth?: ControlWebAuthConfig;
+            basePath?: string;
+            maxSessions?: number;
+            now?: () => number;
+            secureCookie?: boolean;
+            sessionTtlMs?: number;
+            storageFile?: string;
+            tokenFactory?: () => string;
+        } = {},
+    ) {
         this.#auth = options.auth ?? { mode: "none" };
         this.#authFingerprint = computeAuthFingerprint(this.#auth);
         this.#basePath = Protocol.normalizeBasePath(options.basePath ?? CONTROL_WEB_BASE_PATH);
@@ -70,7 +69,7 @@ export class ControlWebSessionService {
         return this.#auth;
     }
 
-    install(http: HttpHost): () => void {
+    install(http: Pick<ControlHttpLease, "registerRawRoute">): () => void {
         if (this.#installed) {
             return () => undefined;
         }

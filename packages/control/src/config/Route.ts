@@ -39,11 +39,6 @@ export interface ConfigDomainSchemaProvider {
     }[];
 }
 
-export interface ConfigChangeStream {
-    readonly revision: number;
-    subscribe(stream: MessageStream, fromRevision: number): void;
-}
-
 export interface ConfigEditorPort {
     getConfigView(): JsonValue;
     reload?(): Promise<JsonValue>;
@@ -106,7 +101,10 @@ export function resolveControlConfigSchema(
 
 export function createConfigControlObject(
     service: ConfigEditorPort | undefined,
-    changes: ConfigChangeStream,
+    changes: {
+        readonly revision: number;
+        subscribe(stream: MessageStream, fromRevision: number): void;
+    },
     schemaRegistry?: ConfigDomainSchemaProvider,
 ): ControlObjectSpec {
     const config = () => requirePort(service, "Config editing is not available.");

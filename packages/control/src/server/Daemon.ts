@@ -16,16 +16,6 @@ import { Control } from "../Control.js";
 import { ControlFactory } from "../Factory.js";
 import { CONTROL_BUILTIN_EXTENSION_SOURCES_ENV } from "../extension/Public.js";
 
-export interface ControlDaemonOptions {
-    homeDirectory?: string;
-    noSandbox?: boolean;
-    logger?: ControlLogger;
-    pidFile?: ControlPidFile;
-    control?: Control;
-    socketFile?: ControlSocketFile;
-    xdgRuntimeDir?: string;
-}
-
 export class ControlDaemon {
     readonly #logger: ControlLogger;
     readonly #pidFile: ControlPidFile;
@@ -34,7 +24,17 @@ export class ControlDaemon {
     readonly #lock = new KeyedMutex();
     #started = false;
 
-    constructor(options: ControlDaemonOptions = {}) {
+    constructor(
+        options: {
+            homeDirectory?: string;
+            noSandbox?: boolean;
+            logger?: ControlLogger;
+            pidFile?: ControlPidFile;
+            control?: Control;
+            socketFile?: ControlSocketFile;
+            xdgRuntimeDir?: string;
+        } = {},
+    ) {
         this.#logger = options.logger ?? new ControlLogger(options.homeDirectory);
         this.#pidFile = options.pidFile ?? new ControlPidFile(options.homeDirectory);
         this.#control =
@@ -133,7 +133,7 @@ export function resolveControlDaemonWorkingDirectory(homeDirectory?: string): st
     return rootWorkingDirectory();
 }
 
-export function ensureControlDaemonWorkingDirectory(homeDirectory?: string): string {
+function ensureControlDaemonWorkingDirectory(homeDirectory?: string): string {
     const candidates = [
         resolveControlDaemonWorkingDirectory(homeDirectory),
         homeDirectory,

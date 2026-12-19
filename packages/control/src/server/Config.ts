@@ -5,14 +5,6 @@ import type { ConfigRuntimeChangeSet } from "../config/Api.js";
 import type { McpControlModule } from "./mcp/Module.js";
 import type { ControlWebRuntime, ControlWebTransportPort } from "./web/Runtime.js";
 
-export interface ControlServerConfigOptions {
-    applyNetworkCandidates?(config: ControlConfig): void;
-    mcp: McpControlModule;
-    replaceHttpRoutes(config: ControlConfig): Promise<void>;
-    transport: ControlWebTransportPort;
-    web: ControlWebRuntime;
-}
-
 export class ControlServerConfig {
     readonly #applyNetworkCandidates?: (config: ControlConfig) => void;
     readonly #mcp: McpControlModule;
@@ -20,7 +12,13 @@ export class ControlServerConfig {
     readonly #transport: ControlWebTransportPort;
     readonly #web: ControlWebRuntime;
 
-    constructor(options: ControlServerConfigOptions) {
+    constructor(options: {
+        applyNetworkCandidates?(config: ControlConfig): void;
+        mcp: McpControlModule;
+        replaceHttpRoutes(config: ControlConfig): Promise<void>;
+        transport: ControlWebTransportPort;
+        web: ControlWebRuntime;
+    }) {
         this.#applyNetworkCandidates = options.applyNetworkCandidates;
         this.#mcp = options.mcp;
         this.#replaceHttpRoutes = options.replaceHttpRoutes;

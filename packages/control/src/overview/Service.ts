@@ -8,18 +8,14 @@ import {
     readOperationalHealth,
     sortOperationalAlerts,
 } from "./collector/Policy.js";
-import type {
-    OperationalOverviewRuntime,
-    OperationalOverviewRuntimeOptions,
-    OperationalOverviewSystemCollectorPort,
-} from "./Api.js";
+import type { OperationalOverviewApi, OperationalOverviewRuntimeOptions } from "./Api.js";
 
 const activityLimit = 20;
 
-export class OperationalOverviewService implements OperationalOverviewRuntime {
+export class OperationalOverviewService implements OperationalOverviewApi {
     #inFlight?: Promise<OperationalOverview>;
     readonly #options: OperationalOverviewRuntimeOptions;
-    readonly #systemCollector: OperationalOverviewSystemCollectorPort;
+    readonly #systemCollector: NonNullable<OperationalOverviewRuntimeOptions["systemCollector"]>;
 
     constructor(options: OperationalOverviewRuntimeOptions) {
         this.#options = options;

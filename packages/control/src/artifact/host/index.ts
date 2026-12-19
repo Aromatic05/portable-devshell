@@ -16,16 +16,11 @@ export interface ArtifactHostAccessContext {
     securityMode: EffectiveSecurityMode;
 }
 
-export interface ArtifactHostBridgeOptions {
-    homeDirectory: string;
-    storageDir: string;
-}
-
 export class ArtifactHostBridge {
     readonly #payloads: ArtifactHostPayloadStore;
     readonly #receives: ArtifactHostReceiveStore;
 
-    constructor(options: ArtifactHostBridgeOptions) {
+    constructor(options: { homeDirectory: string; storageDir: string }) {
         this.#payloads = new ArtifactHostPayloadStore({
             homeDirectory: options.homeDirectory,
             root: join(options.storageDir, "payloads"),

@@ -35,7 +35,7 @@ import {
 } from "./auth/Access.js";
 import { ControlWebRtcBridge, type ControlWebRtcBridgeLike } from "./WebRtc.js";
 
-export interface ControlWebRtcOptions {
+interface ControlWebRtcOptions {
     readonly bridge?: ControlWebRtcBridgeLike;
     readonly enabled: boolean;
     readonly excludeInterfaces?: readonly string[];
@@ -47,7 +47,7 @@ export interface ControlWebRtcOptions {
     readonly workerExecutable?: string;
 }
 
-export interface ControlWebSocketListenerOptions {
+interface ControlWebSocketListenerOptions {
     access?: ControlWebSocketAccessAuthorizer;
     assetDirectory?: string;
     basePath?: string;

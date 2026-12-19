@@ -63,7 +63,7 @@ export const webPagesExtensionPointDefinition: ExtensionPointDefinition = Object
         parseTitledPointDeclaration(declaration, pages.id),
     validateBinding: validateWebPageBinding,
 });
-export function validateWebPageBinding(
+function validateWebPageBinding(
     value: unknown,
     context: ExtensionPointValidationContext,
 ): asserts value is WebPageBinding {
@@ -151,7 +151,7 @@ export function createWebApplicationSandboxBinding(
     throw new TypeError(`${label} sandbox descriptor is invalid.`);
 }
 
-export function validateWebApplicationBinding(
+function validateWebApplicationBinding(
     value: unknown,
     context: ExtensionPointValidationContext,
 ): asserts value is WebApplicationBinding {

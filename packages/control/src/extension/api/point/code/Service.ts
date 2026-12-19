@@ -11,7 +11,7 @@ import type {
     CodeMethodInvocationContext,
     CodeObjectDescriptor,
     CodeObjectProvider,
-} from "../../../../code/Api.js";
+} from "../../../../object/Api.js";
 import type { ExtensionRuntime } from "../../../Api.js";
 import type { ExtensionGenerationLease } from "../../../registration/Generation.js";
 import type { SecretServiceApi } from "../../../../secret/Api.js";
@@ -26,19 +26,20 @@ import {
     type InstanceIdResolver,
 } from "../capability/Guard.js";
 
-interface ActiveHandleEntry {
-    readonly binding: CodeObjectBinding;
-    readonly extensionHandleId: string;
-    readonly extensionId: string;
-    readonly instance?: string;
-    readonly lease: ExtensionGenerationLease;
-    readonly scopeLevel: CodeObjectDeclaration["scopeLevel"];
-}
-
 /** Projects Extension-contributed `capability.objects` registrations into Code Mode without activating lazy extensions until invoked. */
 export class CodeExtensionObjectService implements CodeObjectProvider {
     readonly #extensions: Pick<ExtensionRuntime, "acquireRegistration" | "listDeclarations">;
-    readonly #handles = new Map<string, ActiveHandleEntry>();
+    readonly #handles = new Map<
+        string,
+        {
+            readonly binding: CodeObjectBinding;
+            readonly extensionHandleId: string;
+            readonly extensionId: string;
+            readonly instance?: string;
+            readonly lease: ExtensionGenerationLease;
+            readonly scopeLevel: CodeObjectDeclaration["scopeLevel"];
+        }
+    >();
     readonly #isExtensionEnabled?: InstanceExtensionEnableCheck;
     readonly #resolveInstanceId?: InstanceIdResolver;
     readonly #secretService?: () => SecretServiceApi | undefined;

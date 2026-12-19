@@ -9,19 +9,17 @@ import {
 import type { ControlClientKind, ControlPeerSubject } from "@portable-devshell/shared";
 import type { ControlAcceptedChannel, ControlTransportListener } from "./Listener.js";
 
-export interface ControlSocketListenerOptions {
-    allowedPeers?: readonly ControlClientKind[];
-    socketPath: string;
-    subject?: ControlPeerSubject;
-}
-
 export class ControlSocketListener implements ControlTransportListener {
     readonly #allowedPeers: readonly ControlClientKind[];
     readonly #socketPath: string;
     readonly #subject: ControlPeerSubject;
     #server?: Server;
 
-    constructor(options: ControlSocketListenerOptions) {
+    constructor(options: {
+        allowedPeers?: readonly ControlClientKind[];
+        socketPath: string;
+        subject?: ControlPeerSubject;
+    }) {
         this.#allowedPeers = options.allowedPeers ?? ["cli", "tui"];
         this.#socketPath = options.socketPath;
         this.#subject = options.subject ?? localControlSubject();

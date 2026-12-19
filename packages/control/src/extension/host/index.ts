@@ -55,7 +55,7 @@ export interface ExtensionGenerationLoader {
     readManifest(id: string, generation: string): Promise<ExtensionManifest>;
 }
 
-export interface ExtensionHostOptions {
+interface ExtensionHostOptions {
     configRegistry?: ConfigRegistry;
     loader: ExtensionGenerationLoader;
     objectRegistry?: ObjectRegistry;

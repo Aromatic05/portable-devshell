@@ -93,7 +93,7 @@ interface SandboxCapabilityDispatcherOptions {
     workerProcesses: ExtensionSandboxWorkerProcessBridge;
 }
 
-export interface CapabilityDispatchContext {
+interface CapabilityDispatchContext {
     readonly id: string;
     readonly invocationAborted?: boolean;
     readonly scope?: ExtensionPointSandboxInvocationScope;
@@ -104,7 +104,6 @@ type CapabilityHandler<Op extends SandboxCapabilityOp> = (
     context: CapabilityDispatchContext,
     input: unknown,
 ) => Promise<SandboxCapabilityOutput<Op>> | SandboxCapabilityOutput<Op>;
-type CapabilityHandlerTable = { readonly [Op in SandboxCapabilityOp]: CapabilityHandler<Op> };
 interface ModelArtifactScope {
     readonly ctxId?: string;
     readonly effectiveContextId: string;
@@ -112,8 +111,6 @@ interface ModelArtifactScope {
     readonly entryPolicy: SandboxInstanceControlPolicy;
     readonly kind: "model";
 }
-type ArtifactScope =
-    { readonly kind: "unscoped" } | { readonly kind: "owner" } | ModelArtifactScope;
 type ScopedArtifactCapability = ExtensionArtifactCapability & {
     createShare(
         value: ExtensionArtifactShareInput,
@@ -124,18 +121,9 @@ type ScopedArtifactCapability = ExtensionArtifactCapability & {
         meta?: ArtifactOwnershipOptions,
     ): Promise<ExtensionArtifactTransferResult>;
 };
-type InstanceManageOp =
-    | "create"
-    | "createSchema"
-    | "delete"
-    | "disable"
-    | "enable"
-    | "start"
-    | "stop"
-    | "validateCreate";
 
 export class SandboxCapabilityDispatcher {
-    readonly #handlers: CapabilityHandlerTable;
+    readonly #handlers: { readonly [Op in SandboxCapabilityOp]: CapabilityHandler<Op> };
     readonly #resolveInvocationToken?: (
         token: string,
     ) => ResolvedSandboxInvocationToken | undefined;
@@ -173,7 +161,15 @@ export class SandboxCapabilityDispatcher {
 
         const assertInstanceManageAuthorized = (
             ctx: CapabilityDispatchContext,
-            op: InstanceManageOp,
+            op:
+                | "create"
+                | "createSchema"
+                | "delete"
+                | "disable"
+                | "enable"
+                | "start"
+                | "stop"
+                | "validateCreate",
             arg?: { readonly draft?: ExtensionJsonValue; readonly targetName?: string },
         ): void => {
             const resolved = resolveAuthorizedScope(ctx, `instanceManage.${op}`);
@@ -208,10 +204,7 @@ export class SandboxCapabilityDispatcher {
             }
         };
 
-        const resolveArtifactScope = (
-            ctx: CapabilityDispatchContext,
-            op: string,
-        ): ArtifactScope => {
+        const resolveArtifactScope = (ctx: CapabilityDispatchContext, op: string) => {
             const resolved = resolveAuthorizedScope(ctx, op);
             if (resolved.kind !== "model") return resolved;
             const { entryInstance, entryPolicy, scope } = resolved;
@@ -225,7 +218,7 @@ export class SandboxCapabilityDispatcher {
                     : scope.ctxId!,
                 entryInstance,
                 entryPolicy,
-                kind: "model",
+                kind: "model" as const,
             };
         };
 

@@ -29,7 +29,7 @@ export interface ControlTransportRouteProvider {
     onChange(listener: () => void): () => void;
 }
 
-export interface ControlTransportServerOptions {
+interface ControlTransportServerOptions {
     authorizeForward?: (envelope: {
         readonly source: { readonly host: string; readonly port: string };
         readonly dest: { readonly host: string; readonly port: string };
@@ -58,20 +58,6 @@ interface Session {
     protocolVersion?: string;
 }
 
-interface PreparedContext {
-    readonly context: ControlPortContext;
-    finish(ok: boolean): void;
-}
-
-interface BoundPort {
-    readonly port: Port;
-    readonly rpc: Rpc;
-    readonly stream: Stream;
-    readonly offOpen: () => void;
-    update(definition: ControlPortDefinition): void;
-    withdraw(): void;
-}
-
 interface ActiveConnection {
     readonly channel: Channel;
     detach?: () => void;
@@ -79,7 +65,17 @@ interface ActiveConnection {
 
 export class ControlTransportServer {
     readonly #endpoint: Endpoint;
-    readonly #ports = new Map<string, BoundPort>();
+    readonly #ports = new Map<
+        string,
+        {
+            readonly port: Port;
+            readonly rpc: Rpc;
+            readonly stream: Stream;
+            readonly offOpen: () => void;
+            update(definition: ControlPortDefinition): void;
+            withdraw(): void;
+        }
+    >();
     readonly #sessions = new Map<Channel, Map<string, Session>>();
     readonly #hostOwners = new Map<
         string,
@@ -487,7 +483,7 @@ export class ControlTransportServer {
         operation: string,
         payload: JsonValue | undefined,
         rpc: RpcContext,
-    ): PreparedContext {
+    ) {
         const session = this.#session(rpc.incoming, rpc.peer.host);
         if (host === "@control" && port === "server" && operation === "hello") {
             if (session.peer !== undefined)
@@ -539,7 +535,7 @@ export class ControlTransportServer {
                     sourceHost: rpc.peer.host,
                     subject: session.admission.subject,
                 },
-                finish: (ok) => {
+                finish: (ok: boolean) => {
                     if (session.pending !== pending) return;
                     try {
                         if (ok) {

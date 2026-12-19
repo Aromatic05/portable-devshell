@@ -10,7 +10,7 @@ import type {
 } from "./Api.js";
 
 const SECRET_KEY_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/u;
-export const DEFAULT_MAX_ENTRY_BYTES = 256 * 1024;
+const DEFAULT_MAX_ENTRY_BYTES = 256 * 1024;
 export const DEFAULT_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 const MAX_ALLOWED_ENTRY_BYTES = 1024 * 1024;
 const DEFAULT_MAX_ENTRIES_PER_CONTEXT = 32;
@@ -67,14 +67,6 @@ interface StoredSecret {
     readonly source: ContextSecretSource;
 }
 
-export interface ContextSecretStoreOptions {
-    readonly maxEntriesPerContext?: number;
-    readonly maxEntryBytes?: number;
-    readonly maxTotalBytes?: number;
-    readonly now?: () => number;
-    readonly objectRegistry?: ObjectRegistry;
-}
-
 const secretPathOf = (ctxId: string, key: string): string => `/contexts/${ctxId}/secrets/k_${key}`;
 
 export class ContextSecretStore implements ContextSecretStoreApi {
@@ -86,7 +78,15 @@ export class ContextSecretStore implements ContextSecretStoreApi {
     readonly #now: () => number;
     #totalBytes = 0;
 
-    constructor(options: ContextSecretStoreOptions = {}) {
+    constructor(
+        options: {
+            readonly maxEntriesPerContext?: number;
+            readonly maxEntryBytes?: number;
+            readonly maxTotalBytes?: number;
+            readonly now?: () => number;
+            readonly objectRegistry?: ObjectRegistry;
+        } = {},
+    ) {
         this.#registry = options.objectRegistry ?? new ObjectRegistry();
         this.#maxEntryBytes = resolveMaxEntryBytes(options.maxEntryBytes);
         this.#maxEntriesPerContext =

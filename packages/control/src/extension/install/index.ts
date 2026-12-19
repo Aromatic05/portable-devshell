@@ -36,7 +36,7 @@ export const BUILTIN_EXTENSION_IDS = new Set([
 
 export const REQUIRED_BUILTIN_EXTENSION_IDS = new Set(["comment"]);
 
-export interface ExtensionInstallHost {
+interface ExtensionInstallHost {
     disable(id: string): Promise<void>;
     enable(id: string): Promise<void>;
     forget(id: string): Promise<void>;
@@ -44,13 +44,6 @@ export interface ExtensionInstallHost {
     readPersistedRegistry(): Promise<ExtensionRegistrySnapshot>;
     selectGeneration(id: string, generation: string): Promise<void>;
     waitForDrain(id: string): Promise<void>;
-}
-
-export interface ExtensionInstallServiceOptions {
-    host: ExtensionInstallHost;
-    limits?: Partial<ExtensionInstallLimits>;
-    onPurgeExtension?: (id: string) => void | Promise<void>;
-    paths: ExtensionPathLayout;
 }
 
 export class ExtensionInstallService {
@@ -61,7 +54,12 @@ export class ExtensionInstallService {
     readonly #onPurgeExtension?: (id: string) => void | Promise<void>;
     readonly #paths: ExtensionPathLayout;
 
-    constructor(options: ExtensionInstallServiceOptions) {
+    constructor(options: {
+        host: ExtensionInstallHost;
+        limits?: Partial<ExtensionInstallLimits>;
+        onPurgeExtension?: (id: string) => void | Promise<void>;
+        paths: ExtensionPathLayout;
+    }) {
         this.#host = options.host;
         this.#onPurgeExtension = options.onPurgeExtension;
         this.#paths = options.paths;

@@ -33,7 +33,7 @@ const windowsProviders = [
 const containerPresets =
     defaultConfigNormalizeContext.containerPresets satisfies readonly InstanceContainerPresetSchema[];
 
-export function listInstanceCreateProviders(
+function listInstanceCreateProviders(
     platform = process.platform,
 ): readonly InstanceCreateProvider[] {
     return platform === "win32" ? windowsProviders : unixProviders;

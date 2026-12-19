@@ -12,28 +12,23 @@ export interface ControlWebSocketAccess {
     kind: "browser" | "native";
 }
 
-export interface ControlWebSocketBearerVerification {
-    clientId?: string;
-    expiresAt?: number;
-    grantId?: string;
-    scopes?: string[];
-}
-
-export interface ControlWebSocketBearerRevocation {
-    grantId: string;
-}
-
 export interface ControlWebSocketAccessAuthorizer {
     authorize(request: IncomingMessage): Promise<ControlWebSocketAccess | undefined>;
     onRevoked(listener: (key: string) => void): () => void;
 }
 
-export interface ControlWebSocketAccessServiceOptions {
-    onBearerRevoked?: (
-        listener: (revocation: ControlWebSocketBearerRevocation) => void,
-    ) => () => void;
+interface ControlWebSocketAccessServiceOptions {
+    onBearerRevoked?: (listener: (revocation: { grantId: string }) => void) => () => void;
     sessions: ControlWebSessionService;
-    verifyBearer?: (token: string) => Promise<ControlWebSocketBearerVerification | boolean>;
+    verifyBearer?: (token: string) => Promise<
+        | {
+              clientId?: string;
+              expiresAt?: number;
+              grantId?: string;
+              scopes?: string[];
+          }
+        | boolean
+    >;
 }
 
 export class ControlWebSocketAccessService implements ControlWebSocketAccessAuthorizer {

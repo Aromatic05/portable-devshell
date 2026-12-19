@@ -61,7 +61,7 @@ export function createRecentFailureAlert(
     };
 }
 
-export function toOperationalActivity(record: ToolCallRecord): OperationalOverviewActivity {
+function toOperationalActivity(record: ToolCallRecord): OperationalOverviewActivity {
     const errorSummary = summarize(record.error);
     return {
         callId: record.callId,
@@ -180,7 +180,7 @@ export interface OperationalOverviewSystemCollection {
     system: OperationalOverviewSystem;
 }
 
-export interface OperationalOverviewSystemSample {
+export function createOperationalOverviewSystemCollection(sample: {
     cpu: OperationalOverviewCpuTimes;
     cpuCount: number;
     disk?: OperationalOverviewDiskUsage;
@@ -189,11 +189,7 @@ export interface OperationalOverviewSystemSample {
     load1m: number;
     previousCpu?: OperationalOverviewCpuTimes;
     totalMemoryBytes: number;
-}
-
-export function createOperationalOverviewSystemCollection(
-    sample: OperationalOverviewSystemSample,
-): OperationalOverviewSystemCollection {
+}): OperationalOverviewSystemCollection {
     const cpu = normalizeCpuTimes(sample.cpu);
     const previousCpu =
         sample.previousCpu === undefined ? undefined : normalizeCpuTimes(sample.previousCpu);

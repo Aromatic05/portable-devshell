@@ -24,8 +24,6 @@ import type { McpOAuthApprovalService } from "@portable-devshell/mcp";
 import { createInstanceConfigControlObject } from "../instance/Public.js";
 import type { ArtifactRouteApi } from "../artifact/Api.js";
 import { createArtifactControlObject } from "../artifact/Public.js";
-import type { CodePort } from "../code/Api.js";
-import { createCodeRouteModule } from "../code/Public.js";
 import { createCliRouteModule, createExtensionControlObject } from "../extension/Public.js";
 import type { ContextAdminPort, ContextApi } from "../context/Api.js";
 import { createContextControlObject } from "../context/Public.js";
@@ -49,9 +47,10 @@ import type {
     InstanceConfigControlObjectOptions,
     WorkspaceEnvStore,
 } from "../instance/Api.js";
-import type { ObjectCoreRuntime } from "../object/Api.js";
+import type { CodePort, ObjectCoreRuntime } from "../object/Api.js";
 import {
     attachObjectChangeStream,
+    createCodeRouteModule,
     createObjectCore,
     createObjectRouteModule,
     downgradeOwnerPrincipal,
@@ -65,19 +64,6 @@ import type { ReverseCredentials } from "../instance/Api.js";
 import type { ReverseDirectHost } from "./reverse/DirectHost.js";
 import type { ReverseIngress } from "./reverse/Ingress.js";
 import { createPeerControlObject, type PeerCoordinator } from "./peer/index.js";
-
-interface ServerControlObjectOptions {
-    activeExtensions?: () => readonly string[] | Promise<readonly string[]>;
-    createMobilePair?: () => JsonValue | Promise<JsonValue>;
-    degradedServices?: () => readonly string[] | Promise<readonly string[]>;
-    instanceCount(): number;
-    instanceLoadFailures?: () => readonly ControlInstanceLoadFailure[];
-    isRuntimeStale?: () => boolean;
-    ready(): boolean;
-    restart?: () => Promise<void> | void;
-    sandboxEnabled?: boolean;
-    shutdown(): Promise<void> | void;
-}
 
 function createRuntimeStaleChecker(entryPath: string | undefined): () => boolean {
     if (entryPath === undefined || entryPath.length === 0) return () => false;
@@ -112,7 +98,18 @@ export function createServerHandshakePort(): ControlPortDefinition {
     });
 }
 
-export function createServerControlObject(options: ServerControlObjectOptions): ControlObjectSpec {
+function createServerControlObject(options: {
+    activeExtensions?: () => readonly string[] | Promise<readonly string[]>;
+    createMobilePair?: () => JsonValue | Promise<JsonValue>;
+    degradedServices?: () => readonly string[] | Promise<readonly string[]>;
+    instanceCount(): number;
+    instanceLoadFailures?: () => readonly ControlInstanceLoadFailure[];
+    isRuntimeStale?: () => boolean;
+    ready(): boolean;
+    restart?: () => Promise<void> | void;
+    sandboxEnabled?: boolean;
+    shutdown(): Promise<void> | void;
+}): ControlObjectSpec {
     return ControlObject.define({
         objectId: "/control/server",
         methods: {
@@ -169,7 +166,7 @@ export function createServerControlObject(options: ServerControlObjectOptions): 
     });
 }
 
-export interface ControlRouteRegistryOptions {
+interface ControlRouteRegistryOptions {
     artifact?: ArtifactRouteApi;
     code?: CodePort;
     toolCallProvenance?: ToolCallProvenanceApi;

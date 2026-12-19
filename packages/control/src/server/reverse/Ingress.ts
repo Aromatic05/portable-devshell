@@ -43,20 +43,6 @@ const WSS_RTT_INITIAL_DELAY_MS = 2_000;
 const WSS_RTT_INTERVAL_MS = 15_000;
 const DIRECT_ENDPOINTS_REFRESH_INTERVAL_MS = 240_000;
 
-interface ReverseAuthentication {
-    readonly identity: ReverseConnectionIdentity;
-    readonly token: string;
-}
-
-export interface ReverseIngressOptions {
-    connections: ReverseConnections;
-    credentials: ReverseCredentials;
-    directEndpoints?: (options?: {
-        allowEmpty?: boolean;
-    }) => ReverseDirectEndpointsControlMessage | undefined;
-    publicBaseUrl: string;
-}
-
 export class ReverseIngress {
     readonly #connections: ReverseConnections;
     readonly #credentials: ReverseCredentials;
@@ -82,7 +68,14 @@ export class ReverseIngress {
                       : false,
     });
 
-    constructor(options: ReverseIngressOptions) {
+    constructor(options: {
+        connections: ReverseConnections;
+        credentials: ReverseCredentials;
+        directEndpoints?: (options?: {
+            allowEmpty?: boolean;
+        }) => ReverseDirectEndpointsControlMessage | undefined;
+        publicBaseUrl: string;
+    }) {
         this.#connections = options.connections;
         this.#credentials = options.credentials;
         this.#directEndpoints = options.directEndpoints;
@@ -719,7 +712,7 @@ export class ReverseIngress {
         }
     }
 
-    async #authenticateRequest(request: IncomingMessage): Promise<ReverseAuthentication> {
+    async #authenticateRequest(request: IncomingMessage) {
         const instance = readRequiredHeader(request, "x-devshell-instance");
         const generation = Number(readRequiredHeader(request, "x-devshell-generation"));
         if (!Number.isSafeInteger(generation) || generation <= 0) {
@@ -924,7 +917,7 @@ function parseDirectProbeSummaryValue(parsed: unknown): ReverseDirectProbeSummar
     };
 }
 
-export function reverseRoute(publicBaseUrl: string, suffix: string): string {
+function reverseRoute(publicBaseUrl: string, suffix: string): string {
     const url = new URL(publicBaseUrl);
     const basePath = url.pathname === "/" ? "" : url.pathname.replace(/\/$/u, "");
     return `${basePath}/${suffix.replace(/^\//u, "")}`;

@@ -11,7 +11,7 @@ import type { Instance } from "@portable-devshell/core";
 import type { InstanceEditorCoordinatorOptions } from "../Options.js";
 import type { StateNode } from "../../../object/Api.js";
 
-export interface InstanceCleanupDebtRecord {
+interface InstanceCleanupDebtRecord {
     /** Controller retirement record identity; not a remote Worker identifier. */
     generationId?: string;
     createdAt?: string;

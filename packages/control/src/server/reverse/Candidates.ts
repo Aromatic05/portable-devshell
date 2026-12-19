@@ -18,18 +18,14 @@ const DEFAULT_EXCLUDED_INTERFACE_PATTERNS: readonly RegExp[] = [
     /^vethernet\s*\(wsl\)/iu,
 ];
 
-interface CollectDirectCandidatesOptions {
+export function collectDirectCandidates(options: {
     readonly advertisePorts?: readonly string[];
     readonly excludeInterfaces?: readonly string[];
     readonly includeInterfaces?: readonly string[];
     readonly interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>;
     readonly listenHost?: string;
     readonly listenPort: number;
-}
-
-export function collectDirectCandidates(
-    options: CollectDirectCandidatesOptions,
-): ReverseDirectCandidate[] {
+}): ReverseDirectCandidate[] {
     if (!Number.isSafeInteger(options.listenPort) || options.listenPort <= 0) {
         return [];
     }

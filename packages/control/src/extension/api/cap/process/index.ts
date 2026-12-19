@@ -15,18 +15,11 @@ import { ControlPathHome, Input } from "@portable-devshell/shared";
 
 const PROCESS_TERMINATE_GRACE_MS = 2_000;
 
-export type ExtensionProcessSpawn = (
+type ExtensionProcessSpawn = (
     command: string,
     args: readonly string[],
     options: SpawnOptions,
 ) => ChildProcess;
-
-export interface ExtensionProcessCapabilityControlOptions {
-    allowed: boolean;
-    extensionId: string;
-    generation: string;
-    spawn?: ExtensionProcessSpawn;
-}
 
 /** Generation-owned process manager. Extensions never receive a native ChildProcess. */
 export class ExtensionProcessCapabilityControl implements ExtensionProcessCapability {
@@ -37,7 +30,12 @@ export class ExtensionProcessCapabilityControl implements ExtensionProcessCapabi
     readonly #spawn: ExtensionProcessSpawn;
     #closed = false;
 
-    constructor(options: ExtensionProcessCapabilityControlOptions) {
+    constructor(options: {
+        allowed: boolean;
+        extensionId: string;
+        generation: string;
+        spawn?: ExtensionProcessSpawn;
+    }) {
         this.#allowed = options.allowed;
         this.#extensionId = options.extensionId;
         this.#generation = options.generation;
@@ -226,15 +224,7 @@ class ManagedExtensionProcess implements ExtensionManagedProcess {
     }
 }
 
-interface NormalizedProcessStartInput {
-    args: readonly string[];
-    command: string;
-    cwd?: string;
-    environment: Readonly<Record<string, string>>;
-    messages: boolean;
-}
-
-function normalizeStartInput(input: ExtensionProcessStartInput): NormalizedProcessStartInput {
+function normalizeStartInput(input: ExtensionProcessStartInput) {
     if (!Input.isRecord(input)) {
         throw new TypeError("Extension process start input must be an object.");
     }

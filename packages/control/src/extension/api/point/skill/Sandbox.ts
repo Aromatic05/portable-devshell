@@ -108,7 +108,7 @@ export const skillEntriesSandboxCodec: ExtensionSandboxPointCodec = Object.freez
     },
 });
 
-export function createSkillEntrySandboxBinding(
+function createSkillEntrySandboxBinding(
     descriptor: ExtensionJsonValue,
     context: ExtensionPointValidationContext,
     _bridge: ExtensionPointSandboxBridge,
@@ -132,7 +132,7 @@ export function createSkillEntrySandboxBinding(
     return Object.freeze({ directory: record.directory });
 }
 
-export function validateSkillEntryBinding(
+function validateSkillEntryBinding(
     value: unknown,
     context: ExtensionPointValidationContext,
 ): asserts value is SkillEntryBinding {

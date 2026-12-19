@@ -39,21 +39,21 @@ export class PeerTrustAuthority {
     }
 }
 
-export type PeerNodeKind = "worker" | "tui" | "cli" | "web";
+type PeerNodeKind = "worker" | "tui" | "cli" | "web";
 
-export interface PeerTerminalScope {
+interface PeerTerminalScope {
     readonly terminalId: string;
     readonly generation: number;
     readonly allowTakeover: boolean;
     readonly seqOffset: number;
 }
 
-export interface CredentialLease extends SignedPeerCredential {
+interface CredentialLease extends SignedPeerCredential {
     readonly grantId: string;
     readonly expiresAt: number;
 }
 
-export interface PeerNodeEntry {
+interface PeerNodeEntry {
     readonly host: Host;
     readonly kind: PeerNodeKind;
     readonly instance?: string;
@@ -91,34 +91,25 @@ export interface PeerNodeEntry {
     revokeGrant?(grantId: string, reason: string): Promise<void> | void;
 }
 
-export type PeerLinkPolicyDecision =
-    | {
-          readonly allowed: true;
-          readonly ttlMs?: number;
-      }
-    | {
-          readonly allowed: false;
-          readonly reason: string;
-      };
+type PeerLinkPolicyDecision =
+    | { readonly allowed: true; readonly ttlMs?: number }
+    | { readonly allowed: false; readonly reason: string };
 
-export type PeerLinkPolicyEvaluator = (input: {
+type PeerLinkPolicyEvaluator = (input: {
     readonly initiator: PeerNodeEntry;
     readonly target: PeerNodeEntry;
 }) => Promise<PeerLinkPolicyDecision> | PeerLinkPolicyDecision;
 
-export type PeerPolicyDecision =
+type PeerPolicyDecision =
     | {
           readonly allowed: true;
           readonly allowedPorts: readonly PortName[];
           readonly ttlMs?: number;
           readonly metadata?: Readonly<Record<string, unknown>>;
       }
-    | {
-          readonly allowed: false;
-          readonly reason: string;
-      };
+    | { readonly allowed: false; readonly reason: string };
 
-export type PeerPolicyEvaluator = (input: {
+type PeerPolicyEvaluator = (input: {
     readonly initiator: PeerNodeEntry;
     readonly target: PeerNodeEntry;
     readonly requestedPorts: readonly PortName[];
@@ -135,19 +126,19 @@ export interface PeerAuditEvent {
     readonly reason?: string;
 }
 
-export interface PeerOfferRequest {
+interface PeerOfferRequest {
     readonly initiatorHost: Host;
     readonly targetHost: Host;
     readonly offerSdp: string;
     readonly signal?: AbortSignal;
 }
 
-export interface PeerOfferResponse {
+interface PeerOfferResponse {
     readonly grant: PeerGrant;
     readonly answerSdp: string;
 }
 
-export interface PeerDiscoveryInfo {
+interface PeerDiscoveryInfo {
     readonly host: Host;
     readonly online: boolean;
     readonly kind?: PeerNodeKind;
@@ -155,25 +146,16 @@ export interface PeerDiscoveryInfo {
     readonly peerDirect: boolean;
 }
 
-export interface PeerDiscoveryCaller {
+interface PeerDiscoveryCaller {
     readonly host?: Host;
     readonly isLocalAdmin?: boolean;
 }
 
-export type PeerVisibilityEvaluator = (input: {
+type PeerVisibilityEvaluator = (input: {
     readonly caller?: PeerNodeEntry;
     readonly target: PeerNodeEntry;
     readonly isLocalAdmin: boolean;
 }) => boolean;
-
-export interface PeerCoordinatorOptions {
-    readonly defaultTtlMs?: number;
-    readonly linkPolicy?: PeerLinkPolicyEvaluator;
-    readonly policy?: PeerPolicyEvaluator;
-    readonly canDiscover?: PeerVisibilityEvaluator;
-    readonly onAudit?: (event: PeerAuditEvent) => void;
-    readonly now?: () => number;
-}
 
 const DEFAULT_GRANT_TTL_MS = 10 * 60_000;
 const CLIENT_ALLOWED_DIRECT_PORTS = new Set<PortName>(["terminal"]);
@@ -239,10 +221,6 @@ export function defaultPeerVisibility(input: {
     return input.target.kind === "worker";
 }
 
-type GrantRecord =
-    | { readonly status: "pending"; readonly grant: PeerGrant }
-    | { readonly status: "active"; readonly grant: PeerGrant };
-
 export class PeerCoordinator {
     readonly #trust = new PeerTrustAuthority();
     readonly #credentials = new Map<string, PeerCredential>();
@@ -254,7 +232,10 @@ export class PeerCoordinator {
     readonly #workerKeys = new WeakMap<PeerNodeEntry, string>();
     readonly #trustFailed = new WeakSet<PeerNodeEntry>();
     readonly #nodes = new Map<Host, PeerNodeEntry>();
-    readonly #grants = new Map<string, GrantRecord>();
+    readonly #grants = new Map<
+        string,
+        { readonly status: "pending" | "active"; readonly grant: PeerGrant }
+    >();
     readonly #revokedGrants = new Set<string>();
     readonly #inflightPairs = new Map<string, Host>();
     readonly #audit: PeerAuditEvent[] = [];
@@ -265,7 +246,16 @@ export class PeerCoordinator {
     readonly #onAudit?: (event: PeerAuditEvent) => void;
     readonly #now: () => number;
 
-    constructor(options: PeerCoordinatorOptions = {}) {
+    constructor(
+        options: {
+            readonly defaultTtlMs?: number;
+            readonly linkPolicy?: PeerLinkPolicyEvaluator;
+            readonly policy?: PeerPolicyEvaluator;
+            readonly canDiscover?: PeerVisibilityEvaluator;
+            readonly onAudit?: (event: PeerAuditEvent) => void;
+            readonly now?: () => number;
+        } = {},
+    ) {
         this.#defaultTtlMs = options.defaultTtlMs ?? DEFAULT_GRANT_TTL_MS;
         this.#linkPolicy = options.linkPolicy ?? defaultPeerLinkPolicy;
         this.#policy = options.policy ?? defaultPeerPolicy;
@@ -1156,6 +1146,6 @@ export class PeerCoordinator {
     }
 }
 
-export function canonicalPairKey(left: Host, right: Host): string {
+function canonicalPairKey(left: Host, right: Host): string {
     return left < right ? `${left}\u0000${right}` : `${right}\u0000${left}`;
 }

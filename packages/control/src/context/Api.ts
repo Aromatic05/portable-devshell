@@ -103,11 +103,6 @@ export interface ContextRegistryPort extends ContextRecordPort, ContextCleanupLe
     syncObjectRegistry?(): void;
 }
 
-export interface ContextCleanupPort {
-    reconcile(ctxId?: string): Promise<void>;
-    reconcileInstance(instance: string, target?: ContextInstanceCleanupPort): Promise<void>;
-}
-
 export interface ContextInstanceCleanupPort {
     releaseAlerts(workspace: string): Promise<void>;
     releaseReference(reference: string): Promise<void>;
@@ -166,7 +161,9 @@ export interface ContextEnvironmentPort {
     rollbackUndisclosed(ctxId: string, instance: string, workspace?: string): Promise<void>;
 }
 
-export interface ContextLifecycleCleanupPort extends ContextCleanupPort {
+export interface ContextLifecycleCleanupPort {
+    reconcile(ctxId?: string): Promise<void>;
+    reconcileInstance(instance: string, target?: ContextInstanceCleanupPort): Promise<void>;
     withContext<Result>(ctxId: string, operation: () => Promise<Result>): Promise<Result>;
     terminate(terminal: ContextRecord): Promise<void>;
 }

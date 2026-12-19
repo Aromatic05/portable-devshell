@@ -27,15 +27,7 @@ import { ControlInstanceTomlDocument } from "./document/Instance.js";
 import { ControlConfigTomlCodec } from "./TomlCodec.js";
 import type { ConfigRegistry } from "../domain/Registry.js";
 
-export interface ControlConfigStoreOptions {
-    globalDocument?: ControlGlobalTomlDocument;
-    instanceDocument?: ControlInstanceTomlDocument;
-    registry?: ConfigRegistry;
-    tomlCodec?: ControlConfigTomlCodec;
-    validator?: ControlConfigValidator;
-}
-
-export interface ControlConfigMigrationResult {
+interface ControlConfigMigrationResult {
     changed: boolean;
 }
 
@@ -87,7 +79,15 @@ export class ControlConfigStore {
     readonly #validator: ControlConfigValidator;
     #lastInstanceLoadFailures: readonly ControlInstanceLoadFailure[] = [];
 
-    constructor(options: ControlConfigStoreOptions = {}) {
+    constructor(
+        options: {
+            globalDocument?: ControlGlobalTomlDocument;
+            instanceDocument?: ControlInstanceTomlDocument;
+            registry?: ConfigRegistry;
+            tomlCodec?: ControlConfigTomlCodec;
+            validator?: ControlConfigValidator;
+        } = {},
+    ) {
         this.#globalDocument =
             options.globalDocument ?? new ControlGlobalTomlDocument(options.registry);
         this.#instanceDocument = options.instanceDocument ?? new ControlInstanceTomlDocument();

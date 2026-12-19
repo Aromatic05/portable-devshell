@@ -18,7 +18,7 @@ const MAX_INVITE_USES = 100;
 const RESERVATION_TTL_MS = 2 * 60 * 1000;
 const STATE_PATH = "/network/reverse/invites";
 
-export interface StoredInviteReservation {
+interface StoredInviteReservation {
     allocationId?: string;
     commitToken: string;
     expiresAt: string;
@@ -33,11 +33,6 @@ interface StoredInviteRecord extends ReverseInviteRecord {
     committedTokens?: Record<string, string>;
     pendingReservations?: StoredInviteReservation[];
     version: 1;
-}
-
-export interface CreatedReverseInvite {
-    invite: ReverseInviteRecord;
-    inviteCode: string;
 }
 
 interface ReverseInviteReservationResult {
@@ -58,7 +53,7 @@ export class ReverseInviteStore {
         this.#state = openRegistryState(objectRegistry, STATE_PATH, "network.reverse.invites", {});
     }
 
-    async createInvite(input: ReverseInviteCreateInput = {}): Promise<CreatedReverseInvite> {
+    async createInvite(input: ReverseInviteCreateInput = {}) {
         const ttlSeconds = normalizeTtlSeconds(input.ttlSeconds);
         const maxUses = normalizeMaxUses(input.maxUses);
         const label = normalizeLabel(input.label);

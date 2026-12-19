@@ -1,6 +1,5 @@
 import type { ControlHttpLease, ControlHttpServerOptions, ControlHttpTlsMux } from "./Api.js";
 import { Host, Lease } from "./Host.js";
-export { isLoopbackAddress } from "./Host.js";
 
 /** Control owns physical HTTP listeners; consumers receive revocable leases. */
 export class ControlHttpServer {

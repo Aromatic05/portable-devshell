@@ -20,10 +20,6 @@ const PASSIVE_MASK_MIN_BASE64_LENGTH = 8;
 const SECRET_PREFIX = `$` + `{SECRET:`;
 const SECRET_B64_PREFIX = `$` + `{SECRET_B64:`;
 
-export interface ToolCallSecretRewriteScope {
-    context(input: ToolCallRewriteInvocation, signal: AbortSignal): ToolCallRewriteContext;
-}
-
 export class ToolCallSecretRewrite {
     readonly #config?: () => ControlConfig;
     readonly #persistentSecrets?: PersistentSecretStoreApi;
@@ -39,7 +35,7 @@ export class ToolCallSecretRewrite {
         this.#persistentSecrets = persistentSecrets;
     }
 
-    scope(extensionId: string | undefined): ToolCallSecretRewriteScope {
+    scope(extensionId: string | undefined) {
         const used = new Map<string, { entry: SecretRewriteValue; fromContext: boolean }>();
         return Object.freeze({
             context: (

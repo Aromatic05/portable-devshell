@@ -30,7 +30,7 @@ interface CommittedInstanceUpdate {
     release(): void;
 }
 
-export interface InstanceConfigUpdatePlan {
+interface InstanceConfigUpdatePlan {
     readonly authChanged: boolean;
     readonly descriptor: InstanceDescriptor;
     readonly existing: InstanceConfig;

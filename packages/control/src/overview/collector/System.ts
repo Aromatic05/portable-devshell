@@ -9,11 +9,7 @@ import {
     type OperationalOverviewSystemCollection,
 } from "./Policy.js";
 
-export type {
-    OperationalOverviewCpuTimes,
-    OperationalOverviewDiskUsage,
-    OperationalOverviewSystemCollection,
-} from "./Policy.js";
+export type { OperationalOverviewSystemCollection } from "./Policy.js";
 
 interface OperationalOverviewSystemCollectorOptions {
     cpuCount?: () => number;

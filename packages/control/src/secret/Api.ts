@@ -36,13 +36,16 @@ export interface PersistentSecretSummary {
     readonly visibility: SecretVisibility;
 }
 
-export interface ResolvedPersistentSecret {
+interface ResolvedSecretBase {
     readonly base64: string;
     readonly binary: boolean;
     readonly bytes: Uint8Array;
     readonly key: string;
-    readonly metadata: PersistentSecretSummary;
     readonly utf8?: string;
+}
+
+export interface ResolvedPersistentSecret extends ResolvedSecretBase {
+    readonly metadata: PersistentSecretSummary;
 }
 
 export interface PersistentSecretStoreApi {
@@ -83,13 +86,8 @@ export interface ContextSecretSetInput {
     readonly ttlSec?: number;
 }
 
-export interface ResolvedContextSecret {
-    readonly base64: string;
-    readonly binary: boolean;
-    readonly bytes: Uint8Array;
-    readonly key: string;
+export interface ResolvedContextSecret extends ResolvedSecretBase {
     readonly once: boolean;
-    readonly utf8?: string;
 }
 
 export interface ContextSecretStoreApi {
@@ -115,32 +113,27 @@ export interface SecretSshLocation {
 
 export type SecretSshTransport = "auto" | "sftp" | "ssh-pipe";
 
-export interface SecretSetFromFileInput {
+interface SecretFileTransferBase {
     readonly ctxId: string;
     readonly entryInstance?: string;
     readonly instance: string;
     readonly key: string;
-    readonly maxBytes?: number;
-    readonly once?: boolean;
     readonly path?: string;
-    readonly scopeInstance?: string;
     readonly ssh?: SecretSshLocation;
     readonly transport?: SecretSshTransport;
-    readonly ttlSec?: number;
     readonly workspace?: string;
 }
 
-export interface SecretPutToFileInput {
-    readonly ctxId: string;
-    readonly entryInstance?: string;
-    readonly instance: string;
-    readonly key: string;
+export interface SecretSetFromFileInput extends SecretFileTransferBase {
+    readonly maxBytes?: number;
+    readonly once?: boolean;
+    readonly scopeInstance?: string;
+    readonly ttlSec?: number;
+}
+
+export interface SecretPutToFileInput extends SecretFileTransferBase {
     readonly mode?: number;
     readonly overwrite?: boolean;
-    readonly path?: string;
-    readonly ssh?: SecretSshLocation;
-    readonly transport?: SecretSshTransport;
-    readonly workspace?: string;
 }
 
 export interface SecretPutResult {

@@ -21,7 +21,7 @@ import {
     type ExtensionInstallLimits,
 } from "../../../install/Policy.js";
 
-export interface ExtensionAssetCapabilityControlOptions {
+interface ExtensionAssetCapabilityControlOptions {
     allowed: boolean;
     dataDirectory: string;
     extensionId: string;

@@ -13,7 +13,7 @@ export class WebExtensionPageService extends ExtensionPageService<
     }
 }
 
-export function validateWebPageSnapshot(value: WebPageSnapshot, pageId: string): WebPageSnapshot {
+function validateWebPageSnapshot(value: WebPageSnapshot, pageId: string): WebPageSnapshot {
     if (!Input.isRecord(value) || !Array.isArray(value.tables))
         throw new TypeError(`Web page ${pageId} returned an invalid snapshot.`);
     const tableIds = new Set<string>();

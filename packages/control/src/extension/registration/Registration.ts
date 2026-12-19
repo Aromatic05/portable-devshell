@@ -14,7 +14,7 @@ export interface ExtensionRuntimeRegistration {
     readonly pointId: string;
 }
 
-export interface ExtensionRuntimeDeclaration {
+interface ExtensionRuntimeDeclaration {
     readonly declaration: ExtensionPointDeclaration;
     readonly id: string;
     readonly pointId: string;

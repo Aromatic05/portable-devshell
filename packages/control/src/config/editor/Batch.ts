@@ -13,7 +13,7 @@ import type { ConfigRuntimeChangeSet } from "../engine/Api.js";
 import type { ConfigApplyChange } from "../engine/Result.js";
 import { coupledRuntimeChanges } from "../engine/index.js";
 
-export interface ConfigBatchCleanupStatus {
+interface ConfigBatchCleanupStatus {
     cleanupPending: boolean;
     cleanupWarnings?: string[];
 }

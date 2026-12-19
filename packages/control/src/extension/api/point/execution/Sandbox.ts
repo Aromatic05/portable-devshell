@@ -53,7 +53,7 @@ function createExecutionDefinition(pointId: string): ExtensionPointDefinition {
     });
 }
 
-export function validateExecutionBinding(
+function validateExecutionBinding(
     binding: unknown,
     context: ExtensionPointValidationContext,
     pointId: string,
@@ -114,7 +114,7 @@ function createCodec(id: string): ExtensionSandboxPointCodec {
     });
 }
 
-export function createExecutionSandboxBinding(
+function createExecutionSandboxBinding(
     descriptor: ExtensionJsonValue,
     context: ExtensionPointValidationContext,
     _bridge: ExtensionPointSandboxBridge,

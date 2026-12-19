@@ -27,7 +27,7 @@ import { McpEndpointFactory, McpRuntimeFactory } from "./Runtime.js";
 import type { ControlPathHome } from "@portable-devshell/shared";
 import type { ToolCallRegistry } from "../../toolcall/Api.js";
 
-export interface McpControlModuleOptions {
+interface McpControlModuleOptions {
     config: ControlConfig;
     context: Pick<ContextTransport, "resolve" | "validateForInstance">;
     objectRegistry?: ObjectRegistry;

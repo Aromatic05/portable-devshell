@@ -16,7 +16,7 @@ const OFFER_TIMEOUT_MS = 10_000;
 const OPEN_TIMEOUT_MS = 15_000;
 const MAX_FRAME_BYTES = 16 * 1024 * 1024 + 4096;
 
-export interface ControlWebRtcOfferInput {
+interface ControlWebRtcOfferInput {
     readonly excludeInterfaces?: readonly string[];
     readonly iceCandidates?: readonly string[];
     readonly includeInterfaces?: readonly string[];
@@ -26,7 +26,7 @@ export interface ControlWebRtcOfferInput {
     readonly udpPortRange?: readonly [number, number];
 }
 
-export interface ControlWebRtcOfferResult {
+interface ControlWebRtcOfferResult {
     readonly sdp: string;
     readonly sessionId: string;
 }
@@ -37,25 +37,7 @@ export interface ControlWebRtcBridgeLike {
     closeSession(sessionId: string): void;
 }
 
-export interface ControlWebRtcBridgeOptions {
-    readonly homeDirectory?: string;
-    readonly offerTimeoutMs?: number;
-    readonly openTimeoutMs?: number;
-    readonly workerExecutable?: string;
-}
-
 type BridgeChild = ChildProcessByStdio<Writable, Readable, Readable>;
-
-interface PendingOffer {
-    readonly reject: (error: Error) => void;
-    readonly resolve: (sdp: string) => void;
-    readonly timer: ReturnType<typeof setTimeout>;
-}
-
-interface PendingOpen {
-    readonly onOpen: (channel: Channel) => void;
-    readonly timer: ReturnType<typeof setTimeout>;
-}
 
 class WebRtcServerChannel extends ChannelBase {
     readonly #onCloseSession: () => void;
@@ -132,8 +114,21 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
     readonly #homeDirectory?: string;
     readonly #offerTimeoutMs: number;
     readonly #openTimeoutMs: number;
-    readonly #pendingOffers = new Map<string, PendingOffer>();
-    readonly #pendingOpens = new Map<string, PendingOpen>();
+    readonly #pendingOffers = new Map<
+        string,
+        {
+            readonly reject: (error: Error) => void;
+            readonly resolve: (sdp: string) => void;
+            readonly timer: ReturnType<typeof setTimeout>;
+        }
+    >();
+    readonly #pendingOpens = new Map<
+        string,
+        {
+            readonly onOpen: (channel: Channel) => void;
+            readonly timer: ReturnType<typeof setTimeout>;
+        }
+    >();
     readonly #workerExecutable?: string;
     #child?: BridgeChild;
     #closed = false;
@@ -141,7 +136,14 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
     #stderrTail = "";
     #writeTail: Promise<void> = Promise.resolve();
 
-    constructor(options: ControlWebRtcBridgeOptions = {}) {
+    constructor(
+        options: {
+            readonly homeDirectory?: string;
+            readonly offerTimeoutMs?: number;
+            readonly openTimeoutMs?: number;
+            readonly workerExecutable?: string;
+        } = {},
+    ) {
         this.#homeDirectory = options.homeDirectory;
         this.#offerTimeoutMs = options.offerTimeoutMs ?? OFFER_TIMEOUT_MS;
         this.#openTimeoutMs = options.openTimeoutMs ?? OPEN_TIMEOUT_MS;
@@ -523,7 +525,7 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
     }
 }
 
-export function resolveWebRtcBridgeExecutable(
+function resolveWebRtcBridgeExecutable(
     options: {
         readonly homeDirectory?: string;
         readonly workerExecutable?: string;

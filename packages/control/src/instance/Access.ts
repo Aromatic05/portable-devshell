@@ -15,7 +15,7 @@ import {
 
 import type { InstanceRegistry } from "./Registry.js";
 
-export type RemoteInstanceAclLookup = Pick<InstanceRegistry, "get">;
+type RemoteInstanceAclLookup = Pick<InstanceRegistry, "get">;
 
 export function readInstanceRemoteAcl(
     instances: RemoteInstanceAclLookup,
@@ -100,12 +100,6 @@ export function createInstanceAccessors(
     };
 }
 
-export interface DelegatedInstanceSecurityViolation {
-    readonly code: "invalidTarget" | "ownerAccessDenied";
-    readonly field: string;
-    readonly message: string;
-}
-
 export function validateDelegatedInstanceSecurity(
     security: unknown,
     entryInstance: string | undefined,
@@ -113,7 +107,7 @@ export function validateDelegatedInstanceSecurity(
         readonly controlInstances: readonly ControlInstanceAdminOperation[];
         readonly remoteAcl?: readonly string[];
     },
-): DelegatedInstanceSecurityViolation | undefined {
+) {
     let parsed: ReturnType<typeof parseDelegatedInstanceSecurity>;
     try {
         parsed = parseDelegatedInstanceSecurity(security);

@@ -8,21 +8,15 @@ import { entries, type SkillEntryDeclaration } from "@portable-devshell/extensio
 
 import type { ExtensionRuntime } from "../../../Api.js";
 
-export interface BuiltinSkillManifestEntry {
+interface BuiltinSkillManifestEntry {
     readonly extensionId: string;
     readonly hash: string;
     readonly requiresRemoteAcl: boolean;
 }
 
-export interface BuiltinSkillManifest {
+interface BuiltinSkillManifest {
     readonly entries: Record<string, BuiltinSkillManifestEntry>;
     readonly version: 1;
-}
-
-export interface BuiltinSkillSyncResult {
-    readonly removed: readonly string[];
-    readonly skippedCustomized: readonly string[];
-    readonly synced: readonly string[];
 }
 
 export function managedSkillsRoot(homeDirectory = homedir()): string {
@@ -40,7 +34,7 @@ export function builtinSkillManifestFile(homeDirectory = homedir()): string {
 export async function syncExtensionBuiltinSkills(
     extensions: Pick<ExtensionRuntime, "generationDirectory" | "listDeclarations">,
     options: { homeDirectory?: string } = {},
-): Promise<BuiltinSkillSyncResult> {
+) {
     const home = resolve(options.homeDirectory ?? homedir());
     const skillsRoot = managedSkillsRoot(home);
     const manifestPath = builtinSkillManifestFile(home);

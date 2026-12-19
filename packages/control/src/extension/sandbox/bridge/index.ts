@@ -58,13 +58,13 @@ import { SandboxWatchdog } from "./Watchdog.js";
 import { ExtensionSandboxWorkerProcessBridge } from "./WorkerProcesses.js";
 import { ExtensionSandboxWorkerSessions } from "./WorkerSessions.js";
 
-export const DEFAULT_EXTENSION_SANDBOX_RESOURCE_LIMITS: Readonly<ResourceLimits> = Object.freeze({
+const DEFAULT_EXTENSION_SANDBOX_RESOURCE_LIMITS: Readonly<ResourceLimits> = Object.freeze({
     maxOldGenerationSizeMb: 128,
     maxYoungGenerationSizeMb: 16,
     stackSizeMb: 4,
 });
 
-export const DEFAULT_EXTENSION_SANDBOX_EXTERNAL_MEMORY_LIMIT_MB = 128;
+const DEFAULT_EXTENSION_SANDBOX_EXTERNAL_MEMORY_LIMIT_MB = 128;
 
 export interface ExtensionSandboxHostOptions {
     artifacts: ExtensionArtifactCapability;
@@ -100,10 +100,8 @@ export interface ExtensionSandboxHostOptions {
     workerDelegate: ExtensionWorkerCapability;
     workerExecute: ExtensionWorkerCapability;
     workerProcesses: ExtensionWorkerProcessCapability;
-    workerFactory?: ExtensionSandboxWorkerFactory;
+    workerFactory?: (filename: URL, options: WorkerOptions) => Worker;
 }
-
-export type ExtensionSandboxWorkerFactory = (filename: URL, options: WorkerOptions) => Worker;
 
 const DEFAULT_INITIALIZATION_TIMEOUT_MS = 30_000;
 const DEFAULT_INVOCATION_ABORT_GRACE_MS = 1_000;
