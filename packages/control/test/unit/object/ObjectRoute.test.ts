@@ -25,14 +25,14 @@ function createTestSchemaRegistry(): ConfigDomainSchemaProvider {
         {
             exports: { enabled: "read" },
             id: "ext.demo",
-            owner: { extensionId: "demo", kind: "extension" },
+            owner: { extensionId: "demo", generation: "gen-1", kind: "extension" },
             schema: {
                 additionalProperties: false,
                 properties: { enabled: { type: "boolean" } },
                 type: "object",
             },
         },
-    ];
+    ] as const;
     return {
         get: (id) => entries.find((e) => e.id === id),
         list: () => entries,

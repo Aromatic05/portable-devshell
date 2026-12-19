@@ -13,7 +13,9 @@ import {
     Input,
     type ControlObjectSpec,
 } from "@portable-devshell/shared";
-import { assertConfigDomainValue, type ConfigDomainDefinition } from "./domain/Registry.js";
+import type { ControlConfigMutationRunner } from "./engine/Api.js";
+import { ConfigDomainController } from "./domain/Controller.js";
+import { assertConfigDomainValue, type ConfigRegistry } from "./domain/Registry.js";
 import { diffConfigPaths } from "./Path.js";
 
 export interface ExtensionConfigStateStore {
@@ -31,26 +33,10 @@ const CORE_SCHEMA_SECTIONS = new Set<ControlConfigJsonSchemaSection>([
     "instance",
 ]);
 
-export interface ConfigDomainSchemaProvider {
-    get(id: string):
-        | {
-              readonly defaultValue?: Readonly<Record<string, JsonValue>>;
-              readonly exports?: Readonly<Record<string, unknown>>;
-              readonly id: string;
-              readonly owner: unknown;
-              readonly schema?: unknown;
-          }
-        | undefined;
-    list(): readonly {
-        readonly defaultValue?: Readonly<Record<string, JsonValue>>;
-        readonly exports?: Readonly<Record<string, unknown>>;
-        readonly id: string;
-        readonly owner: unknown;
-        readonly schema?: unknown;
-    }[];
-}
+export type ConfigDomainSchemaProvider = Pick<ConfigRegistry, "get" | "list">;
 
 export interface ConfigEditorPort {
+    readonly mutationRunner?: ControlConfigMutationRunner;
     getConfigView(): JsonValue;
     reload?(): Promise<JsonValue>;
     updateConfig(params?: JsonValue): Promise<JsonValue>;
@@ -283,7 +269,7 @@ export function createConfigSectionControlObjects(
             list: ControlObject.ownerRead(
                 () =>
                     (schemaRegistry?.list() ?? [])
-                        .filter((d) => Input.isRecord(d.owner) && d.owner.kind === "extension")
+                        .filter((d) => d.owner.kind === "extension")
                         .map((d) => ({
                             exports: d.exports ?? {},
                             id: d.id,
@@ -309,48 +295,43 @@ export function createConfigSectionControlObjects(
                     if (method === "schema")
                         return resolveControlConfigSchema({ domain: id }, schemaRegistry);
                     const def = schemaRegistry?.get(id);
-                    if (!def)
-                        throw createRemoteError({
-                            code: controlErrorCodes.invalidTarget,
-                            message: `Unknown extension config domain "${id}".`,
-                            retryable: false,
-                        });
-                    const state = objectRegistry?.getState<Readonly<
-                        Record<string, JsonValue>
-                    > | null>(handle.path);
-                    const readCurrent = () =>
-                        (state?.get() ?? def.defaultValue ?? {}) as Readonly<
-                            Record<string, JsonValue>
-                        >;
-                    if (method === "get") return readCurrent() as unknown as JsonValue;
+                    if (!schemaRegistry || def?.owner.kind !== "extension")
+                        throw Errors.invalidTarget(`Unknown extension config domain "${id}".`);
+                    const state = objectRegistry?.getState<Record<string, JsonValue> | null>(
+                        handle.path,
+                    );
+                    if (!state || !objectRegistry || !service.mutationRunner)
+                        throw Errors.invalidTarget(`Extension config state is unavailable: ${id}`);
+                    const controller = new ConfigDomainController({
+                        definition: def,
+                        registry: schemaRegistry,
+                        mutationRunner: service.mutationRunner,
+                        store: {
+                            read: () => state.get() ?? undefined,
+                            write: async (value) => {
+                                await state.update(() => value);
+                            },
+                        },
+                    });
+                    if (method === "get") return await controller.read();
                     const next = Input.record<Record<string, JsonValue>>(
                         input,
                         `config.extension.${method}`,
                     );
                     try {
-                        assertConfigDomainValue(def as ConfigDomainDefinition, next);
+                        if (method === "validate") {
+                            assertConfigDomainValue(def, next);
+                            return { valid: true, value: next };
+                        }
+                        if (method === "update") {
+                            const result = await controller.update(() => next);
+                            const paths = diffConfigPaths(result.previous, result.next, id);
+                            if (paths.length) objectRegistry.notify("config", { paths }, "/config");
+                            return result.next;
+                        }
                     } catch (err) {
-                        throw createRemoteError({
-                            code: controlErrorCodes.invalidTarget,
-                            message: err instanceof Error ? err.message : String(err),
-                            retryable: false,
-                        });
-                    }
-                    if (method === "validate")
-                        return { valid: true, value: next } as unknown as JsonValue;
-                    if (method === "update") {
-                        if (!state)
-                            throw createRemoteError({
-                                code: controlErrorCodes.invalidTarget,
-                                message: `Extension config state is unavailable: ${id}`,
-                                retryable: false,
-                            });
-                        const previous = readCurrent();
-                        await state.update(() => next);
-                        const changed = [...new Set(diffConfigPaths(previous, next, id))].sort();
-                        if (changed.length > 0)
-                            objectRegistry?.notify("config", { paths: changed }, "/config");
-                        return next as unknown as JsonValue;
+                        if (err instanceof TypeError) throw Errors.invalidTarget(err.message);
+                        throw err;
                     }
                     throw Errors.invalidTarget(`Unsupported config.extension method: ${method}`);
                 },

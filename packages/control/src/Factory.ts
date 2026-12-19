@@ -922,6 +922,7 @@ export class ControlFactory {
                 http,
                 config: getConfig,
                 configEditor: {
+                    mutationRunner: configMutationRunner,
                     getConfigView: () => configEditor.getConfigView(),
                     reload: reloadConfig,
                     updateConfig: (params) => configEditor.updateConfig(params),

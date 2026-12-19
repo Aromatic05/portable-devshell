@@ -20,13 +20,13 @@ export interface ConfigDomainStatePort {
 export class ConfigDomainController {
     readonly #definition: ConfigDomainDefinition;
     readonly #mutationRunner: ControlConfigMutationRunner;
-    readonly #registry: ConfigRegistry;
+    readonly #registry: Pick<ConfigRegistry, "get">;
     readonly #store: ConfigDomainStatePort;
 
     constructor(options: {
         definition: ConfigDomainDefinition;
         mutationRunner: ControlConfigMutationRunner;
-        registry: ConfigRegistry;
+        registry: Pick<ConfigRegistry, "get">;
         store: ConfigDomainStatePort;
     }) {
         this.#definition = normalizeConfigDomainDefinition(options.definition);

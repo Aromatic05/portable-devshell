@@ -158,6 +158,9 @@ test("config sections support /config/network.update and /config/extensions/<id>
     core.registry.ensureState("/config/extensions/demo", "config.extension", null, "sqlite");
     const specs = createConfigSectionControlObjects(
         {
+            mutationRunner: {
+                runExclusive: (op) => core.registry.withResourceLock("config.toml", op),
+            },
             getConfigView: () => ({ network: { direct: true } }),
             updateConfig: async () => ({}),
             updateCorePaths: async (patch) => {
@@ -228,21 +231,26 @@ test("config sections support /config/network.update and /config/extensions/<id>
                 ownerCtx,
             ),
     );
-    assert.deepEqual(
-        await invokeOp.handle(
+    const changes: unknown[] = [];
+    t.after(
+        core.registry.onChange((event) => {
+            if (event.kind === "config") changes.push(event.detail);
+        }),
+    );
+    const update = (enabled: boolean) =>
+        invokeOp.handle(
             {
-                id: "ext-upd",
+                id: `ext-upd-${enabled}`,
                 name: "invoke",
-                payload: {
-                    input: { enabled: false },
-                    method: "update",
-                    path: "/config/extensions/demo",
-                },
+                payload: { input: { enabled }, method: "update", path: "/config/extensions/demo" },
             },
             ownerCtx,
-        ),
+        );
+    assert.deepEqual(await Promise.all([update(false), update(true)]), [
         { enabled: false },
-    );
+        { enabled: true },
+    ]);
+    assert.deepEqual(changes, [{ paths: ["demo.enabled"] }, { paths: ["demo.enabled"] }]);
     assert.deepEqual(
         await invokeOp.handle(
             {
@@ -252,6 +260,6 @@ test("config sections support /config/network.update and /config/extensions/<id>
             },
             ownerCtx,
         ),
-        { enabled: false },
+        { enabled: true },
     );
 });
