@@ -1703,6 +1703,56 @@ main.page-explorer {
     gap: 0.3rem;
 }
 
+.explorer-banner-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+
+.explorer-meter-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding: 0.7rem 0.85rem;
+    border-radius: var(--md-sys-shape-corner-md);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    background: var(--md-sys-color-surface-container-low);
+}
+
+.explorer-meter-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-size: var(--md-sys-typescale-label-large-size);
+    font-weight: 600;
+}
+
+.explorer-meter-track {
+    height: 8px;
+    border-radius: var(--md-sys-shape-corner-full);
+    background: var(--md-sys-color-surface-container-highest);
+    overflow: hidden;
+}
+
+.explorer-meter-fill {
+    height: 100%;
+    border-radius: var(--md-sys-shape-corner-full);
+    background: var(--md-sys-color-primary);
+    transition: width 180ms ease;
+}
+
+.explorer-meter-fill.warn {
+    background: var(--md-sys-color-tertiary);
+}
+
+.explorer-meter-fill.danger {
+    background: var(--md-sys-color-error);
+}
+
 .explorer-tonal-btn.danger-solid {
     background: var(--md-sys-color-error);
     border-color: var(--md-sys-color-error);

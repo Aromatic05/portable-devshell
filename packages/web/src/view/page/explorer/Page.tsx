@@ -453,6 +453,24 @@ export function ExplorerPage({
                                                     >
                                                         Instances →
                                                     </button>
+                                                    <button
+                                                        className="explorer-link-btn"
+                                                        onClick={() =>
+                                                            void explorer.select("/config")
+                                                        }
+                                                        type="button"
+                                                    >
+                                                        Config →
+                                                    </button>
+                                                    <button
+                                                        className="explorer-link-btn"
+                                                        onClick={() =>
+                                                            void explorer.select("/extensions")
+                                                        }
+                                                        type="button"
+                                                    >
+                                                        Extensions →
+                                                    </button>
                                                 </div>
                                             </div>
                                         </div>
@@ -907,6 +925,35 @@ function Breadcrumbs({
     );
 }
 
+const PARTITION_DESCRIPTIONS: Readonly<Record<string, string>> = {
+    "/artifacts": "Shared files, exports, and temporary download links",
+    "/config": "Controller, instance, extension, network, and web settings",
+    "/config/control": "Core controller daemon settings and runtime defaults",
+    "/config/extensions": "Extension enablement, trust policy, and registry config",
+    "/config/instances": "Per-instance workspace, security, and tool configuration",
+    "/config/mcp": "MCP server connections and client settings",
+    "/config/network": "Reverse tunnel, direct transport, and peer networking",
+    "/config/web": "Web UI listener, CORS, and session settings",
+    "/contexts": "Persistent workspaces and multi-turn execution contexts",
+    "/control": "Controller health overview, server lifecycle, auth, and secrets",
+    "/control/auth": "Access tokens, session credentials, and authentication policy",
+    "/control/overview": "Live system summary, instance status, and active alerts",
+    "/control/secret": "Encrypted secret vault and credential bindings",
+    "/control/server": "Control daemon status, memory usage, restart, and shutdown",
+    "/debug": "Runtime memory diagnostics, audit trail, leases, and projections",
+    "/debug/audit": "Security and tool-call audit log stream",
+    "/debug/leases": "Active capability revocation leases",
+    "/debug/patches": "Loaded runtime hot-patches",
+    "/debug/projection": "Object graph projection state and sync diagnostics",
+    "/debug/runtime": "Process PID, uptime, and V8/RSS memory breakdown",
+    "/extensions": "Installed extensions, versions, reload, and enable/disable controls",
+    "/instances": "Managed worker instances, terminals, and process lifecycle",
+    "/network": "Reverse invites, peer nodes, and direct transport endpoints",
+    "/network/direct": "Direct transport listener, port, and SPKI fingerprint",
+    "/network/peers": "Registered peer nodes and mesh connectivity",
+    "/network/reverse": "Reverse tunnel invite codes and remote worker onboarding",
+};
+
 function ChildrenTable({
     nodes,
     onSelect,
@@ -920,43 +967,53 @@ function ChildrenTable({
             <table className="explorer-table">
                 <thead>
                     <tr>
-                        <th>Path</th>
+                        <th>Partition</th>
                         <th>Kind</th>
                         <th>Status</th>
                         <th>Objects</th>
                     </tr>
                 </thead>
                 <tbody>
-                    {visibleNodes.map((child) => (
-                        <tr
-                            className="explorer-table-clickable"
-                            key={child.path}
-                            onClick={() => onSelect(child.path)}
-                        >
-                            <td className="explorer-mono">{child.path}</td>
-                            <td>
-                                <span className="explorer-tag neutral">
-                                    {child.header?.kind ?? "folder"}
-                                </span>
-                            </td>
-                            <td>
-                                {child.header ? (
-                                    <span
-                                        className={`explorer-tag ${child.header.status === "active" ? "allow" : child.header.status === "error" ? "deny" : "neutral"}`}
-                                    >
-                                        {child.header.status}
+                    {visibleNodes.map((child) => {
+                        const desc = PARTITION_DESCRIPTIONS[child.path];
+                        return (
+                            <tr
+                                className="explorer-table-clickable"
+                                key={child.path}
+                                onClick={() => onSelect(child.path)}
+                            >
+                                <td>
+                                    <div className="explorer-cell-stack">
+                                        <span className="explorer-mono">{child.path}</span>
+                                        {desc ? (
+                                            <span className="explorer-muted">{desc}</span>
+                                        ) : null}
+                                    </div>
+                                </td>
+                                <td>
+                                    <span className="explorer-tag neutral">
+                                        {child.header?.kind ?? "folder"}
                                     </span>
-                                ) : child.errorCount > 0 ? (
-                                    <span className="explorer-tag deny">
-                                        {child.errorCount} error(s)
-                                    </span>
-                                ) : (
-                                    <span className="explorer-muted">—</span>
-                                )}
-                            </td>
-                            <td className="explorer-mono">{child.totalCount}</td>
-                        </tr>
-                    ))}
+                                </td>
+                                <td>
+                                    {child.header ? (
+                                        <span
+                                            className={`explorer-tag ${child.header.status === "active" ? "allow" : child.header.status === "error" ? "deny" : "neutral"}`}
+                                        >
+                                            {child.header.status}
+                                        </span>
+                                    ) : child.errorCount > 0 ? (
+                                        <span className="explorer-tag deny">
+                                            {child.errorCount} error(s)
+                                        </span>
+                                    ) : (
+                                        <span className="explorer-muted">—</span>
+                                    )}
+                                </td>
+                                <td className="explorer-mono">{child.totalCount}</td>
+                            </tr>
+                        );
+                    })}
                 </tbody>
             </table>
         </div>

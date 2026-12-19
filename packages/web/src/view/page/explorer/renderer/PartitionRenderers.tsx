@@ -375,7 +375,11 @@ export function ControlServerView({ ctx }: { ctx: ExplorerNodeContext }) {
                 <div className="explorer-metric">
                     <span className="explorer-metric-label">Memory (RSS)</span>
                     <strong className="explorer-metric-value">
-                        {mb(mem && Input.isRecord(mem.control) ? mem.control.rssBytes : mem?.rss)}
+                        {mb(
+                            mem && Input.isRecord(mem.control)
+                                ? mem.control.rssBytes
+                                : (mem?.rssBytes ?? mem?.rss),
+                        )}
                     </strong>
                 </div>
             </div>
@@ -406,6 +410,20 @@ export function ControlServerView({ ctx }: { ctx: ExplorerNodeContext }) {
                     label="Shutdown"
                     onConfirm={() => void run("shutdown")}
                 />
+                <button
+                    className="explorer-link-btn"
+                    onClick={() => ctx.navigate("/config/control")}
+                    type="button"
+                >
+                    Server Config →
+                </button>
+                <button
+                    className="explorer-link-btn"
+                    onClick={() => ctx.navigate("/debug/runtime")}
+                    type="button"
+                >
+                    Runtime Diagnostics →
+                </button>
             </div>
             {err ? <div className="explorer-banner deny">{err}</div> : null}
         </div>
@@ -831,24 +849,60 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
     );
 }
 
+const EXT_FIELD_LABELS: Readonly<Record<string, string>> = {
+    author: "Author",
+    description: "Description",
+    homepage: "Homepage",
+    lastKnownGoodGeneration: "Last Known Good",
+    name: "Display Name",
+    retired: "Retired Generations",
+    selectedGeneration: "Selected Generation",
+    source: "Source",
+    state: "Install State",
+    summary: "Summary",
+};
+
+const EXT_CONFIG_NAMES = new Set(["mcp", "network", "web"]);
+
+function compactHash(value: string): string {
+    return value.length > 30 ? `${value.slice(0, 16)}…${value.slice(-8)}` : value;
+}
+
 export function ExtensionDetailView({ ctx }: { ctx: ExplorerNodeContext }) {
     const [busy, setBusy] = useState<string | undefined>(undefined);
     const [err, setErr] = useState<string | undefined>(undefined);
+    const [notice, setNotice] = useState<string | undefined>(undefined);
+    const [copiedField, setCopiedField] = useState<string | undefined>(undefined);
     const snap = Input.isRecord(ctx.stateSnapshot) ? ctx.stateSnapshot : undefined;
     const enabled = snap?.enabled !== false;
     const status = str(snap?.status, ctx.node.header?.status ?? "active");
+    const configTarget = EXT_CONFIG_NAMES.has(ctx.node.name)
+        ? `/config/${ctx.node.name}`
+        : "/config/extensions";
 
     const act = async (method: "disable" | "enable" | "reload") => {
         setBusy(method);
         setErr(undefined);
+        setNotice(undefined);
         try {
             await ctx.invoke(ctx.node.path, method, {});
+            const verb =
+                method === "enable" ? "Enabled" : method === "disable" ? "Disabled" : "Reloaded";
+            setNotice(`${verb} ${ctx.node.name}.`);
             await ctx.refresh();
         } catch (e) {
             setErr(e instanceof Error ? e.message : String(e));
         } finally {
             setBusy(undefined);
         }
+    };
+
+    const copyVal = (field: string, value: string) => {
+        void copyToClipboard(value);
+        setCopiedField(field);
+        window.setTimeout(() => {
+            setCopiedField((cur) => (cur === field ? undefined : cur));
+        }, 1800);
     };
 
     const extraEntries = snap
@@ -879,14 +933,25 @@ export function ExtensionDetailView({ ctx }: { ctx: ExplorerNodeContext }) {
             </div>
 
             <div className="explorer-action-row">
-                <button
-                    className={`explorer-tonal-btn sm${enabled ? " danger" : ""}`}
-                    disabled={busy !== undefined || ctx.disabled}
-                    onClick={() => void act(enabled ? "disable" : "enable")}
-                    type="button"
-                >
-                    {enabled ? "Disable" : "Enable"}
-                </button>
+                {enabled ? (
+                    <InlineConfirmButton
+                        busyLabel="Disabling…"
+                        confirmLabel="Confirm Disable"
+                        disabled={busy !== undefined || ctx.disabled}
+                        isBusy={busy === "disable"}
+                        label="Disable"
+                        onConfirm={() => void act("disable")}
+                    />
+                ) : (
+                    <button
+                        className="explorer-tonal-btn sm active"
+                        disabled={busy !== undefined || ctx.disabled}
+                        onClick={() => void act("enable")}
+                        type="button"
+                    >
+                        {busy === "enable" ? "Enabling…" : "Enable"}
+                    </button>
+                )}
                 <button
                     className="explorer-tonal-btn sm"
                     disabled={busy !== undefined || ctx.disabled}
@@ -895,8 +960,16 @@ export function ExtensionDetailView({ ctx }: { ctx: ExplorerNodeContext }) {
                 >
                     {busy === "reload" ? "Reloading…" : "Reload"}
                 </button>
+                <button
+                    className="explorer-link-btn"
+                    onClick={() => ctx.navigate(configTarget)}
+                    type="button"
+                >
+                    Edit Config →
+                </button>
             </div>
             {err ? <div className="explorer-banner deny">{err}</div> : null}
+            {notice ? <div className="explorer-banner allow">{notice}</div> : null}
 
             {extraEntries.length > 0 ? (
                 <section className="explorer-section">
@@ -911,14 +984,37 @@ export function ExtensionDetailView({ ctx }: { ctx: ExplorerNodeContext }) {
                             </tr>
                         </thead>
                         <tbody>
-                            {extraEntries.map(([k, v]) => (
-                                <tr key={k}>
-                                    <td className="explorer-mono explorer-muted">{k}</td>
-                                    <td>
-                                        <StructuredJson value={v} />
-                                    </td>
-                                </tr>
-                            ))}
+                            {extraEntries.map(([k, v]) => {
+                                const isLongStr = typeof v === "string" && v.length > 30;
+                                const isEmptyArr = Array.isArray(v) && v.length === 0;
+                                return (
+                                    <tr key={k}>
+                                        <td className="explorer-muted">
+                                            {EXT_FIELD_LABELS[k] ?? k}
+                                        </td>
+                                        <td>
+                                            {isLongStr ? (
+                                                <div className="explorer-inline-form">
+                                                    <code className="explorer-mono" title={v}>
+                                                        {compactHash(v)}
+                                                    </code>
+                                                    <button
+                                                        className="explorer-tonal-btn sm"
+                                                        onClick={() => copyVal(k, v)}
+                                                        type="button"
+                                                    >
+                                                        {copiedField === k ? "Copied" : "Copy"}
+                                                    </button>
+                                                </div>
+                                            ) : isEmptyArr ? (
+                                                <span className="explorer-muted">None</span>
+                                            ) : (
+                                                <StructuredJson value={v} />
+                                            )}
+                                        </td>
+                                    </tr>
+                                );
+                            })}
                         </tbody>
                     </table>
                 </section>
@@ -947,7 +1043,12 @@ export function ContextsListView({ ctx }: { ctx: ExplorerNodeContext }) {
             </div>
             {userContexts.length === 0 ? (
                 <p className="explorer-empty-hint">
-                    No user contexts active. {internalCount} internal stateless context(s) hidden.
+                    No active user contexts. Persistent execution contexts created by agents or CLI
+                    sessions appear here
+                    {internalCount > 0
+                        ? ` (${internalCount} internal stateless context(s) hidden)`
+                        : ""}
+                    .
                 </p>
             ) : (
                 <table className="explorer-table">
@@ -992,6 +1093,7 @@ export function ContextsListView({ ctx }: { ctx: ExplorerNodeContext }) {
 export function NetworkReverseView({ ctx }: { ctx: ExplorerNodeContext }) {
     const [invites, setInvites] = useState<readonly Record<string, JsonValue>[]>([]);
     const [createdCode, setCreatedCode] = useState<string | undefined>(undefined);
+    const [copiedCode, setCopiedCode] = useState(false);
     const [label, setLabel] = useState("");
     const [busy, setBusy] = useState(false);
     const [err, setErr] = useState<string | undefined>(undefined);
@@ -1055,83 +1157,108 @@ export function NetworkReverseView({ ctx }: { ctx: ExplorerNodeContext }) {
         <div className="explorer-overview-stack">
             <div className="explorer-summary-strip">
                 <div className="explorer-metric">
+                    <span className="explorer-metric-label">Reverse Management</span>
+                    <strong className="explorer-metric-value">
+                        {unavailable ? "Disabled" : "Enabled"}
+                    </strong>
+                </div>
+                <div className="explorer-metric">
                     <span className="explorer-metric-label">Active Invites</span>
                     <strong className="explorer-metric-value">{invites.length}</strong>
                 </div>
             </div>
-            <div className="explorer-inline-form">
-                <input
-                    className="explorer-compact-input"
-                    disabled={unavailable || busy || ctx.disabled}
-                    onChange={(e) => setLabel(e.target.value)}
-                    placeholder="Optional invite label (e.g. macbook)"
-                    type="text"
-                    value={label}
-                />
-                <button
-                    className="explorer-exec-btn"
-                    disabled={unavailable || busy || ctx.disabled}
-                    onClick={() => void createInvite()}
-                    type="button"
-                >
-                    + Create Invite
-                </button>
-            </div>
             {unavailable ? (
-                <p className="explorer-empty-hint">
-                    Reverse connection management is not enabled on this server.
-                </p>
-            ) : null}
-            {createdCode ? (
-                <div className="explorer-banner allow">
-                    Invite code: <code className="explorer-mono">{createdCode}</code>{" "}
+                <div className="explorer-banner warn explorer-banner-row">
+                    <span>
+                        Reverse connection management is disabled on this server. Enable it in
+                        network configuration to issue remote worker invites.
+                    </span>
                     <button
                         className="explorer-tonal-btn sm"
-                        onClick={() => void copyToClipboard(createdCode)}
+                        onClick={() => ctx.navigate("/config/network")}
                         type="button"
                     >
-                        Copy
+                        Configure Network →
                     </button>
                 </div>
-            ) : null}
-            {err ? <div className="explorer-banner deny">{err}</div> : null}
-            {invites.length === 0 ? (
-                <p className="explorer-empty-hint">No active reverse invites.</p>
             ) : (
-                <table className="explorer-table">
-                    <thead>
-                        <tr>
-                            <th>Invite ID</th>
-                            <th>Label</th>
-                            <th>Uses</th>
-                            <th>Action</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {invites.map((inv) => {
-                            const id = str(inv.inviteId ?? inv.id);
-                            return (
-                                <tr key={id}>
-                                    <td className="explorer-mono">{id}</td>
-                                    <td>{str(inv.label)}</td>
-                                    <td className="explorer-muted">
-                                        {str(inv.usedCount, "0")} / {str(inv.maxUses, "∞")}
-                                    </td>
-                                    <td>
-                                        <button
-                                            className="explorer-tonal-btn sm danger"
-                                            disabled={busy || ctx.disabled}
-                                            onClick={() => void revoke(id)}
-                                            type="button"
-                                        >
-                                            Revoke
-                                        </button>
-                                    </td>
+                <>
+                    <div className="explorer-inline-form">
+                        <input
+                            className="explorer-compact-input"
+                            disabled={busy || ctx.disabled}
+                            onChange={(e) => setLabel(e.target.value)}
+                            placeholder="Optional invite label (e.g. macbook)"
+                            type="text"
+                            value={label}
+                        />
+                        <button
+                            className="explorer-exec-btn"
+                            disabled={busy || ctx.disabled}
+                            onClick={() => void createInvite()}
+                            type="button"
+                        >
+                            {busy ? "Creating…" : "+ Create Invite"}
+                        </button>
+                    </div>
+                    {createdCode ? (
+                        <div className="explorer-banner allow explorer-banner-row">
+                            <span>
+                                Invite code: <code className="explorer-mono">{createdCode}</code>
+                            </span>
+                            <button
+                                className="explorer-tonal-btn sm"
+                                onClick={() => {
+                                    void copyToClipboard(createdCode);
+                                    setCopiedCode(true);
+                                    window.setTimeout(() => setCopiedCode(false), 1800);
+                                }}
+                                type="button"
+                            >
+                                {copiedCode ? "Copied" : "Copy"}
+                            </button>
+                        </div>
+                    ) : null}
+                    {err ? <div className="explorer-banner deny">{err}</div> : null}
+                    {invites.length === 0 ? (
+                        <p className="explorer-empty-hint">No active reverse invites.</p>
+                    ) : (
+                        <table className="explorer-table">
+                            <thead>
+                                <tr>
+                                    <th>Invite ID</th>
+                                    <th>Label</th>
+                                    <th>Uses</th>
+                                    <th>Action</th>
                                 </tr>
-                            );
-                        })}
-                    </tbody>
-                </table>
+                            </thead>
+                            <tbody>
+                                {invites.map((inv) => {
+                                    const id = str(inv.inviteId ?? inv.id);
+                                    return (
+                                        <tr key={id}>
+                                            <td className="explorer-mono">{id}</td>
+                                            <td>{str(inv.label)}</td>
+                                            <td className="explorer-muted">
+                                                {str(inv.usedCount, "0")} / {str(inv.maxUses, "∞")}
+                                            </td>
+                                            <td>
+                                                <InlineConfirmButton
+                                                    busyLabel="Revoking…"
+                                                    confirmLabel="Confirm Revoke"
+                                                    disabled={busy || ctx.disabled}
+                                                    isBusy={busy}
+                                                    label="Revoke"
+                                                    onConfirm={() => void revoke(id)}
+                                                />
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    )}
+                </>
             )}
         </div>
     );
@@ -1297,14 +1424,14 @@ export function DebugLeasesView({ ctx }: { ctx: ExplorerNodeContext }) {
                                     <td className="explorer-mono">{id}</td>
                                     <td>{str(l.state)}</td>
                                     <td>
-                                        <button
-                                            className="explorer-tonal-btn sm danger"
+                                        <InlineConfirmButton
+                                            busyLabel="Revoking…"
+                                            confirmLabel="Confirm Revoke"
                                             disabled={ctx.disabled}
-                                            onClick={() => void revoke(id)}
-                                            type="button"
-                                        >
-                                            Revoke
-                                        </button>
+                                            isBusy={false}
+                                            label="Revoke"
+                                            onConfirm={() => void revoke(id)}
+                                        />
                                     </td>
                                 </tr>
                             );
@@ -1369,10 +1496,48 @@ export function DebugPatchesView({ ctx }: { ctx: ExplorerNodeContext }) {
     );
 }
 
+const MEMORY_METRIC_ORDER: readonly [string, string][] = [
+    ["rssBytes", "Resident Set (RSS)"],
+    ["heapUsedBytes", "Heap Used"],
+    ["heapTotalBytes", "Heap Total"],
+    ["heapSizeLimitBytes", "Heap Size Limit"],
+    ["externalBytes", "External Memory"],
+    ["arrayBuffersBytes", "Array Buffers"],
+    ["mallocedMemoryBytes", "Malloced Memory"],
+];
+
 export function DebugRuntimeView({ ctx }: { ctx: ExplorerNodeContext }) {
     const snap = Input.isRecord(ctx.stateSnapshot) ? ctx.stateSnapshot : undefined;
     const mem = snap && Input.isRecord(snap.memory) ? snap.memory : undefined;
     const uptimeSec = typeof snap?.uptimeSeconds === "number" ? snap.uptimeSeconds : undefined;
+    const heapUsed = typeof mem?.heapUsedBytes === "number" ? mem.heapUsedBytes : undefined;
+    const heapTotal = typeof mem?.heapTotalBytes === "number" ? mem.heapTotalBytes : undefined;
+    const heapLimit =
+        typeof mem?.heapSizeLimitBytes === "number" ? mem.heapSizeLimitBytes : undefined;
+    const heapPct =
+        heapUsed !== undefined && heapTotal && heapTotal > 0
+            ? Math.min(100, Math.round((heapUsed / heapTotal) * 100))
+            : undefined;
+    const limitPct =
+        heapUsed !== undefined && heapLimit && heapLimit > 0
+            ? Math.min(100, (heapUsed / heapLimit) * 100)
+            : undefined;
+    const activeExts = Array.isArray(mem?.activeExtensions)
+        ? mem.activeExtensions.filter((x): x is string => typeof x === "string")
+        : [];
+    const orderedMemRows: readonly [string, string, JsonValue][] = mem
+        ? [
+              ...MEMORY_METRIC_ORDER.filter(([k]) => mem[k] !== undefined).map(
+                  ([k, label]) => [k, label, mem[k]!] as [string, string, JsonValue],
+              ),
+              ...Object.entries(mem)
+                  .filter(
+                      ([k]) =>
+                          k !== "activeExtensions" && !MEMORY_METRIC_ORDER.some(([mk]) => mk === k),
+                  )
+                  .map(([k, v]) => [k, k, v] as [string, string, JsonValue]),
+          ]
+        : [];
 
     return (
         <div className="explorer-overview-stack">
@@ -1402,7 +1567,24 @@ export function DebugRuntimeView({ ctx }: { ctx: ExplorerNodeContext }) {
                     </strong>
                 </div>
             </div>
-            {mem ? (
+            {heapPct !== undefined ? (
+                <div className="explorer-meter-card">
+                    <div className="explorer-meter-head">
+                        <span>V8 Heap Utilization</span>
+                        <span className="explorer-mono explorer-muted">
+                            {mb(heapUsed)} / {mb(heapTotal)} ({heapPct}% allocated
+                            {limitPct !== undefined ? ` · ${limitPct.toFixed(1)}% of limit` : ""})
+                        </span>
+                    </div>
+                    <div className="explorer-meter-track">
+                        <div
+                            className={`explorer-meter-fill${heapPct >= 90 ? " danger" : heapPct >= 75 ? " warn" : ""}`}
+                            style={{ width: `${heapPct}%` }}
+                        />
+                    </div>
+                </div>
+            ) : null}
+            {orderedMemRows.length > 0 ? (
                 <section className="explorer-section">
                     <div className="explorer-section-head">
                         <h3>Memory Breakdown</h3>
@@ -1415,9 +1597,9 @@ export function DebugRuntimeView({ ctx }: { ctx: ExplorerNodeContext }) {
                             </tr>
                         </thead>
                         <tbody>
-                            {Object.entries(mem).map(([k, v]) => (
+                            {orderedMemRows.map(([k, label, v]) => (
                                 <tr key={k}>
-                                    <td className="explorer-mono explorer-muted">{k}</td>
+                                    <td className="explorer-muted">{label}</td>
                                     <td className="explorer-mono">
                                         {typeof v === "number" && k.endsWith("Bytes") ? (
                                             mb(v)
@@ -1429,6 +1611,26 @@ export function DebugRuntimeView({ ctx }: { ctx: ExplorerNodeContext }) {
                             ))}
                         </tbody>
                     </table>
+                </section>
+            ) : null}
+            {activeExts.length > 0 ? (
+                <section className="explorer-section">
+                    <div className="explorer-section-head">
+                        <h3>Active Runtime Extensions ({activeExts.length})</h3>
+                    </div>
+                    <div className="explorer-cap-pills">
+                        {activeExts.map((ext) => (
+                            <button
+                                className="explorer-cap-pill"
+                                key={ext}
+                                onClick={() => ctx.navigate(`/extensions/${ext}`)}
+                                type="button"
+                            >
+                                <span className="explorer-dot active" />
+                                <span className="explorer-mono">{ext}</span>
+                            </button>
+                        ))}
+                    </div>
                 </section>
             ) : null}
         </div>
