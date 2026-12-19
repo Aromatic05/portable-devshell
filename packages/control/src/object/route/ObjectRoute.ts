@@ -13,11 +13,12 @@ import {
 } from "@portable-devshell/shared";
 import type { ObjectCoreRuntime } from "../Api.js";
 import type { ObjectRegistry, ObjectRegistryChangeEvent } from "../core/Registry.js";
-import type {
-    StreamEvent,
-    StreamNode,
-    StreamReadResult,
-    StreamRetention,
+import {
+    isStreamPageSize,
+    type StreamEvent,
+    type StreamNode,
+    type StreamReadResult,
+    type StreamRetention,
 } from "../core/Storage.js";
 import {
     CONTROL_ROOT_UUID,
@@ -50,6 +51,15 @@ function invalidObjectRequest(message: string): never {
     throw createRemoteError({ code: controlErrorCodes.invalidTarget, message, retryable: false });
 }
 
+function streamFilters({ level, limit, type }: Record<string, JsonValue>) {
+    if (limit !== undefined && !isStreamPageSize(limit))
+        invalidObjectRequest("Invalid stream page size");
+    if (level !== undefined && typeof level !== "string")
+        invalidObjectRequest("Invalid stream level");
+    if (type !== undefined && typeof type !== "string") invalidObjectRequest("Invalid stream type");
+    return { level, limit, type };
+}
+
 export function registerEventStreams(
     core: ObjectCoreRuntime,
 ): (path: string, parent?: string, key?: string, quota?: StreamRetention) => StreamNode {
@@ -76,7 +86,7 @@ export function registerEventStreams(
             ) {
                 throw new Error("Stream identity changed");
             }
-            return stream.read(query) as unknown as JsonValue;
+            return stream.read({ ...query, ...streamFilters(query) }) as unknown as JsonValue;
         });
     }
     return (path, parent = CONTROL_ROOT_UUID, key = path, quota = DEFAULT_STREAM_RETENTION) =>
@@ -463,11 +473,9 @@ function watchEvents(
     void attachStreamNode(stream, source, {
         authorize,
         fromSeq: payload.fromSeq as number | undefined,
-        level: typeof payload.level === "string" ? payload.level : undefined,
-        limit: typeof payload.limit === "number" ? payload.limit : undefined,
+        ...streamFilters(payload),
         onExternalChange: (check) => core.registry.onChange(check),
         signal,
-        type: typeof payload.type === "string" ? payload.type : undefined,
     });
 }
 

@@ -274,6 +274,10 @@ export class ObjectStorage {
     }
 }
 
+export function isStreamPageSize(value: unknown): value is number {
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 1000;
+}
+
 export class StreamNode {
     readonly #listeners = new Set<(event: StreamEvent) => void>();
     readonly #storage: ObjectStorage;
@@ -330,8 +334,7 @@ export class StreamNode {
         if (options.fromSeq !== undefined && options.beforeSeq !== undefined)
             throw new RangeError("Cannot combine fromSeq and beforeSeq");
         const limit = options.limit ?? 100;
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
-            throw new RangeError("Invalid stream page size");
+        if (!isStreamPageSize(limit)) throw new RangeError("Invalid stream page size");
         const oldestSeq = this.#storage.oldestEventSeq(this.uuid, this.#head);
         const reverse = options.beforeSeq !== undefined || options.fromSeq === undefined;
         const cursor = reverse ? (options.beforeSeq ?? this.#head + 1) : options.fromSeq!;

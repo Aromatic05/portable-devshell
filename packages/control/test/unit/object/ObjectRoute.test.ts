@@ -255,6 +255,17 @@ test("stream replay detects eviction, rejects replaced UUID, and closes on revoc
         },
     } as never;
 
+    const invalid = { limit: 0, path };
+    await assert.rejects(
+        async () =>
+            await subscribe(
+                stream,
+                { id: "invalid", name: "subscribe", payload: invalid },
+                makeContext("local-owner"),
+            ),
+        { code: controlErrorCodes.invalidTarget },
+    );
+    assert.deepEqual(frames, []);
     const open = () =>
         subscribe(
             stream,
@@ -291,5 +302,6 @@ test("stream pagination requires the seed UUID and returns the preceding page in
     const cursor = { beforeSeq: events[0]!.seq, limit: 2 };
     const read = (input: JsonValue) => core.dispatcher.invoke(OWNER, path, "read", input);
     await assert.rejects(read(cursor), /Stream identity changed/u);
+    await assert.rejects(read({ limit: 0 }), { code: controlErrorCodes.invalidTarget });
     assert.deepEqual(await read({ ...cursor, uuid }), stream.read({ fromSeq: 1, limit: 2 }));
 });
