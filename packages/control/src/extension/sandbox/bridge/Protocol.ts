@@ -58,6 +58,7 @@ import {
     toRemoteErrorBody,
     type RemoteErrorBody,
 } from "@portable-devshell/shared/transport/error";
+import { Input } from "@portable-devshell/shared";
 
 export {
     EXTENSION_SANDBOX_MAX_MESSAGE_BYTES,
@@ -331,7 +332,6 @@ export interface SandboxCapabilityMap {
 }
 
 export type SandboxCapabilityOp = keyof SandboxCapabilityMap;
-export type ExtensionSandboxCapabilityOperation = SandboxCapabilityOp;
 export type SandboxCapabilityInput<Op extends SandboxCapabilityOp = SandboxCapabilityOp> =
     SandboxCapabilityMap[Op]["input"];
 export type SandboxCapabilityOutput<Op extends SandboxCapabilityOp = SandboxCapabilityOp> =
@@ -348,16 +348,6 @@ export type SandboxCapabilityRequester = <Op extends SandboxCapabilityOp>(
         ? [input?: SandboxCapabilityInput<Op>, options?: SandboxCapabilityRequestOptions]
         : [input: SandboxCapabilityInput<Op>, options?: SandboxCapabilityRequestOptions]
 ) => Promise<SandboxCapabilityOutput<Op>>;
-
-export interface SandboxCapabilityRequestMessage<
-    Op extends SandboxCapabilityOp = SandboxCapabilityOp,
-> {
-    id: string;
-    input?: SandboxCapabilityInput<Op>;
-    invocationToken?: string;
-    operation: Op;
-    type: "capabilityRequest";
-}
 
 export type ExtensionSandboxToHostMessage =
     | { descriptor: ExtensionSandboxReadyDescriptor; type: "ready" }
@@ -413,29 +403,31 @@ export type ExtensionHostToSandboxMessage =
 export function serializeSandboxError(error: unknown): ExtensionSandboxError {
     const sourceBody =
         error instanceof ExtensionError
-            ? {
+            ? Input.compact({
                   code: error.code,
-                  ...(error.details === undefined ? {} : { details: error.details }),
+                  details: error.details,
                   message: error.message,
                   retryable: error.retryable,
-              }
+              })
             : (toRemoteErrorBody(error) ?? {
                   code: "error.unknown",
                   message: error instanceof Error ? error.message : String(error),
                   retryable: false,
               });
-    const body: RemoteErrorBody = {
+    const body: RemoteErrorBody = Input.compact({
         code: sourceBody.code,
-        ...(sourceBody.details === undefined ? {} : { details: sourceBody.details }),
+        details: sourceBody.details,
         message: sourceBody.message,
         retryable: sourceBody.retryable,
-    };
-    const name = error instanceof Error ? error.name : "Error";
-    const errors =
-        error instanceof AggregateError
-            ? error.errors.map((candidate) => serializeSandboxError(candidate))
-            : undefined;
-    return { body, ...(errors === undefined ? {} : { errors }), name };
+    });
+    return Input.compact({
+        body,
+        errors:
+            error instanceof AggregateError
+                ? error.errors.map((candidate) => serializeSandboxError(candidate))
+                : undefined,
+        name: error instanceof Error ? error.name : "Error",
+    });
 }
 
 export function deserializeSandboxError(serialized: ExtensionSandboxError): Error {

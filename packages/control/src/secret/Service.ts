@@ -3,10 +3,12 @@ import {
     controlErrorCodes,
     createPortClient,
     createRemoteError,
+    Input,
     type Endpoint,
 } from "@portable-devshell/shared";
 
 import type { SecretVisibility } from "@portable-devshell/extension/secret";
+import { isEntryInstanceAllowedTarget } from "../instance/Public.js";
 import type { InstanceRegistry } from "../instance/Api.js";
 import type {
     ContextSecretSetInput,
@@ -32,65 +34,34 @@ export interface SecretServiceOptions {
     readonly store: ContextSecretStoreApi;
 }
 
-interface WorkerSecretReadReply {
-    readonly bytes: number;
-    readonly bytesBase64: string;
-    readonly transport?: string;
-}
-
-interface WorkerSecretFileWriteReply {
-    readonly bytes: number;
-    readonly mode: string;
-    readonly path: string;
-}
-
-interface WorkerSecretSshWriteReply {
-    readonly bytes: number;
-    readonly host: string;
-    readonly mode: string;
-    readonly remotePath: string;
-    readonly transport: string;
-}
-
 export class SecretService implements SecretServiceApi {
-    readonly #declaredSlots?: ExtensionSecretSlotReader;
-    readonly #endpoint: Endpoint;
-    readonly #instances: InstanceRegistry;
-    readonly #persistent?: PersistentSecretStoreApi;
-    readonly #store: ContextSecretStoreApi;
+    readonly #options: SecretServiceOptions;
 
     constructor(options: SecretServiceOptions) {
-        this.#declaredSlots = options.declaredSlots;
-        this.#endpoint = options.endpoint;
-        this.#instances = options.instances;
-        this.#persistent = options.persistent;
-        this.#store = options.store;
+        this.#options = options;
     }
 
     set(input: ContextSecretSetInput): ContextSecretSummary {
-        return this.#store.set(input);
+        return this.#options.store.set(input);
     }
 
     list(ctxId: string): readonly ContextSecretSummary[] {
-        return this.#store.list(ctxId);
+        return this.#options.store.list(ctxId);
     }
 
     delete(ctxId: string, key: string): { readonly deleted: boolean; readonly key: string } {
-        return {
-            deleted: this.#store.delete(ctxId, key),
-            key,
-        };
+        return { deleted: this.#options.store.delete(ctxId, key), key };
     }
 
     setPersistent(input: PersistentSecretSetInput): PersistentSecretSummary {
-        return this.#requirePersistent().set(input);
+        return requirePersistent(this.#options.persistent).set(input);
     }
 
     listPersistent(options?: {
         readonly scope?: string;
         readonly visibilities?: readonly SecretVisibility[];
     }): readonly PersistentSecretSummary[] {
-        return this.#requirePersistent().list(options);
+        return requirePersistent(this.#options.persistent).list(options);
     }
 
     deletePersistent(
@@ -98,7 +69,7 @@ export class SecretService implements SecretServiceApi {
         key: string,
     ): { readonly deleted: boolean; readonly key: string; readonly scope: string } {
         return {
-            deleted: this.#requirePersistent().delete(scope, key),
+            deleted: requirePersistent(this.#options.persistent).delete(scope, key),
             key,
             scope,
         };
@@ -106,14 +77,14 @@ export class SecretService implements SecretServiceApi {
 
     deleteScope(scope: string): { readonly deletedCount: number; readonly scope: string } {
         return {
-            deletedCount: this.#requirePersistent().deleteScope(scope),
+            deletedCount: requirePersistent(this.#options.persistent).deleteScope(scope),
             scope,
         };
     }
 
     listDeclaredSlots(extensionId?: string): readonly DeclaredExtensionSecretSlot[] {
-        const declared = this.#declaredSlots?.() ?? [];
-        const vault = this.#persistent;
+        const declared = this.#options.declaredSlots?.() ?? [];
+        const vault = this.#options.persistent;
         const out: DeclaredExtensionSecretSlot[] = [];
         for (const group of declared) {
             if (extensionId !== undefined && group.extensionId !== extensionId) {
@@ -142,42 +113,33 @@ export class SecretService implements SecretServiceApi {
         return out;
     }
 
-    #requirePersistent(): PersistentSecretStoreApi {
-        if (this.#persistent === undefined) {
-            throw createRemoteError({
-                code: "secret.persistentUnavailable",
-                message: "Control persistent secret vault is unavailable.",
-                retryable: false,
-            });
-        }
-        return this.#persistent;
-    }
-
     async setFromFile(
         input: SecretSetFromFileInput,
         signal?: AbortSignal,
     ): Promise<ContextSecretSummary> {
         this.#assertTargetAllowed(input.instance, input.entryInstance);
-        const port = createPortClient(this.#endpoint, asInstanceName(input.instance), "secret");
-        let reply: WorkerSecretReadReply;
+        const port = createPortClient(
+            this.#options.endpoint,
+            asInstanceName(input.instance),
+            "secret",
+        );
+        let reply: { readonly bytes: number; readonly bytesBase64: string };
         if (input.ssh !== undefined) {
-            reply = await port.request<WorkerSecretReadReply>(
+            reply = await port.request(
                 "secret.ssh.read",
                 {
                     host: input.ssh.host,
                     remotePath: input.ssh.remotePath,
-                    ...(input.maxBytes === undefined ? {} : { maxBytes: input.maxBytes }),
-                    ...(input.transport === undefined ? {} : { transport: input.transport }),
+                    ...Input.compact({ maxBytes: input.maxBytes, transport: input.transport }),
                 },
                 signal,
             );
         } else if (input.path !== undefined && input.path.length > 0) {
-            reply = await port.request<WorkerSecretReadReply>(
+            reply = await port.request(
                 "secret.file.read",
                 {
                     path: input.path,
-                    ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
-                    ...(input.maxBytes === undefined ? {} : { maxBytes: input.maxBytes }),
+                    ...Input.compact({ maxBytes: input.maxBytes, workspace: input.workspace }),
                 },
                 signal,
             );
@@ -189,25 +151,24 @@ export class SecretService implements SecretServiceApi {
             });
         }
 
-        const decoded = Buffer.from(reply.bytesBase64, "base64");
-        try {
-            return this.#store.set({
-                bytes: new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength),
+        return withDecodedBytes(reply.bytesBase64, (bytes) =>
+            this.#options.store.set({
+                bytes,
                 ctxId: input.ctxId,
-                ...(input.scopeInstance === undefined ? {} : { instance: input.scopeInstance }),
                 key: input.key,
-                ...(input.once === undefined ? {} : { once: input.once }),
                 source: input.ssh !== undefined ? "ssh-file" : "worker-file",
-                ...(input.ttlSec === undefined ? {} : { ttlSec: input.ttlSec }),
-            });
-        } finally {
-            decoded.fill(0);
-        }
+                ...Input.compact({
+                    instance: input.scopeInstance,
+                    once: input.once,
+                    ttlSec: input.ttlSec,
+                }),
+            }),
+        );
     }
 
     async putToFile(input: SecretPutToFileInput, signal?: AbortSignal): Promise<SecretPutResult> {
         this.#assertTargetAllowed(input.instance, input.entryInstance);
-        const resolved = this.#store.readBytes(input.ctxId, input.key, input.instance);
+        const resolved = this.#options.store.readBytes(input.ctxId, input.key, input.instance);
         if (resolved === undefined) {
             throw createRemoteError({
                 code: "secret.notFound",
@@ -217,18 +178,27 @@ export class SecretService implements SecretServiceApi {
             });
         }
 
-        const port = createPortClient(this.#endpoint, asInstanceName(input.instance), "secret");
+        const port = createPortClient(
+            this.#options.endpoint,
+            asInstanceName(input.instance),
+            "secret",
+        );
         try {
             if (input.ssh !== undefined) {
-                const reply = await port.request<WorkerSecretSshWriteReply>(
+                const reply = await port.request<{
+                    bytes: number;
+                    host: string;
+                    mode: string;
+                    remotePath: string;
+                    transport: string;
+                }>(
                     "secret.ssh.write",
                     {
                         bytesBase64: resolved.base64,
                         host: input.ssh.host,
                         overwrite: input.overwrite === true,
                         remotePath: input.ssh.remotePath,
-                        ...(input.mode === undefined ? {} : { mode: input.mode }),
-                        ...(input.transport === undefined ? {} : { transport: input.transport }),
+                        ...Input.compact({ mode: input.mode, transport: input.transport }),
                     },
                     signal,
                 );
@@ -241,14 +211,13 @@ export class SecretService implements SecretServiceApi {
                 };
             }
             if (input.path !== undefined && input.path.length > 0) {
-                const reply = await port.request<WorkerSecretFileWriteReply>(
+                const reply = await port.request<{ bytes: number; mode: string; path: string }>(
                     "secret.file.write",
                     {
                         bytesBase64: resolved.base64,
                         overwrite: input.overwrite === true,
                         path: input.path,
-                        ...(input.mode === undefined ? {} : { mode: input.mode }),
-                        ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
+                        ...Input.compact({ mode: input.mode, workspace: input.workspace }),
                     },
                     signal,
                 );
@@ -270,7 +239,7 @@ export class SecretService implements SecretServiceApi {
     }
 
     #assertTargetAllowed(targetInstance: string, entryInstance?: string): void {
-        const target = this.#instances.get(targetInstance);
+        const target = this.#options.instances.get(targetInstance);
         if (target === undefined) {
             throw createRemoteError({
                 code: controlErrorCodes.instanceNotFound,
@@ -282,12 +251,7 @@ export class SecretService implements SecretServiceApi {
         if (entryInstance === undefined || entryInstance === targetInstance) {
             return;
         }
-        const allowed = isEntryInstanceAllowedTarget(
-            this.#instances,
-            entryInstance,
-            targetInstance,
-        );
-        if (!allowed) {
+        if (!isEntryInstanceAllowedTarget(this.#options.instances, entryInstance, targetInstance)) {
             throw createRemoteError({
                 code: controlErrorCodes.instanceNotFound,
                 details: { instance: targetInstance },
@@ -297,6 +261,39 @@ export class SecretService implements SecretServiceApi {
         }
     }
 }
+
+export function requirePersistent<T>(value: T | undefined): T {
+    if (value !== undefined) return value;
+    throw createRemoteError({
+        code: "secret.persistentUnavailable",
+        message: "Control persistent secret vault is unavailable.",
+        retryable: false,
+    });
+}
+
+export function withDecodedBytes<T>(bytesBase64: string, fn: (bytes: Uint8Array) => T): T {
+    const decoded = Buffer.from(bytesBase64, "base64");
+    try {
+        return fn(new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength));
+    } finally {
+        decoded.fill(0);
+    }
+}
+
+const optStr = (value: unknown): string | undefined =>
+    typeof value === "string" && value.length > 0 ? value : undefined;
+const optNum = (value: unknown): number | undefined =>
+    typeof value === "number" ? value : undefined;
+const optTransport = (value: unknown): "auto" | "sftp" | "ssh-pipe" | undefined =>
+    value === "auto" || value === "sftp" || value === "ssh-pipe" ? value : undefined;
+const readSecretSource = (value: unknown) =>
+    value === "stdin" ||
+    value === "webui" ||
+    value === "tui" ||
+    value === "worker-file" ||
+    value === "ssh-file"
+        ? value
+        : ("cli" as const);
 
 export async function dispatchSecretStoreRequest(
     service: SecretServiceApi,
@@ -323,66 +320,42 @@ export async function dispatchSecretStoreRequest(
             });
         }
         if (op === "slots") {
-            const extensionId =
-                typeof req.extensionId === "string" && req.extensionId.length > 0
-                    ? req.extensionId
-                    : undefined;
-            return { slots: service.listDeclaredSlots?.(extensionId) ?? [] };
+            return { slots: service.listDeclaredSlots?.(optStr(req.extensionId)) ?? [] };
         }
         if (op === "persistentList") {
-            const scope =
-                typeof req.scope === "string" && req.scope.length > 0 ? req.scope : undefined;
             const visibilities = Array.isArray(req.visibilities)
                 ? req.visibilities.map((v) => validateSecretVisibility(v))
                 : undefined;
             return {
                 secrets:
-                    service.listPersistent?.({
-                        ...(scope === undefined ? {} : { scope }),
-                        ...(visibilities === undefined ? {} : { visibilities }),
-                    }) ?? [],
+                    service.listPersistent?.(
+                        Input.compact({ scope: optStr(req.scope), visibilities }),
+                    ) ?? [],
             };
         }
         if (op === "persistentDelete") {
-            if (service.deletePersistent === undefined) {
-                throw createRemoteError({
-                    code: "secret.persistentUnavailable",
-                    message: "Control persistent secret vault is unavailable.",
-                    retryable: false,
-                });
-            }
-            return service.deletePersistent(String(req.scope ?? ""), String(req.key ?? ""));
+            return requirePersistent(service.deletePersistent).call(
+                service,
+                String(req.scope ?? ""),
+                String(req.key ?? ""),
+            );
         }
-        if (service.setPersistent === undefined) {
-            throw createRemoteError({
-                code: "secret.persistentUnavailable",
-                message: "Control persistent secret vault is unavailable.",
-                retryable: false,
-            });
-        }
-        const decoded = Buffer.from(String(req.bytesBase64 ?? ""), "base64");
-        try {
-            const scope = String(req.scope ?? "");
-            return service.setPersistent({
-                bytes: new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength),
+        const setPersistent = requirePersistent(service.setPersistent);
+        return withDecodedBytes(String(req.bytesBase64 ?? ""), (bytes) =>
+            setPersistent.call(service, {
+                bytes,
                 key: String(req.key ?? ""),
-                scope,
-                source:
-                    req.source === "stdin" ||
-                    req.source === "webui" ||
-                    req.source === "tui" ||
-                    req.source === "worker-file" ||
-                    req.source === "ssh-file"
-                        ? req.source
-                        : "cli",
-                ...(typeof req.ttlSec === "number" ? { ttlSec: req.ttlSec } : {}),
-                ...(req.visibility === undefined
-                    ? {}
-                    : { visibility: validateSecretVisibility(req.visibility) }),
-            });
-        } finally {
-            decoded.fill(0);
-        }
+                scope: String(req.scope ?? ""),
+                source: readSecretSource(req.source),
+                ...Input.compact({
+                    ttlSec: optNum(req.ttlSec),
+                    visibility:
+                        req.visibility === undefined
+                            ? undefined
+                            : validateSecretVisibility(req.visibility),
+                }),
+            }),
+        );
     }
     if (op === "list") {
         return { secrets: service.list(String(req.ctxId ?? "")) };
@@ -391,82 +364,56 @@ export async function dispatchSecretStoreRequest(
         return service.delete(String(req.ctxId ?? ""), String(req.key ?? ""));
     }
     if (op === "set") {
-        const decoded = Buffer.from(String(req.bytesBase64 ?? ""), "base64");
-        try {
-            return service.set({
-                bytes: new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength),
+        return withDecodedBytes(String(req.bytesBase64 ?? ""), (bytes) =>
+            service.set({
+                bytes,
                 ctxId: String(req.ctxId ?? ""),
-                ...(typeof req.instance === "string" && req.instance.length > 0
-                    ? { instance: req.instance }
-                    : {}),
                 key: String(req.key ?? ""),
-                ...(req.once === true ? { once: true } : {}),
-                source:
-                    req.source === "stdin" ||
-                    req.source === "webui" ||
-                    req.source === "tui" ||
-                    req.source === "worker-file" ||
-                    req.source === "ssh-file"
-                        ? req.source
-                        : "cli",
-                ...(typeof req.ttlSec === "number" ? { ttlSec: req.ttlSec } : {}),
-            });
-        } finally {
-            decoded.fill(0);
-        }
+                source: readSecretSource(req.source),
+                ...Input.compact({
+                    instance: optStr(req.instance),
+                    once: req.once === true ? true : undefined,
+                    ttlSec: optNum(req.ttlSec),
+                }),
+            }),
+        );
     }
     if (op === "setFromFile") {
-        const ssh = parseOptionalSsh(req.ssh);
         return await service.setFromFile(
             {
                 ctxId: String(req.ctxId ?? ""),
-                ...(typeof req.entryInstance === "string" && req.entryInstance.length > 0
-                    ? { entryInstance: req.entryInstance }
-                    : {}),
                 instance: String(req.instance ?? ""),
                 key: String(req.key ?? ""),
-                ...(typeof req.maxBytes === "number" ? { maxBytes: req.maxBytes } : {}),
-                ...(req.once === true ? { once: true } : {}),
-                ...(typeof req.path === "string" && req.path.length > 0 ? { path: req.path } : {}),
-                ...(typeof req.scopeInstance === "string" && req.scopeInstance.length > 0
-                    ? { scopeInstance: req.scopeInstance }
-                    : {}),
-                ...(ssh === undefined ? {} : { ssh }),
-                ...(req.transport === "auto" ||
-                req.transport === "sftp" ||
-                req.transport === "ssh-pipe"
-                    ? { transport: req.transport }
-                    : {}),
-                ...(typeof req.ttlSec === "number" ? { ttlSec: req.ttlSec } : {}),
-                ...(typeof req.workspace === "string" && req.workspace.length > 0
-                    ? { workspace: req.workspace }
-                    : {}),
+                ...Input.compact({
+                    entryInstance: optStr(req.entryInstance),
+                    maxBytes: optNum(req.maxBytes),
+                    once: req.once === true ? true : undefined,
+                    path: optStr(req.path),
+                    scopeInstance: optStr(req.scopeInstance),
+                    ssh: parseOptionalSsh(req.ssh),
+                    transport: optTransport(req.transport),
+                    ttlSec: optNum(req.ttlSec),
+                    workspace: optStr(req.workspace),
+                }),
             },
             signal,
         );
     }
     if (op === "putToFile") {
-        const ssh = parseOptionalSsh(req.ssh);
         return await service.putToFile(
             {
                 ctxId: String(req.ctxId ?? ""),
-                ...(typeof req.entryInstance === "string" && req.entryInstance.length > 0
-                    ? { entryInstance: req.entryInstance }
-                    : {}),
                 instance: String(req.instance ?? ""),
                 key: String(req.key ?? ""),
-                ...(typeof req.mode === "number" ? { mode: req.mode } : {}),
-                ...(req.overwrite === true ? { overwrite: true } : {}),
-                ...(typeof req.path === "string" && req.path.length > 0 ? { path: req.path } : {}),
-                ...(ssh === undefined ? {} : { ssh }),
-                ...(req.transport === "auto" ||
-                req.transport === "sftp" ||
-                req.transport === "ssh-pipe"
-                    ? { transport: req.transport }
-                    : {}),
-                ...(typeof req.workspace === "string" && req.workspace.length > 0
-                    ? { workspace: req.workspace }
-                    : {}),
+                ...Input.compact({
+                    entryInstance: optStr(req.entryInstance),
+                    mode: optNum(req.mode),
+                    overwrite: req.overwrite === true ? true : undefined,
+                    path: optStr(req.path),
+                    ssh: parseOptionalSsh(req.ssh),
+                    transport: optTransport(req.transport),
+                    workspace: optStr(req.workspace),
+                }),
             },
             signal,
         );
@@ -492,4 +439,3 @@ function parseOptionalSsh(
     }
     return { host: value.host, remotePath: value.remotePath };
 }
-import { isEntryInstanceAllowedTarget } from "../instance/Public.js";

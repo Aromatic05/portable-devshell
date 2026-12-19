@@ -81,19 +81,13 @@ export class ControlWebSessionService {
                 writeJsonError(response, 401, "Unauthorized");
                 return;
             }
-            this.#create(response);
+            this.setSessionCookie(response);
+            Http.writeJson(response, 200, { authenticated: true });
         });
         const removeRead = http.registerRawRoute("get", sessionPath, (request, response) => {
-            if (!this.authorize(request)) {
-                Http.writeJson(response, 200, {
-                    auth: this.#auth.mode,
-                    authenticated: false,
-                });
-                return;
-            }
             Http.writeJson(response, 200, {
                 auth: this.#auth.mode,
-                authenticated: true,
+                authenticated: this.authorize(request),
             });
         });
         const removeDelete = http.registerRawRoute("delete", sessionPath, (request, response) => {
@@ -254,11 +248,6 @@ export class ControlWebSessionService {
                 this.#pairCodes.delete(code);
             }
         }
-    }
-
-    #create(response: ServerResponse): void {
-        this.setSessionCookie(response);
-        Http.writeJson(response, 200, { authenticated: true });
     }
 
     #registerSession(): string {

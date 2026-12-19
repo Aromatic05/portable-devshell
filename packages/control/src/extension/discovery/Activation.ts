@@ -58,27 +58,19 @@ export interface ExtensionGenerationActivationInput {
 export class ExtensionGenerationActivator {
     readonly #hostModuleResolver: ExtensionHostModuleResolver;
     readonly #importer?: (url: string) => Promise<unknown>;
-    readonly #isInstanceMasked?: (ctxId: string, instance: string) => boolean;
-    readonly #points: ExtensionPointRegistry;
-    readonly #resolveInstancePolicy?: (
-        entryInstance: string,
-    ) => SandboxInstanceControlPolicy | undefined;
+    readonly #options: ExtensionGenerationActivatorOptions;
     readonly #sandboxFactory: (options: ExtensionSandboxHostOptions) => ExtensionSandboxHost;
-    readonly #sandboxResourceLimits?: ResourceLimits;
 
     constructor(options: ExtensionGenerationActivatorOptions) {
+        this.#options = options;
         this.#hostModuleResolver =
             options.hostModuleResolver ?? sharedExtensionHostModuleResolver();
         this.#importer =
             options.importer ??
             (options.sandboxEnabled === false ? (url) => import(url) : undefined);
-        this.#isInstanceMasked = options.isInstanceMasked;
-        this.#points = options.points;
-        this.#resolveInstancePolicy = options.resolveInstancePolicy;
         this.#sandboxFactory =
             options.sandboxFactory ??
             ((sandboxOptions) => new ExtensionSandboxHost(sandboxOptions));
-        this.#sandboxResourceLimits = options.sandboxResourceLimits;
     }
 
     async activate(input: ExtensionGenerationActivationInput): Promise<ExtensionGeneration> {
@@ -107,15 +99,9 @@ export class ExtensionGenerationActivator {
             return new ExtensionGeneration({
                 dispose: async () =>
                     await disposeInProcessGeneration({
-                        config: input.capabilities.config,
-                        database: input.capabilities.database,
+                        ...sharedDisposalResources(input),
                         module: module!,
-                        processes: input.capabilities.processes,
                         releaseHostModules,
-                        runtimeDirectory: input.runtimeDirectory,
-                        workerDelegate: input.capabilities.workerDelegate,
-                        workerExecute: input.capabilities.workerExecute,
-                        workerProcesses: input.capabilities.workerProcesses,
                     }),
                 generation: input.generation,
                 manifest: input.manifest,
@@ -126,26 +112,15 @@ export class ExtensionGenerationActivator {
                 instanceGenerationRetired: async (event) => {
                     await module!.instanceGenerationRetired?.(event);
                 },
-                retireInstanceHostResources: async (instance) => {
-                    await Promise.all([
-                        input.capabilities.workerDelegate.retireInstance(instance),
-                        input.capabilities.workerExecute.retireInstance(instance),
-                        input.capabilities.workerProcesses.retireInstance(instance),
-                    ]);
-                },
+                retireInstanceHostResources: (instance) =>
+                    retireWorkerHostResources(input, instance),
             });
         } catch (error) {
             return await throwInProcessActivationFailure(error, {
-                config: input.capabilities.config,
-                database: input.capabilities.database,
+                ...sharedDisposalResources(input),
                 extensionId: input.id,
                 module,
-                processes: input.capabilities.processes,
                 releaseHostModules: hostModules?.release,
-                runtimeDirectory: input.runtimeDirectory,
-                workerDelegate: input.capabilities.workerDelegate,
-                workerExecute: input.capabilities.workerExecute,
-                workerProcesses: input.capabilities.workerProcesses,
             });
         }
     }
@@ -177,9 +152,9 @@ export class ExtensionGenerationActivator {
                 instanceEventPublish: input.capabilities.instanceEventPublish,
                 instanceManage: input.capabilities.instanceManage,
                 instanceObserve: input.capabilities.instanceObserve,
-                ...(this.#isInstanceMasked === undefined
+                ...(this.#options.isInstanceMasked === undefined
                     ? {}
-                    : { isInstanceMasked: this.#isInstanceMasked }),
+                    : { isInstanceMasked: this.#options.isInstanceMasked }),
                 logger: input.logger,
                 onFault: (error) => {
                     candidate?.fault(error);
@@ -203,12 +178,12 @@ export class ExtensionGenerationActivator {
                     void input.capabilities.workerProcesses.closeAll().catch(() => undefined);
                 },
                 processes: input.capabilities.processes,
-                ...(this.#resolveInstancePolicy === undefined
+                ...(this.#options.resolveInstancePolicy === undefined
                     ? {}
-                    : { resolveInstancePolicy: this.#resolveInstancePolicy }),
-                ...(this.#sandboxResourceLimits === undefined
+                    : { resolveInstancePolicy: this.#options.resolveInstancePolicy }),
+                ...(this.#options.sandboxResourceLimits === undefined
                     ? {}
-                    : { resourceLimits: this.#sandboxResourceLimits }),
+                    : { resourceLimits: this.#options.sandboxResourceLimits }),
                 secrets: input.capabilities.secrets,
                 objects: input.capabilities.objects,
                 toolCallHistory: input.capabilities.toolCallHistory,
@@ -222,20 +197,14 @@ export class ExtensionGenerationActivator {
                 descriptor,
                 input.manifest,
                 input.codeDirectory,
-                this.#points,
+                this.#options.points,
                 runningSandbox,
             );
             candidate = new ExtensionGeneration({
                 dispose: async () =>
                     await disposeSandboxGeneration({
-                        config: input.capabilities.config,
-                        database: input.capabilities.database,
-                        processes: input.capabilities.processes,
-                        runtimeDirectory: input.runtimeDirectory,
+                        ...sharedDisposalResources(input),
                         sandbox: runningSandbox,
-                        workerDelegate: input.capabilities.workerDelegate,
-                        workerExecute: input.capabilities.workerExecute,
-                        workerProcesses: input.capabilities.workerProcesses,
                     }),
                 generation: input.generation,
                 manifest: input.manifest,
@@ -246,30 +215,42 @@ export class ExtensionGenerationActivator {
                 instanceGenerationRetired: async (event) => {
                     await runningSandbox.instanceGenerationRetired(event);
                 },
-                retireInstanceHostResources: async (instance) => {
-                    await Promise.all([
-                        input.capabilities.workerDelegate.retireInstance(instance),
-                        input.capabilities.workerExecute.retireInstance(instance),
-                        input.capabilities.workerProcesses.retireInstance(instance),
-                    ]);
-                },
+                retireInstanceHostResources: (instance) =>
+                    retireWorkerHostResources(input, instance),
             });
             if (sandbox.faultError !== undefined) throw sandbox.faultError;
             return candidate;
         } catch (error) {
             return await throwSandboxActivationFailure(error, {
-                config: input.capabilities.config,
-                database: input.capabilities.database,
+                ...sharedDisposalResources(input),
                 extensionId: input.id,
-                processes: input.capabilities.processes,
-                runtimeDirectory: input.runtimeDirectory,
                 sandbox,
-                workerDelegate: input.capabilities.workerDelegate,
-                workerExecute: input.capabilities.workerExecute,
-                workerProcesses: input.capabilities.workerProcesses,
             });
         }
     }
+}
+
+function sharedDisposalResources(input: ExtensionGenerationActivationInput) {
+    return {
+        config: input.capabilities.config,
+        database: input.capabilities.database,
+        processes: input.capabilities.processes,
+        runtimeDirectory: input.runtimeDirectory,
+        workerDelegate: input.capabilities.workerDelegate,
+        workerExecute: input.capabilities.workerExecute,
+        workerProcesses: input.capabilities.workerProcesses,
+    };
+}
+
+async function retireWorkerHostResources(
+    input: ExtensionGenerationActivationInput,
+    instance: string,
+): Promise<void> {
+    await Promise.all([
+        input.capabilities.workerDelegate.retireInstance(instance),
+        input.capabilities.workerExecute.retireInstance(instance),
+        input.capabilities.workerProcesses.retireInstance(instance),
+    ]);
 }
 
 async function registrationsFromSandbox(

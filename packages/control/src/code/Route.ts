@@ -363,24 +363,32 @@ function auditCall<T>(
 
 const codeInput = Input.parser(controlErrorCodes.codeEvalInvalid);
 
-function readDescribeRequest(payload: JsonValue | undefined): CodeDescribeRequest {
-    if (payload === undefined) return {};
-    const record = codeInput.record(payload, "code.describe");
-    codeInput.onlyKeys(record, ["asSpace", "filter", "instance", "target"], "code.describe");
-    const out: Record<string, string> = {};
-    for (const [key, nonEmpty] of [
-        ["asSpace", true],
-        ["filter", false],
-        ["instance", false],
-        ["target", false],
-    ] as const) {
-        const val = codeInput.optionalString(record[key], `code.describe ${key}`, {
+function readOptionalStrings(
+    record: Record<string, JsonValue>,
+    label: string,
+    fields: readonly (readonly [string, boolean])[],
+    out: Record<string, unknown> = {},
+): Record<string, unknown> {
+    for (const [key, nonEmpty] of fields) {
+        const val = codeInput.optionalString(record[key], `${label} ${key}`, {
             nonEmpty,
             trim: nonEmpty,
         });
         if (val !== undefined) out[key] = val;
     }
-    return out as CodeDescribeRequest;
+    return out;
+}
+
+function readDescribeRequest(payload: JsonValue | undefined): CodeDescribeRequest {
+    if (payload === undefined) return {};
+    const record = codeInput.record(payload, "code.describe");
+    codeInput.onlyKeys(record, ["asSpace", "filter", "instance", "target"], "code.describe");
+    return readOptionalStrings(record, "code.describe", [
+        ["asSpace", true],
+        ["filter", false],
+        ["instance", false],
+        ["target", false],
+    ]) as CodeDescribeRequest;
 }
 
 function readEvalRequest(
@@ -395,20 +403,18 @@ function readEvalRequest(
     );
     if (typeof record.source !== "string")
         throw codeInput.fail("code.eval requires a string source.");
-    const out: Record<string, unknown> = { source: record.source };
-    for (const [key, nonEmpty] of [
-        ["asSpace", true],
-        ["filename", false],
-        ["instance", false],
-        ["workspace", false],
-        ["workingDirectory", false],
-    ] as const) {
-        const val = codeInput.optionalString(record[key], `code.eval ${key}`, {
-            nonEmpty,
-            trim: nonEmpty,
-        });
-        if (val !== undefined) out[key] = val;
-    }
+    const out = readOptionalStrings(
+        record,
+        "code.eval",
+        [
+            ["asSpace", true],
+            ["filename", false],
+            ["instance", false],
+            ["workspace", false],
+            ["workingDirectory", false],
+        ],
+        { source: record.source },
+    );
     if (typeof out.workingDirectory === "string") {
         if (!(context.peer === "cli" && isLocalHostControlSubject(context.subject))) {
             throw Errors.remote(

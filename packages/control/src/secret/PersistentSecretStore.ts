@@ -9,7 +9,6 @@ import {
     writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { TextDecoder } from "node:util";
 
 import type { SecretVisibility } from "@portable-devshell/extension/secret";
 import { createRemoteError } from "@portable-devshell/shared";
@@ -21,19 +20,21 @@ import type {
     PersistentSecretSummary,
     ResolvedPersistentSecret,
 } from "./Api.js";
-import { validateSecretKey } from "./ContextSecretStore.js";
+import {
+    assertSecretSizeAndTtl,
+    decodeStrictUtf8,
+    DEFAULT_MAX_TOTAL_BYTES,
+    resolveMaxEntryBytes,
+    validateSecretKey,
+} from "./ContextSecretStore.js";
 
 const VAULT_SCHEMA_VERSION = 1;
 const MASTER_KEY_BYTES = 32;
 const IV_BYTES = 12;
-const DEFAULT_MAX_ENTRY_BYTES = 256 * 1024;
-const MAX_ALLOWED_ENTRY_BYTES = 1024 * 1024;
 const DEFAULT_MAX_ENTRIES_PER_SCOPE = 128;
-const DEFAULT_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 
 const EXTENSION_SCOPE_PATTERN = /^extension:[a-z][a-z0-9-]*$/u;
 const INSTANCE_SCOPE_PATTERN = /^instance:[a-z0-9][a-z0-9-]*$/u;
-const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 const VALID_VISIBILITIES = new Set<SecretVisibility>(["model-hidden", "model-blind", "user-only"]);
 
@@ -117,16 +118,10 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
     #totalBytes = 0;
 
     constructor(options: PersistentSecretStoreOptions) {
-        const entryCap = options.maxEntryBytes ?? DEFAULT_MAX_ENTRY_BYTES;
-        if (!Number.isInteger(entryCap) || entryCap < 1 || entryCap > MAX_ALLOWED_ENTRY_BYTES) {
-            throw new RangeError(
-                `maxEntryBytes must be an integer between 1 and ${MAX_ALLOWED_ENTRY_BYTES}.`,
-            );
-        }
         this.#directory = options.directory;
         this.#keyPath = join(options.directory, "vault.key");
         this.#vaultPath = join(options.directory, "vault.json");
-        this.#maxEntryBytes = entryCap;
+        this.#maxEntryBytes = resolveMaxEntryBytes(options.maxEntryBytes);
         this.#maxEntriesPerScope = options.maxEntriesPerScope ?? DEFAULT_MAX_ENTRIES_PER_SCOPE;
         this.#maxTotalBytes = options.maxTotalBytes ?? DEFAULT_MAX_TOTAL_BYTES;
         this.#now = options.now ?? (() => Date.now());
@@ -140,24 +135,7 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
             input.visibility,
             defaultVisibilityForScope(scope),
         );
-        if (input.bytes.byteLength > this.#maxEntryBytes) {
-            throw createRemoteError({
-                code: "secret.tooLarge",
-                details: {
-                    bytes: input.bytes.byteLength,
-                    maxBytes: this.#maxEntryBytes,
-                },
-                message: `Secret ${input.key} exceeds maximum size of ${this.#maxEntryBytes} bytes.`,
-                retryable: false,
-            });
-        }
-        if (input.ttlSec !== undefined && (!Number.isFinite(input.ttlSec) || input.ttlSec <= 0)) {
-            throw createRemoteError({
-                code: "secret.invalidTtl",
-                message: "Secret TTL must be a positive number of seconds.",
-                retryable: false,
-            });
-        }
+        assertSecretSizeAndTtl(input.key, input.bytes, this.#maxEntryBytes, input.ttlSec);
 
         const now = this.#now();
         this.#pruneExpiredAll(now);
@@ -215,24 +193,17 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
     }
 
     get(scope: string, key: string): ResolvedPersistentSecret | undefined {
-        this.#ensureLoaded();
+        this.#loadAndPrune();
         validatePersistentSecretScope(scope);
         validateSecretKey(key);
-        const now = this.#now();
-        const pruned = this.#pruneExpiredAll(now);
-        if (pruned) this.#persist();
         const entry = this.#scopes.get(scope)?.get(key);
-        if (entry === undefined) return undefined;
-        return this.#decryptEntry(scope, key, entry);
+        return entry === undefined ? undefined : this.#decryptEntry(scope, key, entry);
     }
 
     has(scope: string, key: string): boolean {
-        this.#ensureLoaded();
+        this.#loadAndPrune();
         validatePersistentSecretScope(scope);
         validateSecretKey(key);
-        const now = this.#now();
-        const pruned = this.#pruneExpiredAll(now);
-        if (pruned) this.#persist();
         return this.#scopes.get(scope)?.has(key) === true;
     }
 
@@ -240,10 +211,7 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
         readonly scope?: string;
         readonly visibilities?: readonly SecretVisibility[];
     }): readonly PersistentSecretSummary[] {
-        this.#ensureLoaded();
-        const now = this.#now();
-        const pruned = this.#pruneExpiredAll(now);
-        if (pruned) this.#persist();
+        this.#loadAndPrune();
         const targetScope =
             options?.scope === undefined ? undefined : validatePersistentSecretScope(options.scope);
         const allowedVisibilities =
@@ -300,10 +268,7 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
     }
 
     listActiveForMasking(scopes?: readonly string[]): readonly ResolvedPersistentSecret[] {
-        this.#ensureLoaded();
-        const now = this.#now();
-        const pruned = this.#pruneExpiredAll(now);
-        if (pruned) this.#persist();
+        this.#loadAndPrune();
         const filter =
             scopes === undefined ? undefined : new Set(scopes.map(validatePersistentSecretScope));
         const out: ResolvedPersistentSecret[] = [];
@@ -341,6 +306,11 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
             metadata: toSummary(scope, key, entry),
             ...(utf8 === undefined ? {} : { utf8 }),
         });
+    }
+
+    #loadAndPrune(): void {
+        this.#ensureLoaded();
+        if (this.#pruneExpiredAll(this.#now())) this.#persist();
     }
 
     #ensureLoaded(): void {
@@ -435,15 +405,6 @@ function toSummary(scope: string, key: string, entry: StoredVaultEntry): Persist
         updatedAtMs: entry.updatedAtMs,
         visibility: entry.visibility,
     });
-}
-
-function decodeStrictUtf8(bytes: Uint8Array): string | undefined {
-    if (bytes.includes(0)) return undefined;
-    try {
-        return STRICT_UTF8_DECODER.decode(bytes);
-    } catch {
-        return undefined;
-    }
 }
 
 function writePrivateAtomicSync(filePath: string, content: Buffer | string): void {

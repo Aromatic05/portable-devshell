@@ -4,7 +4,6 @@ import {
     createRemoteError,
     isRemoteInstanceAllowed,
     runtimeErrorCodes,
-    toRemoteErrorBody,
     type EnvironmentTransport,
     type InstanceRuntimeTransport,
     type JsonValue,
@@ -22,62 +21,53 @@ import type {
     PrepareLocalOptions,
 } from "../Api.js";
 import { ContextCleanupService } from "./Cleanup.js";
+import { leaseInstanceOrThrow, rethrowReverseOffline } from "../Model.js";
 
 const DEFAULT_AUTO_REMOTE_TOUCH_TTL_MS = 30_000;
 const MAX_AUTO_REMOTE_TOUCH_CACHE_ENTRIES = 1_024;
 
+interface ContextEnvironmentServiceOptions {
+    autoRemoteTouchTtlMs?: number;
+    contextRegistry: ContextRecordPort & ContextCleanupLedgerPort;
+    cleanup: ContextCleanupService;
+    environment(instance: string): EnvironmentTransport;
+    leaseInstance(instance: string): { release(): void };
+    now?: () => number;
+    process?(instance: string): ProcessTransport;
+    remoteAcl?(entryInstance: string): readonly string[];
+    runtime(instance: string): InstanceRuntimeTransport;
+}
+
 export class ContextEnvironmentService implements ContextEnvironmentPort {
-    readonly #registry: ContextRecordPort & ContextCleanupLedgerPort;
-    readonly #cleanup: ContextCleanupService;
-    readonly #workerEnvironment: (instance: string) => EnvironmentTransport;
-    readonly #leaseInstance: (instance: string) => { release(): void };
-    readonly #process?: (instance: string) => ProcessTransport;
-    readonly #remoteAcl?: (entryInstance: string) => readonly string[];
-    readonly #runtime: (instance: string) => InstanceRuntimeTransport;
+    readonly #options: ContextEnvironmentServiceOptions;
     readonly #autoRemoteTouchTtlMs: number;
     readonly #now: () => number;
     readonly #contextLocks = new KeyedReadWriteLock();
     readonly #instanceLocks = new KeyedMutex();
     readonly #autoRemoteTouched = new Map<string, { at: number; temporaryDirectory: string }>();
 
-    constructor(options: {
-        autoRemoteTouchTtlMs?: number;
-        contextRegistry: ContextRecordPort & ContextCleanupLedgerPort;
-        cleanup: ContextCleanupService;
-        environment(instance: string): EnvironmentTransport;
-        leaseInstance(instance: string): { release(): void };
-        now?: () => number;
-        process?(instance: string): ProcessTransport;
-        remoteAcl?(entryInstance: string): readonly string[];
-        runtime(instance: string): InstanceRuntimeTransport;
-    }) {
+    constructor(options: ContextEnvironmentServiceOptions) {
+        this.#options = options;
         this.#autoRemoteTouchTtlMs =
             options.autoRemoteTouchTtlMs ?? DEFAULT_AUTO_REMOTE_TOUCH_TTL_MS;
-        this.#registry = options.contextRegistry;
-        this.#cleanup = options.cleanup;
-        this.#workerEnvironment = options.environment;
-        this.#leaseInstance = options.leaseInstance;
         this.#now = options.now ?? Date.now;
-        this.#process = options.process;
-        this.#remoteAcl = options.remoteAcl;
-        this.#runtime = options.runtime;
     }
 
     async recover(ctxId: string, instance: string): Promise<void> {
-        await this.#registry.assertInstanceAvailable(ctxId, instance);
-        const stored = await this.#registry.resolveEnvironment(ctxId, instance);
+        await this.#options.contextRegistry.assertInstanceAvailable(ctxId, instance);
+        const stored = await this.#options.contextRegistry.resolveEnvironment(ctxId, instance);
         if (stored === undefined) return;
-        await this.#runtime(instance).acquireReference(ctxId);
+        await this.#options.runtime(instance).acquireReference(ctxId);
         try {
             if (stored.workspace !== undefined) {
                 await this.ensurePrepared(ctxId, instance, stored.workspace);
-                await this.#workerEnvironment(instance).touchAlerts(stored.workspace);
+                await this.#options.environment(instance).touchAlerts(stored.workspace);
             }
         } catch (error) {
             try {
-                await this.#runtime(instance).releaseReference(ctxId);
+                await this.#options.runtime(instance).releaseReference(ctxId);
             } catch (releaseError) {
-                await this.#registry.recordEnvironmentCleanup(ctxId, {
+                await this.#options.contextRegistry.recordEnvironmentCleanup(ctxId, {
                     instance,
                     kind: "instance_reference",
                 });
@@ -99,10 +89,10 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
         const { external, beforeCommit, loadWorkspaceEnv, signal } = options;
         signal?.throwIfAborted();
         return await this.#run(ctxId, async () => {
-            await this.#cleanup.reconcile(ctxId);
+            await this.#options.cleanup.reconcile(ctxId);
             const previous = await this.#environment(ctxId, instance);
             const generation = this.#requireGeneration(instance);
-            const environment = this.#workerEnvironment(instance);
+            const environment = this.#options.environment(instance);
             let prepared: PreparedEnvironmentFacts | undefined;
             let committed = false;
             try {
@@ -112,7 +102,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                 );
                 await beforeCommit?.(prepared);
                 signal?.throwIfAborted();
-                await this.#registry.attachEnvironment(
+                await this.#options.contextRegistry.attachEnvironment(
                     ctxId,
                     {
                         instance,
@@ -128,10 +118,11 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                 const loaded = await loadWorkspaceEnv?.(
                     prepared,
                     async (handle, remoteWorkspace) => {
-                        const target = await this.#registry.resolveRemoteInstanceHandle(
-                            ctxId,
-                            handle,
-                        );
+                        const target =
+                            await this.#options.contextRegistry.resolveRemoteInstanceHandle(
+                                ctxId,
+                                handle,
+                            );
                         this.#assertRemoteAllowed(instance, target);
                         const binding = await this.#environment(ctxId, target);
                         if (binding !== undefined && binding.workspaceEnvEntry !== instance) {
@@ -142,9 +133,14 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                         return true;
                     },
                 );
-                if (loaded) await this.#registry.pruneWorkspaceEnv(ctxId, instance, retained);
+                if (loaded)
+                    await this.#options.contextRegistry.pruneWorkspaceEnv(
+                        ctxId,
+                        instance,
+                        retained,
+                    );
                 // Refresh peers before draining the ledger so a newly retained scope is not released.
-                await this.#cleanup.reconcile(ctxId);
+                await this.#options.cleanup.reconcile(ctxId);
                 return prepared;
             } catch (error) {
                 if (committed) throw error;
@@ -153,7 +149,9 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                     await this.#releasePreparedWorkspace(ctxId, instance, prepared.workspace).catch(
                         (failure) => failures.push(failure),
                     );
-                await this.#cleanup.reconcile(ctxId).catch((failure) => failures.push(failure));
+                await this.#options.cleanup
+                    .reconcile(ctxId)
+                    .catch((failure) => failures.push(failure));
                 if (failures.length > 0)
                     throw new AggregateError(
                         [error, ...failures],
@@ -193,7 +191,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
 
             const generation = this.#requireGeneration(instance);
             try {
-                const environment = this.#workerEnvironment(instance);
+                const environment = this.#options.environment(instance);
                 if (stored?.temporaryDirectory !== undefined) {
                     try {
                         await environment.touchTemporaryDirectory(stored.temporaryDirectory);
@@ -204,10 +202,14 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                 }
 
                 const prepared = await environment.prepareWorkspace(selected);
-                const updated = await this.#registry.updateWorkerState(ctxId, instance, {
-                    workspace: prepared.workspace,
-                    temporaryDirectory: prepared.temporaryDirectory,
-                });
+                const updated = await this.#options.contextRegistry.updateWorkerState(
+                    ctxId,
+                    instance,
+                    {
+                        workspace: prepared.workspace,
+                        temporaryDirectory: prepared.temporaryDirectory,
+                    },
+                );
                 return updated.environments.find(
                     (environment) => environment.instance === instance,
                 )!;
@@ -225,7 +227,10 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
         entryInstance?: string,
     ): Promise<JsonValue> {
         signal?.throwIfAborted();
-        const instance = await this.#registry.resolveRemoteInstanceHandle(ctxId, handle);
+        const instance = await this.#options.contextRegistry.resolveRemoteInstanceHandle(
+            ctxId,
+            handle,
+        );
         if (entryInstance !== undefined) {
             this.#assertRemoteAllowed(entryInstance, instance);
         }
@@ -244,7 +249,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
         workspaceEnvEntry?: string,
     ): Promise<JsonValue> {
         signal?.throwIfAborted();
-        if (workspaceEnvEntry === undefined) await this.#cleanup.reconcile(ctxId);
+        if (workspaceEnvEntry === undefined) await this.#options.cleanup.reconcile(ctxId);
         const previous = await this.#environment(ctxId, instance);
         const referenceDebt: ContextEnvironmentCleanup | undefined =
             previous === undefined ? { instance, kind: "instance_reference" } : undefined;
@@ -252,13 +257,13 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
         let committed = false;
         try {
             if (referenceDebt !== undefined)
-                await this.#registry.recordEnvironmentCleanup(ctxId, referenceDebt);
-            const environment = this.#workerEnvironment(instance);
-            const connection = await this.#runtime(instance).acquireReference(ctxId);
+                await this.#options.contextRegistry.recordEnvironmentCleanup(ctxId, referenceDebt);
+            const environment = this.#options.environment(instance);
+            const connection = await this.#options.runtime(instance).acquireReference(ctxId);
             signal?.throwIfAborted();
 
             if (workspace === undefined) {
-                await this.#registry.attachEnvironment(ctxId, { instance });
+                await this.#options.contextRegistry.attachEnvironment(ctxId, { instance });
                 attached = true;
                 signal?.throwIfAborted();
                 committed = true;
@@ -285,7 +290,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                         workspaceEnvEntry === undefined &&
                         previous.workspaceEnvEntry !== undefined
                     ) {
-                        await this.#registry.attachEnvironment(ctxId, { instance });
+                        await this.#options.contextRegistry.attachEnvironment(ctxId, { instance });
                         attached = true;
                         signal?.throwIfAborted();
                         committed = true;
@@ -308,7 +313,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
             }
 
             const prepared = await environment.prepareWorkspace(workspace);
-            await this.#registry.recordEnvironmentCleanup(ctxId, {
+            await this.#options.contextRegistry.recordEnvironmentCleanup(ctxId, {
                 instance,
                 kind: "alerts",
                 workspace: prepared.workspace,
@@ -316,7 +321,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
             signal?.throwIfAborted();
             const alerts = await environment.readAlerts(prepared.workspace);
             signal?.throwIfAborted();
-            await this.#registry.attachEnvironment(ctxId, {
+            await this.#options.contextRegistry.attachEnvironment(ctxId, {
                 instance,
                 workspace: prepared.workspace,
                 temporaryDirectory: prepared.temporaryDirectory,
@@ -325,7 +330,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
             attached = true;
             signal?.throwIfAborted();
             committed = true;
-            if (workspaceEnvEntry === undefined) await this.#cleanup.reconcile(ctxId);
+            if (workspaceEnvEntry === undefined) await this.#options.cleanup.reconcile(ctxId);
             return {
                 ...connection,
                 instance,
@@ -342,7 +347,9 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                     failures.push(failure),
                 );
             if (workspaceEnvEntry === undefined)
-                await this.#cleanup.reconcile(ctxId).catch((failure) => failures.push(failure));
+                await this.#options.cleanup
+                    .reconcile(ctxId)
+                    .catch((failure) => failures.push(failure));
             if (failures.length > 0)
                 throw new AggregateError(
                     [error, ...failures],
@@ -364,12 +371,12 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
         const cacheKey = this.#instanceKey(ctxId, targetInstance);
         const reconcile = async () => {
             if (options?.skipReconcile !== true) {
-                await this.#cleanup.reconcile(ctxId);
+                await this.#options.cleanup.reconcile(ctxId);
             }
         };
         const operation = this.#runShared(ctxId, async () => {
             signal?.throwIfAborted();
-            await this.#registry.assertInstanceAvailable(ctxId, targetInstance);
+            await this.#options.contextRegistry.assertInstanceAvailable(ctxId, targetInstance);
             const fastCached = this.#autoRemoteTouched.get(cacheKey);
             if (
                 fastCached !== undefined &&
@@ -393,7 +400,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                 if (previous?.workspace !== undefined) {
                     const generation = this.#requireGeneration(targetInstance);
                     try {
-                        const environment = this.#workerEnvironment(targetInstance);
+                        const environment = this.#options.environment(targetInstance);
                         if (previous.temporaryDirectory !== undefined) {
                             const cached = this.#autoRemoteTouched.get(cacheKey);
                             if (
@@ -418,7 +425,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                             }
                         }
                         const prepared = await environment.prepareWorkspace(previous.workspace);
-                        const updated = await this.#registry.updateWorkerState(
+                        const updated = await this.#options.contextRegistry.updateWorkerState(
                             ctxId,
                             targetInstance,
                             {
@@ -444,25 +451,18 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                 let committed = false;
                 try {
                     if (referenceDebt !== undefined) {
-                        await this.#registry.recordEnvironmentCleanup(ctxId, referenceDebt);
+                        await this.#options.contextRegistry.recordEnvironmentCleanup(
+                            ctxId,
+                            referenceDebt,
+                        );
                     }
                     try {
-                        await this.#runtime(targetInstance).acquireReference(ctxId);
+                        await this.#options.runtime(targetInstance).acquireReference(ctxId);
                     } catch (error) {
-                        const body = toRemoteErrorBody(error);
-                        if (body?.code !== runtimeErrorCodes.reverseSelfManagedOffline) {
-                            throw error;
-                        }
-                        throw createRemoteError({
-                            code: runtimeErrorCodes.reverseSelfManagedOffline,
-                            details: body.details,
-                            message:
-                                "Reverse instance is offline. Inform the user that the remote device is unavailable and ask them to restore it before continuing.",
-                            retryable: true,
-                        });
+                        rethrowReverseOffline(error);
                     }
                     signal?.throwIfAborted();
-                    if (this.#process === undefined) {
+                    if (this.#options.process === undefined) {
                         throw createRemoteError({
                             code: runtimeErrorCodes.workerHandshakeFailed,
                             details: { instance: targetInstance },
@@ -470,7 +470,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                             retryable: true,
                         });
                     }
-                    const snapshot = await this.#process(targetInstance).snapshot(signal);
+                    const snapshot = await this.#options.process(targetInstance).snapshot(signal);
                     const homeDirectory = snapshot.worker?.homeDirectory;
                     if (typeof homeDirectory !== "string" || homeDirectory.trim().length === 0) {
                         throw createRemoteError({
@@ -480,9 +480,9 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                             retryable: true,
                         });
                     }
-                    const environment = this.#workerEnvironment(targetInstance);
+                    const environment = this.#options.environment(targetInstance);
                     const prepared = await environment.prepareWorkspace(homeDirectory);
-                    await this.#registry.recordEnvironmentCleanup(ctxId, {
+                    await this.#options.contextRegistry.recordEnvironmentCleanup(ctxId, {
                         instance: targetInstance,
                         kind: "alerts",
                         workspace: prepared.workspace,
@@ -490,7 +490,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                     signal?.throwIfAborted();
                     await environment.readAlerts(prepared.workspace);
                     signal?.throwIfAborted();
-                    const updated = await this.#registry.attachEnvironment(ctxId, {
+                    const updated = await this.#options.contextRegistry.attachEnvironment(ctxId, {
                         instance: targetInstance,
                         workspace: prepared.workspace,
                         temporaryDirectory: prepared.temporaryDirectory,
@@ -526,7 +526,11 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
 
     #assertRemoteAllowed(entryInstance: string, targetInstance: string): void {
         if (
-            isRemoteInstanceAllowed(entryInstance, targetInstance, this.#remoteAcl?.(entryInstance))
+            isRemoteInstanceAllowed(
+                entryInstance,
+                targetInstance,
+                this.#options.remoteAcl?.(entryInstance),
+            )
         ) {
             return;
         }
@@ -540,9 +544,9 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
 
     async maskRemote(ctxId: string, handle: string): Promise<{ instance: string; masked: true }> {
         return await this.#run(ctxId, async () => {
-            const masked = await this.#registry.maskRemoteInstance(ctxId, handle);
+            const masked = await this.#options.contextRegistry.maskRemoteInstance(ctxId, handle);
             this.#clearTouchCache(ctxId, masked.instance);
-            await this.#cleanup.reconcile(ctxId);
+            await this.#options.cleanup.reconcile(ctxId);
             return { instance: masked.instance, masked: true };
         });
     }
@@ -551,44 +555,37 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
         await this.#run(ctxId, async () => {
             this.#clearTouchCache(ctxId);
             if (workspace === undefined) {
-                const pending = await this.#registry.listEnvironmentCleanup(ctxId);
+                const pending = await this.#options.contextRegistry.listEnvironmentCleanup(ctxId);
                 if (pending.length === 0) {
-                    await this.#registry.discard(ctxId);
+                    await this.#options.contextRegistry.discard(ctxId);
                     return;
                 }
-                await this.#registry.disable(ctxId);
-                await this.#cleanup.reconcile(ctxId);
-                if ((await this.#registry.listEnvironmentCleanup(ctxId)).length === 0)
-                    await this.#registry.discard(ctxId);
+                await this.#options.contextRegistry.disable(ctxId);
+                await this.#options.cleanup.reconcile(ctxId);
+                if (
+                    (await this.#options.contextRegistry.listEnvironmentCleanup(ctxId)).length === 0
+                )
+                    await this.#options.contextRegistry.discard(ctxId);
                 return;
             }
-            await this.#registry.disable(ctxId);
-            await this.#registry.recordEnvironmentCleanup(ctxId, {
+            await this.#options.contextRegistry.disable(ctxId);
+            await this.#options.contextRegistry.recordEnvironmentCleanup(ctxId, {
                 instance,
                 kind: "alerts",
                 workspace,
             });
-            await this.#cleanup.reconcile(ctxId);
-            if ((await this.#registry.listEnvironmentCleanup(ctxId)).length === 0)
-                await this.#registry.discard(ctxId);
+            await this.#options.cleanup.reconcile(ctxId);
+            if ((await this.#options.contextRegistry.listEnvironmentCleanup(ctxId)).length === 0)
+                await this.#options.contextRegistry.discard(ctxId);
         });
     }
 
     #requireGeneration(instance: string): { release(): void } {
-        try {
-            return this.#leaseInstance(instance);
-        } catch {
-            throw createRemoteError({
-                code: runtimeErrorCodes.instanceNotReady,
-                details: { instance },
-                message: `Instance ${instance} is unavailable.`,
-                retryable: false,
-            });
-        }
+        return leaseInstanceOrThrow(this.#options.leaseInstance, instance);
     }
 
     async #environment(ctxId: string, instance: string) {
-        return await this.#registry.resolveEnvironment(ctxId, instance);
+        return await this.#options.contextRegistry.resolveEnvironment(ctxId, instance);
     }
 
     async #restoreEnvironment(
@@ -597,10 +594,10 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
         previous?: ContextEnvironment,
     ): Promise<void> {
         if (previous === undefined) {
-            await this.#registry.detachEnvironment(ctxId, instance);
+            await this.#options.contextRegistry.detachEnvironment(ctxId, instance);
             return;
         }
-        await this.#registry.attachEnvironment(ctxId, previous);
+        await this.#options.contextRegistry.attachEnvironment(ctxId, previous);
     }
 
     async #releasePreparedWorkspace(
@@ -608,7 +605,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
         instance: string,
         workspace: string,
     ): Promise<void> {
-        await this.#registry.recordEnvironmentCleanup(ctxId, {
+        await this.#options.contextRegistry.recordEnvironmentCleanup(ctxId, {
             instance,
             kind: "alerts",
             workspace,

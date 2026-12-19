@@ -10,11 +10,52 @@ import type {
 } from "./Api.js";
 
 const SECRET_KEY_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/u;
-const DEFAULT_MAX_ENTRY_BYTES = 256 * 1024;
+export const DEFAULT_MAX_ENTRY_BYTES = 256 * 1024;
+export const DEFAULT_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 const MAX_ALLOWED_ENTRY_BYTES = 1024 * 1024;
 const DEFAULT_MAX_ENTRIES_PER_CONTEXT = 32;
-const DEFAULT_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+
+export function resolveMaxEntryBytes(value?: number): number {
+    const cap = value ?? DEFAULT_MAX_ENTRY_BYTES;
+    if (!Number.isInteger(cap) || cap < 1 || cap > MAX_ALLOWED_ENTRY_BYTES)
+        throw new RangeError(
+            `maxEntryBytes must be an integer between 1 and ${MAX_ALLOWED_ENTRY_BYTES}.`,
+        );
+    return cap;
+}
+
+export function assertSecretSizeAndTtl(
+    key: string,
+    bytes: Uint8Array,
+    maxEntryBytes: number,
+    ttlSec?: number,
+): void {
+    if (bytes.byteLength > maxEntryBytes) {
+        throw createRemoteError({
+            code: "secret.tooLarge",
+            details: { bytes: bytes.byteLength, maxBytes: maxEntryBytes },
+            message: `Secret ${key} exceeds maximum size of ${maxEntryBytes} bytes.`,
+            retryable: false,
+        });
+    }
+    if (ttlSec !== undefined && (!Number.isFinite(ttlSec) || ttlSec <= 0)) {
+        throw createRemoteError({
+            code: "secret.invalidTtl",
+            message: "Secret TTL must be a positive number of seconds.",
+            retryable: false,
+        });
+    }
+}
+
+export function decodeStrictUtf8(bytes: Uint8Array): string | undefined {
+    if (bytes.includes(0)) return undefined;
+    try {
+        return STRICT_UTF8_DECODER.decode(bytes);
+    } catch {
+        return undefined;
+    }
+}
 
 interface StoredSecret {
     bytes: Uint8Array;
@@ -46,14 +87,8 @@ export class ContextSecretStore implements ContextSecretStoreApi {
     #totalBytes = 0;
 
     constructor(options: ContextSecretStoreOptions = {}) {
-        const entryCap = options.maxEntryBytes ?? DEFAULT_MAX_ENTRY_BYTES;
-        if (!Number.isInteger(entryCap) || entryCap < 1 || entryCap > MAX_ALLOWED_ENTRY_BYTES) {
-            throw new RangeError(
-                `maxEntryBytes must be an integer between 1 and ${MAX_ALLOWED_ENTRY_BYTES}.`,
-            );
-        }
         this.#registry = options.objectRegistry ?? new ObjectRegistry();
-        this.#maxEntryBytes = entryCap;
+        this.#maxEntryBytes = resolveMaxEntryBytes(options.maxEntryBytes);
         this.#maxEntriesPerContext =
             options.maxEntriesPerContext ?? DEFAULT_MAX_ENTRIES_PER_CONTEXT;
         this.#maxTotalBytes = options.maxTotalBytes ?? DEFAULT_MAX_TOTAL_BYTES;
@@ -63,21 +98,7 @@ export class ContextSecretStore implements ContextSecretStoreApi {
     set(input: ContextSecretSetInput): ContextSecretSummary {
         validateContextId(input.ctxId);
         validateSecretKey(input.key);
-        if (input.bytes.byteLength > this.#maxEntryBytes) {
-            throw createRemoteError({
-                code: "secret.tooLarge",
-                details: { bytes: input.bytes.byteLength, maxBytes: this.#maxEntryBytes },
-                message: `Secret ${input.key} exceeds maximum size of ${this.#maxEntryBytes} bytes.`,
-                retryable: false,
-            });
-        }
-        if (input.ttlSec !== undefined && (!Number.isFinite(input.ttlSec) || input.ttlSec <= 0)) {
-            throw createRemoteError({
-                code: "secret.invalidTtl",
-                message: "Secret TTL must be a positive number of seconds.",
-                retryable: false,
-            });
-        }
+        assertSecretSizeAndTtl(input.key, input.bytes, this.#maxEntryBytes, input.ttlSec);
         const now = this.#now();
         for (const ctxId of [...this.#buckets.keys()]) this.#prune(ctxId, now);
         const bucket = this.#buckets.get(input.ctxId);
@@ -258,14 +279,7 @@ const toSummary = (entry: StoredSecret): ContextSecretSummary =>
 function toResolved(entry: StoredSecret): ResolvedContextSecret {
     const copy = new Uint8Array(entry.bytes.byteLength);
     copy.set(entry.bytes);
-    let utf8: string | undefined;
-    if (!copy.includes(0)) {
-        try {
-            utf8 = STRICT_UTF8_DECODER.decode(copy);
-        } catch {
-            utf8 = undefined;
-        }
-    }
+    const utf8 = decodeStrictUtf8(copy);
     return Object.freeze({
         base64: Buffer.from(copy).toString("base64"),
         binary: utf8 === undefined,

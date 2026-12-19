@@ -24,62 +24,41 @@ import type { InstanceRegistry } from "../../../../instance/Api.js";
 import type { ExtensionWorkerRuntime } from "../index.js";
 
 /** Extension generation-owned sessions; execution and Audit remain Instance-owned. */
-export class ExtensionWorkerCapabilityControl implements ExtensionWorkerRuntime {
-    readonly #endpoint: Endpoint;
-    readonly #allowed: boolean;
-    readonly #extensionId: string;
-    readonly #instances: InstanceRegistry;
-    readonly #recording: "host" | "caller";
-    readonly #ensureAutoContext?: (instance: string, workspace: string) => Promise<string>;
-    readonly #resolveAutoRemote?: (
+interface WorkerCapabilityOptions {
+    endpoint: Endpoint;
+    allowed: boolean;
+    extensionId: string;
+    instances: InstanceRegistry;
+    recording: "host" | "caller";
+    ensureAutoContext?: (instance: string, workspace: string) => Promise<string>;
+    resolveAutoRemote?: (
         ctxId: string,
         entryInstance: string,
         targetInstance: string,
         signal?: AbortSignal,
     ) => Promise<string>;
-    readonly #validateContext?: (
-        ctxId: string,
-        instance: string,
-        workspace: string,
-    ) => Promise<void>;
+    validateContext?: (ctxId: string, instance: string, workspace: string) => Promise<void>;
+}
+
+export class ExtensionWorkerCapabilityControl implements ExtensionWorkerRuntime {
+    readonly #options: WorkerCapabilityOptions;
     readonly #sessions = new Set<ExtensionWorkerSessionControl>();
     readonly #opening = new Set<{ instance: string; promise: Promise<ExtensionWorkerSession> }>();
     readonly #retiring = new Map<string, Promise<void>>();
     #closed = false;
     #closePromise?: Promise<void>;
 
-    constructor(options: {
-        endpoint: Endpoint;
-        allowed: boolean;
-        extensionId: string;
-        instances: InstanceRegistry;
-        recording: "host" | "caller";
-        ensureAutoContext?: (instance: string, workspace: string) => Promise<string>;
-        resolveAutoRemote?: (
-            ctxId: string,
-            entryInstance: string,
-            targetInstance: string,
-            signal?: AbortSignal,
-        ) => Promise<string>;
-        validateContext?: (ctxId: string, instance: string, workspace: string) => Promise<void>;
-    }) {
-        this.#endpoint = options.endpoint;
-        this.#allowed = options.allowed;
-        this.#extensionId = options.extensionId;
-        this.#instances = options.instances;
-        this.#recording = options.recording;
-        this.#ensureAutoContext = options.ensureAutoContext;
-        this.#resolveAutoRemote = options.resolveAutoRemote;
-        this.#validateContext = options.validateContext;
+    constructor(options: WorkerCapabilityOptions) {
+        this.#options = options;
     }
 
     async openSession(input: ExtensionWorkerOpenInput): Promise<ExtensionWorkerSession> {
-        if (!this.#allowed)
+        if (!this.#options.allowed)
             throw new Error(
-                `Extension ${this.#extensionId} did not declare this Worker capability.`,
+                `Extension ${this.#options.extensionId} did not declare this Worker capability.`,
             );
         if (this.#closed)
-            throw new Error(`Extension ${this.#extensionId} Worker capability is closed.`);
+            throw new Error(`Extension ${this.#options.extensionId} Worker capability is closed.`);
         const instance = this.#resolve(input.instance);
         const promise = this.#open(instance, input);
         const pending = { instance: instance.config.name, promise };
@@ -152,12 +131,12 @@ export class ExtensionWorkerCapabilityControl implements ExtensionWorkerRuntime 
 
     #resolve(name: string | undefined): Instance {
         if (name !== undefined) {
-            const instance = this.#instances.get(name);
+            const instance = this.#options.instances.get(name);
             if (instance === undefined || !instance.lifecycle.active || this.#retiring.has(name))
                 throw new Error(`Worker Instance ${name} is unavailable.`);
             return instance;
         }
-        const available = this.#instances
+        const available = this.#options.instances
             .list()
             .filter(
                 (instance) =>
@@ -175,61 +154,69 @@ export class ExtensionWorkerCapabilityControl implements ExtensionWorkerRuntime 
         input: ExtensionWorkerOpenInput,
     ): Promise<ExtensionWorkerSession> {
         const sessionId = randomUUID();
-        const autoManaged = input.ctxId === undefined && this.#ensureAutoContext !== undefined;
+        const autoManaged =
+            input.ctxId === undefined && this.#options.ensureAutoContext !== undefined;
         let effectiveCtxId = input.ctxId;
         if (autoManaged) {
-            effectiveCtxId = await this.#ensureAutoContext!(instance.config.name, input.workspace);
+            effectiveCtxId = await this.#options.ensureAutoContext!(
+                instance.config.name,
+                input.workspace,
+            );
         }
-        const opened = await openToolSessionTransport(this.#endpoint, instance.config.name, {
-            generation: instance.lifecycle.generation,
-            sessionId,
-            context: {
-                source: "extension",
-                extensionId: this.#extensionId,
-                workspace: input.workspace,
-                ...(effectiveCtxId === undefined ? {} : { ctxId: effectiveCtxId }),
+        const opened = await openToolSessionTransport(
+            this.#options.endpoint,
+            instance.config.name,
+            {
+                generation: instance.lifecycle.generation,
+                sessionId,
+                context: {
+                    source: "extension",
+                    extensionId: this.#options.extensionId,
+                    workspace: input.workspace,
+                    ...(effectiveCtxId === undefined ? {} : { ctxId: effectiveCtxId }),
+                },
+                recording: this.#options.recording,
             },
-            recording: this.#recording,
-        });
+        );
         const session = new ExtensionWorkerSessionControl({
             ctxId: effectiveCtxId,
-            ensureAutoContext: autoManaged ? this.#ensureAutoContext : undefined,
-            extensionId: this.#extensionId,
+            ensureAutoContext: autoManaged ? this.#options.ensureAutoContext : undefined,
+            extensionId: this.#options.extensionId,
             instance,
             opened,
-            ingress: createToolCallIngressTransport(this.#endpoint, opened.binding),
+            ingress: createToolCallIngressTransport(this.#options.endpoint, opened.binding),
             remoteIngress:
-                this.#resolveAutoRemote === undefined
+                this.#options.resolveAutoRemote === undefined
                     ? undefined
-                    : createToolCallIngressTransport(this.#endpoint),
-            resolveAutoRemote: this.#resolveAutoRemote,
+                    : createToolCallIngressTransport(this.#options.endpoint),
+            resolveAutoRemote: this.#options.resolveAutoRemote,
             onClosed: (closed) => this.#sessions.delete(closed),
-            recording: this.#recording,
+            recording: this.#options.recording,
         });
         this.#sessions.add(session);
+        const assertActive = () => {
+            if (
+                this.#closed ||
+                this.#retiring.has(instance.config.name) ||
+                !instance.lifecycle.active
+            )
+                throw new Error(
+                    `Worker Instance ${instance.config.name} retired while opening a session.`,
+                );
+        };
         try {
             if (input.ctxId !== undefined) {
-                if (this.#validateContext === undefined)
+                if (this.#options.validateContext === undefined)
                     throw new Error("Worker Context binding cannot be validated.");
-                await this.#validateContext(input.ctxId, instance.config.name, opened.workspace);
+                await this.#options.validateContext(
+                    input.ctxId,
+                    instance.config.name,
+                    opened.workspace,
+                );
             }
-            if (
-                this.#closed ||
-                this.#retiring.has(instance.config.name) ||
-                !instance.lifecycle.active
-            )
-                throw new Error(
-                    `Worker Instance ${instance.config.name} retired while opening a session.`,
-                );
+            assertActive();
             await opened.activate();
-            if (
-                this.#closed ||
-                this.#retiring.has(instance.config.name) ||
-                !instance.lifecycle.active
-            )
-                throw new Error(
-                    `Worker Instance ${instance.config.name} retired while opening a session.`,
-                );
+            assertActive();
         } catch (error) {
             await session.close();
             throw error;
@@ -239,21 +226,32 @@ export class ExtensionWorkerCapabilityControl implements ExtensionWorkerRuntime 
     }
 }
 
+interface WorkerSessionOptions {
+    ctxId?: string;
+    ensureAutoContext?: (instance: string, workspace: string) => Promise<string>;
+    extensionId: string;
+    instance: Instance;
+    opened: OwnedToolSession & { close(): Promise<void> };
+    ingress: ToolCallIngressPort;
+    remoteIngress?: ToolCallIngressPort;
+    resolveAutoRemote?: (
+        ctxId: string,
+        entryInstance: string,
+        targetInstance: string,
+        signal?: AbortSignal,
+    ) => Promise<string>;
+    onClosed(session: ExtensionWorkerSessionControl): void;
+    recording: "host" | "caller";
+}
+
 class ExtensionWorkerSessionControl implements ExtensionWorkerSession {
     readonly environment: ExtensionWorkerEnvironment;
     readonly instance: string;
     readonly modelExtensions?: readonly string[];
     readonly remoteAccess: boolean;
     readonly workspace: string;
-    readonly #instance: Instance;
-    readonly #onClosed: (session: ExtensionWorkerSessionControl) => void;
+    readonly #options: WorkerSessionOptions;
     readonly #session: AutoContextSession;
-    readonly #extensionId: string;
-    readonly #recording: "host" | "caller";
-    readonly #release: () => Promise<void>;
-    readonly #ingress: ToolCallIngressPort;
-    readonly #remoteIngress?: ToolCallIngressPort;
-    readonly #tools: readonly ExtensionWorkerToolDefinition[];
     readonly #controller = new AbortController();
     readonly #closedSignal: Promise<void>;
     readonly #resolveClosed: () => void;
@@ -261,40 +259,17 @@ class ExtensionWorkerSessionControl implements ExtensionWorkerSession {
     #unwatch?: () => void;
     #closePromise?: Promise<void>;
 
-    constructor(options: {
-        ctxId?: string;
-        ensureAutoContext?: (instance: string, workspace: string) => Promise<string>;
-        extensionId: string;
-        instance: Instance;
-        opened: OwnedToolSession & { close(): Promise<void> };
-        ingress: ToolCallIngressPort;
-        remoteIngress?: ToolCallIngressPort;
-        resolveAutoRemote?: (
-            ctxId: string,
-            entryInstance: string,
-            targetInstance: string,
-            signal?: AbortSignal,
-        ) => Promise<string>;
-        onClosed(session: ExtensionWorkerSessionControl): void;
-        recording: "host" | "caller";
-    }) {
+    constructor(options: WorkerSessionOptions) {
         let resolveClosed: () => void = () => undefined;
         this.#closedSignal = new Promise<void>((resolve) => {
             resolveClosed = resolve;
         });
         this.#resolveClosed = () => resolveClosed();
-        this.#instance = options.instance;
+        this.#options = options;
         this.instance = options.instance.config.name;
         this.remoteAccess = hasRemoteInstanceAccess(options.instance.config.remoteAcl);
         this.environment = options.opened.environment;
         this.workspace = options.opened.workspace;
-        this.#tools = options.opened.tools;
-        this.#onClosed = options.onClosed;
-        this.#extensionId = options.extensionId;
-        this.#recording = options.recording;
-        this.#release = options.opened.close;
-        this.#ingress = options.ingress;
-        this.#remoteIngress = options.remoteIngress;
         this.#session = new AutoContextSession({
             ...(options.ensureAutoContext === undefined
                 ? {}
@@ -318,11 +293,11 @@ class ExtensionWorkerSessionControl implements ExtensionWorkerSession {
     }
 
     listTools(): readonly ExtensionWorkerToolDefinition[] {
-        return this.#tools;
+        return this.#options.opened.tools;
     }
 
     watchRetirement(): void {
-        this.#unwatch = this.#instance.lifecycle.onRetiring(() => {
+        this.#unwatch = this.#options.instance.lifecycle.onRetiring(() => {
             void this.close().catch((error: unknown) =>
                 console.warn(`Worker session retirement failed for ${this.instance}:`, error),
             );
@@ -344,14 +319,14 @@ class ExtensionWorkerSessionControl implements ExtensionWorkerSession {
             toolName,
             input as JsonValue,
             async ({ ctxId, instance, isRemote, payload, workspace }) => {
-                const ingress = isRemote ? this.#remoteIngress! : this.#ingress;
+                const ingress = isRemote ? this.#options.remoteIngress! : this.#options.ingress;
                 return await ingress.call(
                     instance,
                     toolName,
                     payload,
                     {
                         source: "extension",
-                        extensionId: this.#extensionId,
+                        extensionId: this.#options.extensionId,
                         workspace,
                         ...(ctxId === undefined ? {} : { ctxId }),
                         ...(options.operationId === undefined
@@ -362,7 +337,7 @@ class ExtensionWorkerSessionControl implements ExtensionWorkerSession {
                     undefined,
                     undefined,
                     options.onProgress,
-                    this.#recording,
+                    this.#options.recording,
                 );
             },
             signal,
@@ -388,8 +363,8 @@ class ExtensionWorkerSessionControl implements ExtensionWorkerSession {
                 await Promise.allSettled([...this.#calls]);
                 // Retirement completes only after this exact generation releases all sessions.
                 // Its acknowledgement remains authoritative if the owning Channel was lost.
-                if (!this.#instance.lifecycle.retired) await this.#release();
-                this.#onClosed(this);
+                if (!this.#options.instance.lifecycle.retired) await this.#options.opened.close();
+                this.#options.onClosed(this);
                 this.#resolveClosed();
             })
             .catch((error: unknown) => {

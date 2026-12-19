@@ -1,14 +1,43 @@
-import { randomBytes, randomUUID } from "node:crypto";
-
-import { PeerTrustAuthority } from "./Trust.js";
-
-import type {
-    Host,
-    PeerGrant,
-    PortName,
-    PeerCredential,
-    SignedPeerCredential,
+import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
+import {
+    CREDENTIAL_HEADER,
+    toBase64Url,
+    type Host,
+    type PeerCredential,
+    type PeerGrant,
+    type PortName,
+    type SignedPeerCredential,
 } from "@portable-devshell/shared";
+
+/** The authority signs public identity bindings; it never receives private node keys. */
+export class PeerTrustAuthority {
+    readonly #key = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    readonly publicKey: string;
+
+    constructor() {
+        const key = this.#key.publicKey.export({ format: "jwk" });
+        this.publicKey = toBase64Url(
+            Buffer.concat([
+                Buffer.of(4),
+                Buffer.from(key.x!, "base64url"),
+                Buffer.from(key.y!, "base64url"),
+            ]),
+        );
+    }
+
+    issue(claims: PeerCredential): SignedPeerCredential {
+        const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+        const message = `${CREDENTIAL_HEADER}.${payload}`;
+        const signature = sign("sha256", Buffer.from(message), {
+            key: this.#key.privateKey,
+            dsaEncoding: "ieee-p1363",
+        });
+        return {
+            authorityKey: this.publicKey,
+            credential: `${message}.${signature.toString("base64url")}`,
+        };
+    }
+}
 
 export type PeerNodeKind = "worker" | "tui" | "cli" | "web";
 
@@ -388,6 +417,16 @@ export class PeerCoordinator {
         return key;
     }
 
+    #denyGrant(request: PeerOfferRequest, reason: string, message = reason): never {
+        this.#recordAudit({
+            event: "peer.grant.denied",
+            initiatorHost: request.initiatorHost,
+            targetHost: request.targetHost,
+            reason,
+        });
+        throw new Error(message);
+    }
+
     async exchangeOffer(request: PeerOfferRequest): Promise<PeerOfferResponse> {
         this.#pruneExpired();
         if (request.initiatorHost === request.targetHost) {
@@ -398,34 +437,24 @@ export class PeerCoordinator {
         }
         const initiator = this.#nodes.get(request.initiatorHost);
         if (initiator === undefined || initiator.isOnline?.() === false) {
-            this.#recordAudit({
-                event: "peer.grant.denied",
-                initiatorHost: request.initiatorHost,
-                targetHost: request.targetHost,
-                reason: `Initiator ${request.initiatorHost} is offline or not registered.`,
-            });
-            throw new Error(
+            this.#denyGrant(
+                request,
+                `Initiator ${request.initiatorHost} is offline or not registered.`,
                 `Initiator host ${request.initiatorHost} is offline or not registered.`,
             );
         }
         const target = this.#nodes.get(request.targetHost);
         if (target === undefined || target.isOnline?.() === false) {
-            this.#recordAudit({
-                event: "peer.grant.denied",
-                initiatorHost: request.initiatorHost,
-                targetHost: request.targetHost,
-                reason: `Target ${request.targetHost} is offline.`,
-            });
-            throw new Error(`Target host ${request.targetHost} is offline.`);
+            this.#denyGrant(
+                request,
+                `Target ${request.targetHost} is offline.`,
+                `Target host ${request.targetHost} is offline.`,
+            );
         }
         if (!target.capabilities.includes("peer_direct") || target.acceptOffer === undefined) {
-            this.#recordAudit({
-                event: "peer.grant.denied",
-                initiatorHost: request.initiatorHost,
-                targetHost: request.targetHost,
-                reason: `Target ${request.targetHost} does not support peer_direct.`,
-            });
-            throw new Error(
+            this.#denyGrant(
+                request,
+                `Target ${request.targetHost} does not support peer_direct.`,
                 `Target host ${request.targetHost} does not support direct peer links.`,
             );
         }
@@ -435,13 +464,7 @@ export class PeerCoordinator {
             target,
         });
         if (!decision.allowed) {
-            this.#recordAudit({
-                event: "peer.grant.denied",
-                initiatorHost: request.initiatorHost,
-                targetHost: request.targetHost,
-                reason: decision.reason,
-            });
-            throw new Error(decision.reason);
+            this.#denyGrant(request, decision.reason);
         }
 
         // Strict per-pair mutual exclusion & deterministic glare arbitration:

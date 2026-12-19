@@ -5,7 +5,7 @@ import test from "node:test";
 
 import { ArtifactHostPayloadStore } from "../../../../../src/artifact/host/PayloadStore.ts";
 import { ArtifactHostReceiveStore } from "../../../../../src/artifact/host/ReceiveStore.ts";
-import type { ArtifactHostAccessContext } from "../../../../../src/artifact/host/Model.ts";
+import type { ArtifactHostAccessContext } from "../../../../../src/artifact/host/index.ts";
 import { createTestTempDirectory } from "../../../../../../../test/TestTempDirectory.ts";
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;

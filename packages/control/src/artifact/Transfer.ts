@@ -16,7 +16,6 @@ import {
 } from "@portable-devshell/shared";
 import {
     ARTIFACT_RECORD_VERSION,
-    ArtifactRecordStore,
     applyInstanceSlotMigration,
     artifactRemoteError,
     compactTerminalRecords,
@@ -28,7 +27,6 @@ import {
     type StoredArtifactTransfer,
 } from "./RecordStore.js";
 import type { ArtifactOwnershipOptions } from "./Api.js";
-import type { ArtifactEventRecorder } from "./Api.js";
 import type { RevocationLease } from "../object/Api.js";
 import {
     readSourceInstance,
@@ -36,24 +34,16 @@ import {
     requireArtifactEndpoint,
     sourceTypeFromPayload,
     validateTransferStart,
+    type ArtifactSubServiceOptions,
 } from "./Source.js";
 
-export interface ArtifactTransferServiceOptions {
+export interface ArtifactTransferServiceOptions extends ArtifactSubServiceOptions {
     chunkBytes: number;
     commitProbeTimeoutMs?: number;
     directTransfer?: boolean;
     leaseRenewIntervalMs?: number;
     leaseTtlMs?: number;
-    recordEvent: ArtifactEventRecorder;
-    recordStore: ArtifactRecordStore;
-    resolveEndpoint: (
-        instance: string,
-        authorityInstance?: string,
-    ) => WorkerArtifactApi | undefined;
-    resolveInstanceId?: (instanceName: string) => string | undefined;
-    resolveInstanceName?: (instanceId: string) => string | undefined;
     schedule?: (task: () => void) => void;
-    terminalHistoryLimit: number;
 }
 
 const MAX_ARTIFACT_CHUNK_BYTES = 1024 * 1024;

@@ -21,14 +21,9 @@ export interface AsyncSchedulerOptions {
 export class AsyncScheduler {
     readonly #activeDeferreds = new Set<QuickJSDeferredPromise>();
     readonly #activeTimers = new Set<ReturnType<typeof setTimeout>>();
-    readonly #jsonParseHandle: QuickJSHandle;
-    readonly #limits: Pick<QuickJsEngineLimits, "maxConcurrentCalls" | "maxQueuedCalls">;
     readonly #onAbort: () => void;
+    readonly #options: AsyncSchedulerOptions;
     readonly #pendingQueue: Array<() => void> = [];
-    readonly #runSyncSlice: <T>(work: () => T) => T;
-    readonly #runtime: QuickJSRuntime;
-    readonly #signal: AbortSignal;
-    readonly #vm: QuickJSContext;
 
     #disposed = false;
     #inFlight = 0;
@@ -36,14 +31,9 @@ export class AsyncScheduler {
     #toolCalls = 0;
 
     constructor(options: AsyncSchedulerOptions) {
-        this.#jsonParseHandle = options.jsonParseHandle;
-        this.#limits = options.limits;
-        this.#runSyncSlice = options.runSyncSlice;
-        this.#runtime = options.runtime;
-        this.#signal = options.signal;
-        this.#vm = options.vm;
+        this.#options = options;
         this.#onAbort = () => this.#wake();
-        this.#signal.addEventListener("abort", this.#onAbort, { once: true });
+        options.signal.addEventListener("abort", this.#onAbort, { once: true });
     }
 
     get toolCalls(): number {
@@ -63,9 +53,9 @@ export class AsyncScheduler {
     }
 
     drainPendingJobs(): void {
-        this.#runSyncSlice(() => {
+        this.#options.runSyncSlice(() => {
             while (true) {
-                const pending = this.#runtime.executePendingJobs();
+                const pending = this.#options.runtime.executePendingJobs();
                 if (pending.error !== undefined) {
                     pending.error.dispose();
                     return;
@@ -76,7 +66,7 @@ export class AsyncScheduler {
     }
 
     waitForEvent(): Promise<void> {
-        if (this.#signal.aborted || this.#disposed) {
+        if (this.#options.signal.aborted || this.#disposed) {
             return Promise.resolve();
         }
         return new Promise<void>((resolve) => {
@@ -88,16 +78,54 @@ export class AsyncScheduler {
         operation: () => Promise<JsonValue | undefined>,
         countAsCall: boolean,
     ): QuickJSHandle {
-        const maxPending = this.#limits.maxConcurrentCalls + this.#limits.maxQueuedCalls;
+        const maxPending =
+            this.#options.limits.maxConcurrentCalls + this.#options.limits.maxQueuedCalls;
         if (this.#inFlight + this.#pendingQueue.length >= maxPending) {
             throw new Error(`Maximum pending host calls (${maxPending}) exceeded.`);
         }
-        const deferred = this.#vm.newPromise();
+        const deferred = this.#options.vm.newPromise();
         this.#activeDeferreds.add(deferred);
         if (countAsCall) this.#toolCalls += 1;
 
+        const settle = (
+            outcome: { ok: true; value: JsonValue | undefined } | { ok: false; error: unknown },
+        ) => {
+            this.#inFlight = Math.max(0, this.#inFlight - 1);
+            this.#activeDeferreds.delete(deferred);
+            if (this.#disposed || this.#options.signal.aborted) {
+                if (deferred.alive) deferred.dispose();
+                this.#wake();
+                return;
+            }
+            try {
+                if (!outcome.ok) throw outcome.error;
+                this.#options.runSyncSlice(() => {
+                    const handle = toQuickJsHandle(
+                        this.#options.vm,
+                        this.#options.jsonParseHandle,
+                        outcome.value,
+                    );
+                    try {
+                        // Promise resolution can invoke a guest-defined `then` getter.
+                        deferred.resolve(handle);
+                    } finally {
+                        handle.dispose();
+                    }
+                });
+            } catch (error) {
+                const errHandle = this.#options.vm.newError(toErrorMessage(error));
+                deferred.reject(errHandle);
+                errHandle.dispose();
+            } finally {
+                if (deferred.alive) deferred.dispose();
+                this.drainPendingJobs();
+                this.#pumpQueue();
+                this.#wake();
+            }
+        };
+
         const startOperation = () => {
-            if (this.#disposed || this.#signal.aborted) {
+            if (this.#disposed || this.#options.signal.aborted) {
                 this.#activeDeferreds.delete(deferred);
                 if (deferred.alive) deferred.dispose();
                 this.#wake();
@@ -107,63 +135,16 @@ export class AsyncScheduler {
             void Promise.resolve()
                 .then(() => {
                     // The script may have ended before this microtask runs.
-                    this.#signal.throwIfAborted();
+                    this.#options.signal.throwIfAborted();
                     return operation();
                 })
                 .then(
-                    (result) => {
-                        this.#inFlight = Math.max(0, this.#inFlight - 1);
-                        this.#activeDeferreds.delete(deferred);
-                        if (this.#disposed || this.#signal.aborted) {
-                            if (deferred.alive) deferred.dispose();
-                            this.#wake();
-                            return;
-                        }
-                        try {
-                            this.#runSyncSlice(() => {
-                                const handle = toQuickJsHandle(
-                                    this.#vm,
-                                    this.#jsonParseHandle,
-                                    result,
-                                );
-                                try {
-                                    // Promise resolution can invoke a guest-defined `then` getter.
-                                    deferred.resolve(handle);
-                                } finally {
-                                    handle.dispose();
-                                }
-                            });
-                        } catch (error) {
-                            const errHandle = this.#vm.newError(toErrorMessage(error));
-                            deferred.reject(errHandle);
-                            errHandle.dispose();
-                        } finally {
-                            if (deferred.alive) deferred.dispose();
-                            this.drainPendingJobs();
-                            this.#pumpQueue();
-                            this.#wake();
-                        }
-                    },
-                    (error: unknown) => {
-                        this.#inFlight = Math.max(0, this.#inFlight - 1);
-                        this.#activeDeferreds.delete(deferred);
-                        if (this.#disposed || this.#signal.aborted) {
-                            if (deferred.alive) deferred.dispose();
-                            this.#wake();
-                            return;
-                        }
-                        const errHandle = this.#vm.newError(toErrorMessage(error));
-                        deferred.reject(errHandle);
-                        errHandle.dispose();
-                        if (deferred.alive) deferred.dispose();
-                        this.drainPendingJobs();
-                        this.#pumpQueue();
-                        this.#wake();
-                    },
+                    (value) => settle({ ok: true, value }),
+                    (error: unknown) => settle({ ok: false, error }),
                 );
         };
 
-        if (this.#inFlight < this.#limits.maxConcurrentCalls) {
+        if (this.#inFlight < this.#options.limits.maxConcurrentCalls) {
             startOperation();
         } else {
             this.#pendingQueue.push(startOperation);
@@ -173,7 +154,7 @@ export class AsyncScheduler {
 
     dispose(): void {
         this.#disposed = true;
-        this.#signal.removeEventListener("abort", this.#onAbort);
+        this.#options.signal.removeEventListener("abort", this.#onAbort);
         this.#wake();
         this.#pendingQueue.length = 0;
         for (const activeTimer of this.#activeTimers) {
@@ -189,8 +170,8 @@ export class AsyncScheduler {
     #pumpQueue(): void {
         while (
             !this.#disposed &&
-            !this.#signal.aborted &&
-            this.#inFlight < this.#limits.maxConcurrentCalls &&
+            !this.#options.signal.aborted &&
+            this.#inFlight < this.#options.limits.maxConcurrentCalls &&
             this.#pendingQueue.length > 0
         ) {
             const next = this.#pendingQueue.shift()!;

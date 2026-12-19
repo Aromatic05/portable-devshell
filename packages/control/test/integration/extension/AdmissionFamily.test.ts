@@ -14,7 +14,7 @@ import { ExtensionGeneration } from "../../../src/extension/registration/Generat
 import { createControlExtensionPointRegistry } from "../../../src/extension/registration/Points.ts";
 import { ExtensionRegistrationSet } from "../../../src/extension/registration/Registration.ts";
 import { ExtensionWebGateway } from "../../../src/server/web/extension/application/Gateway.ts";
-import { WebExtensionPageService } from "../../../src/server/web/extension/page/Service.ts";
+import { WebExtensionPageService } from "../../../src/server/web/extension/page/Snapshot.ts";
 import {
     CAPABILITY_POINT,
     capabilityDescriptor,

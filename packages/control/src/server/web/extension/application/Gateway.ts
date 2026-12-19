@@ -1,4 +1,4 @@
-import { Protocol } from "@portable-devshell/shared";
+import { Protocol, type WebApplicationDescriptor } from "@portable-devshell/shared";
 import {
     request as httpRequest,
     type IncomingHttpHeaders,
@@ -13,7 +13,27 @@ import type { Duplex } from "node:stream";
 import type { ControlHttpLease } from "../../../http/Api.js";
 import { serveContainedStaticFile } from "../../../http/Static.js";
 type HttpHost = Pick<ControlHttpLease, "registerRawPrefix" | "registerUpgradePrefix">;
-import type { WebApplicationBinding } from "@portable-devshell/extension/web";
+import type {
+    WebApplicationBinding,
+    WebApplicationDeclaration,
+} from "@portable-devshell/extension/web";
+
+export class WebApplicationCatalog {
+    readonly #extensions: Pick<ExtensionRuntime, "listDeclarations">;
+    constructor(extensions: Pick<ExtensionRuntime, "listDeclarations">) {
+        this.#extensions = extensions;
+    }
+    list(): readonly WebApplicationDescriptor[] {
+        return this.#extensions.listDeclarations("web.applications").map((registration) => {
+            const declaration = registration.declaration as WebApplicationDeclaration;
+            return Object.freeze({
+                extensionId: registration.extensionId,
+                id: declaration.id,
+                title: declaration.title,
+            });
+        });
+    }
+}
 
 import type { ExtensionRuntime } from "../../../../extension/Api.js";
 import type { ControlWebSessionService } from "../../auth/Session.js";
@@ -55,7 +75,7 @@ export class ExtensionWebGateway {
 
     install(http: HttpHost, sessions: ControlWebSessionService): () => void {
         const removeHttp = http.registerRawPrefix(this.#basePath, async (request, response) => {
-            const target = parseMountedRequest(request.url ?? "/", this.#basePath);
+            const target = parseExtensionTarget(request.url ?? "/", this.#basePath, false);
             if (target === undefined) {
                 writeError(response, 404, "Extension WebUI not found");
                 return;
@@ -73,26 +93,12 @@ export class ExtensionWebGateway {
                 return;
             }
 
-            if (!this.#hasApplication(target.applicationId)) {
-                writeError(response, 404, "Extension WebUI not found");
-                return;
-            }
-
-            let acquired;
-            try {
-                acquired = await this.#extensions.acquireRegistration(
-                    "web.applications",
-                    target.applicationId,
-                );
-            } catch {
-                const published = this.#hasApplication(target.applicationId);
-                writeError(
-                    response,
-                    published ? 503 : 404,
-                    published ? "Extension WebUI unavailable" : "Extension WebUI not found",
-                );
-                return;
-            }
+            const acquired = await this.#acquireApplication(
+                target.applicationId,
+                "Extension WebUI unavailable",
+                (status, message) => writeError(response, status, message),
+            );
+            if (acquired === undefined) return;
             const { extensionId, lease, registration } = acquired;
             try {
                 try {
@@ -139,7 +145,7 @@ export class ExtensionWebGateway {
                     rejectUpgrade(socket, 401, "Unauthorized");
                     return;
                 }
-                const target = parseFullRequest(request.url ?? "/", this.#basePath);
+                const target = parseExtensionTarget(request.url ?? "/", this.#basePath, true);
                 if (target === undefined) {
                     rejectUpgrade(socket, 404, "Extension WebUI not found");
                     return;
@@ -158,21 +164,12 @@ export class ExtensionWebGateway {
                     socket.destroy();
                     return;
                 }
-                let acquired;
-                try {
-                    acquired = await this.#extensions.acquireRegistration(
-                        "web.applications",
-                        target.applicationId,
-                    );
-                } catch {
-                    const published = this.#hasApplication(target.applicationId);
-                    rejectUpgrade(
-                        socket,
-                        published ? 503 : 404,
-                        published ? "Extension WebSocket unavailable" : "Extension WebUI not found",
-                    );
-                    return;
-                }
+                const acquired = await this.#acquireApplication(
+                    target.applicationId,
+                    "Extension WebSocket unavailable",
+                    (status, message) => rejectUpgrade(socket, status, message),
+                );
+                if (acquired === undefined) return;
                 const { lease, registration } = acquired;
                 let released = false;
                 const release = () => {
@@ -234,30 +231,41 @@ export class ExtensionWebGateway {
             .listDeclarations("web.applications")
             .some((registration) => registration.id === applicationId);
     }
+
+    async #acquireApplication(
+        applicationId: string,
+        unavailableMessage: string,
+        fail: (status: number, message: string) => void,
+    ) {
+        if (!this.#hasApplication(applicationId)) {
+            fail(404, "Extension WebUI not found");
+            return undefined;
+        }
+        try {
+            return await this.#extensions.acquireRegistration("web.applications", applicationId);
+        } catch {
+            const published = this.#hasApplication(applicationId);
+            fail(
+                published ? 503 : 404,
+                published ? unavailableMessage : "Extension WebUI not found",
+            );
+            return undefined;
+        }
+    }
 }
 
-function parseMountedRequest(
+function parseExtensionTarget(
     value: string,
     basePath: string,
+    requirePrefix: boolean,
 ): ExtensionWebRequestTarget | undefined {
     const parsed = new URL(value, "http://localhost");
-    if (pathMatchesPrefix(parsed.pathname, basePath)) return parseFullRequest(value, basePath);
-    return parseExtensionSuffix(`${parsed.pathname}${parsed.search}`, basePath);
-}
-
-function parseFullRequest(value: string, basePath: string): ExtensionWebRequestTarget | undefined {
-    const parsed = new URL(value, "http://localhost");
-    if (!pathMatchesPrefix(parsed.pathname, basePath)) return undefined;
-    const suffix = parsed.pathname.slice(basePath.length) || "/";
-    return parseExtensionSuffix(`${suffix}${parsed.search}`, basePath);
-}
-
-function parseExtensionSuffix(
-    value: string,
-    basePath: string,
-): ExtensionWebRequestTarget | undefined {
-    const parsed = new URL(value, "http://localhost");
-    const match = /^\/([^/]+)(\/.*)?$/u.exec(parsed.pathname);
+    const matchedPrefix = pathMatchesPrefix(parsed.pathname, basePath);
+    if (requirePrefix && !matchedPrefix) return undefined;
+    const pathname = matchedPrefix
+        ? parsed.pathname.slice(basePath.length) || "/"
+        : parsed.pathname;
+    const match = /^\/([^/]+)(\/.*)?$/u.exec(pathname);
     if (match === null) return undefined;
     let applicationId: string;
     try {
@@ -332,7 +340,10 @@ async function proxyHttp(
                 response.statusCode = proxyResponse.statusCode ?? 502;
                 if (proxyResponse.statusMessage !== undefined)
                     response.statusMessage = proxyResponse.statusMessage;
-                copyResponseHeaders(proxyResponse.headers, response);
+                for (const [name, value] of Object.entries(proxyResponse.headers)) {
+                    if (value !== undefined && name.toLowerCase() !== "set-cookie")
+                        response.setHeader(name, value);
+                }
                 proxyResponse.pipe(response);
                 proxyResponse.once("end", () => finish());
                 proxyResponse.once("error", (error) => finish(error));
@@ -454,13 +465,6 @@ function proxyHeaders(
     return next;
 }
 
-function copyResponseHeaders(headers: IncomingHttpHeaders, response: ServerResponse): void {
-    for (const [name, value] of Object.entries(headers)) {
-        if (value === undefined || name.toLowerCase() === "set-cookie") continue;
-        response.setHeader(name, value);
-    }
-}
-
 function resolveUpstreamUrl(base: URL, suffix: string): URL {
     const parsed = new URL(suffix, "http://localhost");
     const result = new URL(base.toString());
@@ -504,9 +508,17 @@ function writeUpgradeResponse(socket: Duplex, response: IncomingMessage): void {
 
 function rejectUpgrade(socket: Duplex, statusCode: number, message: string): void {
     const body = `${message}\n`;
+    const statusText =
+        statusCode === 401
+            ? "Unauthorized"
+            : statusCode === 404
+              ? "Not Found"
+              : statusCode === 503
+                ? "Service Unavailable"
+                : "Bad Gateway";
     socket.end(
         [
-            `HTTP/1.1 ${statusCode} ${upgradeStatusText(statusCode)}`,
+            `HTTP/1.1 ${statusCode} ${statusText}`,
             "Connection: close",
             "Content-Type: text/plain; charset=utf-8",
             `Content-Length: ${Buffer.byteLength(body)}`,
@@ -514,13 +526,6 @@ function rejectUpgrade(socket: Duplex, statusCode: number, message: string): voi
             body,
         ].join("\r\n"),
     );
-}
-
-function upgradeStatusText(statusCode: number): string {
-    if (statusCode === 401) return "Unauthorized";
-    if (statusCode === 404) return "Not Found";
-    if (statusCode === 503) return "Service Unavailable";
-    return "Bad Gateway";
 }
 
 function writeError(response: ServerResponse, statusCode: number, message: string): void {

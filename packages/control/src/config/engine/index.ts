@@ -1,16 +1,11 @@
 import {
-    ConfigInputError,
-    createRemoteError,
-    controlErrorCodes,
-    formatConfigPath,
     toConfigView,
     type ControlConfig,
     type JsonValue,
     KeyedMutex,
 } from "@portable-devshell/shared";
 
-import { ControlConfigValidator } from "./Validator.js";
-import { coupledRuntimeChanges } from "./RuntimeChanges.js";
+import { ControlConfigValidator, readConfigInput } from "./Validator.js";
 import { buildApplyResult, type ConfigApplyChange } from "./Result.js";
 import {
     ConfigRegistry,
@@ -27,50 +22,47 @@ import type {
     ConfigEngineOptions,
     ConfigRuntimeChangeSet,
     ControlConfigMutationRunner,
-    ControlConfigWriter,
 } from "./Api.js";
 
+export function coupledRuntimeChanges(
+    previous: ControlConfig,
+    next: ControlConfig,
+    changes: ConfigRuntimeChangeSet,
+): ConfigRuntimeChangeSet {
+    if (!changes.mcp || changes.web) return changes;
+    const oauth2Changed =
+        diffConfigPaths(previous.mcp.oauth2, next.mcp.oauth2, "mcp.oauth2").length > 0;
+    const webUsesOAuth2 = [previous, next].some(
+        (config) => config.web.enabled && config.web.auth.mode === "oauth2",
+    );
+    return oauth2Changed && webUsesOAuth2 ? { ...changes, web: true } : changes;
+}
+
 export class ConfigEngine {
-    readonly #onConfigChange?: (paths: readonly string[]) => void;
-    readonly #configStore: ControlConfigWriter;
-    readonly #getConfig: () => ControlConfig;
-    readonly #getRestartControlRequired: () => boolean;
-    readonly #homeDirectory?: string;
-    readonly #markRestartControlRequired: () => void;
+    readonly #options: ConfigEngineOptions;
     readonly #mutationRunner: ControlConfigMutationRunner;
     readonly #registry: ConfigRegistry;
-    readonly #runtimeApply?: ConfigEngineOptions["runtimeApply"];
-    readonly #runtimePreflight: NonNullable<ConfigEngineOptions["runtimePreflight"]>;
-    readonly #setConfig: (config: ControlConfig) => void;
     readonly #validator: ControlConfigValidator;
     #pendingReconciliation?: ControlConfigCommitUncertainError;
     #reconciling?: Promise<void>;
     #reconciliationTimer?: ReturnType<typeof setTimeout>;
 
     constructor(options: ConfigEngineOptions) {
-        this.#onConfigChange = options.onConfigChange;
-        this.#configStore = options.configStore;
-        this.#getConfig = options.getConfig;
-        this.#getRestartControlRequired = options.getRestartControlRequired ?? (() => false);
-        this.#homeDirectory = options.homeDirectory;
-        this.#markRestartControlRequired = options.markRestartControlRequired ?? (() => undefined);
+        this.#options = options;
         const fallbackLock = options.mutationRunner ? undefined : new KeyedMutex();
         this.#mutationRunner = options.mutationRunner ?? {
             runExclusive: (operation) => fallbackLock!.run("config.toml", operation),
         };
         this.#registry = options.registry ?? createCoreConfigRegistry();
-        this.#runtimeApply = options.runtimeApply;
-        this.#runtimePreflight = options.runtimePreflight ?? noopRuntimePreflight;
-        this.#setConfig = options.setConfig;
         this.#validator = options.validator ?? new ControlConfigValidator();
     }
 
     get current(): ControlConfig {
-        return this.#getConfig();
+        return this.#options.getConfig();
     }
 
     get restartControlRequired(): boolean {
-        return this.#getRestartControlRequired();
+        return this.#options.getRestartControlRequired?.() ?? false;
     }
 
     get domains(): readonly ConfigDomainDefinition[] {
@@ -83,8 +75,8 @@ export class ConfigEngine {
 
     getConfigView(): JsonValue {
         return toConfigView(
-            this.#getConfig(),
-            this.#getRestartControlRequired(),
+            this.#options.getConfig(),
+            this.restartControlRequired,
         ) as unknown as JsonValue;
     }
 
@@ -100,13 +92,13 @@ export class ConfigEngine {
     }
 
     async preflight(previous: ControlConfig, next: ControlConfig): Promise<void> {
-        await this.#runtimePreflight.assertAvailable(previous, next);
+        await this.#options.runtimePreflight?.assertAvailable(previous, next);
     }
 
     async persist(config: ControlConfig): Promise<void> {
         await this.#reconcilePending();
         try {
-            await this.#configStore.write(config, this.#homeDirectory);
+            await this.#options.configStore.write(config, this.#options.homeDirectory);
         } catch (error) {
             if (error instanceof ControlConfigCommittedDurabilityError) {
                 // Marker removal already made this generation visible. Keep
@@ -125,7 +117,7 @@ export class ConfigEngine {
                 throw error;
             }
         }
-        this.#setConfig(config);
+        this.#options.setConfig(config);
     }
 
     #scheduleReconciliation(): void {
@@ -149,12 +141,12 @@ export class ConfigEngine {
             // Recovery may roll back a live marker or load an already committed
             // generation. Neither outcome may leave later edits based on old memory.
             const next = await pending.reconcile();
-            const previous = this.#getConfig();
+            const previous = this.#options.getConfig();
             this.#pendingReconciliation = undefined;
             clearTimeout(this.#reconciliationTimer);
             this.#reconciliationTimer = undefined;
             if (JSON.stringify(previous) === JSON.stringify(next)) return;
-            this.#setConfig(next);
+            this.#options.setConfig(next);
             const hotApplied = await this.applyRuntimeOrRestore(
                 previous,
                 next,
@@ -168,7 +160,7 @@ export class ConfigEngine {
             // Instance lifecycle plans already unwound when the original
             // request failed. Listener/auth apply cannot rebuild those workers.
             if (JSON.stringify(previous.instances) !== JSON.stringify(next.instances))
-                this.#markRestartControlRequired();
+                this.#options.markRestartControlRequired?.();
             this.finalizeApplyResult(previous, next, [], hotApplied);
         })();
         try {
@@ -197,9 +189,9 @@ export class ConfigEngine {
         next: ControlConfig,
         changes: ConfigRuntimeChangeSet,
     ): Promise<boolean> {
-        if (this.#runtimeApply === undefined) return false;
+        if (this.#options.runtimeApply === undefined) return false;
         try {
-            return await this.#runtimeApply.apply(previous, next, changes);
+            return await this.#options.runtimeApply.apply(previous, next, changes);
         } catch (error) {
             try {
                 await this.persist(previous);
@@ -218,8 +210,7 @@ export class ConfigEngine {
         next: ControlConfig,
         changes: ConfigRuntimeChangeSet,
     ): Promise<void> {
-        if (this.#runtimeApply === undefined) return;
-        await this.#runtimeApply.apply(previous, next, changes);
+        await this.#options.runtimeApply?.apply(previous, next, changes);
     }
 
     finalizeApplyResult(
@@ -229,7 +220,7 @@ export class ConfigEngine {
         hotApplied = false,
     ): JsonValue {
         const result = buildApplyResult(previous, next, [...changes], hotApplied);
-        if (result.restartControlRequired) this.#markRestartControlRequired();
+        if (result.restartControlRequired) this.#options.markRestartControlRequired?.();
         this.publishCommittedChange(previous, next);
         return result as unknown as JsonValue;
     }
@@ -243,29 +234,10 @@ export class ConfigEngine {
                 ...diffConfigPaths(previous.web, next.web, "web"),
             ]),
         ].sort();
-        if (unique.length > 0) this.#onConfigChange?.(unique);
+        if (unique.length > 0) this.#options.onConfigChange?.(unique);
     }
 
     readInput<T>(read: () => T): T {
-        try {
-            return read();
-        } catch (error) {
-            if (!(error instanceof ConfigInputError)) throw error;
-            throw createRemoteError({
-                code: controlErrorCodes.configInvalid,
-                cause: error,
-                details: {
-                    fieldPath: formatConfigPath(error.issue.path),
-                    issueCode: error.issue.code,
-                    phase: error.issue.phase,
-                },
-                message: error.message,
-                retryable: false,
-            });
-        }
+        return readConfigInput(read);
     }
 }
-
-const noopRuntimePreflight = {
-    async assertAvailable(): Promise<void> {},
-};

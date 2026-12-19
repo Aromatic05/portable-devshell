@@ -53,12 +53,15 @@ export function generateReverseDirectCertificate(
 
     const algId = derSequence([derOid(ECDSA_WITH_SHA256_OID)]);
     const name = derSequence([
-        derSet([derSequence([derOid(COMMON_NAME_OID), derUtf8String(commonName)])]),
+        derTag(
+            0x31,
+            derSequence([derOid(COMMON_NAME_OID), derTag(0x0c, Buffer.from(commonName, "utf8"))]),
+        ),
     ]);
     const validity = derSequence([derTime(notBefore), derTime(notAfter)]);
 
-    const extensions = derExplicit(
-        3,
+    const extensions = derTag(
+        0xa3,
         derSequence([
             derExtension(BASIC_CONSTRAINTS_OID, true, derSequence([])),
             // KeyUsage: digitalSignature (bit 0 -> 0x80, 7 unused bits)
@@ -67,13 +70,13 @@ export function generateReverseDirectCertificate(
             derExtension(
                 SUBJECT_ALT_NAME_OID,
                 false,
-                derSequence([derContextPrimitive(2, Buffer.from(`${commonName}.local`, "ascii"))]),
+                derSequence([derTag(0x82, Buffer.from(`${commonName}.local`, "ascii"))]),
             ),
         ]),
     );
 
     const tbsCertificate = derSequence([
-        derExplicit(0, derInteger(Buffer.from([0x02]))), // v3
+        derTag(0xa0, derInteger(Buffer.from([0x02]))), // v3
         derInteger(serialBytes),
         algId,
         name,
@@ -85,7 +88,8 @@ export function generateReverseDirectCertificate(
 
     const signature = sign("sha256", tbsCertificate, privateKey);
     const certDer = derSequence([tbsCertificate, algId, derBitString(signature, 0)]);
-    const certPem = toPem("CERTIFICATE", certDer);
+    const pemLines = certDer.toString("base64").match(/.{1,64}/gu) ?? [];
+    const certPem = `-----BEGIN CERTIFICATE-----\n${pemLines.join("\n")}\n-----END CERTIFICATE-----\n`;
 
     // Sanity check with Node's X509 parser.
     const parsed = new X509Certificate(certPem);
@@ -134,41 +138,20 @@ export async function loadOrCreateReverseDirectCertificate(
     return generated;
 }
 
-function toPem(label: string, der: Buffer): string {
-    const base64 = der.toString("base64");
-    const lines = base64.match(/.{1,64}/gu) ?? [];
-    return `-----BEGIN ${label}-----\n${lines.join("\n")}\n-----END ${label}-----\n`;
-}
-
-function derLength(length: number): Buffer {
-    if (length < 0x80) return Buffer.from([length]);
+function derTag(tag: number, content: Buffer): Buffer {
+    const length = content.length;
+    if (length < 0x80) return Buffer.concat([Buffer.from([tag, length]), content]);
     const bytes: number[] = [];
     let remaining = length;
     while (remaining > 0) {
         bytes.unshift(remaining & 0xff);
         remaining >>= 8;
     }
-    return Buffer.from([0x80 | bytes.length, ...bytes]);
-}
-
-function derTag(tag: number, content: Buffer): Buffer {
-    return Buffer.concat([Buffer.from([tag]), derLength(content.length), content]);
+    return Buffer.concat([Buffer.from([tag, 0x80 | bytes.length, ...bytes]), content]);
 }
 
 function derSequence(items: readonly Buffer[]): Buffer {
     return derTag(0x30, Buffer.concat(items));
-}
-
-function derSet(items: readonly Buffer[]): Buffer {
-    return derTag(0x31, Buffer.concat(items));
-}
-
-function derExplicit(tagNumber: number, content: Buffer): Buffer {
-    return derTag(0xa0 | tagNumber, content);
-}
-
-function derContextPrimitive(tagNumber: number, content: Buffer): Buffer {
-    return derTag(0x80 | tagNumber, content);
 }
 
 function derInteger(bytes: Buffer): Buffer {
@@ -183,18 +166,6 @@ function derInteger(bytes: Buffer): Buffer {
 
 function derBitString(bytes: Buffer, unusedBits: number): Buffer {
     return derTag(0x03, Buffer.concat([Buffer.from([unusedBits]), bytes]));
-}
-
-function derOctetString(bytes: Buffer): Buffer {
-    return derTag(0x04, bytes);
-}
-
-function derUtf8String(value: string): Buffer {
-    return derTag(0x0c, Buffer.from(value, "utf8"));
-}
-
-function derBoolean(value: boolean): Buffer {
-    return derTag(0x01, Buffer.from([value ? 0xff : 0x00]));
 }
 
 function derOid(arcs: readonly number[]): Buffer {
@@ -224,9 +195,8 @@ function derTime(date: Date): Buffer {
 }
 
 function derExtension(oid: readonly number[], critical: boolean, value: Buffer): Buffer {
+    const octet = derTag(0x04, value);
     return derSequence(
-        critical
-            ? [derOid(oid), derBoolean(true), derOctetString(value)]
-            : [derOid(oid), derOctetString(value)],
+        critical ? [derOid(oid), derTag(0x01, Buffer.from([0xff])), octet] : [derOid(oid), octet],
     );
 }

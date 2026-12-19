@@ -441,30 +441,21 @@ export class ControlConfigStore {
         // Reject every file participating in a duplicate name or effective UUID conflict.
         const instances: ControlInstanceConfig[] = [];
         for (const candidate of scan.candidates) {
-            if ((scan.nameCounts.get(candidate.instance.name) ?? 0) > 1) {
+            const conflict =
+                (scan.nameCounts.get(candidate.instance.name) ?? 0) > 1
+                    ? ([
+                          "name",
+                          "config.instance.duplicateName",
+                          "Duplicate Instance name.",
+                      ] as const)
+                    : (scan.idCounts.get(candidate.effectiveId) ?? 0) > 1
+                      ? (["id", "config.instance.duplicateId", "Duplicate Instance id."] as const)
+                      : undefined;
+            if (conflict !== undefined) {
                 recordFailure(
                     candidate.fileName,
                     candidate.filePath,
-                    configInputError(
-                        "semantic",
-                        ["name"],
-                        "config.instance.duplicateName",
-                        "Duplicate Instance name.",
-                    ),
-                    true,
-                );
-                continue;
-            }
-            if ((scan.idCounts.get(candidate.effectiveId) ?? 0) > 1) {
-                recordFailure(
-                    candidate.fileName,
-                    candidate.filePath,
-                    configInputError(
-                        "semantic",
-                        ["id"],
-                        "config.instance.duplicateId",
-                        "Duplicate Instance id.",
-                    ),
+                    configInputError("semantic", [conflict[0]], conflict[1], conflict[2]),
                     true,
                 );
                 continue;

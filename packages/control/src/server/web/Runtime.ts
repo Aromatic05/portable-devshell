@@ -1,5 +1,6 @@
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
     type McpOAuthProtectedResource,
@@ -25,10 +26,12 @@ import {
 
 const DEFAULT_WEBRTC_STUN_SERVERS = ["stun:stun.cloudflare.com:3478"] as const;
 
+export const resolveControlWebAssetsDirectory = (): string =>
+    fileURLToPath(new URL("../../../../web/dist/", import.meta.url));
+
 import type { ExtensionRuntime } from "../../extension/Api.js";
 import { toMcpOAuthApprovalConfig } from "../mcp/Runtime.js";
 import type { ControlTransportListener } from "../transport/channel/Listener.js";
-import { resolveControlWebAssetsDirectory } from "./Assets.js";
 import { ControlWebSocketAccessService } from "./auth/Access.js";
 import { ControlWebOAuthFlow } from "./auth/OAuth.js";
 import { ControlWebSessionService } from "./auth/Session.js";
@@ -73,42 +76,24 @@ interface WebRuntimeGeneration {
 }
 
 export class ControlWebRuntime {
-    #auth: ControlWebAuthConfig;
-    readonly #extensions: ExtensionRuntime;
-    readonly #homeDirectory?: string;
-    readonly #http: ControlHttpServer;
-    #mcpSharesListener: boolean;
-    #enabled: boolean;
+    readonly #options: ControlWebRuntimeOptions;
+    #auth!: ControlWebAuthConfig;
+    #mcpSharesListener!: boolean;
+    #enabled!: boolean;
     #flow?: ControlWebOAuthFlow;
     #flowUninstall?: () => void;
     #host?: HttpHost;
     #listener?: ControlWebSocketListener;
     #sessions?: ControlWebSessionService;
-    readonly #mcp: ControlWebMcpPort;
     #network?: ControlNetworkConfig;
-    readonly #oauthDirectory: string;
     #publicBaseUrl?: string;
-    #webConfig: ControlConfig["web"];
-    #mcpConfig: ControlConfig["mcp"];
-    #trustProxy: boolean;
+    #webConfig!: ControlConfig["web"];
+    #mcpConfig!: ControlConfig["mcp"];
+    #trustProxy!: boolean;
 
     constructor(options: ControlWebRuntimeOptions) {
-        this.#webConfig = options.config.web;
-        this.#mcpConfig = options.config.mcp;
-        this.#extensions = options.extensions;
-        this.#homeDirectory = options.homeDirectory;
-        this.#http = options.http;
-        this.#mcpSharesListener =
-            options.config.mcp.enabled && Http.sameEndpoint(options.config.mcp, options.config.web);
-        this.#mcp = options.mcp;
-        this.#network = options.config.network;
-        this.#oauthDirectory = options.oauthDirectory;
-        this.#auth = options.config.web.auth;
-        this.#enabled = options.config.web.enabled;
-        this.#publicBaseUrl = options.config.web.enabled
-            ? options.config.web.publicBaseUrl
-            : undefined;
-        this.#trustProxy = shouldTrustWebProxy(options.config);
+        this.#options = options;
+        this.#applyConfig(options.config);
         this.#host = this.#createHost(options.config);
         const runtime = this.#create();
         this.#flow = runtime?.flow;
@@ -138,7 +123,7 @@ export class ControlWebRuntime {
         return resolveMobilePairWebUrl(
             {
                 web: this.#webConfig,
-                mcp: { ...this.#mcpConfig, publicBaseUrl: this.#mcp.publicBaseUrl },
+                mcp: { ...this.#mcpConfig, publicBaseUrl: this.#options.mcp.publicBaseUrl },
             },
             this.#publicBaseUrl,
         ).url;
@@ -286,7 +271,7 @@ export class ControlWebRuntime {
             auth: this.#auth,
             basePath,
             secureCookie,
-            storageFile: join(this.#oauthDirectory, "web-sessions.json"),
+            storageFile: join(this.#options.oauthDirectory, "web-sessions.json"),
         });
         const flow = this.#createOAuthFlow(http, basePath, secureCookie, sessions);
         const access = new ControlWebSocketAccessService({
@@ -310,16 +295,16 @@ export class ControlWebRuntime {
                 routeInstaller: (host, webSessions) =>
                     new ExtensionWebGateway({
                         basePath: `${basePath}/extensions`,
-                        extensions: this.#extensions,
+                        extensions: this.#options.extensions,
                         loginPath: `${basePath}/`,
                     }).install(host, webSessions),
                 sessions,
                 webrtc: {
                     enabled: this.#network?.direct !== false,
                     excludeInterfaces: this.#network?.excludeInterfaces ?? [],
-                    ...(this.#homeDirectory === undefined
+                    ...(this.#options.homeDirectory === undefined
                         ? {}
-                        : { homeDirectory: this.#homeDirectory }),
+                        : { homeDirectory: this.#options.homeDirectory }),
                     iceCandidates: this.#network?.iceCandidates ?? [],
                     includeInterfaces: this.#network?.includeInterfaces ?? [],
                     stunServers:
@@ -343,7 +328,7 @@ export class ControlWebRuntime {
 
     #createHost(config: ControlConfig): HttpHost | undefined {
         if (!config.web.enabled) return undefined;
-        return this.#http.acquire({
+        return this.#options.http.acquire({
             listenHost: config.web.listenHost,
             listenPort: config.web.listenPort,
         });
@@ -358,8 +343,8 @@ export class ControlWebRuntime {
         const publicBaseUrl = this.#publicBaseUrl;
         if (this.#auth.mode !== "oauth2" || publicBaseUrl === undefined) return undefined;
 
-        const mcpHost = this.#mcp.host;
-        const reused = sameOrigin(publicBaseUrl, this.#mcp.publicBaseUrl)
+        const mcpHost = this.#options.mcp.host;
+        const reused = sameOrigin(publicBaseUrl, this.#options.mcp.publicBaseUrl)
             ? mcpHost?.oauthProtectedResource
             : undefined;
         const providerConfig = {
@@ -369,11 +354,11 @@ export class ControlWebRuntime {
         };
         const protectedResource =
             reused ??
-            this.#mcp.oauthResource(
+            this.#options.mcp.oauthResource(
                 providerConfig,
                 new URL(publicBaseUrl).origin,
-                this.#oauthDirectory,
-                toMcpOAuthApprovalConfig(this.#mcp.oauthApproval),
+                this.#options.oauthDirectory,
+                toMcpOAuthApprovalConfig(this.#options.mcp.oauthApproval),
                 this.#trustProxy,
             );
 
@@ -422,28 +407,14 @@ export class ControlWebRuntime {
                 );
             throw error;
         }
-        this.#webConfig = config.web;
-        this.#mcpConfig = config.mcp;
-        this.#mcpSharesListener = config.mcp.enabled && Http.sameEndpoint(config.mcp, config.web);
-        this.#auth = config.web.auth;
-        this.#enabled = config.web.enabled;
-        this.#network = config.network;
-        this.#publicBaseUrl = config.web.enabled ? config.web.publicBaseUrl : undefined;
-        this.#trustProxy = shouldTrustWebProxy(config);
+        this.#applyConfig(config);
         this.#host = next;
         return previous;
     }
 
     async #restoreHost(host: HttpHost | undefined, config: ControlConfig): Promise<void> {
         const current = this.#host;
-        this.#webConfig = config.web;
-        this.#mcpConfig = config.mcp;
-        this.#mcpSharesListener = config.mcp.enabled && Http.sameEndpoint(config.mcp, config.web);
-        this.#auth = config.web.auth;
-        this.#enabled = config.web.enabled;
-        this.#network = config.network;
-        this.#publicBaseUrl = config.web.enabled ? config.web.publicBaseUrl : undefined;
-        this.#trustProxy = shouldTrustWebProxy(config);
+        this.#applyConfig(config);
         this.#host = host;
         const failures: unknown[] = [];
         if (current !== undefined && current !== host) {
@@ -460,6 +431,17 @@ export class ControlWebRuntime {
         if (host !== undefined && host !== this.#host) {
             await host.dispose();
         }
+    }
+
+    #applyConfig(config: ControlConfig): void {
+        this.#webConfig = config.web;
+        this.#mcpConfig = config.mcp;
+        this.#mcpSharesListener = config.mcp.enabled && Http.sameEndpoint(config.mcp, config.web);
+        this.#auth = config.web.auth;
+        this.#enabled = config.web.enabled;
+        this.#network = config.network;
+        this.#publicBaseUrl = config.web.enabled ? config.web.publicBaseUrl : undefined;
+        this.#trustProxy = shouldTrustWebProxy(config);
     }
 }
 

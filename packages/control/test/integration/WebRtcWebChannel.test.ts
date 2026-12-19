@@ -14,7 +14,7 @@ import {
 
 import { ControlHttpServer } from "../../src/server/http/index.ts";
 import { ControlTransportServer } from "../../src/server/transport/endpoint/Server.ts";
-import { resolveControlWebAssetsDirectory } from "../../src/server/web/Assets.ts";
+import { resolveControlWebAssetsDirectory } from "../../src/server/web/Runtime.ts";
 import { ControlWebSessionService } from "../../src/server/web/auth/Session.ts";
 import { ControlWebSocketListener } from "../../src/server/web/Socket.ts";
 import { ControlWebRtcBridge } from "../../src/server/web/WebRtc.ts";

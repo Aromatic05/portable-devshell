@@ -43,8 +43,8 @@ import type { ControlTransportListener } from "./transport/channel/Listener.js";
 import { ControlSocketListener } from "./transport/channel/Socket.js";
 import { ControlTransportServer } from "./transport/endpoint/Server.js";
 import { ControlWebRuntime } from "./web/Runtime.js";
-import { WebApplicationCatalog } from "./web/extension/application/Catalog.js";
-import { WebExtensionPageService } from "./web/extension/page/Service.js";
+import { WebApplicationCatalog } from "./web/extension/application/Gateway.js";
+import { WebExtensionPageService } from "./web/extension/page/Snapshot.js";
 import { ControlServerConfig } from "./Config.js";
 
 export interface ControlServerOptions {
@@ -587,6 +587,26 @@ export class ControlServer {
                 rpc.close();
             }
         };
+        const peerRpc = async (
+            method: string,
+            payload: Record<string, unknown>,
+            signal?: AbortSignal,
+            requireConnected = false,
+        ): Promise<unknown> => {
+            if (requireConnected && !endpoint.connected) {
+                throw new Error(`Worker ${workerHost} transport is disconnected.`);
+            }
+            const effectiveSignal =
+                signal ?? (requireConnected ? AbortSignal.timeout(5000) : undefined);
+            const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, effectiveSignal);
+            const rpc = new Rpc(conn);
+            try {
+                return await rpc.request(method, payload, effectiveSignal);
+            } finally {
+                rpc.close();
+            }
+        };
+
         const unregisterNode = this.#peer.registerNode({
             host: workerHost,
             kind: "worker",
@@ -639,75 +659,33 @@ export class ControlServer {
                 };
             },
             dialOffer: async (stunServers, signal) => {
-                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal);
-                const rpc = new Rpc(conn);
-                try {
-                    const reply = (await rpc.request(
-                        "peer.dial",
-                        stunServers === undefined ? {} : { stunServers },
-                        signal,
-                    )) as { dialId?: string; offerSdp?: string };
-                    if (typeof reply?.dialId !== "string" || typeof reply?.offerSdp !== "string") {
-                        throw new Error(
-                            `Worker ${workerHost} returned an invalid peer.dial response.`,
-                        );
-                    }
-                    return { dialId: reply.dialId, offerSdp: reply.offerSdp };
-                } finally {
-                    rpc.close();
+                const reply = (await peerRpc(
+                    "peer.dial",
+                    stunServers === undefined ? {} : { stunServers },
+                    signal,
+                )) as { dialId?: string; offerSdp?: string };
+                if (typeof reply?.dialId !== "string" || typeof reply?.offerSdp !== "string") {
+                    throw new Error(`Worker ${workerHost} returned an invalid peer.dial response.`);
                 }
+                return { dialId: reply.dialId, offerSdp: reply.offerSdp };
             },
             completeDial: async (dialId, grant, answerSdp, signal) => {
-                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal);
-                const rpc = new Rpc(conn);
-                try {
-                    await rpc.request("peer.completeDial", { dialId, grant, answerSdp }, signal);
-                } finally {
-                    rpc.close();
-                }
+                await peerRpc("peer.completeDial", { dialId, grant, answerSdp }, signal);
             },
             cancelDial: async (dialId) => {
-                if (!endpoint.connected) {
-                    throw new Error(`Worker ${workerHost} transport is disconnected.`);
-                }
-                const signal = AbortSignal.timeout(5000);
-                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal);
-                const rpc = new Rpc(conn);
-                try {
-                    await rpc.request("peer.cancelDial", { dialId }, signal);
-                } finally {
-                    rpc.close();
-                }
+                await peerRpc("peer.cancelDial", { dialId }, undefined, true);
             },
             acceptOffer: async (grant, offerSdp, signal) => {
-                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal);
-                const rpc = new Rpc(conn);
-                try {
-                    const reply = (await rpc.request(
-                        "peer.acceptOffer",
-                        { grant, offerSdp },
-                        signal,
-                    )) as { answerSdp?: string };
-                    if (typeof reply?.answerSdp !== "string" || reply.answerSdp.length === 0) {
-                        throw new Error(`Worker ${workerHost} returned an invalid answerSdp.`);
-                    }
-                    return { answerSdp: reply.answerSdp };
-                } finally {
-                    rpc.close();
+                const reply = (await peerRpc("peer.acceptOffer", { grant, offerSdp }, signal)) as {
+                    answerSdp?: string;
+                };
+                if (typeof reply?.answerSdp !== "string" || reply.answerSdp.length === 0) {
+                    throw new Error(`Worker ${workerHost} returned an invalid answerSdp.`);
                 }
+                return { answerSdp: reply.answerSdp };
             },
             revokeGrant: async (grantId, reason) => {
-                if (!endpoint.connected) {
-                    throw new Error(`Worker ${workerHost} transport is disconnected.`);
-                }
-                const signal = AbortSignal.timeout(5000);
-                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal);
-                const rpc = new Rpc(conn);
-                try {
-                    await rpc.request("peer.revoke", { grantId, reason }, signal);
-                } finally {
-                    rpc.close();
-                }
+                await peerRpc("peer.revoke", { grantId, reason }, undefined, true);
             },
         });
         let offTransportClose: (() => void) | undefined;

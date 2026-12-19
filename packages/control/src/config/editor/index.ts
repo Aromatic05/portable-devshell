@@ -8,10 +8,9 @@ import {
     type JsonValue,
 } from "@portable-devshell/shared";
 import { diffConfigPaths, parseConfigPath, setConfigPathValue } from "../Path.js";
-import { coupledRuntimeChanges } from "../engine/RuntimeChanges.js";
 import type { ConfigRuntimeChangeSet } from "../engine/Api.js";
 import type { ConfigApplyChange } from "../engine/Result.js";
-import type { ConfigEngine } from "../engine/index.js";
+import { coupledRuntimeChanges, type ConfigEngine } from "../engine/index.js";
 import { ConfigDraftValidator } from "./Draft.js";
 import { ConfigBatchEditor, type ConfigBatchInstancePort } from "./Batch.js";
 

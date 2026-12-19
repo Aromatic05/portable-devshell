@@ -1042,14 +1042,13 @@ export class ExtensionHost {
                 // a subsequent invocation can reactivate this same generation.
                 await this.#retirement.retire(id, candidate);
             }).catch((error: unknown) => {
-                console.warn("Extension idle retirement failed", {
-                    extensionId: id,
-                    generation: candidate.generation,
-                    errorCode:
-                        error instanceof Error && "code" in error
-                            ? String(error.code)
-                            : "extension.retirementFailed",
-                });
+                this.#warnBackgroundFailure(
+                    "Extension idle retirement failed",
+                    id,
+                    candidate.generation,
+                    error,
+                    "extension.retirementFailed",
+                );
             });
         });
         candidate.onFault(() => {
@@ -1065,14 +1064,13 @@ export class ExtensionHost {
                 if (this.#stopping || !this.#started || this.#active.get(id) !== candidate) return;
                 await this.#recoverFaulted(id, candidate);
             }).catch((error: unknown) => {
-                console.warn("Extension sandbox recovery unavailable", {
-                    extensionId: id,
-                    generation: candidate.generation,
-                    errorCode:
-                        error instanceof Error && "code" in error
-                            ? String(error.code)
-                            : "extension.recoveryFailed",
-                });
+                this.#warnBackgroundFailure(
+                    "Extension sandbox recovery unavailable",
+                    id,
+                    candidate.generation,
+                    error,
+                    "extension.recoveryFailed",
+                );
             });
         });
         if (previous !== undefined) this.#retirement.track(id, previous);
@@ -1178,6 +1176,21 @@ export class ExtensionHost {
             throw extensionFailure("host", undefined, new Error("Extension host has not started."));
         if (this.#stopping)
             throw extensionFailure("host", undefined, new Error("Extension host is stopping."));
+    }
+
+    #warnBackgroundFailure(
+        message: string,
+        extensionId: string,
+        generation: string,
+        error: unknown,
+        fallbackCode: string,
+    ): void {
+        console.warn(message, {
+            extensionId,
+            generation,
+            errorCode:
+                error instanceof Error && "code" in error ? String(error.code) : fallbackCode,
+        });
     }
 
     async #exclusive<T>(operation: () => Promise<T>): Promise<T> {

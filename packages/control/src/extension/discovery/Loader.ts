@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { resolveInstanceControlPermissions, Fs } from "@portable-devshell/shared";
-import type {
-    ExtensionContext,
-    ExtensionJsonValue,
-    ExtensionLogger,
-    ExtensionManifest,
+import {
+    parseExtensionManifest,
+    type ExtensionContext,
+    type ExtensionJsonValue,
+    type ExtensionLogger,
+    type ExtensionManifest,
 } from "@portable-devshell/extension";
 
 import {
@@ -23,7 +24,26 @@ import {
     ExtensionGenerationActivator,
     type ExtensionGenerationActivatorOptions,
 } from "./Activation.js";
-import { readExtensionManifest } from "./Manifest.js";
+
+async function readExtensionManifest(
+    paths: ExtensionPathLayout,
+    id: string,
+    generation: string,
+): Promise<ExtensionManifest> {
+    const codeDirectory = paths.generationDirectory(id, generation);
+    await Fs.assertPlainDirectory(codeDirectory, `Extension generation directory for ${id}`);
+    const manifestPath = paths.manifestFile(id, generation);
+    await Fs.assertPlainFile(manifestPath, `Extension manifest for ${id}`);
+    const manifest = parseExtensionManifest(
+        JSON.parse(await readFile(manifestPath, "utf8")) as unknown,
+    );
+    if (manifest.id !== id) {
+        throw new Error(
+            `Extension generation ${generation} declares id ${manifest.id}, expected ${id}.`,
+        );
+    }
+    return manifest;
+}
 
 export interface ExtensionLoaderOptions
     extends ExtensionCapabilityAssemblerOptions, ExtensionGenerationActivatorOptions {

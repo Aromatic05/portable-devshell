@@ -15,7 +15,7 @@ export type {
     OperationalOverviewSystemCollection,
 } from "./Policy.js";
 
-export interface OperationalOverviewSystemCollectorOptions {
+interface OperationalOverviewSystemCollectorOptions {
     cpuCount?: () => number;
     cpuTimes?: () => OperationalOverviewCpuTimes;
     diskPath?: string;
@@ -26,42 +26,31 @@ export interface OperationalOverviewSystemCollectorOptions {
 }
 
 export class OperationalOverviewSystemCollector {
-    readonly #cpuCount: () => number;
-    readonly #cpuTimes: () => OperationalOverviewCpuTimes;
-    readonly #diskPath: string;
-    readonly #diskUsage: (path: string) => Promise<OperationalOverviewDiskUsage>;
-    readonly #freeMemoryBytes: () => number;
-    readonly #load1m: () => number;
-    readonly #totalMemoryBytes: () => number;
+    readonly #options: OperationalOverviewSystemCollectorOptions;
     #previousCpu?: OperationalOverviewCpuTimes;
 
     constructor(options: OperationalOverviewSystemCollectorOptions = {}) {
-        this.#cpuCount = options.cpuCount ?? (() => Math.max(1, cpus().length));
-        this.#cpuTimes = options.cpuTimes ?? readCpuTimes;
-        this.#diskPath = options.diskPath ?? homedir();
-        this.#diskUsage = options.diskUsage ?? readDiskUsage;
-        this.#freeMemoryBytes = options.freeMemoryBytes ?? readAvailableMemoryBytes;
-        this.#load1m = options.load1m ?? (() => loadavg()[0] ?? 0);
-        this.#totalMemoryBytes = options.totalMemoryBytes ?? totalmem;
+        this.#options = options;
     }
 
     async collect(): Promise<OperationalOverviewSystemCollection> {
-        const cpu = this.#cpuTimes();
+        const cpu = (this.#options.cpuTimes ?? readCpuTimes)();
+        const diskPath = this.#options.diskPath ?? homedir();
         let disk: OperationalOverviewDiskUsage | undefined;
         try {
-            disk = await this.#diskUsage(this.#diskPath);
+            disk = await (this.#options.diskUsage ?? readDiskUsage)(diskPath);
         } catch {
             // Disk metrics are optional on platforms without statfs support.
         }
         const result = createOperationalOverviewSystemCollection({
             cpu,
-            cpuCount: this.#cpuCount(),
+            cpuCount: this.#options.cpuCount?.() ?? Math.max(1, cpus().length),
             ...(disk === undefined ? {} : { disk }),
-            diskPath: this.#diskPath,
-            freeMemoryBytes: this.#freeMemoryBytes(),
-            load1m: this.#load1m(),
+            diskPath,
+            freeMemoryBytes: (this.#options.freeMemoryBytes ?? readAvailableMemoryBytes)(),
+            load1m: this.#options.load1m?.() ?? loadavg()[0] ?? 0,
             ...(this.#previousCpu === undefined ? {} : { previousCpu: this.#previousCpu }),
-            totalMemoryBytes: this.#totalMemoryBytes(),
+            totalMemoryBytes: (this.#options.totalMemoryBytes ?? totalmem)(),
         });
         this.#previousCpu = cpu;
         return result;

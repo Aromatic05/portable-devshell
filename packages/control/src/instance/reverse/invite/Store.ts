@@ -40,6 +40,17 @@ export interface CreatedReverseInvite {
     inviteCode: string;
 }
 
+interface ReverseInviteReservationResult {
+    aborted?: true;
+    allocationId?: string;
+    commitToken: string;
+    committed?: true;
+    instance?: string;
+    invite: ReverseInviteRecord;
+    inviteId: string;
+    reservationId: string;
+}
+
 export class ReverseInviteStore {
     readonly #state: StateNode<Record<string, StoredInviteRecord>>;
 
@@ -107,26 +118,8 @@ export class ReverseInviteStore {
     async reserveInvite(
         inviteCode: string,
         attemptId?: string,
-    ): Promise<{
-        aborted?: true;
-        allocationId?: string;
-        commitToken: string;
-        committed?: true;
-        instance?: string;
-        invite: ReverseInviteRecord;
-        inviteId: string;
-        reservationId: string;
-    }> {
-        let result!: {
-            aborted?: true;
-            allocationId?: string;
-            commitToken: string;
-            committed?: true;
-            instance?: string;
-            invite: ReverseInviteRecord;
-            inviteId: string;
-            reservationId: string;
-        };
+    ): Promise<ReverseInviteReservationResult> {
+        let result!: ReverseInviteReservationResult;
         await this.#state.update((records) => {
             const matched = findByCode(records, inviteCode);
             const reservationId =

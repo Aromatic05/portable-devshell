@@ -1,4 +1,3 @@
-import type { InstanceRegistry } from "../../Registry.js";
 import { randomUUID } from "node:crypto";
 import {
     createRemoteError,
@@ -9,10 +8,8 @@ import {
     runtimeErrorCodes,
 } from "@portable-devshell/shared";
 import type { Instance } from "@portable-devshell/core";
-import type { ConfigEngine } from "../../../config/engine/index.js";
 import type { InstanceEditorCoordinatorOptions } from "../Options.js";
-import type { ObjectRegistry, StateNode } from "../../../object/Api.js";
-import { closeDescriptorResourcesBestEffort } from "./State.js";
+import type { StateNode } from "../../../object/Api.js";
 import type { InstanceRetirementHooks } from "./Hooks.js";
 
 export interface InstanceCleanupDebtRecord {
@@ -71,21 +68,13 @@ export class InstanceCleanupDebt {
     // finishes. Reconciliation joins that operation instead of replaying it.
     readonly #activeCleanups = new Map<string, Promise<void>>();
     readonly #cleanupOnlyDescriptors = new Map<string, Instance | undefined>();
-    readonly #mcp: InstanceEditorCoordinatorOptions["mcp"];
-    readonly #engine: ConfigEngine;
-    readonly #objectRegistry: ObjectRegistry;
-    readonly #instanceRegistry: InstanceRegistry;
-    readonly #isPreviousLifecycleRecoveryPending?: (instance: string) => boolean;
+    readonly #options: InstanceEditorCoordinatorOptions;
     readonly #hooks: InstanceRetirementHooks;
     readonly #prepareContextCleanup: (
         instance: string,
         descriptor: Instance | undefined,
     ) => Promise<void>;
     readonly #syncMcpEndpoint: (instance: string) => Promise<void>;
-    readonly #createRuntimeInstance: InstanceEditorCoordinatorOptions["createRuntimeInstance"];
-    readonly #finalizeRuntimeInstance: InstanceEditorCoordinatorOptions["finalizeRuntimeInstance"];
-    readonly #detachContextInstance: InstanceEditorCoordinatorOptions["detachContextInstance"];
-    readonly #reconcileContextInstanceCleanup: InstanceEditorCoordinatorOptions["reconcileContextInstanceCleanup"];
 
     constructor(
         options: InstanceEditorCoordinatorOptions,
@@ -96,22 +85,14 @@ export class InstanceCleanupDebt {
         ) => Promise<void>,
         syncMcpEndpoint: (instance: string) => Promise<void>,
     ) {
-        this.#engine = options.engine;
-        this.#mcp = options.mcp;
-        this.#objectRegistry = options.objectRegistry;
-        this.#instanceRegistry = options.instanceRegistry;
-        this.#isPreviousLifecycleRecoveryPending = options.isPreviousLifecycleRecoveryPending;
+        this.#options = options;
         this.#hooks = hooks;
         this.#prepareContextCleanup = prepareContextCleanup;
         this.#syncMcpEndpoint = syncMcpEndpoint;
-        this.#createRuntimeInstance = options.createRuntimeInstance;
-        this.#finalizeRuntimeInstance = options.finalizeRuntimeInstance;
-        this.#detachContextInstance = options.detachContextInstance;
-        this.#reconcileContextInstanceCleanup = options.reconcileContextInstanceCleanup;
     }
 
     #debtState(): StateNode<Record<string, InstanceCleanupDebtRecord>> {
-        return (this.#debtNode ??= this.#objectRegistry.ensureState<
+        return (this.#debtNode ??= this.#options.objectRegistry.ensureState<
             Record<string, InstanceCleanupDebtRecord>
         >(CLEANUP_DEBT_PATH, "instances.cleanupDebt", {}, "sqlite"));
     }
@@ -119,8 +100,8 @@ export class InstanceCleanupDebt {
     #hasStoredDebt(): boolean {
         return (
             this.#debtNode !== undefined ||
-            this.#objectRegistry.getState(CLEANUP_DEBT_PATH) !== undefined ||
-            this.#objectRegistry.hasStored(CLEANUP_DEBT_PATH)
+            this.#options.objectRegistry.getState(CLEANUP_DEBT_PATH) !== undefined ||
+            this.#options.objectRegistry.hasStored(CLEANUP_DEBT_PATH)
         );
     }
 
@@ -232,7 +213,7 @@ export class InstanceCleanupDebt {
         instance: string,
         descriptor: Instance,
     ): Promise<void> {
-        await this.#reconcileContextInstanceCleanup?.(instance, {
+        await this.#options.reconcileContextInstanceCleanup?.(instance, {
             releaseReference: (reference) =>
                 descriptor.supervision.ownership.releaseReference(reference),
             releaseAlerts: async (workspace) => {
@@ -272,7 +253,7 @@ export class InstanceCleanupDebt {
     }
 
     async assertInstanceCleanupSettled(instance: string, reconcile = true): Promise<void> {
-        if (this.#isPreviousLifecycleRecoveryPending?.(instance))
+        if (this.#options.isPreviousLifecycleRecoveryPending?.(instance))
             throw this.#cleanupConflict(instance);
         const active = this.#activeCleanups.get(instance);
         // Callers inside ConfigEngine.runExclusive must never wait for a
@@ -282,7 +263,7 @@ export class InstanceCleanupDebt {
             await active;
         }
         if (this.#getDebt(instance) === undefined) return;
-        if (reconcile && this.#instanceRegistry.get(instance) === undefined) {
+        if (reconcile && this.#options.instanceRegistry.get(instance) === undefined) {
             await this.reconcileCleanupDebt(instance);
         }
         if (this.#getDebt(instance) === undefined) return;
@@ -290,12 +271,12 @@ export class InstanceCleanupDebt {
     }
 
     async reconcileCleanupDebt(instance?: string): Promise<void> {
-        if (instance !== undefined && this.#isPreviousLifecycleRecoveryPending?.(instance))
+        if (instance !== undefined && this.#options.isPreviousLifecycleRecoveryPending?.(instance))
             throw this.#cleanupConflict(instance);
         for (const record of this.#listDebts()) {
             if (record.orphaned) continue;
             if (instance !== undefined && record.instance.name !== instance) continue;
-            if (this.#isPreviousLifecycleRecoveryPending?.(record.instance.name)) continue;
+            if (this.#options.isPreviousLifecycleRecoveryPending?.(record.instance.name)) continue;
             const active = this.#activeCleanups.get(record.instance.name);
             if (active !== undefined) {
                 await active;
@@ -397,7 +378,7 @@ export class InstanceCleanupDebt {
             cleanupFailures.length === 0 &&
             (debt?.operation !== "rebuild" ||
                 (preparedDescriptor !== undefined &&
-                    this.#instanceRegistry.get(debt.instance.name) === preparedDescriptor));
+                    this.#options.instanceRegistry.get(debt.instance.name) === preparedDescriptor));
         if (debt !== undefined && debtPersisted && cleanupSettled) {
             await this.clearDebt(debt.instance.name).catch((error) => failures.push(error));
         }
@@ -421,11 +402,11 @@ export class InstanceCleanupDebt {
 
     async #reconcileRebuildCleanup(record: InstanceCleanupDebtRecord): Promise<unknown[]> {
         const failures: unknown[] = [];
-        let candidate = this.#instanceRegistry.get(record.instance.name);
+        let candidate = this.#options.instanceRegistry.get(record.instance.name);
         if (candidate !== undefined) {
             try {
-                await this.#instanceRegistry.remove(record.instance.name, candidate, () =>
-                    this.#objectRegistry.notify("instance", "registry"),
+                await this.#options.instanceRegistry.remove(record.instance.name, candidate, () =>
+                    this.#options.objectRegistry.notify("instance", "registry"),
                 );
             } catch (error) {
                 failures.push(error);
@@ -438,44 +419,42 @@ export class InstanceCleanupDebt {
 
         if (failures.length > 0) {
             if (candidate !== undefined) {
-                await closeDescriptorResourcesBestEffort(
-                    candidate,
-                    this.#finalizeRuntimeInstance,
-                ).catch((error) => failures.push(error));
+                await this.#options
+                    .finalizeRuntimeInstance(candidate)
+                    .catch((error) => failures.push(error));
             }
             return failures;
         }
 
         if (candidate === undefined) {
-            const configured = this.#engine.current.instances.find(
+            const configured = this.#options.engine.current.instances.find(
                 (instance) => instance.name === record.instance.name && instance.enabled,
             );
             if (configured !== undefined) {
-                candidate = this.#createRuntimeInstance(configured);
+                candidate = this.#options.createRuntimeInstance(configured);
             }
         }
         if (candidate === undefined) return failures;
 
         try {
-            this.#instanceRegistry.add(candidate);
-            this.#objectRegistry.notify("instance", "registry");
+            this.#options.instanceRegistry.add(candidate);
+            this.#options.objectRegistry.notify("instance", "registry");
             await this.#syncMcpEndpoint(record.instance.name);
         } catch (error) {
             failures.push(error);
-            if (this.#instanceRegistry.get(record.instance.name) === candidate) {
-                await this.#instanceRegistry
+            if (this.#options.instanceRegistry.get(record.instance.name) === candidate) {
+                await this.#options.instanceRegistry
                     .remove(record.instance.name, candidate, () =>
-                        this.#objectRegistry.notify("instance", "registry"),
+                        this.#options.objectRegistry.notify("instance", "registry"),
                     )
                     .catch((cleanupError) => failures.push(cleanupError));
                 await this.#syncMcpEndpoint(record.instance.name).catch((cleanupError) =>
                     failures.push(cleanupError),
                 );
             }
-            await closeDescriptorResourcesBestEffort(
-                candidate,
-                this.#finalizeRuntimeInstance,
-            ).catch((cleanupError) => failures.push(cleanupError));
+            await this.#options
+                .finalizeRuntimeInstance(candidate)
+                .catch((cleanupError) => failures.push(cleanupError));
         }
         return failures;
     }
@@ -484,8 +463,10 @@ export class InstanceCleanupDebt {
         const failures: unknown[] = [];
         if (
             record.operation === "delete" &&
-            (this.#instanceRegistry.get(record.instance.name) !== undefined ||
-                this.#engine.current.instances.some((entry) => entry.name === record.instance.name))
+            (this.#options.instanceRegistry.get(record.instance.name) !== undefined ||
+                this.#options.engine.current.instances.some(
+                    (entry) => entry.name === record.instance.name,
+                ))
         ) {
             // A controller debt ID does not identify a Worker generation.
             // Never send name-addressed cleanup to a replacement instance.
@@ -493,13 +474,13 @@ export class InstanceCleanupDebt {
         }
         const descriptor =
             this.#cleanupOnlyDescriptors.get(record.instance.name) ??
-            this.#createRuntimeInstance(record.instance);
+            this.#options.createRuntimeInstance(record.instance);
         this.#cleanupOnlyDescriptors.set(record.instance.name, descriptor);
         if (record.operation === "delete") {
             this.#cleanupOnlyDescriptors.set(record.instance.name, descriptor);
             try {
                 if (descriptor.supervision.managementMode === "selfManaged") {
-                    await this.#detachContextInstance?.(record.instance.name);
+                    await this.#options.detachContextInstance?.(record.instance.name);
                     await this.reconcileSelfManagedContextCleanup(record.instance.name, descriptor);
                 } else {
                     await this.#prepareContextCleanup(record.instance.name, descriptor);
@@ -510,7 +491,7 @@ export class InstanceCleanupDebt {
             }
         }
         if (record.operation === "delete") {
-            await this.#mcp
+            await this.#options.mcp
                 ?.retireMcpApp(record.instance.name)
                 .catch((error) => failures.push(error));
         }
@@ -523,7 +504,7 @@ export class InstanceCleanupDebt {
         let workerRetirementSucceeded = false;
         if (record.operation === "disable") {
             failures.push(...(await this.#hooks.retireDisable(record.instance)));
-            await this.#mcp
+            await this.#options.mcp
                 ?.retireMcpApp(record.instance.name)
                 .catch((error) => failures.push(error));
             try {
@@ -560,7 +541,8 @@ export class InstanceCleanupDebt {
         }
         let descriptorFinalized = false;
         if (workerRetirementSucceeded) {
-            await closeDescriptorResourcesBestEffort(descriptor, this.#finalizeRuntimeInstance)
+            await this.#options
+                .finalizeRuntimeInstance(descriptor)
                 .then(() => {
                     descriptorFinalized = true;
                 })

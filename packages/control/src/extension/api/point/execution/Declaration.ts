@@ -1,8 +1,4 @@
-import {
-    environment,
-    sandbox,
-    type ExecutionDriverDescriptor,
-} from "@portable-devshell/extension/execution";
+import { environment, sandbox } from "@portable-devshell/extension/execution";
 import type { ExtensionJsonValue, ExtensionPointDeclaration } from "@portable-devshell/extension";
 import type {
     ExtensionPointDefinition,
@@ -47,13 +43,4 @@ function createDefinition(pointId: string): ExtensionPointDefinition {
             validateExecutionBinding(binding, context, pointId);
         },
     });
-}
-
-export function readExecutionDriver(
-    value: ExtensionJsonValue,
-    context: ExtensionPointValidationContext,
-    pointId: string,
-): ExecutionDriverDescriptor {
-    validateExecutionBinding(value, context, pointId);
-    return value as ExecutionDriverDescriptor;
 }

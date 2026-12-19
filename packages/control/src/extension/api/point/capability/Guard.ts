@@ -15,11 +15,23 @@ import type { ObjectDispatcher, ObjectMethodHandler } from "../../../../object/A
 import type { SecretServiceApi } from "../../../../secret/Api.js";
 import { dispatchSecretStoreRequest } from "../../../../secret/Public.js";
 import type { ExtensionHost } from "../../../host/index.js";
-import {
-    DEFAULT_CAPABILITY_HOST_INTERFACE_GRANTS,
-    hasCapabilityHostInterface,
-    type CapabilityHostInterfaceGrants,
-} from "./HostGrants.js";
+
+export type CapabilityHostInterface = "secret.store";
+export type CapabilityHostInterfaceGrants = Readonly<
+    Record<string, readonly CapabilityHostInterface[]>
+>;
+export const DEFAULT_CAPABILITY_HOST_INTERFACE_GRANTS: CapabilityHostInterfaceGrants =
+    Object.freeze({
+        secret: Object.freeze(["secret.store"] as const),
+    });
+
+export function hasCapabilityHostInterface(
+    extensionId: string | undefined,
+    hostInterface: CapabilityHostInterface,
+    grants: CapabilityHostInterfaceGrants = DEFAULT_CAPABILITY_HOST_INTERFACE_GRANTS,
+): boolean {
+    return extensionId !== undefined && (grants[extensionId]?.includes(hostInterface) ?? false);
+}
 
 export type InstanceExtensionEnableCheck = (instance: string, extensionId: string) => boolean;
 export type InstanceIdResolver = (instanceName: string) => string | undefined;

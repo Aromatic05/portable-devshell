@@ -1,5 +1,5 @@
 import type { ControlConfig as ControlConfigDocument } from "@portable-devshell/shared";
-import { ControlSocketFile } from "@portable-devshell/shared";
+import { ControlSocketFile, KeyedMutex } from "@portable-devshell/shared";
 
 import type { ControlState } from "./State.js";
 import { ControlConfig } from "./config/index.js";
@@ -25,7 +25,7 @@ export class Control {
     readonly #factory: ControlFactory;
     readonly #socketFile: ControlSocketFile;
     readonly #startupDiagnostic: (message: string) => void;
-    #operationTail: Promise<void> = Promise.resolve();
+    readonly #lock = new KeyedMutex();
     #recoveryRestartScheduled = false;
     #desiredRunning = false;
     #backgroundCleanup?: {
@@ -214,11 +214,6 @@ export class Control {
     }
 
     async #runExclusive<T>(factory: () => Promise<T>): Promise<T> {
-        const operation = this.#operationTail.then(factory, factory);
-        this.#operationTail = operation.then(
-            () => undefined,
-            () => undefined,
-        );
-        return await operation;
+        return await this.#lock.run("lifecycle", factory);
     }
 }

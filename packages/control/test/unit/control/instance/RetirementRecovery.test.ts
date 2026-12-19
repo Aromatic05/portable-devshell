@@ -15,7 +15,7 @@ import { InstanceEditorCoordinator } from "../../../../src/instance/editor/index
 import { InstanceCreateCoordinator } from "../../../../src/instance/editor/create/index.ts";
 import { createTestInstance } from "../../../support/InstanceRuntime.ts";
 import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
-import { assertInstanceDeletable } from "../../../../src/instance/editor/retirement/Runtime.ts";
+import { assertInstanceDeletable } from "../../../../src/instance/editor/retirement/index.ts";
 import { createContextRuntime } from "../../../../src/context/index.ts";
 
 async function fixture(

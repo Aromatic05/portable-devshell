@@ -42,30 +42,22 @@ interface PendingAuthorization {
 
 export class ControlWebOAuthFlow {
     readonly #basePath: string;
-    readonly #config: ControlWebOAuth2Config;
     readonly #installProvider: boolean;
     readonly #now: () => number;
-    readonly #ownsProvider: boolean;
+    readonly #options: ControlWebOAuthFlowOptions;
     readonly #pending = new Map<string, PendingAuthorization>();
-    readonly #protectedResource: McpOAuthProtectedResource;
     readonly #resourceUrl: URL;
-    readonly #secureCookie: boolean;
-    readonly #sessions: ControlWebSessionService;
     #clientId?: string;
     #endpoints?: OAuthEndpoints;
     #releaseResource?: () => void;
 
     constructor(options: ControlWebOAuthFlowOptions) {
+        this.#options = options;
         this.#basePath = Protocol.normalizeBasePath(options.basePath);
-        this.#config = options.config;
         this.#installProvider = options.installProvider ?? options.ownsProvider;
         this.#now = options.now ?? Date.now;
-        this.#ownsProvider = options.ownsProvider;
-        this.#protectedResource = options.protectedResource;
         const publicUrl = new URL(options.publicBaseUrl);
         this.#resourceUrl = new URL(this.#basePath, `${publicUrl.origin}/`);
-        this.#secureCookie = options.secureCookie ?? false;
-        this.#sessions = options.sessions;
     }
 
     get resourceUrl(): URL {
@@ -73,25 +65,25 @@ export class ControlWebOAuthFlow {
     }
 
     onAccessRevoked(listener: (revocation: McpOAuthAccessRevocation) => void): () => void {
-        return this.#protectedResource.onAccessRevoked(listener);
+        return this.#options.protectedResource.onAccessRevoked(listener);
     }
 
     async verifyAccessToken(token: string): Promise<McpOAuthAccessTokenVerification> {
-        return await this.#protectedResource.verifyAccessToken(this.resourceUrl, token);
+        return await this.#options.protectedResource.verifyAccessToken(this.resourceUrl, token);
     }
 
     async warmup(): Promise<void> {
-        this.#releaseResource ??= this.#protectedResource.registerResource(
+        this.#releaseResource ??= this.#options.protectedResource.registerResource(
             this.resourceUrl,
             this.#providerConfig(),
         );
         try {
-            if (this.#ownsProvider) await this.#protectedResource.warmup();
+            if (this.#options.ownsProvider) await this.#options.protectedResource.warmup();
             // Control Web is a first-party PKCE client, not a DCR client. The
             // shared Provider owns registration and persistence across restarts.
-            this.#clientId = await this.#protectedResource.registerFirstPartyWebClient(
+            this.#clientId = await this.#options.protectedResource.registerFirstPartyWebClient(
                 this.#redirectUri,
-                this.#config.requiredScopes,
+                this.#options.config.requiredScopes,
             );
         } catch (error) {
             try {
@@ -117,7 +109,7 @@ export class ControlWebOAuthFlow {
             Http.writeJson(
                 response,
                 200,
-                this.#protectedResource.protectedResourceMetadata(
+                this.#options.protectedResource.protectedResourceMetadata(
                     this.resourceUrl,
                     this.#providerConfig(),
                 ),
@@ -142,7 +134,7 @@ export class ControlWebOAuthFlow {
             },
         );
         const removeProvider = this.#installProvider
-            ? this.#protectedResource.attach(http)
+            ? this.#options.protectedResource.attach(http)
             : undefined;
         return () => {
             removeProvider?.();
@@ -220,14 +212,17 @@ export class ControlWebOAuthFlow {
             return;
         }
         try {
-            await this.#protectedResource.verifyAccessToken(this.resourceUrl, tokens.access_token);
+            await this.#options.protectedResource.verifyAccessToken(
+                this.resourceUrl,
+                tokens.access_token,
+            );
         } catch {
             writeLoginError(response, 401, this.#basePath);
             return;
         }
 
         response.setHeader("Set-Cookie", [
-            this.#sessions.createSessionCookie(),
+            this.#options.sessions.createSessionCookie(),
             this.#stateCookie("", 0),
         ]);
         response.statusCode = 302;
@@ -244,14 +239,16 @@ export class ControlWebOAuthFlow {
     }
 
     #scope(): string {
-        return ["openid", "offline_access", ...this.#config.requiredScopes].join(" ").trim();
+        return ["openid", "offline_access", ...this.#options.config.requiredScopes]
+            .join(" ")
+            .trim();
     }
 
     #providerConfig() {
         return {
-            documentationUrl: this.#config.documentationUrl,
-            requiredScopes: [...this.#config.requiredScopes],
-            resourceName: this.#config.resourceName,
+            documentationUrl: this.#options.config.documentationUrl,
+            requiredScopes: [...this.#options.config.requiredScopes],
+            resourceName: this.#options.config.resourceName,
         };
     }
 
@@ -261,7 +258,7 @@ export class ControlWebOAuthFlow {
         }
         const metadataUrl = new URL(
             "/.well-known/openid-configuration",
-            this.#protectedResource.issuerUrl,
+            this.#options.protectedResource.issuerUrl,
         );
         const metadataResponse = await fetch(metadataUrl);
         if (!metadataResponse.ok) {
@@ -307,7 +304,7 @@ export class ControlWebOAuthFlow {
             "HttpOnly",
             "SameSite=Lax",
             `Max-Age=${maxAgeSeconds}`,
-            ...(this.#secureCookie ? ["Secure"] : []),
+            ...(this.#options.secureCookie ? ["Secure"] : []),
         ].join("; ");
     }
 }

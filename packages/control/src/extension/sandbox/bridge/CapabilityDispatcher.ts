@@ -8,7 +8,6 @@ import { validateDelegatedInstanceSecurity } from "../../../instance/Public.js";
 import type { ExtensionConfig, ExtensionJsonValue } from "@portable-devshell/extension";
 import type {
     ExtensionArtifactCapability,
-    ExtensionArtifactDirectoryCommitInput,
     ExtensionArtifactShareInput,
     ExtensionArtifactShareRecord,
     ExtensionArtifactSource,
@@ -35,7 +34,6 @@ import type {
     ExtensionObjectCapability,
 } from "@portable-devshell/extension/object";
 import type { ToolCallHistoryCapability } from "@portable-devshell/extension/toolcall";
-import type { ExtensionWorkerProcessStartInput } from "@portable-devshell/extension/worker";
 
 import type { ArtifactOwnershipOptions } from "../../../artifact/Api.js";
 import type {
@@ -50,22 +48,12 @@ import type { ResolvedSandboxInvocationToken } from "./InvocationTracker.js";
 import type { ExtensionSandboxProcessBridge } from "./ProcessBridge.js";
 import type {
     ExtensionHostToSandboxMessage,
-    SandboxArtifactShareInput,
     SandboxArtifactTransferInput,
-    SandboxAssetProjectInput,
+    SandboxCapabilityInput,
     SandboxCapabilityOp,
     SandboxCapabilityOutput,
     SandboxConfigUpdateInput,
-    SandboxDatabaseExecuteInput,
-    SandboxInstanceEventPublishInput,
-    SandboxInstanceReadLogsInput,
-    SandboxInstanceWatchInput,
-    SandboxProcessSendInput,
-    SandboxProcessStartInput,
-    SandboxProcessTerminateInput,
-    SandboxObjectHasInput,
     SandboxObjectInvokeInput,
-    SandboxToolCallHistoryReadInput,
     SandboxWorkerCallInput,
     SandboxWorkerOpenInput,
 } from "./Protocol.js";
@@ -81,7 +69,7 @@ export interface SandboxInstanceControlPolicy {
     readonly remoteAcl?: readonly string[];
 }
 
-export interface SandboxCapabilityDispatcherOptions {
+interface SandboxCapabilityDispatcherOptions {
     artifacts: ExtensionArtifactCapability;
     assets: ExtensionAssetCapability;
     config?: ExtensionConfig;
@@ -353,13 +341,19 @@ export class SandboxCapabilityDispatcher {
             async (_ctx: CapabilityDispatchContext, input: unknown) =>
                 await fn(readStringField(input, field));
         const bySpec =
-            <T, R>(
-                label: string,
+            <Op extends SandboxCapabilityOp>(
+                op: Op,
                 spec: RecordSpec,
-                fn: (parsed: T, ctx: CapabilityDispatchContext) => R | Promise<R>,
-            ) =>
+                fn: (
+                    parsed: Exclude<SandboxCapabilityInput<Op>, undefined>,
+                    ctx: CapabilityDispatchContext,
+                ) => ReturnType<CapabilityHandler<Op>>,
+            ): CapabilityHandler<Op> =>
             async (ctx: CapabilityDispatchContext, input: unknown) =>
-                await fn(parseSpec<T>(input, label, spec), ctx);
+                await fn(
+                    parseSpec<Exclude<SandboxCapabilityInput<Op>, undefined>>(input, op, spec),
+                    ctx,
+                );
         const listScoped =
             <T>(
                 op: string,
@@ -454,28 +448,30 @@ export class SandboxCapabilityDispatcher {
         this.#resolveInvocationToken = options.resolveInvocationToken;
         this.#handlers = {
             "artifacts.cancelTransfer": transferById("cancelTransfer"),
-            "artifacts.commitDirectory": bySpec<
-                ExtensionArtifactDirectoryCommitInput,
-                Awaited<ReturnType<ExtensionArtifactCapability["commitDirectory"]>>
-            >("artifacts.commitDirectory", ARTIFACT_COMMIT_SPEC, (p, ctx) => {
-                guardArtifact(ctx, "artifacts.commitDirectory", p.instance);
-                return options.artifacts.commitDirectory(p);
-            }),
-            "artifacts.createShare": bySpec<
-                SandboxArtifactShareInput,
-                ExtensionArtifactShareRecord
-            >("artifacts.createShare", ARTIFACT_SHARE_SPEC, (p, ctx) => {
-                const own = authorizeArtifactWrite(
-                    ctx,
-                    "artifacts.createShare",
-                    "artifact.share",
-                    p.source.instance,
-                    p.authorityInstance,
-                );
-                return own === undefined
-                    ? options.artifacts.createShare(p)
-                    : scopedArtifacts.createShare(p, own);
-            }),
+            "artifacts.commitDirectory": bySpec(
+                "artifacts.commitDirectory",
+                ARTIFACT_COMMIT_SPEC,
+                (p, ctx) => {
+                    guardArtifact(ctx, "artifacts.commitDirectory", p.instance);
+                    return options.artifacts.commitDirectory(p);
+                },
+            ),
+            "artifacts.createShare": bySpec(
+                "artifacts.createShare",
+                ARTIFACT_SHARE_SPEC,
+                (p, ctx) => {
+                    const own = authorizeArtifactWrite(
+                        ctx,
+                        "artifacts.createShare",
+                        "artifact.share",
+                        p.source.instance,
+                        p.authorityInstance,
+                    );
+                    return own === undefined
+                        ? options.artifacts.createShare(p)
+                        : scopedArtifacts.createShare(p, own);
+                },
+            ),
             "artifacts.getTransfer": async (ctx, input) => {
                 const transferId = readStringField(input, "transferId");
                 const scope = resolveArtifactScope(ctx, "artifacts.getTransfer");
@@ -484,10 +480,7 @@ export class SandboxCapabilityDispatcher {
                     throw new Error(`Artifact transfer ${transferId} was not found.`);
                 return record;
             },
-            "artifacts.inspectDirectory": bySpec<
-                { artifactId: string; instance: string },
-                Awaited<ReturnType<ExtensionArtifactCapability["inspectDirectory"]>>
-            >(
+            "artifacts.inspectDirectory": bySpec(
                 "artifacts.inspectDirectory",
                 { artifactId: "ne", instance: "ne" },
                 ({ artifactId, instance }, ctx) => {
@@ -510,13 +503,14 @@ export class SandboxCapabilityDispatcher {
                 () => options.artifacts.listTransfers(),
                 isTransferVisible,
             ),
-            "artifacts.retainText": bySpec<
-                { instance: string; text: string },
-                Awaited<ReturnType<ExtensionArtifactCapability["retainText"]>>
-            >("artifacts.retainText", { instance: "ne", text: "ne" }, ({ instance, text }, ctx) => {
-                guardArtifact(ctx, "artifacts.retainText", instance);
-                return options.artifacts.retainText(instance, text);
-            }),
+            "artifacts.retainText": bySpec(
+                "artifacts.retainText",
+                { instance: "ne", text: "ne" },
+                ({ instance, text }, ctx) => {
+                    guardArtifact(ctx, "artifacts.retainText", instance);
+                    return options.artifacts.retainText(instance, text);
+                },
+            ),
             "artifacts.revokeShare": async (ctx, input) => {
                 const shareId = readStringField(input, "shareId");
                 const scope = resolveArtifactScope(ctx, "artifacts.revokeShare");
@@ -529,36 +523,38 @@ export class SandboxCapabilityDispatcher {
                 }
                 return await options.artifacts.revokeShare(shareId);
             },
-            "artifacts.startTransfer": bySpec<
-                SandboxArtifactTransferInput,
-                ExtensionArtifactTransferResult
-            >("artifacts.startTransfer", ARTIFACT_TRANSFER_SPEC, async (parsed, ctx) => {
-                const scope = resolveArtifactScope(ctx, "artifacts.startTransfer");
-                const ownership = authorizeArtifactWrite(
-                    ctx,
-                    "artifacts.startTransfer",
-                    "artifact.transfer",
-                    parsed.source.instance,
-                    parsed.authorityInstance,
-                    parsed.target.instance,
-                );
-                if (ownership === undefined) return await options.artifacts.startTransfer(parsed);
-                const leaseManager =
-                    scope.kind === "model"
-                        ? (options.leases ?? scope.entryPolicy.leases)
-                        : undefined;
-                return scope.kind !== "model" || leaseManager === undefined
-                    ? await scopedArtifacts.startTransfer(parsed, ownership)
-                    : await startLeasedTransfer({
-                          artifacts: scopedArtifacts,
-                          isMasked,
-                          leaseManager,
-                          options,
-                          ownership,
-                          parsed,
-                          scope,
-                      });
-            }),
+            "artifacts.startTransfer": bySpec(
+                "artifacts.startTransfer",
+                ARTIFACT_TRANSFER_SPEC,
+                async (parsed, ctx) => {
+                    const scope = resolveArtifactScope(ctx, "artifacts.startTransfer");
+                    const ownership = authorizeArtifactWrite(
+                        ctx,
+                        "artifacts.startTransfer",
+                        "artifact.transfer",
+                        parsed.source.instance,
+                        parsed.authorityInstance,
+                        parsed.target.instance,
+                    );
+                    if (ownership === undefined)
+                        return await options.artifacts.startTransfer(parsed);
+                    const leaseManager =
+                        scope.kind === "model"
+                            ? (options.leases ?? scope.entryPolicy.leases)
+                            : undefined;
+                    return scope.kind !== "model" || leaseManager === undefined
+                        ? await scopedArtifacts.startTransfer(parsed, ownership)
+                        : await startLeasedTransfer({
+                              artifacts: scopedArtifacts,
+                              isMasked,
+                              leaseManager,
+                              options,
+                              ownership,
+                              parsed,
+                              scope,
+                          });
+                },
+            ),
             "artifacts.waitForTransfer": transferById("waitForTransfer"),
 
             "assets.installBundle": byField("sourcePath", (p) => options.assets.installBundle(p)),
@@ -566,16 +562,16 @@ export class SandboxCapabilityDispatcher {
                 options.assets.installDirectory(p),
             ),
             "assets.listBundles": () => options.assets.listBundles(),
-            "assets.projectBundle": bySpec<
-                SandboxAssetProjectInput,
-                Awaited<ReturnType<ExtensionAssetCapability["projectBundle"]>>
-            >("assets.projectBundle", ASSET_PROJECT_SPEC, (v, { signal }) =>
-                options.assets.projectBundle({
-                    ...Input.compact({ overwrite: v.overwrite }),
-                    generation: v.generation,
-                    signal,
-                    target: { ...v.target },
-                }),
+            "assets.projectBundle": bySpec(
+                "assets.projectBundle",
+                ASSET_PROJECT_SPEC,
+                (v, { signal }) =>
+                    options.assets.projectBundle({
+                        ...Input.compact({ overwrite: v.overwrite }),
+                        generation: v.generation,
+                        signal,
+                        target: { ...v.target },
+                    }),
             ),
             "assets.removeBundle": byField("generation", async (g) => {
                 await options.assets.removeBundle(g);
@@ -602,17 +598,14 @@ export class SandboxCapabilityDispatcher {
             "database.close": byField("id", (id) => {
                 db().closeHandle(id);
             }),
-            "database.end": bySpec<{ commit: boolean; id: string; transaction: string }, void>(
+            "database.end": bySpec(
                 "database.end",
                 { commit: "bool", id: "ne", transaction: "ne" },
                 ({ commit, id, transaction }) => {
                     db().end(id, transaction, commit);
                 },
             ),
-            "database.execute": bySpec<
-                SandboxDatabaseExecuteInput,
-                ReturnType<ExtensionDatabaseCapabilityControl["execute"]>
-            >("database.execute", DB_EXECUTE_SPEC, (p) =>
+            "database.execute": bySpec("database.execute", DB_EXECUTE_SPEC, (p) =>
                 db().execute(
                     p.id,
                     {
@@ -625,7 +618,7 @@ export class SandboxCapabilityDispatcher {
             ),
             "database.open": byField("name", (n) => db().openHandle(n)),
 
-            "instanceEventPublish.appendEvent": bySpec<SandboxInstanceEventPublishInput, void>(
+            "instanceEventPublish.appendEvent": bySpec(
                 "instanceEventPublish.appendEvent",
                 EVENT_PUBLISH_SPEC,
                 (v) => options.instanceEventPublish.appendEvent(v.name, v.type, v.data),
@@ -655,38 +648,36 @@ export class SandboxCapabilityDispatcher {
                     ? null
                     : ((await options.instanceObserve.resolveEnv(instance, workspace)) ?? null);
             },
-            "instanceObserve.readLogs": bySpec<
-                SandboxInstanceReadLogsInput,
-                Awaited<ReturnType<ExtensionInstanceObserveCapability["readLogs"]>>
-            >("instanceObserve.readLogs", READ_LOGS_SPEC, (v) =>
+            "instanceObserve.readLogs": bySpec("instanceObserve.readLogs", READ_LOGS_SPEC, (v) =>
                 options.instanceObserve.readLogs(v.name, v.query),
             ),
             "instanceObserve.refresh": byField("name", (n) => options.instanceObserve.refresh(n)),
             "instanceObserve.snapshot": byField("name", (n) => options.instanceObserve.snapshot(n)),
-            "instanceObserve.watchEvents": bySpec<SandboxInstanceWatchInput, void>(
+            "instanceObserve.watchEvents": bySpec(
                 "instanceObserve.watchEvents",
                 WATCH_EVENTS_SPEC,
                 (v, { id, signal }) => {
                     const emit = (value: ExtensionJsonValue) =>
                         options.send({ id, type: "capabilityProgress", value });
                     return options.instanceObserve.watchEvents(v.name, {
-                        ...(v.eventTypes === undefined ? {} : { eventTypes: [...v.eventTypes] }),
+                        ...Input.compact({
+                            eventTypes: v.eventTypes === undefined ? undefined : [...v.eventTypes],
+                            onSeed:
+                                v.seed === true
+                                    ? async (seed: {
+                                          events: readonly ExtensionInstanceEvent[];
+                                          lastSeq: number;
+                                      }) =>
+                                          emit({
+                                              kind: "seed",
+                                              seed: {
+                                                  events: seed.events.map((e) => ({ ...e })),
+                                                  lastSeq: seed.lastSeq,
+                                              },
+                                          } as ExtensionJsonValue)
+                                    : undefined,
+                        }),
                         fromSeq: v.fromSeq,
-                        ...(v.seed === true
-                            ? {
-                                  onSeed: async (seed: {
-                                      events: readonly ExtensionInstanceEvent[];
-                                      lastSeq: number;
-                                  }) =>
-                                      emit({
-                                          kind: "seed",
-                                          seed: {
-                                              events: seed.events.map((e) => ({ ...e })),
-                                              lastSeq: seed.lastSeq,
-                                          },
-                                      } as ExtensionJsonValue),
-                              }
-                            : {}),
                         onEvent: async (event) =>
                             emit({ event: { ...event }, kind: "event" } as ExtensionJsonValue),
                         onGap: async (gap) =>
@@ -696,16 +687,13 @@ export class SandboxCapabilityDispatcher {
                 },
             ),
 
-            "processes.send": bySpec<SandboxProcessSendInput, void>(
-                "processes.send",
-                { message: "json", processId: "ne" },
-                (v) => options.processes.send(v),
+            "processes.send": bySpec("processes.send", { message: "json", processId: "ne" }, (v) =>
+                options.processes.send(v),
             ),
-            "processes.start": bySpec<
-                SandboxProcessStartInput,
-                Awaited<ReturnType<ExtensionSandboxProcessBridge["start"]>>
-            >("processes.start", PROCESS_START_SPEC, (v) => options.processes.start(v)),
-            "processes.terminate": bySpec<SandboxProcessTerminateInput, void>(
+            "processes.start": bySpec("processes.start", PROCESS_START_SPEC, (v) =>
+                options.processes.start(v),
+            ),
+            "processes.terminate": bySpec(
                 "processes.terminate",
                 { processId: "ne", signal: "ne?" },
                 (v) => options.processes.terminate(v),
@@ -715,10 +703,8 @@ export class SandboxCapabilityDispatcher {
             "secrets.has": byField("key", (k) => secrets().has(k)),
             "secrets.list": () => secrets().list(),
 
-            "objects.has": bySpec<SandboxObjectHasInput, boolean>(
-                "objects.has",
-                { method: "ne?", path: "ne" },
-                (v) => objects().has(v.path, v.method),
+            "objects.has": bySpec("objects.has", { method: "ne?", path: "ne" }, (v) =>
+                objects().has(v.path, v.method),
             ),
             "objects.invoke": async (ctx, input) => {
                 assertNotAborted(ctx, "objects.invoke");
@@ -746,11 +732,10 @@ export class SandboxCapabilityDispatcher {
             },
 
             "toolCallHistory.listInstances": () => options.toolCallHistory.listInstances(),
-            "toolCallHistory.read": bySpec<
-                SandboxToolCallHistoryReadInput,
-                Awaited<ReturnType<ToolCallHistoryCapability["read"]>>
-            >("toolCallHistory.read", { instance: "ne", query: "rec?" }, (v) =>
-                options.toolCallHistory.read(v.instance, v.query),
+            "toolCallHistory.read": bySpec(
+                "toolCallHistory.read",
+                { instance: "ne", query: "rec?" },
+                (v) => options.toolCallHistory.read(v.instance, v.query),
             ),
 
             "workerDelegate.callTool": workerCall,
@@ -767,12 +752,12 @@ export class SandboxCapabilityDispatcher {
                 await options.workerProcesses.finish(id);
             }),
             "workerProcesses.read": byField("processId", (id) => options.workerProcesses.read(id)),
-            "workerProcesses.start": bySpec<ExtensionWorkerProcessStartInput, string>(
+            "workerProcesses.start": bySpec(
                 "workerProcesses.start",
                 WORKER_PROC_START_SPEC,
                 (v, { signal }) => options.workerProcesses.start(v, signal),
             ),
-            "workerProcesses.write": bySpec<{ data: string; processId: string }, void>(
+            "workerProcesses.write": bySpec(
                 "workerProcesses.write",
                 { data: "str", processId: "ne" },
                 ({ data, processId }) => options.workerProcesses.write(processId, data),

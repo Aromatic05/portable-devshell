@@ -11,178 +11,101 @@ import type { ExtensionWorkerProcessControl } from "../api/cap/worker/Process.js
 import type { ExtensionConfigRuntime } from "../api/cap/config/index.js";
 import type { ExtensionSandboxHost } from "../sandbox/bridge/index.js";
 
+interface CommonCleanupInput {
+    config?: ExtensionConfigRuntime;
+    database: ExtensionDatabaseRuntime;
+    processes: ExtensionProcessRuntime;
+    runtimeDirectory: string;
+    workerDelegate: ExtensionWorkerRuntime;
+    workerExecute: ExtensionWorkerRuntime;
+    workerProcesses: ExtensionWorkerProcessControl;
+}
+
+async function runCleanupSteps(steps: readonly (() => unknown)[]): Promise<unknown[]> {
+    const failures: unknown[] = [];
+    for (const step of steps) {
+        try {
+            await step();
+        } catch (error) {
+            failures.push(error);
+        }
+    }
+    return failures;
+}
+
+function commonSteps(input: CommonCleanupInput, closeConfigFirst: boolean): (() => unknown)[] {
+    const closeConfig = () => input.config?.close();
+    const closeProcs = () => input.processes.closeAll();
+    return [
+        () => input.database.closeAll(),
+        ...(closeConfigFirst ? [closeConfig, closeProcs] : [closeProcs, closeConfig]),
+        () => input.workerDelegate.closeAll(),
+        () => input.workerExecute.closeAll(),
+        () => input.workerProcesses.closeAll(),
+        () => rm(input.runtimeDirectory, { force: true, recursive: true }),
+    ];
+}
+
+function throwFailures(failures: unknown[], message: string): void {
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, message);
+}
+
 export async function throwInProcessActivationFailure(
     error: unknown,
-    input: {
-        config?: ExtensionConfigRuntime;
-        database: ExtensionDatabaseRuntime;
+    input: CommonCleanupInput & {
         extensionId: string;
         module?: ExtensionModule;
-        processes: ExtensionProcessRuntime;
         releaseHostModules?: () => void;
-        runtimeDirectory: string;
-        workerDelegate: ExtensionWorkerRuntime;
-        workerExecute: ExtensionWorkerRuntime;
-        workerProcesses: ExtensionWorkerProcessControl;
     },
 ): Promise<never> {
-    const cleanupFailures: unknown[] = [];
-    await Promise.resolve()
-        .then(() => input.module?.deactivate?.())
-        .catch((cleanupError: unknown) => cleanupFailures.push(cleanupError));
-    try {
-        input.database.closeAll();
-    } catch (cleanupError) {
-        cleanupFailures.push(cleanupError);
-    }
-    await input.processes.closeAll().catch((cleanupError) => cleanupFailures.push(cleanupError));
-    try {
-        input.config?.close();
-    } catch (cleanupError) {
-        cleanupFailures.push(cleanupError);
-    }
-    await input.workerDelegate
-        .closeAll()
-        .catch((cleanupError) => cleanupFailures.push(cleanupError));
-    await input.workerExecute
-        .closeAll()
-        .catch((cleanupError) => cleanupFailures.push(cleanupError));
-    await input.workerProcesses
-        .closeAll()
-        .catch((cleanupError) => cleanupFailures.push(cleanupError));
-    await rm(input.runtimeDirectory, { force: true, recursive: true }).catch((cleanupError) =>
-        cleanupFailures.push(cleanupError),
-    );
-    try {
-        input.releaseHostModules?.();
-    } catch (cleanupError) {
-        cleanupFailures.push(cleanupError);
-    }
-    if (cleanupFailures.length === 0) throw error;
+    const failures = await runCleanupSteps([
+        () => input.module?.deactivate?.(),
+        ...commonSteps(input, false),
+        () => input.releaseHostModules?.(),
+    ]);
+    if (failures.length === 0) throw error;
     throw new AggregateError(
-        [error, ...cleanupFailures],
+        [error, ...failures],
         `Extension ${input.extensionId} activation failed and candidate cleanup was incomplete.`,
     );
 }
 
-export async function disposeInProcessGeneration(input: {
-    config?: ExtensionConfigRuntime;
-    database: ExtensionDatabaseRuntime;
-    module: ExtensionModule;
-    processes: ExtensionProcessRuntime;
-    releaseHostModules: () => void;
-    runtimeDirectory: string;
-    workerDelegate: ExtensionWorkerRuntime;
-    workerExecute: ExtensionWorkerRuntime;
-    workerProcesses: ExtensionWorkerProcessControl;
-}): Promise<void> {
-    const failures: unknown[] = [];
-    await Promise.resolve()
-        .then(() => input.module.deactivate?.())
-        .catch((error) => failures.push(error));
-    try {
-        input.database.closeAll();
-    } catch (error) {
-        failures.push(error);
-    }
-    try {
-        input.config?.close();
-    } catch (error) {
-        failures.push(error);
-    }
-    await input.processes.closeAll().catch((error) => failures.push(error));
-    await input.workerDelegate.closeAll().catch((error) => failures.push(error));
-    await input.workerExecute.closeAll().catch((error) => failures.push(error));
-    await input.workerProcesses.closeAll().catch((error) => failures.push(error));
-    await rm(input.runtimeDirectory, { force: true, recursive: true }).catch((error) =>
-        failures.push(error),
-    );
-    try {
-        input.releaseHostModules();
-    } catch (error) {
-        failures.push(error);
-    }
-    if (failures.length === 1) throw failures[0];
-    if (failures.length > 1)
-        throw new AggregateError(failures, "Extension generation cleanup failed.");
+export async function disposeInProcessGeneration(
+    input: CommonCleanupInput & {
+        module: ExtensionModule;
+        releaseHostModules: () => void;
+    },
+): Promise<void> {
+    const failures = await runCleanupSteps([
+        () => input.module.deactivate?.(),
+        ...commonSteps(input, true),
+        () => input.releaseHostModules(),
+    ]);
+    throwFailures(failures, "Extension generation cleanup failed.");
 }
 
 export async function throwSandboxActivationFailure(
     error: unknown,
-    input: {
-        config?: ExtensionConfigRuntime;
-        database: ExtensionDatabaseRuntime;
-        extensionId: string;
-        processes: ExtensionProcessRuntime;
-        runtimeDirectory: string;
-        sandbox?: ExtensionSandboxHost;
-        workerDelegate: ExtensionWorkerRuntime;
-        workerExecute: ExtensionWorkerRuntime;
-        workerProcesses: ExtensionWorkerProcessControl;
-    },
+    input: CommonCleanupInput & { extensionId: string; sandbox?: ExtensionSandboxHost },
 ): Promise<never> {
-    const cleanupFailures: unknown[] = [];
-    await input.sandbox?.dispose().catch((cleanupError) => cleanupFailures.push(cleanupError));
-    try {
-        input.database.closeAll();
-    } catch (cleanupError) {
-        cleanupFailures.push(cleanupError);
-    }
-    await input.processes.closeAll().catch((cleanupError) => cleanupFailures.push(cleanupError));
-    try {
-        input.config?.close();
-    } catch (cleanupError) {
-        cleanupFailures.push(cleanupError);
-    }
-    await input.workerDelegate
-        .closeAll()
-        .catch((cleanupError) => cleanupFailures.push(cleanupError));
-    await input.workerExecute
-        .closeAll()
-        .catch((cleanupError) => cleanupFailures.push(cleanupError));
-    await input.workerProcesses
-        .closeAll()
-        .catch((cleanupError) => cleanupFailures.push(cleanupError));
-    await rm(input.runtimeDirectory, { force: true, recursive: true }).catch((cleanupError) =>
-        cleanupFailures.push(cleanupError),
-    );
-    if (cleanupFailures.length === 0) throw error;
+    const failures = await runCleanupSteps([
+        () => input.sandbox?.dispose(),
+        ...commonSteps(input, false),
+    ]);
+    if (failures.length === 0) throw error;
     throw new AggregateError(
-        [error, ...cleanupFailures],
+        [error, ...failures],
         `Extension ${input.extensionId} sandbox activation failed and candidate cleanup was incomplete.`,
     );
 }
 
-export async function disposeSandboxGeneration(input: {
-    config?: ExtensionConfigRuntime;
-    database: ExtensionDatabaseRuntime;
-    processes: ExtensionProcessRuntime;
-    runtimeDirectory: string;
-    sandbox: ExtensionSandboxHost;
-    workerDelegate: ExtensionWorkerRuntime;
-    workerExecute: ExtensionWorkerRuntime;
-    workerProcesses: ExtensionWorkerProcessControl;
-}): Promise<void> {
-    const failures: unknown[] = [];
-    await input.sandbox.dispose().catch((error) => failures.push(error));
-    try {
-        input.database.closeAll();
-    } catch (error) {
-        failures.push(error);
-    }
-    try {
-        input.config?.close();
-    } catch (error) {
-        failures.push(error);
-    }
-    await input.processes.closeAll().catch((error) => failures.push(error));
-    await input.workerDelegate.closeAll().catch((error) => failures.push(error));
-    await input.workerExecute.closeAll().catch((error) => failures.push(error));
-    await input.workerProcesses.closeAll().catch((error) => failures.push(error));
-    await rm(input.runtimeDirectory, { force: true, recursive: true }).catch((error) =>
-        failures.push(error),
-    );
-    if (failures.length === 1) throw failures[0];
-    if (failures.length > 1)
-        throw new AggregateError(failures, "Extension sandbox generation cleanup failed.");
+export async function disposeSandboxGeneration(
+    input: CommonCleanupInput & { sandbox: ExtensionSandboxHost },
+): Promise<void> {
+    const failures = await runCleanupSteps([
+        () => input.sandbox.dispose(),
+        ...commonSteps(input, true),
+    ]);
+    throwFailures(failures, "Extension sandbox generation cleanup failed.");
 }

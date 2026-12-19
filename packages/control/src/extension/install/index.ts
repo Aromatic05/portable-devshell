@@ -261,7 +261,14 @@ export class ExtensionInstallService {
     }
 
     async remove(id: string, purge = false): Promise<ExtensionRemoveResult> {
-        if (BUILTIN_EXTENSION_IDS.has(id)) throw builtinRemoveError(id);
+        if (BUILTIN_EXTENSION_IDS.has(id)) {
+            throw createRemoteError({
+                code: controlErrorCodes.extensionAccessDenied,
+                details: { extensionId: id, operation: "remove" },
+                message: `Extension ${id} is a builtin and cannot be removed; disable it instead.`,
+                retryable: false,
+            });
+        }
         const release = await this.#acquireOperation(id);
         try {
             return await this.#remove(id, purge);
@@ -275,28 +282,18 @@ export class ExtensionInstallService {
         await this.#host.waitForDrain(id);
         await this.#host.forget(id);
         const failures: unknown[] = [];
-        await rm(join(this.#paths.codeRoot, id), {
-            force: true,
-            recursive: true,
-        }).catch((error) => failures.push(error));
-        await rm(join(this.#paths.runtimeRoot, id), {
-            force: true,
-            recursive: true,
-        }).catch((error) => failures.push(error));
-        if (purge) {
-            await rm(this.#paths.stateDirectory(id), {
-                force: true,
-                recursive: true,
-            }).catch((error) => failures.push(error));
-            await rm(this.#paths.dataDirectory(id), {
-                force: true,
-                recursive: true,
-            }).catch((error) => failures.push(error));
-            if (this.#onPurgeExtension !== undefined) {
-                await Promise.resolve(this.#onPurgeExtension(id)).catch((error) =>
-                    failures.push(error),
-                );
-            }
+        const dirs = [
+            join(this.#paths.codeRoot, id),
+            join(this.#paths.runtimeRoot, id),
+            ...(purge ? [this.#paths.stateDirectory(id), this.#paths.dataDirectory(id)] : []),
+        ];
+        for (const dir of dirs) {
+            await rm(dir, { force: true, recursive: true }).catch((error) => failures.push(error));
+        }
+        if (purge && this.#onPurgeExtension !== undefined) {
+            await Promise.resolve(this.#onPurgeExtension(id)).catch((error) =>
+                failures.push(error),
+            );
         }
         if (failures.length === 1) throw failures[0];
         if (failures.length > 1) {
@@ -307,15 +304,6 @@ export class ExtensionInstallService {
         }
         return { id, purged: purge, removed: true };
     }
-}
-
-function builtinRemoveError(id: string): Error {
-    return createRemoteError({
-        code: controlErrorCodes.extensionAccessDenied,
-        details: { extensionId: id, operation: "remove" },
-        message: `Extension ${id} is a builtin and cannot be removed; disable it instead.`,
-        retryable: false,
-    });
 }
 
 async function readStagedManifest(directory: string): Promise<ExtensionManifest> {

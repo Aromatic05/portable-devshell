@@ -13,8 +13,7 @@ import {
     type ControlObjectSpec,
 } from "@portable-devshell/shared";
 
-import { requireRecord } from "./Record.js";
-import { installOfficialExtensionInControl } from "./CatalogInstall.js";
+import { installOfficialExtensionInControl, requireRecord } from "./CatalogInstall.js";
 import type {
     CliCommandPort,
     ExtensionControlPort,

@@ -176,29 +176,21 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             "Extension sandbox memory watch interval",
         );
 
+        const acceptance = (kind: string) => () =>
+            this.#faulted ??
+            (this.#closing ? new Error(`Extension sandbox stopped accepting ${kind}.`) : undefined);
+
         this.#processes = new ExtensionSandboxProcessBridge({
-            acceptanceError: () =>
-                this.#faulted ??
-                (this.#closing
-                    ? new Error("Extension sandbox stopped accepting processes.")
-                    : undefined),
+            acceptanceError: acceptance("processes"),
             capability: options.processes,
             send: (message) => this.#send(message),
         });
         this.#workerProcesses = new ExtensionSandboxWorkerProcessBridge({
-            acceptanceError: () =>
-                this.#faulted ??
-                (this.#closing
-                    ? new Error("Extension sandbox stopped accepting Worker processes.")
-                    : undefined),
+            acceptanceError: acceptance("Worker processes"),
             capability: options.workerProcesses,
         });
         this.#sessions = new ExtensionSandboxWorkerSessions({
-            acceptanceError: () =>
-                this.#faulted ??
-                (this.#closing
-                    ? new Error("Extension sandbox stopped accepting Worker sessions.")
-                    : undefined),
+            acceptanceError: acceptance("Worker sessions"),
             delegate: options.workerDelegate,
             execute: options.workerExecute,
             send: (message) => this.#send(message),
@@ -386,30 +378,20 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
                     this.#fault(error);
                 }, this.#initializationTimeoutMs);
                 const onReady = (message: ExtensionSandboxToHostMessage) => {
+                    if (message.type !== "ready" && message.type !== "initError") return;
+                    if (this.#readyTimer !== undefined) clearTimeout(this.#readyTimer);
+                    this.#readyTimer = undefined;
+                    port.off("message", onReady);
+                    this.#readySettled = true;
+                    this.#readyReject = undefined;
                     if (message.type === "ready") {
-                        if (this.#readyTimer !== undefined) {
-                            clearTimeout(this.#readyTimer);
-                        }
-                        this.#readyTimer = undefined;
-                        port.off("message", onReady);
-                        this.#readySettled = true;
-                        this.#readyReject = undefined;
                         this.#watchdog.scheduleHealthCheck();
                         resolve(message.descriptor);
                         return;
                     }
-                    if (message.type === "initError") {
-                        if (this.#readyTimer !== undefined) {
-                            clearTimeout(this.#readyTimer);
-                        }
-                        this.#readyTimer = undefined;
-                        port.off("message", onReady);
-                        this.#readySettled = true;
-                        const error = deserializeSandboxError(message.error);
-                        this.#readyReject = undefined;
-                        reject(error);
-                        this.#fault(error);
-                    }
+                    const error = deserializeSandboxError(message.error);
+                    reject(error);
+                    this.#fault(error);
                 };
                 port.on("message", onReady);
             });

@@ -14,7 +14,7 @@ import {
 } from "@portable-devshell/shared";
 
 import { ControlWebRtcBridge } from "../../../control/src/server/web/WebRtc.ts";
-import { PeerTrustAuthority } from "../../../control/src/server/peer/Trust.ts";
+import { PeerTrustAuthority } from "../../../control/src/server/peer/Coordinator.ts";
 import {
     TuiDirectTerminalClient,
     type TuiDirectLinkMode,

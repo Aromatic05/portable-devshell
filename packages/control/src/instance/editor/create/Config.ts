@@ -1,10 +1,6 @@
 import {
-    ConfigInputError,
     configInputError,
-    controlErrorCodes,
-    createRemoteError,
     defaultConfigNormalizeContext,
-    formatConfigPath,
     normalizeConfigInstanceDraft,
     parseConfigInstanceDraft,
     resolveRemoteInstanceAcl,
@@ -19,6 +15,7 @@ import { randomUUID } from "node:crypto";
 import { globSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
+import { readConfigInput } from "../../../config/Public.js";
 
 const unixProviders = [
     "local",
@@ -69,31 +66,21 @@ export function normalizeInstanceCreateDraft(
     platform = process.platform,
     options: { readonly assignId?: boolean } = {},
 ): ControlInstanceConfig {
-    try {
+    return readConfigInput(() => {
         const draft = parseConfigInstanceDraft(params);
-        if (draft.id !== undefined) {
-            throw configInputError(
-                "semantic",
-                ["id"],
-                "config.instance.internalField",
-                "is managed by Control",
-            );
-        }
-        if (draft.createdAt !== undefined) {
-            throw configInputError(
-                "semantic",
-                ["createdAt"],
-                "config.instance.internalField",
-                "is managed by Control",
-            );
-        }
-        if (draft.reverseInviteReservation !== undefined) {
-            throw configInputError(
-                "semantic",
-                ["reverseInviteReservation"],
-                "config.instance.internalField",
-                "is assigned by Invite enrollment",
-            );
+        for (const [field, reason] of [
+            ["id", "is managed by Control"],
+            ["createdAt", "is managed by Control"],
+            ["reverseInviteReservation", "is assigned by Invite enrollment"],
+        ] as const) {
+            if (draft[field] !== undefined) {
+                throw configInputError(
+                    "semantic",
+                    [field],
+                    "config.instance.internalField",
+                    reason,
+                );
+            }
         }
         if (!listInstanceCreateProviders(platform).includes(draft.provider)) {
             throw configInputError(
@@ -122,20 +109,7 @@ export function normalizeInstanceCreateDraft(
             createdAt: new Date().toISOString(),
             ...(options.assignId === true ? { id: randomUUID() } : {}),
         });
-    } catch (error) {
-        if (!(error instanceof ConfigInputError)) throw error;
-        throw createRemoteError({
-            code: controlErrorCodes.configInvalid,
-            cause: error,
-            details: {
-                fieldPath: formatConfigPath(error.issue.path),
-                issueCode: error.issue.code,
-                phase: error.issue.phase,
-            },
-            message: error.message,
-            retryable: false,
-        });
-    }
+    });
 }
 
 export function summarizeInstanceCreate(instance: ControlInstanceConfig): InstanceCreateSummary {

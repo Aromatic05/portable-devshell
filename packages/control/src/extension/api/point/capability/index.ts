@@ -260,43 +260,44 @@ export function validateCapabilityObjectBinding(
 }
 
 function invocationScope(inv: CodeObjectInvocationContext) {
-    const entryInstance = inv.entryInstance ?? inv.instance;
     return {
-        ...(inv.allowedExtensions === undefined
-            ? {}
-            : { allowedExtensions: [...inv.allowedExtensions] }),
-        ...(inv.ctxId === undefined ? {} : { ctxId: inv.ctxId }),
-        ...(entryInstance === undefined ? {} : { entryInstance }),
-        ...(inv.instance === undefined ? {} : { instance: inv.instance }),
-        ...(inv.instanceId === undefined ? {} : { instanceId: inv.instanceId }),
+        ...Input.compact({
+            allowedExtensions:
+                inv.allowedExtensions === undefined ? undefined : [...inv.allowedExtensions],
+            ctxId: inv.ctxId,
+            entryInstance: inv.entryInstance ?? inv.instance,
+            instance: inv.instance,
+            instanceId: inv.instanceId,
+            workspace: inv.workspace,
+        }),
         localOwner: inv.localOwner,
         requestId: inv.requestId,
-        ...(inv.workspace === undefined ? {} : { workspace: inv.workspace }),
     };
 }
 
 function serializeContext(inv: CodeObjectInvocationContext): Record<string, ExtensionJsonValue> {
     return {
-        ...(inv.allowedExtensions === undefined
-            ? {}
-            : { allowedExtensions: [...inv.allowedExtensions] }),
+        ...Input.compact({
+            allowedExtensions:
+                inv.allowedExtensions === undefined ? undefined : [...inv.allowedExtensions],
+            autoRemote: inv.autoRemote === true ? true : undefined,
+            ctxId: inv.ctxId,
+            entryInstance: inv.entryInstance,
+            hasInstanceReference: inv.instanceReference === undefined ? undefined : true,
+            hasIo: inv.io === undefined ? undefined : true,
+            hasResolveInstanceTarget: inv.resolveInstanceTarget === undefined ? undefined : true,
+            hasSecretStore: inv.secretStore === undefined ? undefined : true,
+            instance: inv.instance,
+            instanceId: inv.instanceId,
+            peer: inv.peer,
+            remoteAccess: inv.remoteAccess,
+            workingDirectory: inv.workingDirectory,
+            workspace: inv.workspace,
+        }),
         audience: inv.audience,
-        ...(inv.autoRemote === true ? { autoRemote: true } : {}),
-        ...(inv.ctxId === undefined ? {} : { ctxId: inv.ctxId }),
-        ...(inv.entryInstance === undefined ? {} : { entryInstance: inv.entryInstance }),
-        ...(inv.instanceReference === undefined ? {} : { hasInstanceReference: true }),
-        ...(inv.io === undefined ? {} : { hasIo: true }),
-        ...(inv.resolveInstanceTarget === undefined ? {} : { hasResolveInstanceTarget: true }),
-        ...(inv.secretStore === undefined ? {} : { hasSecretStore: true }),
-        ...(inv.instance === undefined ? {} : { instance: inv.instance }),
-        ...(inv.instanceId === undefined ? {} : { instanceId: inv.instanceId }),
         localOwner: inv.localOwner,
         parentCallId: inv.parentCallId,
-        ...(inv.peer === undefined ? {} : { peer: inv.peer }),
-        ...(inv.remoteAccess === undefined ? {} : { remoteAccess: inv.remoteAccess }),
         requestId: inv.requestId,
-        ...(inv.workingDirectory === undefined ? {} : { workingDirectory: inv.workingDirectory }),
-        ...(inv.workspace === undefined ? {} : { workspace: inv.workspace }),
     };
 }
 
@@ -358,41 +359,42 @@ function readInvocationContext(
                   return { instance, ...(workspace === undefined ? {} : { workspace }) };
               }
             : undefined;
-    return Object.freeze({
-        ...(allowedExtensions === undefined ? {} : { allowedExtensions }),
-        audience: audience as CodeObjectAudience,
-        ...(record.autoRemote === true ? { autoRemote: true } : {}),
-        ...(typeof record.ctxId === "string" ? { ctxId: record.ctxId } : {}),
-        ...(typeof record.entryInstance === "string"
-            ? { entryInstance: record.entryInstance }
-            : {}),
-        ...(typeof record.instance === "string" ? { instance: record.instance } : {}),
-        ...(typeof record.instanceId === "string" ? { instanceId: record.instanceId } : {}),
-        ...(instanceReference === undefined ? {} : { instanceReference }),
-        ...(record.hasIo === true ? { io: createSandboxIo(sandboxContext) } : {}),
-        localOwner: record.localOwner,
-        parentCallId: Input.string(record.parentCallId, "parentCallId"),
-        ...(record.peer === "cli" ||
+    const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+    const peer: CodeObjectInvocationContext["peer"] =
+        record.peer === "cli" ||
         record.peer === "mcp" ||
         record.peer === "tui" ||
         record.peer === "web"
-            ? { peer: record.peer }
-            : {}),
-        ...(typeof record.remoteAccess === "boolean" ? { remoteAccess: record.remoteAccess } : {}),
+            ? record.peer
+            : undefined;
+    return Object.freeze<CodeObjectInvocationContext>({
+        ...Input.compact({
+            allowedExtensions,
+            autoRemote: record.autoRemote === true ? true : undefined,
+            ctxId: str(record.ctxId),
+            entryInstance: str(record.entryInstance),
+            instance: str(record.instance),
+            instanceId: str(record.instanceId),
+            instanceReference,
+            io: record.hasIo === true ? createSandboxIo(sandboxContext) : undefined,
+            peer,
+            remoteAccess:
+                typeof record.remoteAccess === "boolean" ? record.remoteAccess : undefined,
+            resolveInstanceTarget,
+            secretStore:
+                record.hasSecretStore === true &&
+                hasCapabilityHostInterface(sandboxContext.extensionId, "secret.store")
+                    ? async (request: ExtensionJsonValue) =>
+                          (await sandboxContext.requestInterface("secret.store", request)) ?? null
+                    : undefined,
+            workingDirectory: str(record.workingDirectory),
+            workspace: str(record.workspace),
+        }),
+        audience: audience as CodeObjectAudience,
+        localOwner: record.localOwner,
+        parentCallId: Input.string(record.parentCallId, "parentCallId"),
         requestId: Input.string(record.requestId, "requestId"),
-        ...(resolveInstanceTarget === undefined ? {} : { resolveInstanceTarget }),
-        ...(record.hasSecretStore === true &&
-        hasCapabilityHostInterface(sandboxContext.extensionId, "secret.store")
-            ? {
-                  secretStore: async (request: ExtensionJsonValue) =>
-                      (await sandboxContext.requestInterface("secret.store", request)) ?? null,
-              }
-            : {}),
         signal,
-        ...(typeof record.workingDirectory === "string"
-            ? { workingDirectory: record.workingDirectory }
-            : {}),
-        ...(typeof record.workspace === "string" ? { workspace: record.workspace } : {}),
     });
 }
 
@@ -518,4 +520,4 @@ function createInterfacePort(
     });
 }
 
-import { hasCapabilityHostInterface } from "./HostGrants.js";
+import { hasCapabilityHostInterface } from "./Guard.js";

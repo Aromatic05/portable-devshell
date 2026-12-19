@@ -1,11 +1,25 @@
 import { join } from "node:path";
 
-import { createRemoteError, type WorkerArtifactApi } from "@portable-devshell/shared";
+import {
+    createRemoteError,
+    type EffectiveSecurityMode,
+    type WorkerArtifactApi,
+} from "@portable-devshell/shared";
 
 import { artifactBlake3 } from "./Hash.js";
 import { ArtifactHostPayloadStore } from "./PayloadStore.js";
 import { ArtifactHostReceiveStore } from "./ReceiveStore.js";
-import type { ArtifactHostAccessContext, ArtifactHostBridgeOptions } from "./Model.js";
+
+export interface ArtifactHostAccessContext {
+    authorityInstance: string;
+    provider: string;
+    securityMode: EffectiveSecurityMode;
+}
+
+export interface ArtifactHostBridgeOptions {
+    homeDirectory: string;
+    storageDir: string;
+}
 
 export class ArtifactHostBridge {
     readonly #payloads: ArtifactHostPayloadStore;
@@ -93,5 +107,3 @@ export class ArtifactHostBridge {
         return await artifactBlake3(bytes);
     }
 }
-
-export type { ArtifactHostAccessContext, ArtifactHostBridgeOptions } from "./Model.js";

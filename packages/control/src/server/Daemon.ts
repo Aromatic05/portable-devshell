@@ -9,6 +9,7 @@ import {
     ControlPidFile,
     ControlSocketFile,
     Fs,
+    KeyedMutex,
 } from "@portable-devshell/shared";
 
 import { Control } from "../Control.js";
@@ -30,7 +31,7 @@ export class ControlDaemon {
     readonly #pidFile: ControlPidFile;
     readonly #control: Control;
     readonly #socketFile: ControlSocketFile;
-    #operationTail: Promise<void> = Promise.resolve();
+    readonly #lock = new KeyedMutex();
     #started = false;
 
     constructor(options: ControlDaemonOptions = {}) {
@@ -108,12 +109,7 @@ export class ControlDaemon {
     }
 
     async #runExclusive<T>(factory: () => Promise<T>): Promise<T> {
-        const operation = this.#operationTail.then(factory, factory);
-        this.#operationTail = operation.then(
-            () => undefined,
-            () => undefined,
-        );
-        return await operation;
+        return await this.#lock.run("lifecycle", factory);
     }
 }
 

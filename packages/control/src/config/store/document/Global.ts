@@ -17,28 +17,10 @@ export class ControlGlobalTomlDocument {
     }
 
     decode(document: ConfigTomlDocument): ConfigGlobalDraft {
-        const record = Input.record(document, "config", () =>
-            configInputError("parse", [], "config.document.object", "must be an object"),
-        );
-        const version = readDocumentVersion(record.version);
-        if (version !== 2) {
-            throw configInputError(
-                "parse",
-                ["version"],
-                "config.document.versionUnsupported",
-                "must be 2",
-            );
-        }
-        if (record.instances !== undefined) {
-            throw configInputError(
-                "parse",
-                ["instances"],
-                "config.document.legacyInstances",
-                "is not supported; move instances into ~/.devshell/control/instances/*.toml",
-            );
-        }
-        const { version: _version, ...config } = record;
-        assertRegisteredGlobalDomains(config, this.#registry);
+        const config = readVersionedTomlRecord(document, 2);
+        const unknown = Object.keys(config).find((key) => !this.#registry.has(key));
+        if (unknown !== undefined)
+            throw configInputError("parse", [unknown], "config.field.unknown", "is not supported");
         return parseConfigGlobalDraft(config);
     }
 
@@ -98,17 +80,14 @@ export class ControlGlobalTomlDocument {
     }
 }
 
-function assertRegisteredGlobalDomains(
-    config: Record<string, unknown>,
-    registry: ConfigRegistry,
-): void {
-    const unknown = Object.keys(config).find((key) => !registry.has(key));
-    if (unknown === undefined) return;
-    throw configInputError("parse", [unknown], "config.field.unknown", "is not supported");
-}
-
-function readDocumentVersion(value: unknown): number {
-    if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+export function readVersionedTomlRecord(
+    document: ConfigTomlDocument,
+    expectedVersion: number,
+): Record<string, unknown> {
+    const record = Input.record(document, "config", () =>
+        configInputError("parse", [], "config.document.object", "must be an object"),
+    );
+    if (typeof record.version !== "number" || !Number.isSafeInteger(record.version)) {
         throw configInputError(
             "parse",
             ["version"],
@@ -116,5 +95,14 @@ function readDocumentVersion(value: unknown): number {
             "must be an integer",
         );
     }
-    return value;
+    if (record.version !== expectedVersion) {
+        throw configInputError(
+            "parse",
+            ["version"],
+            "config.document.versionUnsupported",
+            `must be ${expectedVersion}`,
+        );
+    }
+    const { version: _version, ...rest } = record;
+    return rest;
 }

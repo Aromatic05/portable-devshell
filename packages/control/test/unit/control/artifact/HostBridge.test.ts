@@ -7,7 +7,7 @@ import type { ArtifactPayloadDescriptor } from "@portable-devshell/shared";
 import { ObjectRegistry } from "../../../../src/object/Public.ts";
 
 import { ArtifactHostBridge } from "../../../../src/artifact/host/index.ts";
-import { type ArtifactHostAccessContext } from "../../../../src/artifact/host/Model.ts";
+import { type ArtifactHostAccessContext } from "../../../../src/artifact/host/index.ts";
 import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
 
 function context(overrides?: Partial<ArtifactHostAccessContext>): ArtifactHostAccessContext {

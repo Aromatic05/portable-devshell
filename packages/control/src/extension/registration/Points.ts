@@ -20,8 +20,7 @@ import {
     toolCallReviewSandboxCodec,
     toolCallRewriteSandboxCodec,
 } from "../api/point/toolcall/Sandbox.js";
-import { tuiPagesExtensionPointDefinition } from "../api/point/tui/Declaration.js";
-import { tuiPagesSandboxCodec } from "../api/point/tui/Sandbox.js";
+import { tuiPagesExtensionPointDefinition, tuiPagesSandboxCodec } from "../api/point/tui/index.js";
 import {
     webApplicationsExtensionPointDefinition,
     webPagesExtensionPointDefinition,

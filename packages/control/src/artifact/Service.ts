@@ -63,33 +63,26 @@ export class ArtifactService implements ArtifactApi {
             storageDir: options.storageDir,
         });
         this.#recordStore = new ArtifactRecordStore(this.#objectRegistry);
-        this.#shareService = new ArtifactShareService({
-            recordEvent: (instance, type, data) => this.#recordEvent(instance, type, data),
+        const shared = {
+            recordEvent: (instance: string, type: ArtifactEventType, data?: JsonValue) =>
+                this.#recordEvent(instance, type, data),
             recordStore: this.#recordStore,
             resolveEndpoint: options.resolveEndpoint,
-            ...(options.resolveInstanceId === undefined
-                ? {}
-                : { resolveInstanceId: options.resolveInstanceId }),
-            ...(options.resolveInstanceName === undefined
-                ? {}
-                : { resolveInstanceName: options.resolveInstanceName }),
-            shareUrl: options.shareUrl,
+            ...Input.compact({
+                resolveInstanceId: options.resolveInstanceId,
+                resolveInstanceName: options.resolveInstanceName,
+            }),
             terminalHistoryLimit,
+        };
+        this.#shareService = new ArtifactShareService({
+            ...shared,
+            shareUrl: options.shareUrl,
         });
         this.#transferService = new ArtifactTransferService({
+            ...shared,
             chunkBytes,
             directTransfer: options.directTransfer,
-            recordEvent: (instance, type, data) => this.#recordEvent(instance, type, data),
-            recordStore: this.#recordStore,
-            resolveEndpoint: options.resolveEndpoint,
-            ...(options.resolveInstanceId === undefined
-                ? {}
-                : { resolveInstanceId: options.resolveInstanceId }),
-            ...(options.resolveInstanceName === undefined
-                ? {}
-                : { resolveInstanceName: options.resolveInstanceName }),
             schedule: options.schedule,
-            terminalHistoryLimit,
         });
     }
 
@@ -372,3 +365,4 @@ interface ArtifactServiceOptions {
     storageDir: string;
     terminalHistoryLimit?: number;
 }
+import { Input } from "@portable-devshell/shared";

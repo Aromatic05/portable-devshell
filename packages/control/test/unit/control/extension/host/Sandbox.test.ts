@@ -32,7 +32,7 @@ import { toRemoteErrorBody } from "@portable-devshell/shared";
 
 import { ExtensionDatabaseCapabilityControl } from "../../../../../src/extension/api/cap/database/index.ts";
 import { createToolCallRewriteSandboxBinding } from "../../../../../src/extension/api/point/toolcall/Sandbox.ts";
-import { createTuiPageSandboxBinding } from "../../../../../src/extension/api/point/tui/Sandbox.ts";
+import { createTuiPageSandboxBinding } from "../../../../../src/extension/api/point/tui/index.ts";
 import {
     createWebApplicationSandboxBinding,
     createWebPageSandboxBinding,

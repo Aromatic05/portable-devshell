@@ -7,6 +7,32 @@ import {
     type ControlConfig,
 } from "@portable-devshell/shared";
 
+function configInputToRemoteError(
+    error: ConfigInputError,
+    code: string = controlErrorCodes.configInvalid,
+) {
+    return createRemoteError({
+        code,
+        cause: error,
+        details: {
+            fieldPath: formatConfigPath(error.issue.path),
+            issueCode: error.issue.code,
+            phase: error.issue.phase,
+        },
+        message: error.message,
+        retryable: false,
+    });
+}
+
+export function readConfigInput<T>(read: () => T): T {
+    try {
+        return read();
+    } catch (error) {
+        if (!(error instanceof ConfigInputError)) throw error;
+        throw configInputToRemoteError(error);
+    }
+}
+
 export class ControlConfigValidator {
     validate(config: ControlConfig): ControlConfig {
         try {
@@ -14,17 +40,7 @@ export class ControlConfigValidator {
         } catch (error) {
             if (isStructuredConfigError(error)) throw error;
             if (error instanceof ConfigInputError) {
-                throw createRemoteError({
-                    code: controlErrorCodes.configValidationFailed,
-                    cause: error,
-                    details: {
-                        fieldPath: formatConfigPath(error.issue.path),
-                        phase: error.issue.phase,
-                        issueCode: error.issue.code,
-                    },
-                    message: error.message,
-                    retryable: false,
-                });
+                throw configInputToRemoteError(error, controlErrorCodes.configValidationFailed);
             }
             throw createRemoteError({
                 code: controlErrorCodes.configValidationFailed,

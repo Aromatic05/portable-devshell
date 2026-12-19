@@ -66,7 +66,7 @@ import type { ReverseDirectHost } from "./reverse/DirectHost.js";
 import type { ReverseIngress } from "./reverse/Ingress.js";
 import { createPeerControlObject, type PeerCoordinator } from "./peer/index.js";
 
-export interface ServerControlObjectOptions {
+interface ServerControlObjectOptions {
     activeExtensions?: () => readonly string[] | Promise<readonly string[]>;
     createMobilePair?: () => JsonValue | Promise<JsonValue>;
     degradedServices?: () => readonly string[] | Promise<readonly string[]>;
@@ -240,15 +240,20 @@ export class ControlRouteRegistry {
         }
         this.#overview = options.overview;
         const objectCore = this.#objectCore;
+        const downgradeDeps = {
+            objectCore,
+            ...Input.compact({
+                contexts: options.contexts,
+                resolveContextEntryInstance: options.resolveContextEntryInstance,
+            }),
+        };
         const registered = registerControlObjects(objectCore, [
             createServerControlObject({
                 activeExtensions: options.activeExtensions,
                 createMobilePair: options.createMobilePair,
                 degradedServices: options.controlDegradedServices,
                 instanceCount: () => options.instances.list().length,
-                ...(options.instanceLoadFailures === undefined
-                    ? {}
-                    : { instanceLoadFailures: options.instanceLoadFailures }),
+                ...Input.compact({ instanceLoadFailures: options.instanceLoadFailures }),
                 isRuntimeStale: options.isRuntimeStale,
                 ready: options.controlReady ?? (() => true),
                 restart: options.restart,
@@ -256,12 +261,8 @@ export class ControlRouteRegistry {
                 shutdown: options.shutdown,
             }),
             createAuthControlObject({
+                ...downgradeDeps,
                 approvals: options.oauthApprovals ?? (() => undefined),
-                ...(options.contexts === undefined ? {} : { contexts: options.contexts }),
-                objectCore,
-                ...(options.resolveContextEntryInstance === undefined
-                    ? {}
-                    : { resolveContextEntryInstance: options.resolveContextEntryInstance }),
                 status:
                     options.mcpStatus ??
                     (() => ({ running: false, reason: "MCP runtime is disabled." })),
@@ -299,9 +300,7 @@ export class ControlRouteRegistry {
                 configuredInstances: options.configuredInstances,
                 create: options.instanceCreate,
                 editor: options.instanceEditor,
-                ...(options.instanceEnvStore === undefined
-                    ? {}
-                    : { envStore: options.instanceEnvStore }),
+                ...Input.compact({ envStore: options.instanceEnvStore }),
                 objectRegistry: objectCore.registry,
                 registry: options.instances,
             }),
@@ -374,18 +373,7 @@ export class ControlRouteRegistry {
                                 return owner;
                             return downgradeOwnerPrincipal(
                                 owner,
-                                resolveDowngradeSpace(String(selector), {
-                                    ...(options.contexts === undefined
-                                        ? {}
-                                        : { contexts: options.contexts }),
-                                    objectCore,
-                                    ...(options.resolveContextEntryInstance === undefined
-                                        ? {}
-                                        : {
-                                              resolveContextEntryInstance:
-                                                  options.resolveContextEntryInstance,
-                                          }),
-                                }).space,
+                                resolveDowngradeSpace(String(selector), downgradeDeps).space,
                             );
                         };
                         const left = new Map(
@@ -446,28 +434,19 @@ export class ControlRouteRegistry {
                 : createExtensionControlObject(options.extension, {
                       ...options.extensionState,
                       cliCommands: options.cliCommands,
-                      ...(options.configuredDefaultInstance === undefined
-                          ? {}
-                          : { configuredDefault: options.configuredDefaultInstance }),
                       instances: options.instances,
-                      ...(options.tuiPages === undefined ? {} : { tuiPages: options.tuiPages }),
-                      ...(options.webApplications === undefined
-                          ? {}
-                          : { webApplications: options.webApplications }),
-                      ...(options.webPages === undefined ? {} : { webPages: options.webPages }),
+                      ...Input.compact({
+                          configuredDefault: options.configuredDefaultInstance,
+                          tuiPages: options.tuiPages,
+                          webApplications: options.webApplications,
+                          webPages: options.webPages,
+                      }),
                   }),
         ]);
         this.#disposeObjectHandlers = registered.dispose;
         this.#objectPort = createObjectRouteModule({
             objectCore,
-            resolveDowngradeSpace: (asSpace) =>
-                resolveDowngradeSpace(asSpace, {
-                    ...(options.contexts === undefined ? {} : { contexts: options.contexts }),
-                    objectCore,
-                    ...(options.resolveContextEntryInstance === undefined
-                        ? {}
-                        : { resolveContextEntryInstance: options.resolveContextEntryInstance }),
-                }),
+            resolveDowngradeSpace: (asSpace) => resolveDowngradeSpace(asSpace, downgradeDeps),
             subscriptions: registered.subscriptions,
         });
         this.#hosts = this.#build();
@@ -501,12 +480,12 @@ export class ControlRouteRegistry {
         const descriptors = this.#options.instances.list();
         const opt = this.#options;
         const downgradeDeps = {
-            ...(opt.contexts === undefined ? {} : { contexts: opt.contexts }),
             instances: opt.instances,
             objectCore: this.#objectCore,
-            ...(opt.resolveContextEntryInstance === undefined
-                ? {}
-                : { resolveContextEntryInstance: opt.resolveContextEntryInstance }),
+            ...Input.compact({
+                contexts: opt.contexts,
+                resolveContextEntryInstance: opt.resolveContextEntryInstance,
+            }),
         };
         const definitions: ControlHostDefinition[] = [
             {
@@ -522,12 +501,10 @@ export class ControlRouteRegistry {
                         : [
                               createCliRouteModule(opt.cliCommands, {
                                   ...downgradeDeps,
-                                  ...(opt.configuredDefaultInstance === undefined
-                                      ? {}
-                                      : { configuredDefault: opt.configuredDefaultInstance }),
-                                  ...(opt.modelCommands === undefined
-                                      ? {}
-                                      : { modelCommands: opt.modelCommands }),
+                                  ...Input.compact({
+                                      configuredDefault: opt.configuredDefaultInstance,
+                                      modelCommands: opt.modelCommands,
+                                  }),
                               }),
                           ]),
                 ]),

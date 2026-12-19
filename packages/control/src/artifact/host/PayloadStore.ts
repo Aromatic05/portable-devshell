@@ -23,7 +23,7 @@ import {
 
 import { createArtifactDirectoryArchive } from "../Archive.js";
 import { artifactHashFile, createArtifactHasher } from "./Hash.js";
-import type { ArtifactHostAccessContext } from "./Model.js";
+import type { ArtifactHostAccessContext } from "./index.js";
 
 const RECORD_VERSION = 1;
 const MAX_READ_BYTES = 1024 * 1024;
@@ -314,50 +314,32 @@ export class ArtifactHostPayloadStore {
 }
 
 function inferArtifactMediaType(filePath: string): string {
-    switch (extname(filePath).toLowerCase()) {
-        case ".png":
-            return "image/png";
-        case ".jpg":
-        case ".jpeg":
-            return "image/jpeg";
-        case ".webp":
-            return "image/webp";
-        case ".gif":
-            return "image/gif";
-        case ".svg":
-            return "image/svg+xml";
-        case ".pdf":
-            return "application/pdf";
-        case ".json":
-            return "application/json";
-        case ".md":
-            return "text/markdown; charset=utf-8";
-        case ".txt":
-        case ".log":
-            return "text/plain; charset=utf-8";
-        case ".csv":
-            return "text/csv; charset=utf-8";
-        case ".html":
-        case ".htm":
-            return "text/html; charset=utf-8";
-        case ".mp4":
-            return "video/mp4";
-        case ".mp3":
-            return "audio/mpeg";
-        case ".wav":
-            return "audio/wav";
-        case ".zip":
-            return "application/zip";
-        case ".tar":
-            return "application/x-tar";
-        case ".gz":
-            return "application/gzip";
-        case ".zst":
-            return "application/zstd";
-        default:
-            return "application/octet-stream";
-    }
+    return ARTIFACT_MEDIA_TYPES[extname(filePath).toLowerCase()] ?? "application/octet-stream";
 }
+
+const ARTIFACT_MEDIA_TYPES: Record<string, string> = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".svg": "image/svg+xml",
+    ".pdf": "application/pdf",
+    ".json": "application/json",
+    ".md": "text/markdown; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".log": "text/plain; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".mp4": "video/mp4",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".zip": "application/zip",
+    ".tar": "application/x-tar",
+    ".gz": "application/gzip",
+    ".zst": "application/zstd",
+};
 
 async function resolveSourcePath(
     rawPath: string,
@@ -396,7 +378,8 @@ async function resolveSourcePath(
                 "Workspace-restricted host access requires a local authority instance.",
             );
         }
-        if (!isWithin(workspace, canonical)) {
+        const rel = relative(workspace, canonical);
+        if (rel !== "" && (rel.startsWith(`..${sep}`) || rel === ".." || isAbsolute(rel))) {
             throw artifactError(
                 "artifact.hostPathDenied",
                 "Host source path is outside the authorized instance workspace.",
@@ -461,11 +444,6 @@ function requireName(path: string): string {
         throw artifactError("artifact.directoryUnsafe", "Host source has no usable file name.");
     }
     return name;
-}
-
-function isWithin(root: string, candidate: string): boolean {
-    const child = relative(root, candidate);
-    return child === "" || (!child.startsWith(`..${sep}`) && child !== ".." && !isAbsolute(child));
 }
 
 function validateId(value: string): void {

@@ -12,9 +12,6 @@ import {
     sortOperationalAlerts,
 } from "./collector/Policy.js";
 import type {
-    OperationalOverviewApprovalPort,
-    OperationalOverviewInstanceCollectorPort,
-    OperationalOverviewRegistryPort,
     OperationalOverviewRuntime,
     OperationalOverviewRuntimeOptions,
     OperationalOverviewSystemCollectorPort,
@@ -24,22 +21,12 @@ const activityLimit = 20;
 
 export class OperationalOverviewService implements OperationalOverviewRuntime {
     #inFlight?: Promise<OperationalOverview>;
-    readonly #instanceCollector: OperationalOverviewInstanceCollectorPort;
-    readonly #instances: OperationalOverviewRegistryPort;
-    readonly #now: () => Date;
-    readonly #oauthApprovals: () => OperationalOverviewApprovalPort | undefined;
-    readonly #processId: () => number;
+    readonly #options: OperationalOverviewRuntimeOptions;
     readonly #systemCollector: OperationalOverviewSystemCollectorPort;
-    readonly #uptimeSeconds: () => number;
 
     constructor(options: OperationalOverviewRuntimeOptions) {
-        this.#instanceCollector = options.instanceCollector;
-        this.#instances = options.instances;
-        this.#now = options.now ?? (() => new Date());
-        this.#oauthApprovals = options.oauthApprovals ?? (() => undefined);
-        this.#processId = options.processId ?? (() => process.pid);
+        this.#options = options;
         this.#systemCollector = options.systemCollector ?? new OperationalOverviewSystemCollector();
-        this.#uptimeSeconds = options.uptimeSeconds ?? (() => process.uptime());
     }
 
     async read(): Promise<OperationalOverview> {
@@ -58,14 +45,14 @@ export class OperationalOverviewService implements OperationalOverviewRuntime {
     }
 
     async #collect(): Promise<OperationalOverview> {
-        const now = this.#now();
+        const now = this.#options.now?.() ?? new Date();
         const [collections, systemResult, oauthResult] = await Promise.all([
             Promise.all(
-                this.#instances
+                this.#options.instances
                     .list()
                     .map(
                         async (descriptor) =>
-                            await this.#instanceCollector.collect(descriptor, now),
+                            await this.#options.instanceCollector.collect(descriptor, now),
                     ),
             ),
             this.#collectSystem(),
@@ -92,9 +79,12 @@ export class OperationalOverviewService implements OperationalOverviewRuntime {
             activity,
             alerts,
             controller: {
-                pid: this.#processId(),
+                pid: this.#options.processId?.() ?? process.pid,
                 ...(systemResult.system === undefined ? {} : { system: systemResult.system }),
-                uptimeSeconds: Math.max(0, Math.floor(this.#uptimeSeconds())),
+                uptimeSeconds: Math.max(
+                    0,
+                    Math.floor(this.#options.uptimeSeconds?.() ?? process.uptime()),
+                ),
             },
             counts: {
                 failedCalls24h: collections.reduce(
@@ -134,7 +124,7 @@ export class OperationalOverviewService implements OperationalOverviewRuntime {
         alerts: OperationalOverviewAlert[];
         count: number;
     }> {
-        const approvals = this.#oauthApprovals();
+        const approvals = this.#options.oauthApprovals?.();
         if (approvals === undefined) {
             return { alerts: [], count: 0 };
         }

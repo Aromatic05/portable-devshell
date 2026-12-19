@@ -153,12 +153,12 @@ export class ReverseIngress {
             );
             this.#unregisterRoutes.push(
                 server.registerRawRoute("post", enrollCommitPath, async (request, response) => {
-                    await this.#handleEnrollCommit(request, response);
+                    await this.#handleEnrollDecision(request, response, "commit");
                 }),
             );
             this.#unregisterRoutes.push(
                 server.registerRawRoute("post", enrollAbortPath, async (request, response) => {
-                    await this.#handleEnrollAbort(request, response);
+                    await this.#handleEnrollDecision(request, response, "abort");
                 }),
             );
             this.#unregisterRoutes.push(
@@ -299,7 +299,11 @@ export class ReverseIngress {
         }
     }
 
-    async #handleEnrollCommit(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    async #handleEnrollDecision(
+        request: IncomingMessage,
+        response: ServerResponse,
+        action: "commit" | "abort",
+    ): Promise<void> {
         try {
             const body = await readJsonBody(request);
             if (
@@ -309,32 +313,14 @@ export class ReverseIngress {
             ) {
                 throw createRemoteError({
                     code: runtimeErrorCodes.reverseDeviceCodeInvalid,
-                    message: "enroll-commit requires commitToken.",
+                    message: `enroll-${action} requires commitToken.`,
                     retryable: false,
                 });
             }
-            const result = await this.#credentials.commitInviteEnrollment(body.commitToken);
-            sendJson(response, 200, result);
-        } catch (error) {
-            sendGatewayError(response, error);
-        }
-    }
-
-    async #handleEnrollAbort(request: IncomingMessage, response: ServerResponse): Promise<void> {
-        try {
-            const body = await readJsonBody(request);
-            if (
-                !Input.isRecord(body) ||
-                typeof body.commitToken !== "string" ||
-                body.commitToken.length === 0
-            ) {
-                throw createRemoteError({
-                    code: runtimeErrorCodes.reverseDeviceCodeInvalid,
-                    message: "enroll-abort requires commitToken.",
-                    retryable: false,
-                });
-            }
-            const result = await this.#credentials.abortInviteEnrollment(body.commitToken);
+            const result =
+                action === "commit"
+                    ? await this.#credentials.commitInviteEnrollment(body.commitToken)
+                    : await this.#credentials.abortInviteEnrollment(body.commitToken);
             sendJson(response, 200, result);
         } catch (error) {
             sendGatewayError(response, error);

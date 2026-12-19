@@ -1,4 +1,3 @@
-import type { InstanceRegistry } from "../Registry.js";
 import {
     applyConfigInstancePatch,
     canRebuildWorker,
@@ -15,15 +14,11 @@ import {
 } from "@portable-devshell/shared";
 
 import type { Instance } from "@portable-devshell/core";
-import type { ObjectRegistry } from "../../object/Api.js";
-import type { InstanceMcpRuntimePort } from "../Mcp.js";
-import { type ConfigEngine } from "../../config/engine/index.js";
 import type { ConfigRuntimeChangeSet } from "../../config/engine/Api.js";
 
 import type { InstanceEditorCoordinatorOptions } from "./Options.js";
 import type { InstanceRetirementCoordinator } from "./retirement/index.js";
 import type { InstanceCleanupDebt, InstanceCleanupStatus } from "./retirement/Debt.js";
-import { closeDescriptorResourcesBestEffort } from "./retirement/State.js";
 
 type InstanceConfig = ControlConfig["instances"][number];
 type InstanceDescriptor = Instance | undefined;
@@ -45,29 +40,19 @@ export interface InstanceConfigUpdatePlan {
 }
 
 export class InstanceReconfigurationCoordinator {
-    readonly #createRuntimeInstance: InstanceEditorCoordinatorOptions["createRuntimeInstance"];
-    readonly #engine: ConfigEngine;
-    readonly #objectRegistry: ObjectRegistry;
-    readonly #instanceRegistry: InstanceRegistry;
+    readonly #options: InstanceEditorCoordinatorOptions;
     readonly #pendingRetirements = new WeakMap<Instance, Promise<void>>();
-    readonly #mcp?: InstanceMcpRuntimePort;
     readonly #retirement: InstanceRetirementCoordinator;
     readonly #cleanup: InstanceCleanupDebt;
-    readonly #finalizeRuntimeInstance: InstanceEditorCoordinatorOptions["finalizeRuntimeInstance"];
 
     constructor(
         options: InstanceEditorCoordinatorOptions,
         retirement: InstanceRetirementCoordinator,
         cleanup: InstanceCleanupDebt,
     ) {
-        this.#createRuntimeInstance = options.createRuntimeInstance;
-        this.#engine = options.engine;
-        this.#objectRegistry = options.objectRegistry;
-        this.#instanceRegistry = options.instanceRegistry;
-        this.#mcp = options.mcp;
+        this.#options = options;
         this.#retirement = retirement;
         this.#cleanup = cleanup;
-        this.#finalizeRuntimeInstance = options.finalizeRuntimeInstance;
     }
 
     async createUpdatePlan(
@@ -78,13 +63,13 @@ export class InstanceReconfigurationCoordinator {
             (entry) => entry.name === request.instanceName,
         );
         if (existing === undefined) throw missingInstance(request.instanceName);
-        const instance = this.#engine.readInput(() =>
+        const instance = this.#options.engine.readInput(() =>
             normalizeConfigInstanceDraft(applyConfigInstancePatch(existing, request.patch)),
         );
         if (!existing.enabled && instance.enabled) {
             await this.#cleanup.assertInstanceCleanupSettled(existing.name, false);
         }
-        const descriptor = this.#instanceRegistry.get(request.instanceName);
+        const descriptor = this.#options.instanceRegistry.get(request.instanceName);
         const rebuildRequired =
             descriptor !== undefined &&
             instance.enabled &&
@@ -212,19 +197,23 @@ export class InstanceReconfigurationCoordinator {
     }
 
     async updateInstanceConfig(params: JsonValue | undefined): Promise<JsonValue> {
-        const request = this.#engine.readInput(() => parseConfigUpdateInstanceRequest(params));
+        const request = this.#options.engine.readInput(() =>
+            parseConfigUpdateInstanceRequest(params),
+        );
         await this.#cleanup.assertInstanceCleanupSettled(request.instanceName);
-        const committed = await this.#engine.runExclusive(
+        const committed = await this.#options.engine.runExclusive(
             async () => await this.#updateInstanceConfig(params),
         );
         return await this.#completeCommittedUpdate(committed);
     }
 
     async #updateInstanceConfig(params: JsonValue | undefined): Promise<CommittedInstanceUpdate> {
-        const request = this.#engine.readInput(() => parseConfigUpdateInstanceRequest(params));
-        const currentConfig = this.#engine.current;
+        const request = this.#options.engine.readInput(() =>
+            parseConfigUpdateInstanceRequest(params),
+        );
+        const currentConfig = this.#options.engine.current;
         const plan = await this.createUpdatePlan(request, currentConfig);
-        const nextConfig = this.#engine.validateConfig({
+        const nextConfig = this.#options.engine.validateConfig({
             ...currentConfig,
             instances: currentConfig.instances.map((entry) =>
                 entry.name === request.instanceName ? plan.instance : entry,
@@ -247,7 +236,7 @@ export class InstanceReconfigurationCoordinator {
                 },
             );
             return {
-                result: this.#engine.finalizeApplyResult(
+                result: this.#options.engine.finalizeApplyResult(
                     currentConfig,
                     nextConfig,
                     [{ kind: "instance.updated", target: request.instanceName }],
@@ -263,22 +252,22 @@ export class InstanceReconfigurationCoordinator {
     }
 
     async enableInstance(params: JsonValue | undefined): Promise<JsonValue> {
-        const { instanceName } = this.#engine.readInput(() =>
+        const { instanceName } = this.#options.engine.readInput(() =>
             parseConfigInstanceTargetRequest(params),
         );
         await this.#cleanup.assertInstanceCleanupSettled(instanceName);
-        const committed = await this.#engine.runExclusive(
+        const committed = await this.#options.engine.runExclusive(
             async () => await this.#setInstanceEnabled(instanceName, true),
         );
         return await this.#completeCommittedUpdate(committed);
     }
 
     async disableInstance(params: JsonValue | undefined): Promise<JsonValue> {
-        const { instanceName } = this.#engine.readInput(() =>
+        const { instanceName } = this.#options.engine.readInput(() =>
             parseConfigInstanceTargetRequest(params),
         );
         await this.#cleanup.assertInstanceCleanupSettled(instanceName);
-        const committed = await this.#engine.runExclusive(
+        const committed = await this.#options.engine.runExclusive(
             async () => await this.#setInstanceEnabled(instanceName, false),
         );
         return await this.#completeCommittedUpdate(committed);
@@ -288,19 +277,19 @@ export class InstanceReconfigurationCoordinator {
         instanceName: string,
         enabled: boolean,
     ): Promise<CommittedInstanceUpdate> {
-        const currentConfig = this.#engine.current;
+        const currentConfig = this.#options.engine.current;
         const existing = currentConfig.instances.find((entry) => entry.name === instanceName);
         if (existing === undefined) throw missingInstance(instanceName);
         const instance = normalizeConfigInstanceDraft(
             applyConfigInstancePatch(existing, { enabled }),
         );
-        const nextConfig = this.#engine.validateConfig({
+        const nextConfig = this.#options.engine.validateConfig({
             ...currentConfig,
             instances: currentConfig.instances.map((entry) =>
                 entry.name === instanceName ? instance : entry,
             ),
         });
-        const descriptor = this.#instanceRegistry.get(instanceName);
+        const descriptor = this.#options.instanceRegistry.get(instanceName);
         const preparedDescriptor = this.#prepareInstanceDescriptor(instance, descriptor, false);
         await this.#cleanup.assertInstanceCleanupSettled(instanceName, false);
         const release = this.#cleanup.reserveCommittedCleanup(instanceName);
@@ -317,7 +306,7 @@ export class InstanceReconfigurationCoordinator {
                 runtimeChanges: { instanceAuth: false, mcp: false, web: false },
             });
             return {
-                result: this.#engine.finalizeApplyResult(currentConfig, nextConfig, [
+                result: this.#options.engine.finalizeApplyResult(currentConfig, nextConfig, [
                     {
                         kind: enabled ? "instance.enabled" : "instance.disabled",
                         target: instanceName,
@@ -356,7 +345,7 @@ export class InstanceReconfigurationCoordinator {
                 input.runtimeChanges.mcp ||
                 input.runtimeChanges.web;
             hotApplied = runtimeChanged
-                ? await this.#engine.applyRuntimeOrRestore(
+                ? await this.#options.engine.applyRuntimeOrRestore(
                       input.currentConfig,
                       input.nextConfig,
                       input.runtimeChanges,
@@ -376,12 +365,12 @@ export class InstanceReconfigurationCoordinator {
         } catch (error) {
             const failures: unknown[] = [error];
             if (hotApplied) {
-                await this.#engine
+                await this.#options.engine
                     .rollbackRuntime(input.nextConfig, input.currentConfig, input.runtimeChanges)
                     .catch((rollbackError) => failures.push(rollbackError));
             }
-            if (this.#engine.current !== input.currentConfig) {
-                await this.#engine
+            if (this.#options.engine.current !== input.currentConfig) {
+                await this.#options.engine
                     .persist(input.currentConfig)
                     .catch((rollbackError) => failures.push(rollbackError));
             }
@@ -397,10 +386,9 @@ export class InstanceReconfigurationCoordinator {
                     failures.push(rollbackError);
                 }
             } else if (input.preparedDescriptor !== undefined) {
-                await closeDescriptorResourcesBestEffort(
-                    input.preparedDescriptor,
-                    this.#finalizeRuntimeInstance,
-                ).catch((rollbackError) => failures.push(rollbackError));
+                await this.#options
+                    .finalizeRuntimeInstance(input.preparedDescriptor)
+                    .catch((rollbackError) => failures.push(rollbackError));
             }
             if (failures.length === 1) throw error;
             throw new AggregateError(
@@ -418,49 +406,47 @@ export class InstanceReconfigurationCoordinator {
         const failures: unknown[] = [];
         let restored: Instance | undefined;
         if (descriptor === undefined || !descriptor.lifecycle.active) {
-            const current = this.#instanceRegistry.get(existing.name);
+            const current = this.#options.instanceRegistry.get(existing.name);
             if (current !== undefined)
-                await this.#instanceRegistry
+                await this.#options.instanceRegistry
                     .remove(existing.name, current, () =>
-                        this.#objectRegistry.notify("instance", "registry"),
+                        this.#options.objectRegistry.notify("instance", "registry"),
                     )
                     .catch((error) => failures.push(error));
             if (existing.enabled) {
                 try {
-                    restored = this.#createRuntimeInstance(existing);
-                    this.#instanceRegistry.add(restored);
+                    restored = this.#options.createRuntimeInstance(existing);
+                    this.#options.instanceRegistry.add(restored);
                 } catch (error) {
                     failures.push(error);
                 }
             }
         } else {
             try {
-                const current = this.#instanceRegistry.get(existing.name);
+                const current = this.#options.instanceRegistry.get(existing.name);
                 if (current !== undefined && current !== descriptor) {
-                    await this.#instanceRegistry.remove(existing.name, current, () =>
-                        this.#objectRegistry.notify("instance", "registry"),
+                    await this.#options.instanceRegistry.remove(existing.name, current, () =>
+                        this.#options.objectRegistry.notify("instance", "registry"),
                     );
                 }
                 descriptor.update(existing);
-                if (this.#instanceRegistry.get(existing.name) !== descriptor)
-                    this.#instanceRegistry.add(descriptor);
+                if (this.#options.instanceRegistry.get(existing.name) !== descriptor)
+                    this.#options.instanceRegistry.add(descriptor);
                 restored = descriptor;
             } catch (error) {
                 failures.push(error);
             }
         }
-        this.#objectRegistry.notify("instance", "registry");
+        this.#options.objectRegistry.notify("instance", "registry");
         if (preparedDescriptor !== undefined && preparedDescriptor !== restored) {
-            await closeDescriptorResourcesBestEffort(
-                preparedDescriptor,
-                this.#finalizeRuntimeInstance,
-            ).catch((error) => failures.push(error));
+            await this.#options
+                .finalizeRuntimeInstance(preparedDescriptor)
+                .catch((error) => failures.push(error));
         }
         if (descriptor !== undefined && !descriptor.lifecycle.active && descriptor !== restored) {
-            await closeDescriptorResourcesBestEffort(
-                descriptor,
-                this.#finalizeRuntimeInstance,
-            ).catch((error) => failures.push(error));
+            await this.#options
+                .finalizeRuntimeInstance(descriptor)
+                .catch((error) => failures.push(error));
         }
         if (failures.length > 0)
             throw new AggregateError(failures, `Failed to restore instance ${existing.name}.`);
@@ -473,7 +459,7 @@ export class InstanceReconfigurationCoordinator {
     ): Instance | undefined {
         if (!instance.enabled) return undefined;
         if (descriptor === undefined || rebuildRequired)
-            return this.#createRuntimeInstance(instance);
+            return this.#options.createRuntimeInstance(instance);
         return undefined;
     }
 
@@ -486,8 +472,10 @@ export class InstanceReconfigurationCoordinator {
     ): Promise<void> {
         if (!instance.enabled) {
             if (descriptor !== undefined) {
-                const pending = this.#instanceRegistry.detach(instance.name, descriptor, () =>
-                    this.#objectRegistry.notify("instance", "registry"),
+                const pending = this.#options.instanceRegistry.detach(
+                    instance.name,
+                    descriptor,
+                    () => this.#options.objectRegistry.notify("instance", "registry"),
                 )?.retirement;
                 if (pending !== undefined) this.#pendingRetirements.set(descriptor, pending);
             }
@@ -495,29 +483,29 @@ export class InstanceReconfigurationCoordinator {
         }
         if (descriptor === undefined) {
             if (preparedDescriptor !== undefined) {
-                this.#instanceRegistry.add(preparedDescriptor);
-                this.#objectRegistry.notify("instance", "registry");
+                this.#options.instanceRegistry.add(preparedDescriptor);
+                this.#options.objectRegistry.notify("instance", "registry");
             }
             return;
         }
         if (rebuildRequired) {
             if (preparedDescriptor === undefined)
                 throw new Error(`Missing prepared descriptor for ${instance.name}.`);
-            const pending = this.#instanceRegistry.detach(instance.name, descriptor, () =>
-                this.#objectRegistry.notify("instance", "registry"),
+            const pending = this.#options.instanceRegistry.detach(instance.name, descriptor, () =>
+                this.#options.objectRegistry.notify("instance", "registry"),
             )?.retirement;
             if (pending !== undefined) this.#pendingRetirements.set(descriptor, pending);
             return;
         }
         descriptor.update(instance);
-        this.#objectRegistry.notify("instance", "registry");
+        this.#options.objectRegistry.notify("instance", "registry");
     }
 
     async syncMcpEndpoint(instanceName: string): Promise<void> {
-        if (this.#mcp === undefined) return;
-        const config = this.#engine.current;
+        if (this.#options.mcp === undefined) return;
+        const config = this.#options.engine.current;
         const instance = config.instances.find((entry) => entry.name === instanceName);
-        const descriptor = this.#instanceRegistry.get(instanceName);
+        const descriptor = this.#options.instanceRegistry.get(instanceName);
         if (
             !config.mcp.enabled ||
             instance === undefined ||
@@ -525,10 +513,10 @@ export class InstanceReconfigurationCoordinator {
             !instance.mcp.enabled ||
             descriptor === undefined
         ) {
-            this.#mcp.unregisterInstance(instanceName);
+            this.#options.mcp.unregisterInstance(instanceName);
             return;
         }
-        this.#mcp.registerInstance(instanceName, instance.mcp.auth);
+        this.#options.mcp.registerInstance(instanceName, instance.mcp.auth);
     }
 
     async #persistInstanceConfig(
@@ -537,15 +525,12 @@ export class InstanceReconfigurationCoordinator {
         currentDescriptor: InstanceDescriptor,
     ): Promise<void> {
         try {
-            await this.#engine.persist(config);
+            await this.#options.engine.persist(config);
         } catch (error) {
             if (preparedDescriptor === undefined || preparedDescriptor === currentDescriptor)
                 throw error;
             try {
-                await closeDescriptorResourcesBestEffort(
-                    preparedDescriptor,
-                    this.#finalizeRuntimeInstance,
-                );
+                await this.#options.finalizeRuntimeInstance(preparedDescriptor);
             } catch (cleanupError) {
                 throw new AggregateError(
                     [error, cleanupError],
@@ -583,7 +568,8 @@ export class InstanceReconfigurationCoordinator {
                 failures.push(error);
             }
             if (stopped) {
-                await closeDescriptorResourcesBestEffort(descriptor, this.#finalizeRuntimeInstance)
+                await this.#options
+                    .finalizeRuntimeInstance(descriptor)
                     .then(() => this.#cleanup.releaseDescriptor(existing.name))
                     .catch((error) => failures.push(error));
             }
@@ -597,41 +583,37 @@ export class InstanceReconfigurationCoordinator {
             descriptor !== preparedDescriptor
         ) {
             if (failures.length > 0) {
-                await closeDescriptorResourcesBestEffort(
-                    preparedDescriptor,
-                    this.#finalizeRuntimeInstance,
-                ).catch((error) => failures.push(error));
-                await closeDescriptorResourcesBestEffort(
-                    descriptor,
-                    this.#finalizeRuntimeInstance,
-                ).catch((error) => failures.push(error));
+                await this.#options
+                    .finalizeRuntimeInstance(preparedDescriptor)
+                    .catch((error) => failures.push(error));
+                await this.#options
+                    .finalizeRuntimeInstance(descriptor)
+                    .catch((error) => failures.push(error));
                 return failures;
             }
             try {
-                this.#instanceRegistry.add(preparedDescriptor);
-                this.#objectRegistry.notify("instance", "registry");
+                this.#options.instanceRegistry.add(preparedDescriptor);
+                this.#options.objectRegistry.notify("instance", "registry");
                 await this.syncMcpEndpoint(existing.name);
             } catch (error) {
                 failures.push(error);
-                if (this.#instanceRegistry.get(existing.name) === preparedDescriptor) {
-                    await this.#instanceRegistry
+                if (this.#options.instanceRegistry.get(existing.name) === preparedDescriptor) {
+                    await this.#options.instanceRegistry
                         .remove(existing.name, preparedDescriptor, () =>
-                            this.#objectRegistry.notify("instance", "registry"),
+                            this.#options.objectRegistry.notify("instance", "registry"),
                         )
                         .catch((cleanupError) => failures.push(cleanupError));
                     await this.syncMcpEndpoint(existing.name).catch((cleanupError) =>
                         failures.push(cleanupError),
                     );
                 }
-                await closeDescriptorResourcesBestEffort(
-                    preparedDescriptor,
-                    this.#finalizeRuntimeInstance,
-                ).catch((cleanupError) => failures.push(cleanupError));
+                await this.#options
+                    .finalizeRuntimeInstance(preparedDescriptor)
+                    .catch((cleanupError) => failures.push(cleanupError));
             }
-            await closeDescriptorResourcesBestEffort(
-                descriptor,
-                this.#finalizeRuntimeInstance,
-            ).catch((error) => failures.push(error));
+            await this.#options
+                .finalizeRuntimeInstance(descriptor)
+                .catch((error) => failures.push(error));
         }
         return failures;
     }

@@ -27,6 +27,31 @@ const ARTIFACT_IMAGE_PAYLOAD_TTL_MS = 5 * 60 * 1000;
 
 const MAX_ARTIFACT_IMAGE_CHUNK_BYTES = 1024 * 1024;
 
+const EXT_BY_MEDIA: Record<ArtifactImageMediaType, "gif" | "jpg" | "png" | "webp"> = {
+    "image/gif": "gif",
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+};
+const MEDIA_BY_EXT: Record<"gif" | "jpg" | "png" | "webp", ArtifactImageMediaType> = {
+    gif: "image/gif",
+    jpg: "image/jpeg",
+    png: "image/png",
+    webp: "image/webp",
+};
+
+function assertImageSize(bytes: number): void {
+    if (bytes <= 0) throw unsupported("Artifact image source is empty.");
+    if (bytes > MAX_ARTIFACT_IMAGE_BYTES) {
+        throw createRemoteError({
+            code: artifactErrorCodes.imageTooLarge,
+            details: { bytes, maxBytes: MAX_ARTIFACT_IMAGE_BYTES },
+            message: `Artifact image exceeds the ${MAX_ARTIFACT_IMAGE_BYTES}-byte limit.`,
+            retryable: false,
+        });
+    }
+}
+
 export class ArtifactImageService {
     readonly #chunkBytes: number;
     readonly #resolveEndpoint: (
@@ -60,20 +85,7 @@ export class ArtifactImageService {
         bytes: Buffer,
         mediaType?: ArtifactImageMediaType,
     ): Promise<ArtifactImageContent> {
-        if (bytes.length <= 0) {
-            throw unsupported("Artifact image source is empty.");
-        }
-        if (bytes.length > MAX_ARTIFACT_IMAGE_BYTES) {
-            throw createRemoteError({
-                code: artifactErrorCodes.imageTooLarge,
-                details: {
-                    bytes: bytes.length,
-                    maxBytes: MAX_ARTIFACT_IMAGE_BYTES,
-                },
-                message: `Artifact image exceeds the ${MAX_ARTIFACT_IMAGE_BYTES}-byte limit.`,
-                retryable: false,
-            });
-        }
+        assertImageSize(bytes.length);
         const detected = detectArtifactImageMediaType(bytes.subarray(0, 16));
         if (mediaType !== undefined && mediaType !== detected) {
             throw unsupported(
@@ -105,20 +117,7 @@ export class ArtifactImageService {
             if (opened.descriptor.type === "directoryArchive") {
                 throw unsupported("Artifact image source must be a file or byte artifact.");
             }
-            if (opened.descriptor.payloadBytes <= 0) {
-                throw unsupported("Artifact image source is empty.");
-            }
-            if (opened.descriptor.payloadBytes > MAX_ARTIFACT_IMAGE_BYTES) {
-                throw createRemoteError({
-                    code: artifactErrorCodes.imageTooLarge,
-                    details: {
-                        bytes: opened.descriptor.payloadBytes,
-                        maxBytes: MAX_ARTIFACT_IMAGE_BYTES,
-                    },
-                    message: `Artifact image exceeds the ${MAX_ARTIFACT_IMAGE_BYTES}-byte limit.`,
-                    retryable: false,
-                });
-            }
+            assertImageSize(opened.descriptor.payloadBytes);
 
             const bytes = await this.#readPayload(
                 endpoint,
@@ -295,7 +294,7 @@ export class ArtifactImageStore {
 
     async persist(bytes: Buffer, mediaType: ArtifactImageMediaType): Promise<ArtifactImageContent> {
         const blake3 = await artifactBlake3(bytes);
-        const imageRef = `${blake3}.${extensionForMediaType(mediaType)}`;
+        const imageRef = `${blake3}.${EXT_BY_MEDIA[mediaType]}`;
         const directory = join(this.#root, blake3.slice(0, 2));
         const path = join(directory, imageRef);
         await mkdir(directory, { mode: 0o700, recursive: true });
@@ -394,7 +393,7 @@ export class ArtifactImageStore {
         if (actualBlake3 !== parsed.blake3) {
             throw unavailable(imageRef, "Stored artifact image failed its content hash check.");
         }
-        return result(parsed.blake3, imageRef, mediaTypeForExtension(parsed.extension), bytes);
+        return result(parsed.blake3, imageRef, MEDIA_BY_EXT[parsed.extension], bytes);
     }
 }
 
@@ -415,32 +414,6 @@ function parseImageRef(imageRef: string): {
         blake3: match[1]!,
         extension: match[2]! as "gif" | "jpg" | "png" | "webp",
     };
-}
-
-function extensionForMediaType(mediaType: ArtifactImageMediaType): "gif" | "jpg" | "png" | "webp" {
-    switch (mediaType) {
-        case "image/gif":
-            return "gif";
-        case "image/jpeg":
-            return "jpg";
-        case "image/png":
-            return "png";
-        case "image/webp":
-            return "webp";
-    }
-}
-
-function mediaTypeForExtension(extension: "gif" | "jpg" | "png" | "webp"): ArtifactImageMediaType {
-    switch (extension) {
-        case "gif":
-            return "image/gif";
-        case "jpg":
-            return "image/jpeg";
-        case "png":
-            return "image/png";
-        case "webp":
-            return "image/webp";
-    }
 }
 
 function result(
