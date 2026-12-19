@@ -219,9 +219,14 @@ export function createConfigSectionControlObjects(
                     id: "config.instance",
                     kind: "control",
                     methods: [
-                        { name: "get", visibility: "owner" },
-                        { mutating: true, name: "update", visibility: "owner" },
-                        { name: "schema", visibility: "owner" },
+                        { maintenanceWhenDisabled: true, name: "get", visibility: "owner" },
+                        {
+                            maintenanceWhenDisabled: true,
+                            mutating: true,
+                            name: "update",
+                            visibility: "owner",
+                        },
+                        { maintenanceWhenDisabled: true, name: "schema", visibility: "owner" },
                     ],
                     scope: "control",
                 },
@@ -255,7 +260,10 @@ export function createConfigSectionControlObjects(
                     }
                     if (method === "update")
                         return await service.updateConfig({
-                            instance: { name, patch: Input.isRecord(input) ? input : {} },
+                            instance: {
+                                instanceName: name,
+                                patch: Input.record(input, "config.instance.update"),
+                            },
                         });
                     throw Errors.invalidTarget(`Unsupported config.instance method: ${method}`);
                 },

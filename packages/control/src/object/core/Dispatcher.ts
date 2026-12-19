@@ -364,7 +364,7 @@ export class ObjectDispatcher {
     ): ResolveResult {
         if (parsed.kind === "control") {
             const mount = view.controlObjects.get(parsed.objectId);
-            if (!mount || (mount.object.status !== "active" && mount.object.status !== "error")) {
+            if (!mount) {
                 return fail(
                     principal.effectiveSpace.kind !== "root"
                         ? this.#deny(
@@ -728,7 +728,7 @@ const mkControlHandle = (
     freezeCompact<ObjectHandle>({
         allowedMethods: mount.allowedMethods,
         definitionId: mount.object.definitionId,
-        disabledMaintenanceFacet: mount.object.status === "error" || undefined,
+        disabledMaintenanceFacet: mount.object.status !== "active" || undefined,
         kind: "control",
         objectId: mount.object.objectId,
         path,

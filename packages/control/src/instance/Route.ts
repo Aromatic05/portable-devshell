@@ -43,23 +43,31 @@ export function createInstanceConfigControlObject(
                 definition: {
                     id: "instance-bundle",
                     kind: "instance-bundle",
-                    maintenanceWhenDisabled: true,
                     methods: [
-                        { name: "get", visibility: "owner" },
-                        { mutating: true, name: "enable", visibility: "owner" },
+                        { maintenanceWhenDisabled: true, name: "get", visibility: "owner" },
+                        {
+                            maintenanceWhenDisabled: true,
+                            mutating: true,
+                            name: "enable",
+                            visibility: "owner",
+                        },
                         { mutating: true, name: "disable", visibility: "owner" },
                     ],
                     scope: "instance",
                 },
                 handler: async (handle, method) => {
-                    const name = handle.path.slice("/instances/".length);
+                    const instanceName = handle.objectId;
                     if (method === "get") {
-                        const found = readInstances(options).find((item) => item.name === name);
-                        if (!found) throw Errors.invalidTarget(`Instance not found: ${name}`);
+                        const found = readInstances(options).find(
+                            (item) => item.name === instanceName,
+                        );
+                        if (!found)
+                            throw Errors.invalidTarget(`Instance not found: ${instanceName}`);
                         return found as unknown as JsonValue;
                     }
-                    if (method === "enable") return await editor().enableInstance({ name });
-                    if (method === "disable") return await editor().disableInstance({ name });
+                    if (method === "enable") return await editor().enableInstance({ instanceName });
+                    if (method === "disable")
+                        return await editor().disableInstance({ instanceName });
                     throw Errors.invalidTarget(`Unknown instance method: ${method}`);
                 },
             },

@@ -161,6 +161,38 @@ test("reload flags unapplied instance changes and preserves a pending restart", 
     assert.partialDeepStrictEqual(await reload(), { restartControlRequired: true });
 });
 
+test("instance objects update configuration and retain owner maintenance after disable", async (t) => {
+    const { dispatcher, instances } = await createFactory(t);
+    const path = "/instances/dev-local";
+    const configPath = `/config${path}`;
+    await dispatcher.invoke(OWNER, configPath, "update", { description: "updated" });
+    const instance = instances.registry.get("dev-local")!;
+    const stop = t.mock.method(instance, "stopWorkerForDisable", async () => {});
+    await dispatcher.invoke(OWNER, path, "disable", {});
+    assert.equal(stop.mock.callCount(), 1);
+    assert.equal(instances.registry.get("dev-local"), undefined);
+    assert.partialDeepStrictEqual(await dispatcher.invoke(OWNER, path, "get", {}), { enabled: false });
+    assert.partialDeepStrictEqual(await dispatcher.invoke(OWNER, configPath, "get", {}), {
+        description: "updated",
+        enabled: false,
+    });
+    assert.equal(dispatcher.explain(OWNER, path, "disable").allowed, false);
+    await dispatcher.invoke(OWNER, path, "enable", {});
+    assert.ok(instances.registry.get("dev-local"));
+});
+
+test("disabled extension nodes expose only owner maintenance operations", async (t) => {
+    const { dispatcher, registry } = await createFactory(t);
+    const path = "/extensions/example";
+    registry.upsertControlObject(path, "extension.node", "disabled", "state");
+    assert.deepEqual(dispatcher.describeObject(OWNER, path)!.methods.map((m) => m.name), [
+        "get",
+        "enable",
+        "remove",
+    ]);
+    assert.equal(dispatcher.explain(OWNER, path, "reload").allowed, false);
+});
+
 test("Factory isolates live worker catalogs and resolves the workspace from the calling space", async (t) => {
     const { state, instances, dispatcher, registry } = await createFactory(t, ["alpha", "beta"]);
     const worker = new Endpoint({ host: "alpha" });

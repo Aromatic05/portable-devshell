@@ -6,6 +6,7 @@ import { Errors } from "./Errors.js";
 export type ControlObjectVisibility = "caller" | "context" | "owner" | "public";
 
 export interface ControlObjectMethodDescriptor {
+    readonly maintenanceWhenDisabled?: boolean;
     readonly mutating?: boolean;
     readonly name: string;
     readonly visibility: ControlObjectVisibility;
@@ -38,7 +39,6 @@ export interface ControlObjectMethodSpec {
 export interface ControlObjectDefinitionSpec {
     readonly id: string;
     readonly kind: "context" | "control" | "instance-bundle";
-    readonly maintenanceWhenDisabled?: boolean;
     readonly methods: readonly ControlObjectMethodDescriptor[];
     readonly scope: "context" | "control" | "instance";
 }
