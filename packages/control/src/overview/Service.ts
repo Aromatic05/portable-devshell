@@ -1,9 +1,6 @@
 import type { OperationalOverview, OperationalOverviewAlert } from "@portable-devshell/shared";
 
-import {
-    OperationalOverviewSystemCollector,
-    type OperationalOverviewSystemCollection,
-} from "./collector/System.js";
+import { OperationalOverviewSystemCollector } from "./collector/System.js";
 import {
     createCollectionFailure,
     isAttentionSnapshot,
@@ -11,35 +8,18 @@ import {
     readOperationalHealth,
     sortOperationalAlerts,
 } from "./collector/Policy.js";
-import type {
-    OperationalOverviewApprovalPort,
-    OperationalOverviewInstanceCollectorPort,
-    OperationalOverviewRegistryPort,
-    OperationalOverviewRuntime,
-    OperationalOverviewRuntimeOptions,
-    OperationalOverviewSystemCollectorPort,
-} from "./Api.js";
+import type { OperationalOverviewApi, OperationalOverviewRuntimeOptions } from "./Api.js";
 
 const activityLimit = 20;
 
-export class OperationalOverviewService implements OperationalOverviewRuntime {
+export class OperationalOverviewService implements OperationalOverviewApi {
     #inFlight?: Promise<OperationalOverview>;
-    readonly #instanceCollector: OperationalOverviewInstanceCollectorPort;
-    readonly #instances: OperationalOverviewRegistryPort;
-    readonly #now: () => Date;
-    readonly #oauthApprovals: () => OperationalOverviewApprovalPort | undefined;
-    readonly #processId: () => number;
-    readonly #systemCollector: OperationalOverviewSystemCollectorPort;
-    readonly #uptimeSeconds: () => number;
+    readonly #options: OperationalOverviewRuntimeOptions;
+    readonly #systemCollector: NonNullable<OperationalOverviewRuntimeOptions["systemCollector"]>;
 
     constructor(options: OperationalOverviewRuntimeOptions) {
-        this.#instanceCollector = options.instanceCollector;
-        this.#instances = options.instances;
-        this.#now = options.now ?? (() => new Date());
-        this.#oauthApprovals = options.oauthApprovals ?? (() => undefined);
-        this.#processId = options.processId ?? (() => process.pid);
+        this.#options = options;
         this.#systemCollector = options.systemCollector ?? new OperationalOverviewSystemCollector();
-        this.#uptimeSeconds = options.uptimeSeconds ?? (() => process.uptime());
     }
 
     async read(): Promise<OperationalOverview> {
@@ -58,17 +38,20 @@ export class OperationalOverviewService implements OperationalOverviewRuntime {
     }
 
     async #collect(): Promise<OperationalOverview> {
-        const now = this.#now();
+        const now = this.#options.now?.() ?? new Date();
         const [collections, systemResult, oauthResult] = await Promise.all([
             Promise.all(
-                this.#instances
+                this.#options.instances
                     .list()
                     .map(
                         async (descriptor) =>
-                            await this.#instanceCollector.collect(descriptor, now),
+                            await this.#options.instanceCollector.collect(descriptor, now),
                     ),
             ),
-            this.#collectSystem(),
+            this.#systemCollector.collect().catch((error: unknown) => ({
+                alerts: [createCollectionFailure(undefined, "controller resources", error)],
+                system: undefined,
+            })),
             this.#collectOAuthApprovals(),
         ]);
         const alerts = collections.flatMap((collection) => collection.alerts);
@@ -92,9 +75,12 @@ export class OperationalOverviewService implements OperationalOverviewRuntime {
             activity,
             alerts,
             controller: {
-                pid: this.#processId(),
+                pid: this.#options.processId?.() ?? process.pid,
                 ...(systemResult.system === undefined ? {} : { system: systemResult.system }),
-                uptimeSeconds: Math.max(0, Math.floor(this.#uptimeSeconds())),
+                uptimeSeconds: Math.max(
+                    0,
+                    Math.floor(this.#options.uptimeSeconds?.() ?? process.uptime()),
+                ),
             },
             counts: {
                 failedCalls24h: collections.reduce(
@@ -117,24 +103,11 @@ export class OperationalOverviewService implements OperationalOverviewRuntime {
         };
     }
 
-    async #collectSystem(): Promise<{
-        alerts: OperationalOverviewAlert[];
-        system?: OperationalOverviewSystemCollection["system"];
-    }> {
-        try {
-            return await this.#systemCollector.collect();
-        } catch (error) {
-            return {
-                alerts: [createCollectionFailure(undefined, "controller resources", error)],
-            };
-        }
-    }
-
     async #collectOAuthApprovals(): Promise<{
         alerts: OperationalOverviewAlert[];
         count: number;
     }> {
-        const approvals = this.#oauthApprovals();
+        const approvals = this.#options.oauthApprovals?.();
         if (approvals === undefined) {
             return { alerts: [], count: 0 };
         }

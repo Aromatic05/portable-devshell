@@ -4,7 +4,7 @@ export interface ExtensionInstallLimits extends ArtifactDirectoryArchiveLimits {
     maxCompressedBytes: number;
 }
 
-export const DEFAULT_EXTENSION_INSTALL_LIMITS: ExtensionInstallLimits = {
+const DEFAULT_EXTENSION_INSTALL_LIMITS: ExtensionInstallLimits = {
     maxCompressedBytes: 64 * 1024 * 1024,
     maxEntries: 20_000,
     maxFileBytes: 64 * 1024 * 1024,

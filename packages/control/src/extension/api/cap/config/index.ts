@@ -23,7 +23,7 @@ import {
 } from "../../../../config/Public.js";
 import type { ObjectRegistry, ObjectRegistryChangeEvent } from "../../../../object/Api.js";
 
-export interface ExtensionConfigControlOptions {
+interface ExtensionConfigControlOptions {
     declaration: ExtensionConfigDeclaration;
     extensionId: string;
     generation: string;
@@ -40,7 +40,7 @@ interface ExtensionOwnedConfigRuntime extends ExtensionConfig {
     validate(): Promise<void>;
 }
 
-export interface ExtensionCoreConfigRuntime extends ExtensionCoreConfigCapability {
+interface ExtensionCoreConfigRuntime extends ExtensionCoreConfigCapability {
     close(): void;
     validate(): Promise<void>;
 }

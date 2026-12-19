@@ -16,12 +16,12 @@ import {
     Input,
 } from "@portable-devshell/shared";
 import type { ContextApi } from "../Api.js";
+import { leaseInstanceOrThrow, rethrowReverseOffline } from "../Model.js";
 import {
     contextToolDefinitions,
     environmentInfoToolName,
     remoteEnvironmentToolName,
 } from "./Definition.js";
-import { readEnvironmentInfoInput, readRemoteEnvironmentInput } from "./Input.js";
 
 type CurrentMemory = {
     name: string;
@@ -29,27 +29,47 @@ type CurrentMemory = {
     mailbox: string;
 };
 
-export interface ContextWorkspaceEnvLoader {
-    isRemoteAllowed(entryInstance: string, targetInstance: string): boolean;
-    resolve(instance: string, workspace: string): Promise<WorkspaceEnvRecord | undefined>;
-}
+type ContextToolOptions = {
+    environment(instance: string): EnvironmentTransport;
+    leaseInstance(instance: string): { release(): void };
+    memory?(
+        ctxId: string,
+        instance: string,
+        workspace: string,
+        signal?: AbortSignal,
+    ): Promise<CurrentMemory | undefined>;
+    modelCommands?(instance: string): readonly string[];
+    process(instance: string): ProcessTransport;
+    workspaceEnv?: {
+        isRemoteAllowed(entryInstance: string, targetInstance: string): boolean;
+        resolve(instance: string, workspace: string): Promise<WorkspaceEnvRecord | undefined>;
+    };
+};
+
+const REMOTE_ENVIRONMENT_COMMANDS: JsonValue[] = [
+    {
+        command: "help",
+        summary: "Return the authoritative current environ_remote command catalog.",
+        usage: "help",
+    },
+    {
+        command: "attach",
+        summary:
+            "Attach a remote managed instance to the current Context. Pass an absolute workspace path before invoking Worker tools on that remote instance.",
+        usage: "attach handle <absolute-workspace>",
+    },
+    {
+        command: "mask",
+        summary:
+            "Permanently hide a remote instance from this Context and revoke any existing attachment.",
+        usage: "mask handle",
+    },
+];
 
 export function installContextTools(
     contexts: ContextApi,
     hooks: ToolCallRegistration,
-    options: {
-        environment(instance: string): EnvironmentTransport;
-        leaseInstance(instance: string): { release(): void };
-        memory?(
-            ctxId: string,
-            instance: string,
-            workspace: string,
-            signal?: AbortSignal,
-        ): Promise<CurrentMemory | undefined>;
-        modelCommands?(instance: string): readonly string[];
-        process(instance: string): ProcessTransport;
-        workspaceEnv?: ContextWorkspaceEnvLoader;
-    },
+    options: ContextToolOptions,
 ): () => void {
     const runtime = new ContextToolRuntime(contexts, options);
     const unregisterDefinitions = contextToolDefinitions().map((definition) =>
@@ -74,41 +94,11 @@ export function installContextTools(
 
 class ContextToolRuntime {
     readonly #contexts: ContextApi;
-    readonly #environment: (instance: string) => EnvironmentTransport;
-    readonly #leaseInstance: (instance: string) => { release(): void };
-    readonly #memory?: (
-        ctxId: string,
-        instance: string,
-        workspace: string,
-        signal?: AbortSignal,
-    ) => Promise<CurrentMemory | undefined>;
-    readonly #modelCommands: (instance: string) => readonly string[];
-    readonly #process: (instance: string) => ProcessTransport;
-    readonly #workspaceEnv?: ContextWorkspaceEnvLoader;
+    readonly #options: ContextToolOptions;
 
-    constructor(
-        contexts: ContextApi,
-        options: {
-            environment(instance: string): EnvironmentTransport;
-            leaseInstance(instance: string): { release(): void };
-            memory?(
-                ctxId: string,
-                instance: string,
-                workspace: string,
-                signal?: AbortSignal,
-            ): Promise<CurrentMemory | undefined>;
-            modelCommands?(instance: string): readonly string[];
-            process(instance: string): ProcessTransport;
-            workspaceEnv?: ContextWorkspaceEnvLoader;
-        },
-    ) {
+    constructor(contexts: ContextApi, options: ContextToolOptions) {
         this.#contexts = contexts;
-        this.#environment = options.environment;
-        this.#leaseInstance = options.leaseInstance;
-        this.#memory = options.memory;
-        this.#modelCommands = options.modelCommands ?? (() => []);
-        this.#process = options.process;
-        this.#workspaceEnv = options.workspaceEnv;
+        this.#options = options;
     }
 
     async environmentInfo(
@@ -124,7 +114,7 @@ class ContextToolRuntime {
         );
         const ctxId = requestedContextId ?? context.ctxId;
         const resolution = await this.#resolveContext(
-            { ...(ctxId === undefined ? {} : { ctxId }), workspace },
+            { ...Input.compact({ ctxId }), workspace },
             context,
             false,
         );
@@ -136,9 +126,13 @@ class ContextToolRuntime {
             if (!resolution.created) record = await this.#touchContext(record, context);
             await this.#contexts.cleanup.reconcile(record.ctxId);
 
-            const generation = this.#requireGeneration(context.instance);
+            const generation = leaseInstanceOrThrow(
+                this.#options.leaseInstance,
+                context.instance,
+                " Inform the user that the instance must be restored before continuing.",
+            );
             try {
-                const process = await this.#process(context.instance).snapshot();
+                const process = await this.#options.process(context.instance).snapshot();
                 const worker = process.worker;
                 if (worker === undefined)
                     throw createRemoteError({
@@ -150,7 +144,7 @@ class ContextToolRuntime {
 
                 let alerts: Array<{ code: string; text: string }> = [];
                 let workspaceEnvComments: string[] = [];
-                const environment = this.#environment(context.instance);
+                const environment = this.#options.environment(context.instance);
                 const prepared = await this.#contexts.environment.prepareLocal(
                     record.ctxId,
                     context.instance,
@@ -161,7 +155,7 @@ class ContextToolRuntime {
                             : {
                                   external: {
                                       bindings: resolution.bindings,
-                                      principal: this.#principal(context),
+                                      principal: context.principal ?? "local",
                                   },
                               }),
                         beforeCommit: async (facts) => {
@@ -184,7 +178,7 @@ class ContextToolRuntime {
                 );
                 committed = true;
                 const memoryLookup = await readOptionalMemory(
-                    this.#memory,
+                    this.#options.memory,
                     record.ctxId,
                     context.instance,
                     prepared.workspace,
@@ -193,13 +187,15 @@ class ContextToolRuntime {
                 const memoryUnavailable = memoryLookup === "unavailable";
                 const memory = memoryUnavailable ? undefined : memoryLookup;
                 return {
-                    ...this.#expose(record, context),
+                    ...(allowContextId ? { ctxId: record.ctxId } : {}),
                     comment: [
                         ...(memoryUnavailable
                             ? ["Memory: unavailable"]
                             : memory !== undefined
                               ? [`Memory: ${memory.directory}`]
-                              : this.#modelCommands(context.instance).includes("memory")
+                              : (this.#options.modelCommands?.(context.instance) ?? []).includes(
+                                      "memory",
+                                  )
                                 ? [
                                       "Memory 未初始化。尽快使用 devshell memory init <name> 或 devshell memory inherit <name>。若直接开始工作，将自动分配 Memory。复杂任务请主动使用 devshell memory init <name> 创建记忆。",
                                   ]
@@ -245,7 +241,7 @@ class ContextToolRuntime {
             assertRemoteArguments(parsed, { handle: false, workspace: false });
             return {
                 command: "help",
-                details: { commands: remoteEnvironmentCommandCatalog() },
+                details: { commands: REMOTE_ENVIRONMENT_COMMANDS },
                 message: "Current environ_remote command catalog.",
             };
         }
@@ -264,7 +260,7 @@ class ContextToolRuntime {
             boundContextId === undefined && context.contextMode === "explicit"
                 ? await this.#contexts.registry.lookupContextByRemoteHandle(
                       parsed.handle!,
-                      { principal: this.#principal(context) },
+                      { principal: context.principal ?? "local" },
                       context.instance,
                   )
                 : undefined;
@@ -280,9 +276,7 @@ class ContextToolRuntime {
                 retryable: false,
             });
         let resolution = await this.#resolveContext(
-            (boundContextId ?? byHandle?.ctxId) === undefined
-                ? {}
-                : { ctxId: boundContextId ?? byHandle?.ctxId },
+            Input.compact({ ctxId: boundContextId ?? byHandle?.ctxId }),
             context,
             false,
         );
@@ -291,55 +285,34 @@ class ContextToolRuntime {
             record = await this.#touchContext(record, context);
             resolution = { ...resolution, record };
         }
-        const base = this.#expose(record, context);
-        switch (parsed.command) {
-            case "attach": {
-                let details: JsonValue;
-                try {
-                    details = await this.#contexts.environment.attachRemote(
-                        record.ctxId,
-                        parsed.handle!,
-                        parsed.workspace,
-                        signal,
-                        context.instance,
-                    );
-                } catch (error) {
-                    const body = toRemoteErrorBody(error);
-                    if (body?.code !== runtimeErrorCodes.reverseSelfManagedOffline) throw error;
-                    throw createRemoteError({
-                        code: runtimeErrorCodes.reverseSelfManagedOffline,
-                        details: body.details,
-                        message:
-                            "Reverse instance is offline. Inform the user that the remote device is unavailable and ask them to restore it before continuing.",
-                        retryable: true,
-                    });
-                }
-                return {
-                    ...base,
-                    command: "attach",
-                    details: Input.isRecord(details) ? details : { result: details },
-                    message: "Remote environment attached to the current Context.",
-                };
-            }
-            case "mask": {
-                return {
-                    ...base,
-                    command: "mask",
-                    details: await this.#contexts.environment.maskRemote(
-                        record.ctxId,
-                        parsed.handle!,
-                    ),
-                    message:
-                        "Remote instance is permanently masked for the lifetime of the current Context.",
-                };
-            }
-            default:
-                throw createRemoteError({
-                    code: controlErrorCodes.invalidTarget,
-                    message: `Unknown environ_remote command ${JSON.stringify(parsed.command)}. Use command='help' for the current command catalog.`,
-                    retryable: false,
-                });
+        const base: Record<string, JsonValue> = allowContextId ? { ctxId: record.ctxId } : {};
+        if (parsed.command === "mask") {
+            return {
+                ...base,
+                command: "mask",
+                details: await this.#contexts.environment.maskRemote(record.ctxId, parsed.handle!),
+                message:
+                    "Remote instance is permanently masked for the lifetime of the current Context.",
+            };
         }
+        let details: JsonValue;
+        try {
+            details = await this.#contexts.environment.attachRemote(
+                record.ctxId,
+                parsed.handle!,
+                parsed.workspace,
+                signal,
+                context.instance,
+            );
+        } catch (error) {
+            rethrowReverseOffline(error);
+        }
+        return {
+            ...base,
+            command: "attach",
+            details: Input.isRecord(details) ? details : { result: details },
+            message: "Remote environment attached to the current Context.",
+        };
     }
 
     async #resolveContext(
@@ -351,7 +324,7 @@ class ContextToolRuntime {
         created: boolean;
         record: ContextRecord;
     }> {
-        const principal = this.#principal(context);
+        const principal = context.principal ?? "local";
         const automatic = context.contextMode !== undefined && context.contextMode !== "explicit";
         if (input.ctxId !== undefined) {
             if (automatic)
@@ -386,7 +359,12 @@ class ContextToolRuntime {
             const candidate = await this.#contexts.registry.lookupExternal(binding, { principal });
             if (candidate === undefined) continue;
             if (bound !== undefined && bound.ctxId !== candidate.ctxId)
-                throw conflictingExternalBindings();
+                throw createRemoteError({
+                    code: contextErrorCodes.invalid,
+                    message:
+                        "Stable external identities on this request resolve to different Contexts.",
+                    retryable: false,
+                });
             bound = candidate;
         }
         if (bound !== undefined && bound.status !== "disabled") {
@@ -399,7 +377,13 @@ class ContextToolRuntime {
         if (input.workspace === undefined) {
             if (bound?.status === "disabled")
                 await this.#contexts.registry.validate(bound.ctxId, { principal });
-            throw unboundContext(!automatic);
+            throw createRemoteError({
+                code: contextErrorCodes.invalid,
+                message: automatic
+                    ? "No Context is bound to this request. Call environ_info with workspace."
+                    : "No Context is bound to this request. Call environ_info with workspace or provide ctxId.",
+                retryable: false,
+            });
         }
         // Bootstrap may establish a new Context for the same external Session.
         // The binding moves only when the new environment is committed.
@@ -419,19 +403,9 @@ class ContextToolRuntime {
     ): Promise<ContextRecord> {
         return await this.#contexts.resolve({
             ctxId: record.ctxId,
-            principal: this.#principal(context),
+            principal: context.principal ?? "local",
             touch: true,
         });
-    }
-
-    #expose(record: ContextRecord, context: ToolCallContext): Record<string, JsonValue> {
-        return context.contextMode === undefined || context.contextMode === "explicit"
-            ? { ctxId: record.ctxId }
-            : {};
-    }
-
-    #principal(context: ToolCallContext): string {
-        return context.principal ?? "local";
     }
 
     async #loadWorkspaceEnv(
@@ -440,10 +414,11 @@ class ContextToolRuntime {
         workspace: string,
         attach: (handle: string, workspace: string) => Promise<boolean>,
     ): Promise<{ comments: string[]; loaded: boolean }> {
-        if (this.#workspaceEnv === undefined) return { comments: [], loaded: false };
+        const workspaceEnv = this.#options.workspaceEnv;
+        if (workspaceEnv === undefined) return { comments: [], loaded: false };
         let envRecord: WorkspaceEnvRecord | undefined;
         try {
-            envRecord = await this.#workspaceEnv.resolve(entryInstance, workspace);
+            envRecord = await workspaceEnv.resolve(entryInstance, workspace);
         } catch {
             return {
                 comments: ["Workspace env unavailable: declaration could not be read."],
@@ -466,7 +441,7 @@ class ContextToolRuntime {
 
         const comments: string[] = [];
         for (const peer of peers) {
-            if (!this.#workspaceEnv.isRemoteAllowed(entryInstance, peer.instance)) {
+            if (!workspaceEnv.isRemoteAllowed(entryInstance, peer.instance)) {
                 continue;
             }
             const reference = await this.#contexts.registry.referenceInstance(ctxId, peer.instance);
@@ -496,19 +471,6 @@ class ContextToolRuntime {
             }
         }
         return { comments, loaded: true };
-    }
-
-    #requireGeneration(instance: string): { release(): void } {
-        try {
-            return this.#leaseInstance(instance);
-        } catch {
-            throw createRemoteError({
-                code: runtimeErrorCodes.instanceNotReady,
-                details: { instance },
-                message: `Instance ${instance} is unavailable. Inform the user that the instance must be restored before continuing.`,
-                retryable: false,
-            });
-        }
     }
 }
 
@@ -563,62 +525,95 @@ async function readOptionalMemory(
     }
 }
 
-function conflictingExternalBindings() {
-    return createRemoteError({
-        code: contextErrorCodes.invalid,
-        message: "Stable external identities on this request resolve to different Contexts.",
-        retryable: false,
-    });
-}
-
-function unboundContext(requireExplicitContextId: boolean) {
-    return createRemoteError({
-        code: contextErrorCodes.invalid,
-        message: requireExplicitContextId
-            ? "No Context is bound to this request. Call environ_info with workspace or provide ctxId."
-            : "No Context is bound to this request. Call environ_info with workspace.",
-        retryable: false,
-    });
-}
-
-function remoteEnvironmentCommandCatalog(): JsonValue[] {
-    return [
-        {
-            command: "help",
-            summary: "Return the authoritative current environ_remote command catalog.",
-            usage: "help",
-        },
-        {
-            command: "attach",
-            summary:
-                "Attach a remote managed instance to the current Context. Pass an absolute workspace path before invoking Worker tools on that remote instance.",
-            usage: "attach handle <absolute-workspace>",
-        },
-        {
-            command: "mask",
-            summary:
-                "Permanently hide a remote instance from this Context and revoke any existing attachment.",
-            usage: "mask handle",
-        },
-    ];
-}
-
 function assertRemoteArguments(
     input: { handle?: string; workspace?: string },
     expected: { handle: boolean; workspace: boolean | "optional" },
 ): void {
-    if (expected.handle && input.handle === undefined)
-        throw invalidRemoteArguments("This environ_remote command requires handle.");
-    if (!expected.handle && input.handle !== undefined)
-        throw invalidRemoteArguments("handle is not valid for this environ_remote command.");
-    if (expected.workspace === false && input.workspace !== undefined)
-        throw invalidRemoteArguments("workspace is not valid for this environ_remote command.");
-}
-
-function invalidRemoteArguments(message: string) {
-    return createRemoteError({
+    const error =
+        expected.handle && input.handle === undefined
+            ? "This environ_remote command requires handle."
+            : !expected.handle && input.handle !== undefined
+              ? "handle is not valid for this environ_remote command."
+              : expected.workspace === false && input.workspace !== undefined
+                ? "workspace is not valid for this environ_remote command."
+                : undefined;
+    if (error === undefined) return;
+    throw createRemoteError({
         code: controlErrorCodes.invalidTarget,
-        message: `${message} Use command='help' for the current command catalog.`,
+        message: `${error} Use command='help' for the current command catalog.`,
         retryable: false,
     });
+}
+
+function invalidToolArguments(message: string) {
+    return createRemoteError({
+        code: controlErrorCodes.invalidTarget,
+        message,
+        retryable: false,
+    });
+}
+
+function optionalToolString(value: JsonValue | undefined, field: string): string | undefined {
+    return value === undefined || value === null
+        ? undefined
+        : Input.string(value, field, { trim: true }, invalidToolArguments);
+}
+
+function requiredToolString(value: JsonValue | undefined, field: string): string {
+    const normalized = optionalToolString(value, field);
+    if (normalized === undefined) throw invalidToolArguments(`${field} is required.`);
+    return normalized;
+}
+
+function readEnvironmentInfoInput(
+    input: JsonValue,
+    allowContextId: boolean,
+): { ctxId?: string; workspace: string } {
+    if (
+        !Input.isRecord(input) ||
+        Object.keys(input).some(
+            (key) => key !== "workspace" && (!allowContextId || key !== "ctxId"),
+        )
+    ) {
+        throw invalidToolArguments(
+            allowContextId
+                ? "environ_info requires workspace and accepts an optional ctxId."
+                : "environ_info accepts only workspace when Context authority is externally bound.",
+        );
+    }
+    const ctxId = allowContextId ? optionalToolString(input.ctxId, "ctxId") : undefined;
+    const workspace = requiredToolString(input.workspace, "workspace");
+    return { ...(ctxId === undefined ? {} : { ctxId }), workspace };
+}
+
+function readRemoteEnvironmentInput(
+    input: JsonValue,
+    allowContextId: boolean,
+): { command: string; ctxId?: string; handle?: string; workspace?: string } {
+    if (
+        !Input.isRecord(input) ||
+        Object.keys(input).some(
+            (key) =>
+                key !== "command" &&
+                key !== "handle" &&
+                key !== "workspace" &&
+                (!allowContextId || key !== "ctxId"),
+        )
+    ) {
+        throw invalidToolArguments(
+            allowContextId
+                ? "environ_remote accepts command plus optional ctxId, handle, and workspace."
+                : "environ_remote accepts command plus optional handle and workspace when Context authority is externally bound.",
+        );
+    }
+    const command = requiredToolString(input.command, "command");
+    const ctxId = allowContextId ? optionalToolString(input.ctxId, "ctxId") : undefined;
+    const handle = optionalToolString(input.handle, "handle");
+    const workspace = optionalToolString(input.workspace, "workspace");
+    return {
+        command,
+        ...(ctxId === undefined ? {} : { ctxId }),
+        ...(handle === undefined ? {} : { handle }),
+        ...(workspace === undefined ? {} : { workspace }),
+    };
 }

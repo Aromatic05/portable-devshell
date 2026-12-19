@@ -33,7 +33,11 @@ export function assertExtensionSandboxMessage(
             "Extension sandbox message byte limit must be a positive safe integer.",
         );
     }
-    const stack: SandboxValidationFrame[] = [{ depth: 0, entering: true, value }];
+    const stack: {
+        depth: number;
+        entering: boolean;
+        value: unknown;
+    }[] = [{ depth: 0, entering: true, value }];
     let stackLength = 1;
     const ancestors = new SandboxWeakSet<object>();
     let bytes = 0;
@@ -152,12 +156,6 @@ export function assertExtensionSandboxMessage(
             };
         }
     }
-}
-
-interface SandboxValidationFrame {
-    depth: number;
-    entering: boolean;
-    value: unknown;
 }
 
 function assertJsonArrayShape(value: unknown[], label: string): void {

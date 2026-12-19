@@ -23,7 +23,7 @@ import {
 
 import { createArtifactDirectoryArchive } from "../Archive.js";
 import { artifactHashFile, createArtifactHasher } from "./Hash.js";
-import type { ArtifactHostAccessContext } from "./Model.js";
+import type { ArtifactHostAccessContext } from "./index.js";
 
 const RECORD_VERSION = 1;
 const MAX_READ_BYTES = 1024 * 1024;
@@ -57,7 +57,9 @@ export class ArtifactHostPayloadStore {
         await mkdir(this.#temporaryRoot, { mode: 0o700, recursive: true });
         await chmod(this.#root, 0o700);
         await chmod(this.#temporaryRoot, 0o700);
-        await clearDirectory(this.#temporaryRoot);
+        for (const name of await readdir(this.#temporaryRoot)) {
+            await rm(join(this.#temporaryRoot, name), { force: true, recursive: true });
+        }
         if (!this.#maintenanceScheduled) {
             this.#maintenanceScheduled = true;
             setImmediate(() => {
@@ -96,7 +98,15 @@ export class ArtifactHostPayloadStore {
                 "Host source must not be a symbolic link.",
             );
         }
-        await this.#reservePayloadSlot();
+        await this.#runCountExclusive(async () => {
+            this.#activePayloadCount ??= (await readdir(this.#root)).filter((file) =>
+                /^[0-9a-f-]{36}\.json$/u.test(file),
+            ).length;
+            if (this.#activePayloadCount >= this.#maxActivePayloads) {
+                throw artifactError("artifact.quotaExceeded", "Host payload count limit exceeded.");
+            }
+            this.#activePayloadCount += 1;
+        });
         const payloadId = randomUUID();
         const temporaryPath = join(this.#temporaryRoot, `${payloadId}.tmp`);
         const dataPath = this.#dataPath(payloadId);
@@ -106,7 +116,9 @@ export class ArtifactHostPayloadStore {
             if (sourceMetadata.isFile()) {
                 const { blake3, bytes } = await copyAndHashFile(sourcePath, temporaryPath);
                 descriptor = {
-                    mediaType: inferArtifactMediaType(sourcePath),
+                    mediaType:
+                        ARTIFACT_MEDIA_TYPES[extname(sourcePath).toLowerCase()] ??
+                        "application/octet-stream",
                     name: requireName(sourcePath),
                     payloadBlake3: blake3,
                     payloadBytes: bytes,
@@ -143,7 +155,11 @@ export class ArtifactHostPayloadStore {
         } catch (error) {
             await rm(temporaryPath, { force: true }).catch(() => undefined);
             await rm(dataPath, { force: true }).catch(() => undefined);
-            await this.#releasePayloadSlot();
+            await this.#runCountExclusive(() => {
+                if (this.#activePayloadCount !== undefined) {
+                    this.#activePayloadCount = Math.max(0, this.#activePayloadCount - 1);
+                }
+            });
             throw error;
         }
     }
@@ -218,24 +234,6 @@ export class ArtifactHostPayloadStore {
         }
     }
 
-    async #reservePayloadSlot(): Promise<void> {
-        await this.#runCountExclusive(async () => {
-            this.#activePayloadCount ??= await this.#countPayloadRecords();
-            if (this.#activePayloadCount >= this.#maxActivePayloads) {
-                throw artifactError("artifact.quotaExceeded", "Host payload count limit exceeded.");
-            }
-            this.#activePayloadCount += 1;
-        });
-    }
-
-    async #releasePayloadSlot(): Promise<void> {
-        await this.#runCountExclusive(() => {
-            if (this.#activePayloadCount !== undefined) {
-                this.#activePayloadCount = Math.max(0, this.#activePayloadCount - 1);
-            }
-        });
-    }
-
     async #removePayloadFiles(payloadId: string): Promise<void> {
         await this.#runCountExclusive(async () => {
             const metadataPath = this.#metadataPath(payloadId);
@@ -251,11 +249,6 @@ export class ArtifactHostPayloadStore {
                 this.#activePayloadCount = Math.max(0, this.#activePayloadCount - 1);
             }
         });
-    }
-
-    async #countPayloadRecords(): Promise<number> {
-        const files = await readdir(this.#root);
-        return files.filter((file) => /^[0-9a-f-]{36}\.json$/u.test(file)).length;
     }
 
     async #runCountExclusive<T>(operation: () => T | Promise<T>): Promise<T> {
@@ -286,22 +279,33 @@ export class ArtifactHostPayloadStore {
             if (!Errors.isEnoent(error)) throw error;
             throw artifactError("artifact.payloadNotFound", "Host payload is unavailable.");
         }
-        if (!isStoredPayload(value, payloadId)) {
+        const record =
+            typeof value === "object" && value !== null ? (value as Partial<StoredPayload>) : null;
+        if (
+            record === null ||
+            record.version !== RECORD_VERSION ||
+            record.payloadId !== payloadId ||
+            typeof record.expiresAtMs !== "number" ||
+            typeof record.descriptor !== "object" ||
+            record.descriptor === null ||
+            typeof record.descriptor.payloadBytes !== "number"
+        ) {
             throw artifactError("artifact.payloadNotFound", "Host payload metadata is invalid.");
         }
+        const stored = record as StoredPayload;
         let data;
         try {
             data = await stat(this.#dataPath(payloadId));
         } catch (error: unknown) {
             if (!Errors.isEnoent(error)) throw error;
         }
-        if (data === undefined || !data.isFile() || data.size !== value.descriptor.payloadBytes) {
+        if (data === undefined || !data.isFile() || data.size !== stored.descriptor.payloadBytes) {
             throw artifactError(
                 "artifact.contentUnavailable",
                 "Host payload content is unavailable.",
             );
         }
-        return value;
+        return stored;
     }
 
     #dataPath(payloadId: string): string {
@@ -313,51 +317,29 @@ export class ArtifactHostPayloadStore {
     }
 }
 
-function inferArtifactMediaType(filePath: string): string {
-    switch (extname(filePath).toLowerCase()) {
-        case ".png":
-            return "image/png";
-        case ".jpg":
-        case ".jpeg":
-            return "image/jpeg";
-        case ".webp":
-            return "image/webp";
-        case ".gif":
-            return "image/gif";
-        case ".svg":
-            return "image/svg+xml";
-        case ".pdf":
-            return "application/pdf";
-        case ".json":
-            return "application/json";
-        case ".md":
-            return "text/markdown; charset=utf-8";
-        case ".txt":
-        case ".log":
-            return "text/plain; charset=utf-8";
-        case ".csv":
-            return "text/csv; charset=utf-8";
-        case ".html":
-        case ".htm":
-            return "text/html; charset=utf-8";
-        case ".mp4":
-            return "video/mp4";
-        case ".mp3":
-            return "audio/mpeg";
-        case ".wav":
-            return "audio/wav";
-        case ".zip":
-            return "application/zip";
-        case ".tar":
-            return "application/x-tar";
-        case ".gz":
-            return "application/gzip";
-        case ".zst":
-            return "application/zstd";
-        default:
-            return "application/octet-stream";
-    }
-}
+const ARTIFACT_MEDIA_TYPES: Record<string, string> = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".svg": "image/svg+xml",
+    ".pdf": "application/pdf",
+    ".json": "application/json",
+    ".md": "text/markdown; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".log": "text/plain; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".mp4": "video/mp4",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".zip": "application/zip",
+    ".tar": "application/x-tar",
+    ".gz": "application/gzip",
+    ".zst": "application/zstd",
+};
 
 async function resolveSourcePath(
     rawPath: string,
@@ -396,7 +378,8 @@ async function resolveSourcePath(
                 "Workspace-restricted host access requires a local authority instance.",
             );
         }
-        if (!isWithin(workspace, canonical)) {
+        const rel = relative(workspace, canonical);
+        if (rel !== "" && (rel.startsWith(`..${sep}`) || rel === ".." || isAbsolute(rel))) {
             throw artifactError(
                 "artifact.hostPathDenied",
                 "Host source path is outside the authorized instance workspace.",
@@ -431,27 +414,28 @@ async function copyAndHashFile(
             }
             const chunk = buffer.subarray(0, bytesRead);
             hasher.update(chunk);
-            await writeAll(target, chunk);
+            let offset = 0;
+            while (offset < chunk.length) {
+                const { bytesWritten } = await target.write(
+                    chunk,
+                    offset,
+                    chunk.length - offset,
+                    null,
+                );
+                if (bytesWritten <= 0) {
+                    throw artifactError(
+                        "artifact.storageFailed",
+                        "Host payload snapshot stopped making progress.",
+                    );
+                }
+                offset += bytesWritten;
+            }
             bytes += bytesRead;
         }
         await target.sync();
         return { blake3: hasher.digest("hex"), bytes };
     } finally {
         await Promise.allSettled([source.close(), target.close()]);
-    }
-}
-
-async function writeAll(file: import("node:fs/promises").FileHandle, bytes: Buffer): Promise<void> {
-    let offset = 0;
-    while (offset < bytes.length) {
-        const { bytesWritten } = await file.write(bytes, offset, bytes.length - offset, null);
-        if (bytesWritten <= 0) {
-            throw artifactError(
-                "artifact.storageFailed",
-                "Host payload snapshot stopped making progress.",
-            );
-        }
-        offset += bytesWritten;
     }
 }
 
@@ -463,35 +447,9 @@ function requireName(path: string): string {
     return name;
 }
 
-function isWithin(root: string, candidate: string): boolean {
-    const child = relative(root, candidate);
-    return child === "" || (!child.startsWith(`..${sep}`) && child !== ".." && !isAbsolute(child));
-}
-
 function validateId(value: string): void {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value)) {
         throw artifactError("artifact.invalidPayloadId", "payloadId is invalid.");
-    }
-}
-
-function isStoredPayload(value: unknown, payloadId: string): value is StoredPayload {
-    if (typeof value !== "object" || value === null) {
-        return false;
-    }
-    const record = value as Partial<StoredPayload>;
-    return (
-        record.version === RECORD_VERSION &&
-        record.payloadId === payloadId &&
-        typeof record.expiresAtMs === "number" &&
-        typeof record.descriptor === "object" &&
-        record.descriptor !== null &&
-        typeof record.descriptor.payloadBytes === "number"
-    );
-}
-
-async function clearDirectory(path: string): Promise<void> {
-    for (const name of await readdir(path)) {
-        await rm(join(path, name), { force: true, recursive: true });
     }
 }
 

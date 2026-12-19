@@ -1041,7 +1041,7 @@ test("recovery real SQLite close drains queued audit writes before another lifet
 
 test("recovery real instance history defines an exact 256 revision gap boundary and resume cursor", async () => {
     const { tsImport } = await import("tsx/esm/api");
-    const { ObjectRegistry } = await tsImport("../packages/control/src/object/Registry.ts", {
+    const { ObjectRegistry } = await tsImport("../packages/control/src/object/core/Registry.ts", {
         parentURL: import.meta.url,
         tsconfig: fileURLToPath(new URL("../tsconfig.test.json", import.meta.url)),
     });

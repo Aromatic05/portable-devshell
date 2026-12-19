@@ -1,10 +1,7 @@
 import {
-    ConfigInputError,
+    Input,
     configInputError,
-    controlErrorCodes,
-    createRemoteError,
     defaultConfigNormalizeContext,
-    formatConfigPath,
     normalizeConfigInstanceDraft,
     parseConfigInstanceDraft,
     resolveRemoteInstanceAcl,
@@ -19,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { globSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
+import { readConfigInput } from "../../../config/Public.js";
 
 const unixProviders = [
     "local",
@@ -36,7 +34,7 @@ const windowsProviders = [
 const containerPresets =
     defaultConfigNormalizeContext.containerPresets satisfies readonly InstanceContainerPresetSchema[];
 
-export function listInstanceCreateProviders(
+function listInstanceCreateProviders(
     platform = process.platform,
 ): readonly InstanceCreateProvider[] {
     return platform === "win32" ? windowsProviders : unixProviders;
@@ -69,31 +67,21 @@ export function normalizeInstanceCreateDraft(
     platform = process.platform,
     options: { readonly assignId?: boolean } = {},
 ): ControlInstanceConfig {
-    try {
+    return readConfigInput(() => {
         const draft = parseConfigInstanceDraft(params);
-        if (draft.id !== undefined) {
-            throw configInputError(
-                "semantic",
-                ["id"],
-                "config.instance.internalField",
-                "is managed by Control",
-            );
-        }
-        if (draft.createdAt !== undefined) {
-            throw configInputError(
-                "semantic",
-                ["createdAt"],
-                "config.instance.internalField",
-                "is managed by Control",
-            );
-        }
-        if (draft.reverseInviteReservation !== undefined) {
-            throw configInputError(
-                "semantic",
-                ["reverseInviteReservation"],
-                "config.instance.internalField",
-                "is assigned by Invite enrollment",
-            );
+        for (const [field, reason] of [
+            ["id", "is managed by Control"],
+            ["createdAt", "is managed by Control"],
+            ["reverseInviteReservation", "is assigned by Invite enrollment"],
+        ] as const) {
+            if (draft[field] !== undefined) {
+                throw configInputError(
+                    "semantic",
+                    [field],
+                    "config.instance.internalField",
+                    reason,
+                );
+            }
         }
         if (!listInstanceCreateProviders(platform).includes(draft.provider)) {
             throw configInputError(
@@ -122,99 +110,66 @@ export function normalizeInstanceCreateDraft(
             createdAt: new Date().toISOString(),
             ...(options.assignId === true ? { id: randomUUID() } : {}),
         });
-    } catch (error) {
-        if (!(error instanceof ConfigInputError)) throw error;
-        throw createRemoteError({
-            code: controlErrorCodes.configInvalid,
-            cause: error,
-            details: {
-                fieldPath: formatConfigPath(error.issue.path),
-                issueCode: error.issue.code,
-                phase: error.issue.phase,
-            },
-            message: error.message,
-            retryable: false,
-        });
-    }
+    });
 }
 
 export function summarizeInstanceCreate(instance: ControlInstanceConfig): InstanceCreateSummary {
-    return {
-        ...(instance.approvalPolicy === undefined
-            ? {}
-            : { approvalPolicy: structuredClone(instance.approvalPolicy) }),
-        ...(instance.container === undefined
-            ? {}
-            : { container: redactContainerSecrets(instance.container) }),
-        ...(instance.dockerBinary === undefined ? {} : { dockerBinary: instance.dockerBinary }),
-        ...(instance.env === undefined ? {} : { env: redactSecretRecord(instance.env) }),
-        ...(instance.execution === undefined
-            ? {}
-            : { execution: redactExecution(instance.execution) }),
-        ...(instance.logs === undefined ? {} : { logs: { ...instance.logs } }),
-        ...(instance.podmanBinary === undefined ? {} : { podmanBinary: instance.podmanBinary }),
+    const container =
+        instance.container === undefined ? undefined : structuredClone(instance.container);
+    if (container !== undefined && "env" in container && container.env !== undefined) {
+        container.env = redactSecretRecord(container.env);
+    }
+    return Input.compact({
+        approvalPolicy:
+            instance.approvalPolicy === undefined
+                ? undefined
+                : structuredClone(instance.approvalPolicy),
+        container,
+        dockerBinary: instance.dockerBinary,
         enabled: instance.enabled,
+        env: instance.env === undefined ? undefined : redactSecretRecord(instance.env),
+        execution:
+            instance.execution === undefined ? undefined : redactExecution(instance.execution),
+        logs: instance.logs === undefined ? undefined : { ...instance.logs },
         mcp: {
-            auth: {
+            auth: Input.compact({
                 mode: instance.mcp.auth.mode,
-                ...(instance.mcp.auth.mode === "oauth2"
-                    ? { oauth2: structuredClone(instance.mcp.auth.oauth2) }
-                    : {}),
-            },
+                oauth2:
+                    instance.mcp.auth.mode === "oauth2"
+                        ? structuredClone(instance.mcp.auth.oauth2)
+                        : undefined,
+            }),
             enabled: instance.mcp.enabled,
             path: instance.mcp.path,
         },
         name: instance.name,
+        podmanBinary: instance.podmanBinary,
         provider: instance.provider,
-        security: {
-            ...(instance.security.control === undefined
-                ? {}
-                : {
-                      control: {
-                          ...(instance.security.control.instances === undefined
-                              ? {}
-                              : {
-                                    instances: [...instance.security.control.instances],
-                                }),
-                      },
-                  }),
+        security: Input.compact({
+            control:
+                instance.security.control === undefined
+                    ? undefined
+                    : Input.compact({
+                          instances:
+                              instance.security.control.instances === undefined
+                                  ? undefined
+                                  : [...instance.security.control.instances],
+                      }),
             mode: instance.security.mode,
             remote: [...resolveRemoteInstanceAcl(instance.security.remote)],
-        },
-        ...(instance.ssh === undefined ? {} : { ssh: { ...instance.ssh } }),
-        ...(instance.tools === undefined ? {} : { tools: structuredClone(instance.tools) }),
-    };
-}
-
-function redactContainerSecrets(
-    container: ControlInstanceConfig["container"],
-): NonNullable<ControlInstanceConfig["container"]> {
-    const copy = structuredClone(container!);
-    if ("env" in copy && copy.env !== undefined) copy.env = redactSecretRecord(copy.env);
-    return copy;
+        }),
+        ssh: instance.ssh === undefined ? undefined : { ...instance.ssh },
+        tools: instance.tools === undefined ? undefined : structuredClone(instance.tools),
+    }) as InstanceCreateSummary;
 }
 
 function redactExecution(
     execution: NonNullable<ControlInstanceConfig["execution"]>,
 ): NonNullable<ControlInstanceConfig["execution"]> {
-    return {
-        ...(execution.environment === undefined
-            ? {}
-            : {
-                  environment: execution.environment.map((entry) => ({
-                      ...entry,
-                      content: "********",
-                  })),
-              }),
-        ...(execution.sandbox === undefined
-            ? {}
-            : {
-                  sandbox: {
-                      ...execution.sandbox,
-                      content: "********",
-                  },
-              }),
-    };
+    return Input.compact({
+        environment: execution.environment?.map((entry) => ({ ...entry, content: "********" })),
+        sandbox: execution.sandbox && { ...execution.sandbox, content: "********" },
+    });
 }
 
 function redactSecretRecord(record: Record<string, string>): Record<string, string> {
@@ -241,7 +196,17 @@ function readSshConfig(path: string, hosts: Set<string>, visited: Set<string>): 
         return;
     }
     for (const rawLine of source.split(/\r?\n/u)) {
-        const line = stripSshComment(rawLine).trim();
+        let quoted = false;
+        let commentIndex = rawLine.length;
+        for (let index = 0; index < rawLine.length; index += 1) {
+            const char = rawLine[index];
+            if (char === '"') quoted = !quoted;
+            else if (char === "#" && !quoted) {
+                commentIndex = index;
+                break;
+            }
+        }
+        const line = rawLine.slice(0, commentIndex).trim();
         if (line.length === 0) continue;
         const match = /^(\S+)\s+(.+)$/u.exec(line);
         if (match === null) continue;
@@ -275,16 +240,6 @@ function readSshConfig(path: string, hosts: Set<string>, visited: Set<string>): 
             for (const includedPath of includedPaths) readSshConfig(includedPath, hosts, visited);
         }
     }
-}
-
-function stripSshComment(line: string): string {
-    let quoted = false;
-    for (let index = 0; index < line.length; index += 1) {
-        const char = line[index];
-        if (char === '"') quoted = !quoted;
-        if (char === "#" && !quoted) return line.slice(0, index);
-    }
-    return line;
 }
 
 function splitSshWords(value: string): string[] {

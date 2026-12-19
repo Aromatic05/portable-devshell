@@ -1,10 +1,9 @@
-import type { ExtensionJsonValue } from "@portable-devshell/extension";
+import type { ExtensionJsonValue, ExtensionPointDeclaration } from "@portable-devshell/extension";
 import {
     review,
     rewrite,
     type ToolCallContext,
-    type ToolCallDirection,
-    type ToolCallKind,
+    type ToolCallExtensionDeclaration,
     type ToolCallReviewBinding,
     type ToolCallReviewContext,
     type ToolCallReviewInvocation,
@@ -17,6 +16,7 @@ import {
 import { Input } from "@portable-devshell/shared";
 
 import type {
+    ExtensionPointDefinition,
     ExtensionPointSandboxBridge,
     ExtensionPointSandboxInterfacePort,
     ExtensionPointSandboxInvocationContext,
@@ -25,14 +25,46 @@ import type {
 } from "../../../registration/PointRegistry.js";
 import type { ExtensionSandboxPointCodec } from "../../../sandbox/bridge/PointCodec.js";
 
+export const toolCallReviewExtensionPointDefinition: ExtensionPointDefinition = Object.freeze({
+    createSandboxBinding: createToolCallReviewSandboxBinding,
+    id: review.id,
+    parseDeclaration: parseToolCallDeclaration,
+    validateBinding(binding: unknown, context: ExtensionPointValidationContext) {
+        validateToolCallReviewBinding(binding, context);
+    },
+});
+
+export const toolCallRewriteExtensionPointDefinition: ExtensionPointDefinition = Object.freeze({
+    createSandboxBinding: createToolCallRewriteSandboxBinding,
+    id: rewrite.id,
+    parseDeclaration: parseToolCallDeclaration,
+    validateBinding(binding: unknown, context: ExtensionPointValidationContext) {
+        validateToolCallRewriteBinding(binding, context);
+    },
+});
+
+function parseToolCallDeclaration(
+    declaration: ExtensionPointDeclaration,
+): ToolCallExtensionDeclaration {
+    const unknown = Object.keys(declaration).find((key) => key !== "hook" && key !== "id");
+    if (unknown !== undefined)
+        throw new TypeError(`ToolCall Extension Point declaration has unknown field ${unknown}.`);
+    const hook = declaration.hook;
+    if (typeof hook !== "string" || !/^(?!000)[0-9]{3}-[a-z][a-z0-9-]*$/u.test(hook)) {
+        throw new TypeError(
+            "ToolCall hook must match NNN-name with a priority from 001 through 999.",
+        );
+    }
+    return Object.freeze({ hook, id: declaration.id });
+}
+
 function createToolCallCodec(
     id: string,
     kind: "review" | "rewrite",
     invoke: (
         binding: unknown,
-        input: ExtensionJsonValue | undefined,
-        signal: AbortSignal,
-        ctx: ExtensionPointSandboxInvocationContext,
+        invocation: ToolCallReviewInvocation & ToolCallRewriteInvocation,
+        ctx: ToolCallReviewContext & ToolCallRewriteContext,
     ) => Promise<ExtensionJsonValue>,
 ): ExtensionSandboxPointCodec {
     return Object.freeze({
@@ -48,7 +80,11 @@ function createToolCallCodec(
             context: ExtensionPointSandboxInvocationContext,
         ) {
             assertFunctionBinding(binding, context, id);
-            return await invoke(binding, input, signal, context);
+            return await invoke(binding, decodeInvocation(input, kind), {
+                signal,
+                requestInterface: async (operation, payload) =>
+                    await context.requestInterface(operation, payload),
+            });
         },
     });
 }
@@ -56,28 +92,18 @@ function createToolCallCodec(
 export const toolCallReviewSandboxCodec: ExtensionSandboxPointCodec = createToolCallCodec(
     review.id,
     "review",
-    async (binding, input, signal, context) =>
-        encodeReviewResult(
-            await (binding as ToolCallReviewBinding)(
-                decodeInvocation(input, "review"),
-                createSandboxContext(context, signal),
-            ),
-        ),
+    async (binding, invocation, context) =>
+        encodeReviewResult(await (binding as ToolCallReviewBinding)(invocation, context)),
 );
 
 export const toolCallRewriteSandboxCodec: ExtensionSandboxPointCodec = createToolCallCodec(
     rewrite.id,
     "rewrite",
-    async (binding, input, signal, context) =>
-        encodeToolCallValue(
-            await (binding as ToolCallRewriteBinding)(
-                decodeInvocation(input, "rewrite"),
-                createSandboxContext(context, signal),
-            ),
-        ),
+    async (binding, invocation, context) =>
+        encodeToolCallValue(await (binding as ToolCallRewriteBinding)(invocation, context)),
 );
 
-export function createToolCallReviewSandboxBinding(
+function createToolCallReviewSandboxBinding(
     descriptor: ExtensionJsonValue,
     context: ExtensionPointValidationContext,
     bridge: ExtensionPointSandboxBridge,
@@ -112,14 +138,14 @@ export function createToolCallRewriteSandboxBinding(
         );
 }
 
-export function validateToolCallReviewBinding(
+function validateToolCallReviewBinding(
     binding: unknown,
     context: ExtensionPointValidationContext,
 ): asserts binding is ToolCallReviewBinding {
     assertFunctionBinding(binding, context, review.id);
 }
 
-export function validateToolCallRewriteBinding(
+function validateToolCallRewriteBinding(
     binding: unknown,
     context: ExtensionPointValidationContext,
 ): asserts binding is ToolCallRewriteBinding {
@@ -149,17 +175,6 @@ function buildBridgeOptions(
     };
 }
 
-function createSandboxContext(
-    context: ExtensionPointSandboxInvocationContext,
-    signal: AbortSignal,
-): ToolCallReviewContext & ToolCallRewriteContext {
-    return {
-        signal,
-        requestInterface: async (operation, input) =>
-            await context.requestInterface(operation, input),
-    };
-}
-
 function encodeInvocation(
     input: ToolCallReviewInvocation | ToolCallRewriteInvocation,
 ): ExtensionJsonValue {
@@ -175,9 +190,11 @@ function decodeInvocation(
     kind: "review" | "rewrite",
 ): ToolCallReviewInvocation & ToolCallRewriteInvocation {
     const record = readRecord(input, `ToolCall ${kind} invocation`);
+    if (record.direction !== "inbound" && record.direction !== "outbound")
+        throw new TypeError("ToolCall direction is invalid.");
     return Object.freeze({
         callId: readString(record.callId, "callId"),
-        direction: readDirection(record.direction),
+        direction: record.direction,
         value: decodeToolCallValue(
             record.value as ExtensionJsonValue | undefined,
             `ToolCall ${kind} value`,
@@ -207,28 +224,26 @@ function encodeToolCallValue(value: Readonly<ToolCallValue>): ExtensionJsonValue
 function decodeToolCallValue(value: ExtensionJsonValue | undefined, label: string): ToolCallValue {
     const record = readRecord(value, label);
     if (record.payload === undefined) throw new TypeError(`ToolCall ${label}.payload is required.`);
+    if (
+        record.kind !== "call" &&
+        record.kind !== "error" &&
+        record.kind !== "progress" &&
+        record.kind !== "result"
+    )
+        throw new TypeError("ToolCall kind is invalid.");
     const ctx = readRecord(record.context, "ToolCall context");
     return {
         context: {
             ...Input.compact({
-                ctxId: ctx.ctxId === undefined ? undefined : readString(ctx.ctxId, "context.ctxId"),
-                operationId:
-                    ctx.operationId === undefined
-                        ? undefined
-                        : readString(ctx.operationId, "context.operationId"),
-                requestId:
-                    ctx.requestId === undefined
-                        ? undefined
-                        : readString(ctx.requestId, "context.requestId"),
-                workspace:
-                    ctx.workspace === undefined
-                        ? undefined
-                        : readString(ctx.workspace, "context.workspace"),
+                ctxId: readOptionalString(ctx.ctxId, "context.ctxId"),
+                operationId: readOptionalString(ctx.operationId, "context.operationId"),
+                requestId: readOptionalString(ctx.requestId, "context.requestId"),
+                workspace: readOptionalString(ctx.workspace, "context.workspace"),
             }),
             instance: readString(ctx.instance, "context.instance"),
             source: readString(ctx.source, "context.source") as ToolCallContext["source"],
         },
-        kind: readKind(record.kind),
+        kind: record.kind,
         payload: record.payload as ExtensionJsonValue,
         toolName: readString(record.toolName, `${label}.toolName`),
     };
@@ -267,24 +282,14 @@ function decodeReviewResult(value: unknown): ToolCallReviewResult {
                           }),
                           code: readString(err.code, "review error code"),
                       },
-            reason:
-                record.reason === undefined
-                    ? undefined
-                    : readString(record.reason, "review reason"),
+            reason: readOptionalString(record.reason, "review reason"),
         }),
         decision: record.decision,
     };
 }
 
-function readDirection(value: unknown): ToolCallDirection {
-    if (value === "inbound" || value === "outbound") return value;
-    throw new TypeError("ToolCall direction is invalid.");
-}
-
-function readKind(value: unknown): ToolCallKind {
-    if (value === "call" || value === "error" || value === "progress" || value === "result")
-        return value;
-    throw new TypeError("ToolCall kind is invalid.");
+function readOptionalString(value: unknown, field: string): string | undefined {
+    return value === undefined ? undefined : readString(value, field);
 }
 
 function readString(value: unknown, field: string): string {

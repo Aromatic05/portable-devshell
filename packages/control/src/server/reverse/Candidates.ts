@@ -18,18 +18,14 @@ const DEFAULT_EXCLUDED_INTERFACE_PATTERNS: readonly RegExp[] = [
     /^vethernet\s*\(wsl\)/iu,
 ];
 
-export interface CollectDirectCandidatesOptions {
+export function collectDirectCandidates(options: {
     readonly advertisePorts?: readonly string[];
     readonly excludeInterfaces?: readonly string[];
     readonly includeInterfaces?: readonly string[];
     readonly interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>;
     readonly listenHost?: string;
     readonly listenPort: number;
-}
-
-export function collectDirectCandidates(
-    options: CollectDirectCandidatesOptions,
-): ReverseDirectCandidate[] {
+}): ReverseDirectCandidate[] {
     if (!Number.isSafeInteger(options.listenPort) || options.listenPort <= 0) {
         return [];
     }
@@ -55,7 +51,10 @@ export function collectDirectCandidates(
     for (const rawEndpoint of options.advertisePorts ?? []) {
         const normalized = normalizeAdvertiseHostPort(rawEndpoint, options.listenPort);
         if (normalized === undefined) continue;
-        addCandidate(normalized, classifyAdvertiseScope(normalized), 120);
+        const host = normalized.startsWith("[")
+            ? normalized.slice(1, normalized.indexOf("]"))
+            : (normalized.split(":")[0] ?? "");
+        addCandidate(normalized, classifyIpv4(host)?.scope === "mesh" ? "mesh" : "campus", 120);
     }
 
     const includeSet = new Set(
@@ -64,14 +63,19 @@ export function collectDirectCandidates(
     const excludeSet = new Set(
         (options.excludeInterfaces ?? []).map((name) => name.trim()).filter(Boolean),
     );
-    const specificBindHost = normalizeSpecificListenHost(options.listenHost);
+    const rawBind = options.listenHost?.trim();
+    const specificBindHost =
+        rawBind && rawBind !== "0.0.0.0" && rawBind !== "::" && rawBind !== "*"
+            ? rawBind.replace(/^\[|\]$/gu, "")
+            : undefined;
     const ifaces = options.interfaces ?? networkInterfaces();
 
     for (const [name, entries] of Object.entries(ifaces)) {
         if (entries === undefined) continue;
         if (excludeSet.has(name)) continue;
         if (includeSet.size > 0 && !includeSet.has(name)) continue;
-        if (includeSet.size === 0 && isExcludedInterface(name)) continue;
+        if (includeSet.size === 0 && DEFAULT_EXCLUDED_INTERFACE_PATTERNS.some((p) => p.test(name)))
+            continue;
 
         for (const entry of entries) {
             if (entry.internal) continue;
@@ -89,24 +93,6 @@ export function collectDirectCandidates(
 
     candidates.sort((left, right) => right.priority - left.priority);
     return candidates.slice(0, MAX_CANDIDATES);
-}
-
-function normalizeSpecificListenHost(listenHost: string | undefined): string | undefined {
-    const trimmed = listenHost?.trim();
-    if (
-        trimmed === undefined ||
-        trimmed.length === 0 ||
-        trimmed === "0.0.0.0" ||
-        trimmed === "::" ||
-        trimmed === "*"
-    ) {
-        return undefined;
-    }
-    return trimmed.replace(/^\[|\]$/gu, "");
-}
-
-function isExcludedInterface(name: string): boolean {
-    return DEFAULT_EXCLUDED_INTERFACE_PATTERNS.some((pattern) => pattern.test(name));
 }
 
 function classifyIpv4(
@@ -133,15 +119,6 @@ function classifyIpv4(
         return { priority: 80, scope: "mesh" };
     }
     return undefined;
-}
-
-function classifyAdvertiseScope(hostPort: string): ReverseDirectCandidate["scope"] {
-    const host = hostPort.startsWith("[")
-        ? hostPort.slice(1, hostPort.indexOf("]"))
-        : (hostPort.split(":")[0] ?? "");
-    const ipv4 = classifyIpv4(host);
-    if (ipv4?.scope === "mesh") return "mesh";
-    return "campus";
 }
 
 function normalizeAdvertiseHostPort(raw: string, defaultPort: number): string | undefined {

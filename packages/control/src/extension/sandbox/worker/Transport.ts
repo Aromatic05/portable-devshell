@@ -21,20 +21,7 @@ import {
     type SandboxCapabilityRequester,
 } from "../bridge/Protocol.js";
 
-interface PendingCapabilityRequest {
-    invocationToken?: string;
-    onProgress?: (progress: ExtensionJsonValue) => void;
-    reject(error: Error): void;
-    resolve(value: unknown): void;
-}
-
-interface PendingInterfaceRequest {
-    invocationId: string;
-    reject(error: Error): void;
-    resolve(value: ExtensionJsonValue | undefined): void;
-}
-
-export interface SandboxWorkerMessageHandlers {
+interface SandboxWorkerMessageHandlers {
     onConfigChange(change: ExtensionConfigChange): void;
     onConfigCoreChange(change: ExtensionConfigChange): void;
     onInvoke(id: string, operation: ExtensionSandboxInvokeOperation): Promise<void>;
@@ -46,8 +33,23 @@ export interface SandboxWorkerMessageHandlers {
 }
 
 export class SandboxWorkerTransport {
-    readonly #capabilityRequests = new Map<string, PendingCapabilityRequest>();
-    readonly #interfaceRequests = new Map<string, PendingInterfaceRequest>();
+    readonly #capabilityRequests = new Map<
+        string,
+        {
+            invocationToken?: string;
+            onProgress?: (progress: ExtensionJsonValue) => void;
+            reject(error: Error): void;
+            resolve(value: unknown): void;
+        }
+    >();
+    readonly #interfaceRequests = new Map<
+        string,
+        {
+            invocationId: string;
+            reject(error: Error): void;
+            resolve(value: ExtensionJsonValue | undefined): void;
+        }
+    >();
     readonly #invocationControllers = new Map<string, AbortController>();
     readonly #invocationTokens = new AsyncLocalStorage<string>();
     #postToHost?: (message: ExtensionSandboxToHostMessage) => void;
@@ -206,10 +208,12 @@ export class SandboxWorkerTransport {
             });
         } finally {
             this.#invocationControllers.delete(id);
-            this.#rejectInvocationInterfaceRequests(
-                id,
-                new Error("Extension sandbox invocation ended."),
-            );
+            const ended = new Error("Extension sandbox invocation ended.");
+            for (const [requestId, pending] of this.#interfaceRequests) {
+                if (pending.invocationId !== id) continue;
+                this.#interfaceRequests.delete(requestId);
+                pending.reject(ended);
+            }
         }
     }
 
@@ -296,14 +300,6 @@ export class SandboxWorkerTransport {
             case "processClosed":
                 handlers.onProcessClosed(message.processId, message.exit);
                 return;
-        }
-    }
-
-    #rejectInvocationInterfaceRequests(invocationId: string, error: Error): void {
-        for (const [id, pending] of this.#interfaceRequests) {
-            if (pending.invocationId !== invocationId) continue;
-            this.#interfaceRequests.delete(id);
-            pending.reject(error);
         }
     }
 }

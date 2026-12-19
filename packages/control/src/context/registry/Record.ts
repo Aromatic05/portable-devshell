@@ -139,7 +139,7 @@ export function parseRecord(value: unknown): ContextStoredRecord | undefined {
     };
 }
 
-export function parseRemoteInstanceHandle(value: unknown): ContextRemoteInstanceHandle | undefined {
+function parseRemoteInstanceHandle(value: unknown): ContextRemoteInstanceHandle | undefined {
     if (!Input.isRecord(value)) return undefined;
     const { handle, instance } = value;
     return typeof handle === "string" &&
@@ -185,7 +185,7 @@ export function appendEnvironmentCleanup(
     ];
 }
 
-export const parseExternalBinding = (value: unknown): ContextExternalBinding | undefined =>
+const parseExternalBinding = (value: unknown): ContextExternalBinding | undefined =>
     isExternalBinding(value) ? { ...value } : undefined;
 export const isExternalBinding = (value: unknown): value is ContextExternalBinding =>
     Input.isRecord(value) && isNonEmptyString(value.kind) && isNonEmptyString(value.value);
@@ -210,9 +210,7 @@ export function bindExternalRecord(
     record.externalBindings = [...(record.externalBindings ?? []), { ...external }];
 }
 
-export function uniqueExternalBindings(
-    bindings: ContextExternalBinding[],
-): ContextExternalBinding[] {
+function uniqueExternalBindings(bindings: ContextExternalBinding[]): ContextExternalBinding[] {
     return [...new Map(bindings.map((b) => [`${b.kind}\0${b.value}`, b])).values()];
 }
 

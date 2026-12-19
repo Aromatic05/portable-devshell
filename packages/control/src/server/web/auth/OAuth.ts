@@ -8,7 +8,6 @@ import type {
     McpOAuthProtectedResource,
 } from "@portable-devshell/mcp";
 import type { ControlHttpLease } from "../../http/Api.js";
-type HttpHost = Pick<ControlHttpLease, "registerRawRoute" | "registerMiddleware">;
 import type { ControlWebOAuth2Config } from "@portable-devshell/shared";
 
 import type { ControlWebSessionService } from "./Session.js";
@@ -17,7 +16,7 @@ const STATE_COOKIE_NAME = "devshell_web_oauth_state";
 const STATE_TTL_MS = 10 * 60 * 1_000;
 const STATE_TTL_SECONDS = Math.floor(STATE_TTL_MS / 1_000);
 
-export interface ControlWebOAuthFlowOptions {
+interface ControlWebOAuthFlowOptions {
     basePath: string;
     config: ControlWebOAuth2Config;
     installProvider?: boolean;
@@ -34,38 +33,31 @@ interface OAuthEndpoints {
     tokenEndpoint: string;
 }
 
-interface PendingAuthorization {
-    createdAt: number;
-    returnTo?: string;
-    verifier: string;
-}
-
 export class ControlWebOAuthFlow {
     readonly #basePath: string;
-    readonly #config: ControlWebOAuth2Config;
     readonly #installProvider: boolean;
     readonly #now: () => number;
-    readonly #ownsProvider: boolean;
-    readonly #pending = new Map<string, PendingAuthorization>();
-    readonly #protectedResource: McpOAuthProtectedResource;
+    readonly #options: ControlWebOAuthFlowOptions;
+    readonly #pending = new Map<
+        string,
+        {
+            createdAt: number;
+            returnTo?: string;
+            verifier: string;
+        }
+    >();
     readonly #resourceUrl: URL;
-    readonly #secureCookie: boolean;
-    readonly #sessions: ControlWebSessionService;
     #clientId?: string;
     #endpoints?: OAuthEndpoints;
     #releaseResource?: () => void;
 
     constructor(options: ControlWebOAuthFlowOptions) {
+        this.#options = options;
         this.#basePath = Protocol.normalizeBasePath(options.basePath);
-        this.#config = options.config;
         this.#installProvider = options.installProvider ?? options.ownsProvider;
         this.#now = options.now ?? Date.now;
-        this.#ownsProvider = options.ownsProvider;
-        this.#protectedResource = options.protectedResource;
         const publicUrl = new URL(options.publicBaseUrl);
         this.#resourceUrl = new URL(this.#basePath, `${publicUrl.origin}/`);
-        this.#secureCookie = options.secureCookie ?? false;
-        this.#sessions = options.sessions;
     }
 
     get resourceUrl(): URL {
@@ -73,25 +65,25 @@ export class ControlWebOAuthFlow {
     }
 
     onAccessRevoked(listener: (revocation: McpOAuthAccessRevocation) => void): () => void {
-        return this.#protectedResource.onAccessRevoked(listener);
+        return this.#options.protectedResource.onAccessRevoked(listener);
     }
 
     async verifyAccessToken(token: string): Promise<McpOAuthAccessTokenVerification> {
-        return await this.#protectedResource.verifyAccessToken(this.resourceUrl, token);
+        return await this.#options.protectedResource.verifyAccessToken(this.resourceUrl, token);
     }
 
     async warmup(): Promise<void> {
-        this.#releaseResource ??= this.#protectedResource.registerResource(
+        this.#releaseResource ??= this.#options.protectedResource.registerResource(
             this.resourceUrl,
             this.#providerConfig(),
         );
         try {
-            if (this.#ownsProvider) await this.#protectedResource.warmup();
+            if (this.#options.ownsProvider) await this.#options.protectedResource.warmup();
             // Control Web is a first-party PKCE client, not a DCR client. The
             // shared Provider owns registration and persistence across restarts.
-            this.#clientId = await this.#protectedResource.registerFirstPartyWebClient(
+            this.#clientId = await this.#options.protectedResource.registerFirstPartyWebClient(
                 this.#redirectUri,
-                this.#config.requiredScopes,
+                this.#options.config.requiredScopes,
             );
         } catch (error) {
             try {
@@ -111,13 +103,13 @@ export class ControlWebOAuthFlow {
         this.#releaseResource = undefined;
     }
 
-    install(http: HttpHost): () => void {
+    install(http: Pick<ControlHttpLease, "registerRawRoute" | "registerMiddleware">): () => void {
         const metadataPath = `/.well-known/oauth-protected-resource${this.#basePath}`;
         const removeMetadata = http.registerRawRoute("get", metadataPath, (_request, response) => {
             Http.writeJson(
                 response,
                 200,
-                this.#protectedResource.protectedResourceMetadata(
+                this.#options.protectedResource.protectedResourceMetadata(
                     this.resourceUrl,
                     this.#providerConfig(),
                 ),
@@ -142,7 +134,7 @@ export class ControlWebOAuthFlow {
             },
         );
         const removeProvider = this.#installProvider
-            ? this.#protectedResource.attach(http)
+            ? this.#options.protectedResource.attach(http)
             : undefined;
         return () => {
             removeProvider?.();
@@ -160,9 +152,12 @@ export class ControlWebOAuthFlow {
         const challenge = createHash("sha256").update(verifier).digest("base64url");
         const requestUrl = new URL(request.url ?? "/", "http://127.0.0.1");
         const returnTo = safeReturnTo(requestUrl.searchParams.get("returnTo"), this.#basePath);
-        this.#prunePending();
+        const now = this.#now();
+        for (const [pendingState, pending] of this.#pending) {
+            if (pending.createdAt + STATE_TTL_MS <= now) this.#pending.delete(pendingState);
+        }
         this.#pending.set(state, {
-            createdAt: this.#now(),
+            createdAt: now,
             ...(returnTo === undefined ? {} : { returnTo }),
             verifier,
         });
@@ -174,7 +169,10 @@ export class ControlWebOAuthFlow {
         authorizationUrl.searchParams.set("redirect_uri", this.#redirectUri);
         authorizationUrl.searchParams.set("resource", this.resourceUrl.href);
         authorizationUrl.searchParams.set("response_type", "code");
-        authorizationUrl.searchParams.set("scope", this.#scope());
+        authorizationUrl.searchParams.set(
+            "scope",
+            ["openid", "offline_access", ...this.#options.config.requiredScopes].join(" ").trim(),
+        );
         authorizationUrl.searchParams.set("state", state);
 
         response.setHeader("Set-Cookie", this.#stateCookie(state, STATE_TTL_SECONDS));
@@ -220,14 +218,17 @@ export class ControlWebOAuthFlow {
             return;
         }
         try {
-            await this.#protectedResource.verifyAccessToken(this.resourceUrl, tokens.access_token);
+            await this.#options.protectedResource.verifyAccessToken(
+                this.resourceUrl,
+                tokens.access_token,
+            );
         } catch {
             writeLoginError(response, 401, this.#basePath);
             return;
         }
 
         response.setHeader("Set-Cookie", [
-            this.#sessions.createSessionCookie(),
+            this.#options.sessions.createSessionCookie(),
             this.#stateCookie("", 0),
         ]);
         response.statusCode = 302;
@@ -243,15 +244,11 @@ export class ControlWebOAuthFlow {
         return `${Protocol.stripTrailingSlash(this.#resourceUrl.href)}/oauth/callback`;
     }
 
-    #scope(): string {
-        return ["openid", "offline_access", ...this.#config.requiredScopes].join(" ").trim();
-    }
-
     #providerConfig() {
         return {
-            documentationUrl: this.#config.documentationUrl,
-            requiredScopes: [...this.#config.requiredScopes],
-            resourceName: this.#config.resourceName,
+            documentationUrl: this.#options.config.documentationUrl,
+            requiredScopes: [...this.#options.config.requiredScopes],
+            resourceName: this.#options.config.resourceName,
         };
     }
 
@@ -261,7 +258,7 @@ export class ControlWebOAuthFlow {
         }
         const metadataUrl = new URL(
             "/.well-known/openid-configuration",
-            this.#protectedResource.issuerUrl,
+            this.#options.protectedResource.issuerUrl,
         );
         const metadataResponse = await fetch(metadataUrl);
         if (!metadataResponse.ok) {
@@ -291,15 +288,6 @@ export class ControlWebOAuthFlow {
         return this.#clientId;
     }
 
-    #prunePending(): void {
-        const now = this.#now();
-        for (const [state, pending] of this.#pending) {
-            if (pending.createdAt + STATE_TTL_MS <= now) {
-                this.#pending.delete(state);
-            }
-        }
-    }
-
     #stateCookie(value: string, maxAgeSeconds: number): string {
         return [
             `${STATE_COOKIE_NAME}=${value}`,
@@ -307,7 +295,7 @@ export class ControlWebOAuthFlow {
             "HttpOnly",
             "SameSite=Lax",
             `Max-Age=${maxAgeSeconds}`,
-            ...(this.#secureCookie ? ["Secure"] : []),
+            ...(this.#options.secureCookie ? ["Secure"] : []),
         ].join("; ");
     }
 }

@@ -24,8 +24,6 @@ import type { McpOAuthApprovalService } from "@portable-devshell/mcp";
 import { createInstanceConfigControlObject } from "../instance/Public.js";
 import type { ArtifactRouteApi } from "../artifact/Api.js";
 import { createArtifactControlObject } from "../artifact/Public.js";
-import type { CodePort } from "../code/Api.js";
-import { createCodeRouteModule } from "../code/Public.js";
 import { createCliRouteModule, createExtensionControlObject } from "../extension/Public.js";
 import type { ContextAdminPort, ContextApi } from "../context/Api.js";
 import { createContextControlObject } from "../context/Public.js";
@@ -49,9 +47,10 @@ import type {
     InstanceConfigControlObjectOptions,
     WorkspaceEnvStore,
 } from "../instance/Api.js";
-import type { ObjectCoreRuntime } from "../object/Api.js";
+import type { CodePort, ObjectCoreRuntime } from "../object/Api.js";
 import {
     attachObjectChangeStream,
+    createCodeRouteModule,
     createObjectCore,
     createObjectRouteModule,
     downgradeOwnerPrincipal,
@@ -65,19 +64,6 @@ import type { ReverseCredentials } from "../instance/Api.js";
 import type { ReverseDirectHost } from "./reverse/DirectHost.js";
 import type { ReverseIngress } from "./reverse/Ingress.js";
 import { createPeerControlObject, type PeerCoordinator } from "./peer/index.js";
-
-export interface ServerControlObjectOptions {
-    activeExtensions?: () => readonly string[] | Promise<readonly string[]>;
-    createMobilePair?: () => JsonValue | Promise<JsonValue>;
-    degradedServices?: () => readonly string[] | Promise<readonly string[]>;
-    instanceCount(): number;
-    instanceLoadFailures?: () => readonly ControlInstanceLoadFailure[];
-    isRuntimeStale?: () => boolean;
-    ready(): boolean;
-    restart?: () => Promise<void> | void;
-    sandboxEnabled?: boolean;
-    shutdown(): Promise<void> | void;
-}
 
 function createRuntimeStaleChecker(entryPath: string | undefined): () => boolean {
     if (entryPath === undefined || entryPath.length === 0) return () => false;
@@ -112,7 +98,18 @@ export function createServerHandshakePort(): ControlPortDefinition {
     });
 }
 
-export function createServerControlObject(options: ServerControlObjectOptions): ControlObjectSpec {
+function createServerControlObject(options: {
+    activeExtensions?: () => readonly string[] | Promise<readonly string[]>;
+    createMobilePair?: () => JsonValue | Promise<JsonValue>;
+    degradedServices?: () => readonly string[] | Promise<readonly string[]>;
+    instanceCount(): number;
+    instanceLoadFailures?: () => readonly ControlInstanceLoadFailure[];
+    isRuntimeStale?: () => boolean;
+    ready(): boolean;
+    restart?: () => Promise<void> | void;
+    sandboxEnabled?: boolean;
+    shutdown(): Promise<void> | void;
+}): ControlObjectSpec {
     return ControlObject.define({
         objectId: "/control/server",
         methods: {
@@ -169,7 +166,7 @@ export function createServerControlObject(options: ServerControlObjectOptions): 
     });
 }
 
-export interface ControlRouteRegistryOptions {
+interface ControlRouteRegistryOptions {
     artifact?: ArtifactRouteApi;
     code?: CodePort;
     toolCallProvenance?: ToolCallProvenanceApi;
@@ -240,15 +237,20 @@ export class ControlRouteRegistry {
         }
         this.#overview = options.overview;
         const objectCore = this.#objectCore;
+        const downgradeDeps = {
+            objectCore,
+            ...Input.compact({
+                contexts: options.contexts,
+                resolveContextEntryInstance: options.resolveContextEntryInstance,
+            }),
+        };
         const registered = registerControlObjects(objectCore, [
             createServerControlObject({
                 activeExtensions: options.activeExtensions,
                 createMobilePair: options.createMobilePair,
                 degradedServices: options.controlDegradedServices,
                 instanceCount: () => options.instances.list().length,
-                ...(options.instanceLoadFailures === undefined
-                    ? {}
-                    : { instanceLoadFailures: options.instanceLoadFailures }),
+                ...Input.compact({ instanceLoadFailures: options.instanceLoadFailures }),
                 isRuntimeStale: options.isRuntimeStale,
                 ready: options.controlReady ?? (() => true),
                 restart: options.restart,
@@ -256,12 +258,8 @@ export class ControlRouteRegistry {
                 shutdown: options.shutdown,
             }),
             createAuthControlObject({
+                ...downgradeDeps,
                 approvals: options.oauthApprovals ?? (() => undefined),
-                ...(options.contexts === undefined ? {} : { contexts: options.contexts }),
-                objectCore,
-                ...(options.resolveContextEntryInstance === undefined
-                    ? {}
-                    : { resolveContextEntryInstance: options.resolveContextEntryInstance }),
                 status:
                     options.mcpStatus ??
                     (() => ({ running: false, reason: "MCP runtime is disabled." })),
@@ -299,9 +297,7 @@ export class ControlRouteRegistry {
                 configuredInstances: options.configuredInstances,
                 create: options.instanceCreate,
                 editor: options.instanceEditor,
-                ...(options.instanceEnvStore === undefined
-                    ? {}
-                    : { envStore: options.instanceEnvStore }),
+                ...Input.compact({ envStore: options.instanceEnvStore }),
                 objectRegistry: objectCore.registry,
                 registry: options.instances,
             }),
@@ -374,18 +370,7 @@ export class ControlRouteRegistry {
                                 return owner;
                             return downgradeOwnerPrincipal(
                                 owner,
-                                resolveDowngradeSpace(String(selector), {
-                                    ...(options.contexts === undefined
-                                        ? {}
-                                        : { contexts: options.contexts }),
-                                    objectCore,
-                                    ...(options.resolveContextEntryInstance === undefined
-                                        ? {}
-                                        : {
-                                              resolveContextEntryInstance:
-                                                  options.resolveContextEntryInstance,
-                                          }),
-                                }).space,
+                                resolveDowngradeSpace(String(selector), downgradeDeps).space,
                             );
                         };
                         const left = new Map(
@@ -446,33 +431,26 @@ export class ControlRouteRegistry {
                 : createExtensionControlObject(options.extension, {
                       ...options.extensionState,
                       cliCommands: options.cliCommands,
-                      ...(options.configuredDefaultInstance === undefined
-                          ? {}
-                          : { configuredDefault: options.configuredDefaultInstance }),
                       instances: options.instances,
-                      ...(options.tuiPages === undefined ? {} : { tuiPages: options.tuiPages }),
-                      ...(options.webApplications === undefined
-                          ? {}
-                          : { webApplications: options.webApplications }),
-                      ...(options.webPages === undefined ? {} : { webPages: options.webPages }),
+                      ...Input.compact({
+                          configuredDefault: options.configuredDefaultInstance,
+                          tuiPages: options.tuiPages,
+                          webApplications: options.webApplications,
+                          webPages: options.webPages,
+                      }),
                   }),
         ]);
         this.#disposeObjectHandlers = registered.dispose;
         this.#objectPort = createObjectRouteModule({
             objectCore,
-            resolveDowngradeSpace: (asSpace) =>
-                resolveDowngradeSpace(asSpace, {
-                    ...(options.contexts === undefined ? {} : { contexts: options.contexts }),
-                    objectCore,
-                    ...(options.resolveContextEntryInstance === undefined
-                        ? {}
-                        : { resolveContextEntryInstance: options.resolveContextEntryInstance }),
-                }),
+            resolveDowngradeSpace: (asSpace) => resolveDowngradeSpace(asSpace, downgradeDeps),
             subscriptions: registered.subscriptions,
         });
         this.#hosts = this.#build();
         this.#unsubscribeInstances = objectCore.registry.onChange((event) => {
-            if (event.kind === "instance") this.#rebuild();
+            if (event.kind !== "instance") return;
+            this.#hosts = this.#build();
+            for (const listener of this.#listeners) listener();
         });
     }
 
@@ -492,21 +470,16 @@ export class ControlRouteRegistry {
         this.#unsubscribeInstances();
     }
 
-    #rebuild(): void {
-        this.#hosts = this.#build();
-        for (const listener of this.#listeners) listener();
-    }
-
     #build(): readonly ControlHostDefinition[] {
         const descriptors = this.#options.instances.list();
         const opt = this.#options;
         const downgradeDeps = {
-            ...(opt.contexts === undefined ? {} : { contexts: opt.contexts }),
             instances: opt.instances,
             objectCore: this.#objectCore,
-            ...(opt.resolveContextEntryInstance === undefined
-                ? {}
-                : { resolveContextEntryInstance: opt.resolveContextEntryInstance }),
+            ...Input.compact({
+                contexts: opt.contexts,
+                resolveContextEntryInstance: opt.resolveContextEntryInstance,
+            }),
         };
         const definitions: ControlHostDefinition[] = [
             {
@@ -522,12 +495,10 @@ export class ControlRouteRegistry {
                         : [
                               createCliRouteModule(opt.cliCommands, {
                                   ...downgradeDeps,
-                                  ...(opt.configuredDefaultInstance === undefined
-                                      ? {}
-                                      : { configuredDefault: opt.configuredDefaultInstance }),
-                                  ...(opt.modelCommands === undefined
-                                      ? {}
-                                      : { modelCommands: opt.modelCommands }),
+                                  ...Input.compact({
+                                      configuredDefault: opt.configuredDefaultInstance,
+                                      modelCommands: opt.modelCommands,
+                                  }),
                               }),
                           ]),
                 ]),
@@ -573,6 +544,8 @@ function createReverseControlObject(service?: ReverseCredentials): ControlObject
         Input.string(Input.isRecord(params) ? params[field] : undefined, label, undefined, () =>
             Errors.invalidTarget(label),
         );
+    const reqInstance = (params: JsonValue | undefined): string =>
+        reqStr(params, "instance", "Reverse connection operation requires instance.");
     return ControlObject.define({
         objectId: "/network/reverse",
         nodeKind: "state",
@@ -582,13 +555,7 @@ function createReverseControlObject(service?: ReverseCredentials): ControlObject
             ),
             createCode: ControlObject.ownerWrite(
                 async (input) =>
-                    (await conn().createDeviceCode(
-                        reqStr(
-                            input,
-                            "instance",
-                            "Reverse connection operation requires instance.",
-                        ),
-                    )) as unknown as JsonValue,
+                    (await conn().createDeviceCode(reqInstance(input))) as unknown as JsonValue,
             ),
             createInvite: ControlObject.ownerWrite(async (input) => {
                 if (input !== undefined && input !== null && !Input.isRecord(input))
@@ -614,23 +581,11 @@ function createReverseControlObject(service?: ReverseCredentials): ControlObject
             ),
             revokeToken: ControlObject.ownerWrite(
                 async (input) =>
-                    (await conn().revokeDeviceToken(
-                        reqStr(
-                            input,
-                            "instance",
-                            "Reverse connection operation requires instance.",
-                        ),
-                    )) as unknown as JsonValue,
+                    (await conn().revokeDeviceToken(reqInstance(input))) as unknown as JsonValue,
             ),
             rotateToken: ControlObject.ownerWrite(
                 async (input) =>
-                    (await conn().rotateDeviceToken(
-                        reqStr(
-                            input,
-                            "instance",
-                            "Reverse connection operation requires instance.",
-                        ),
-                    )) as unknown as JsonValue,
+                    (await conn().rotateDeviceToken(reqInstance(input))) as unknown as JsonValue,
             ),
             startMigration: ControlObject.ownerWrite(async (input) => {
                 const controllerUrl = reqStr(

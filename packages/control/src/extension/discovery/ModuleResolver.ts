@@ -11,10 +11,6 @@ export interface ExtensionHostModuleLease {
     release(): void;
 }
 
-export interface ExtensionHostModuleResolverOptions {
-    deniedSpecifiers?: readonly string[];
-}
-
 interface ExtensionHostModuleRoot {
     count: number;
     hostDependencies: Map<string, string>;
@@ -39,7 +35,9 @@ export class ExtensionHostModuleResolver {
 
     constructor(
         hostParentUrl: string = import.meta.url,
-        options: ExtensionHostModuleResolverOptions = {},
+        options: {
+            deniedSpecifiers?: readonly string[];
+        } = {},
     ) {
         this.#hostParentUrl = hostParentUrl;
         this.#hostRequire = createRequire(hostParentUrl);

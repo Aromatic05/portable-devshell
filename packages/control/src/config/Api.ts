@@ -8,5 +8,5 @@ export type {
 } from "./domain/Registry.js";
 export type { ConfigDomainStatePort } from "./domain/Controller.js";
 export type { ConfigRuntimeChangeSet, ControlConfigMutationRunner } from "./engine/Api.js";
-export type { ConfigChangeStream, ConfigDomainSchemaProvider, ConfigEditorPort } from "./Route.js";
+export type { ConfigDomainSchemaProvider, ConfigEditorPort } from "./Route.js";
 export type { ConfigEditorCoordinator };

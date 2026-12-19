@@ -58,19 +58,6 @@ export interface ArtifactDirectoryArchiveLimits {
     maxLogicalBytes?: number;
 }
 
-export interface ArtifactImageApi {
-    persistImage?(
-        bytes: Buffer,
-        mediaType?: import("@portable-devshell/shared").ArtifactImageMediaType,
-    ): Promise<ArtifactImageContent>;
-    readImage(imageRef: string): Promise<ArtifactImageContent>;
-    viewImage(
-        input: ArtifactViewImageInput,
-        defaultInstance: string,
-        signal?: AbortSignal,
-    ): Promise<ArtifactViewImageResult>;
-}
-
 export interface ArtifactOwnershipOptions {
     readonly createdByContextId?: string;
     readonly lease?: RevocationLease;
@@ -110,7 +97,17 @@ export interface ArtifactManagementApi {
     waitForTransfer(transferId: string): Promise<ArtifactTransferRecord>;
 }
 
-export interface ArtifactRouteApi extends ArtifactImageApi, ArtifactManagementApi {
+export interface ArtifactRouteApi extends ArtifactManagementApi {
+    persistImage?(
+        bytes: Buffer,
+        mediaType?: import("@portable-devshell/shared").ArtifactImageMediaType,
+    ): Promise<ArtifactImageContent>;
+    readImage(imageRef: string): Promise<ArtifactImageContent>;
+    viewImage(
+        input: ArtifactViewImageInput,
+        defaultInstance: string,
+        signal?: AbortSignal,
+    ): Promise<ArtifactViewImageResult>;
     snapshot(): ArtifactSnapshot;
     subscribe(stream: MessageStream, fromSeq: number, signal?: AbortSignal): Promise<void>;
 }

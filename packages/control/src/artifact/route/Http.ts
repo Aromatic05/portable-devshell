@@ -13,17 +13,18 @@ interface ByteRange {
     start: number;
 }
 
-interface ArtifactHttpRouteOptions {
-    publicBaseUrl?: string;
-}
-
 class UnsatisfiableRangeError extends Error {}
 
 export class ArtifactHttpRoute {
     readonly #routeBase: string;
     readonly #service: ArtifactService;
 
-    constructor(service: ArtifactService, options?: ArtifactHttpRouteOptions) {
+    constructor(
+        service: ArtifactService,
+        options?: {
+            publicBaseUrl?: string;
+        },
+    ) {
         this.#service = service;
         this.#routeBase = artifactShareRoute(options?.publicBaseUrl);
     }
@@ -52,7 +53,9 @@ export class ArtifactHttpRoute {
         response: ServerResponse,
         headOnly: boolean,
     ): Promise<void> {
-        setSecurityHeaders(response);
+        response.setHeader("Cache-Control", "private, no-store");
+        response.setHeader("Referrer-Policy", "no-referrer");
+        response.setHeader("X-Content-Type-Options", "nosniff");
         const token = readToken(request, this.#routeBase);
         if (token === undefined) {
             sendText(response, 404, "Artifact share was not found.");
@@ -313,7 +316,19 @@ function setDownloadHeaders(
 ): void {
     response.setHeader("Accept-Ranges", "bytes");
     response.setHeader("Content-Type", share.mediaType);
-    response.setHeader("Content-Disposition", contentDisposition(share.downloadName));
+    const fallback =
+        share.downloadName
+            .replace(/[\r\n\\/"]/gu, "_")
+            .replace(/[^\x20-\x7e]/gu, "_")
+            .slice(0, 180) || "download";
+    const encoded = encodeURIComponent(share.downloadName).replace(
+        /[!'()*]/gu,
+        (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+    );
+    response.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`,
+    );
     response.setHeader("ETag", etag);
     response.setHeader("Content-Length", String(length));
     if (range !== undefined) {
@@ -392,25 +407,6 @@ function parseRange(header: string | undefined, totalBytes: number): ByteRange |
         end: Math.min(requestedEnd, totalBytes - 1),
         start,
     };
-}
-
-function contentDisposition(name: string): string {
-    const fallback =
-        name
-            .replace(/[\r\n\\/"]/gu, "_")
-            .replace(/[^\x20-\x7e]/gu, "_")
-            .slice(0, 180) || "download";
-    const encoded = encodeURIComponent(name).replace(
-        /[!'()*]/gu,
-        (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
-    );
-    return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
-}
-
-function setSecurityHeaders(response: ServerResponse): void {
-    response.setHeader("Cache-Control", "private, no-store");
-    response.setHeader("Referrer-Policy", "no-referrer");
-    response.setHeader("X-Content-Type-Options", "nosniff");
 }
 
 function sendShareError(response: ServerResponse, error: unknown): void {

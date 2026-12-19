@@ -11,9 +11,9 @@ import {
 import type { ConfigEngine } from "../engine/index.js";
 import type { ConfigRuntimeChangeSet } from "../engine/Api.js";
 import type { ConfigApplyChange } from "../engine/Result.js";
-import { coupledRuntimeChanges } from "../engine/RuntimeChanges.js";
+import { coupledRuntimeChanges } from "../engine/index.js";
 
-export interface ConfigBatchCleanupStatus {
+interface ConfigBatchCleanupStatus {
     cleanupPending: boolean;
     cleanupWarnings?: string[];
 }
@@ -67,7 +67,12 @@ export class ConfigBatchEditor {
         const plan =
             request.instance === undefined
                 ? undefined
-                : await this.#requireInstances().createPlan(request.instance, currentConfig);
+                : await (() => {
+                      if (this.#instances === undefined) {
+                          throw new Error("Instance Config updates are not available.");
+                      }
+                      return this.#instances.createPlan(request.instance, currentConfig);
+                  })();
         plan?.assertReady();
 
         const global = this.#engine.readInput(() =>
@@ -184,10 +189,5 @@ export class ConfigBatchEditor {
                 }
             },
         };
-    }
-
-    #requireInstances(): ConfigBatchInstancePort {
-        if (this.#instances !== undefined) return this.#instances;
-        throw new Error("Instance Config updates are not available.");
     }
 }

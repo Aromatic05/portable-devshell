@@ -1,36 +1,53 @@
-import { deriveLegacyInstanceUuid, type ControlInstanceConfig } from "@portable-devshell/shared";
-import type { CreateObjectCoreOptions, ObjectCoreRuntime } from "./Api.js";
-import { ObjectDispatcher } from "./Dispatcher.js";
-import { RevocationLeaseManager } from "./Lease.js";
-import { SpaceProjection } from "./Projection.js";
-import { ObjectRegistry, type StateNode } from "./Registry.js";
-import type { ObjectDefinition, ObjectMethodDescriptor } from "./Types.js";
+import {
+    Input,
+    deriveLegacyInstanceUuid,
+    type ControlConfig,
+    type ControlInstanceConfig,
+    type Endpoint,
+} from "@portable-devshell/shared";
+import type { ContextApi } from "../context/Api.js";
+import type { ExtensionControlPort } from "../extension/Api.js";
+import type { InstanceCreatePort, InstanceEditorPort, InstanceRegistry } from "../instance/Api.js";
+import type { ToolCallRegistry } from "../toolcall/Api.js";
+import type {
+    CodeObjectProvider,
+    CodePort,
+    ObjectCoreRuntime,
+    QuickJsEngineLimits,
+} from "./Api.js";
+import { ObjectDispatcher } from "./core/Dispatcher.js";
+import { RevocationLeaseManager } from "./core/Lease.js";
+import { SpaceProjection } from "./core/Projection.js";
+import { ObjectRegistry, type StateNode } from "./core/Registry.js";
+import {
+    createControlCodeObjectProvider,
+    createObjectCoreCapabilityProvider,
+    ToolCallCodeObjectProvider,
+} from "./route/Providers.js";
+import { CodeService } from "./sandbox/Eval.js";
+import { createCodeTargetRouting } from "./sandbox/TargetRouting.js";
+import type { ObjectAuthAuditEvent, ObjectDefinition, ObjectMethodDescriptor } from "./Types.js";
 
 export {
     CONTROL_ROOT_UUID,
-    DEVSHELL_CONTEXT_NAMESPACE,
     ObjectError,
-    containsExtensionActor,
     downgradeOwnerPrincipal,
-    intersectBundlePermissions,
-    intersectCapabilityPermissions,
-    intersectDelegationCeilings,
-    isOwnerActor,
     isOwnerPrincipal,
     ownerPrincipalFromControlSubject,
-    spaceKeyOf,
 } from "./Types.js";
-export { ObjectRegistry, statelessContextIdForInstance } from "./Registry.js";
-export { SpaceProjection } from "./Projection.js";
-export { ObjectDispatcher, evaluateCapabilityMethodAccess } from "./Dispatcher.js";
-export { RevocationLeaseManager } from "./Lease.js";
+export { ObjectRegistry, statelessContextIdForInstance } from "./core/Registry.js";
+export { ObjectDispatcher, evaluateCapabilityMethodAccess } from "./core/Dispatcher.js";
+export { RevocationLeaseManager } from "./core/Lease.js";
 export {
     attachObjectChangeStream,
     attachStreamNode,
     createObjectRouteModule,
     registerControlObjects,
     registerEventStreams,
-} from "./Route.js";
+} from "./route/ObjectRoute.js";
+export { createCodeRouteModule } from "./route/CodeRoute.js";
+export { installCodeTools } from "./sandbox/Tool.js";
+export { buildCapabilityObjectDefinition } from "./route/Providers.js";
 
 const m = (
     name: string,
@@ -81,7 +98,13 @@ export function openRegistryState<T>(
     return registry.ensureState<T>(path, definitionId, initial, "sqlite");
 }
 
-export function createObjectCore(options: CreateObjectCoreOptions = {}): ObjectCoreRuntime {
+export function createObjectCore(
+    options: {
+        readonly database?: string;
+        readonly historyLimit?: number;
+        readonly onAuthAudit?: (event: ObjectAuthAuditEvent) => void;
+    } = {},
+): ObjectCoreRuntime {
     const registry = new ObjectRegistry(options.database, {
         ...(options.historyLimit === undefined ? {} : { historyLimit: options.historyLimit }),
     });
@@ -104,4 +127,58 @@ export function createObjectCore(options: CreateObjectCoreOptions = {}): ObjectC
         projection,
         registry,
     };
+}
+
+export function createCodeRuntime(options: {
+    readonly config?: () => ControlConfig;
+    readonly contexts?: ContextApi;
+    readonly endpoint: Endpoint;
+    readonly extensionControl?: ExtensionControlPort;
+    readonly instanceCreate?: InstanceCreatePort;
+    readonly instanceEditor?: InstanceEditorPort;
+    readonly instances: InstanceRegistry;
+    readonly limits?: Partial<QuickJsEngineLimits>;
+    readonly objectCore?: ObjectCoreRuntime;
+    readonly providers?: readonly CodeObjectProvider[];
+    readonly toolRegistry: ToolCallRegistry;
+}): CodePort {
+    const targets = createCodeTargetRouting(
+        Input.compact({
+            config: options.config,
+            contexts: options.contexts,
+            instances: options.instances,
+            objectCore: options.objectCore,
+        }),
+    );
+    const providers: CodeObjectProvider[] = [
+        new ToolCallCodeObjectProvider({
+            endpoint: options.endpoint,
+            toolRegistry: options.toolRegistry,
+        }),
+        createControlCodeObjectProvider({
+            config: options.config,
+            contexts: options.contexts,
+            endpoint: options.endpoint,
+            extensionControl: options.extensionControl,
+            instanceCreate: options.instanceCreate,
+            instanceEditor: options.instanceEditor,
+            instances: options.instances,
+            ...(options.objectCore === undefined ? {} : { objectCore: options.objectCore }),
+            targets,
+        }),
+        ...(options.objectCore === undefined
+            ? []
+            : [createObjectCoreCapabilityProvider(options.objectCore)]),
+        ...(options.providers ?? []),
+    ];
+    return new CodeService({
+        ...(options.config === undefined ? {} : { config: options.config }),
+        contexts: options.contexts,
+        endpoint: options.endpoint,
+        instances: options.instances,
+        ...(options.limits === undefined ? {} : { limits: options.limits }),
+        ...(options.objectCore === undefined ? {} : { objectCore: options.objectCore }),
+        providers,
+        targets,
+    });
 }

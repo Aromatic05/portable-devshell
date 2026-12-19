@@ -6,13 +6,6 @@ import type { ObjectRegistry } from "../object/Api.js";
 import type { InstanceEditorCoordinator } from "./editor/index.js";
 import { InstanceRegistry } from "./Registry.js";
 
-export interface ControlInstancesRuntime {
-    editor: InstanceEditorCoordinator;
-    objectRegistry?: ObjectRegistry;
-    reverseConnections?: ReverseConnections;
-    toolCallEndpoint: Endpoint;
-}
-
 export class ControlInstances {
     #editor?: InstanceEditorCoordinator;
     #objectRegistry?: ObjectRegistry;
@@ -41,7 +34,12 @@ export class ControlInstances {
         return this.#registry;
     }
 
-    attachRuntime(runtime: ControlInstancesRuntime): void {
+    attachRuntime(runtime: {
+        editor: InstanceEditorCoordinator;
+        objectRegistry?: ObjectRegistry;
+        reverseConnections?: ReverseConnections;
+        toolCallEndpoint: Endpoint;
+    }): void {
         this.#editor = runtime.editor;
         this.#objectRegistry = runtime.objectRegistry;
         this.#reverseConnections = runtime.reverseConnections;

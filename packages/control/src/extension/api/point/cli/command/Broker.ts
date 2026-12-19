@@ -6,14 +6,16 @@ import {
     isControlInstanceAdminOperation,
     isInstanceExtensionEnabled,
     isRemoteInstanceAllowed,
-    resolveInstanceControlPermissions,
     statelessMcpContextId,
     type ControlInstanceAdminOperation,
     type ControlInstanceConfig,
     type Endpoint,
     type JsonValue,
 } from "@portable-devshell/shared";
-import { validateDelegatedInstanceSecurity } from "../../../../../instance/Public.js";
+import {
+    resolveEntryInstanceControlPermissions,
+    validateDelegatedInstanceSecurity,
+} from "../../../../../instance/Public.js";
 import type { Instance } from "@portable-devshell/core";
 import type {
     CliCommandIo,
@@ -143,11 +145,11 @@ export class ModelCommandBroker {
         const entryDesc = instances.list().find((i) => i.config.name === request.entryInstance);
         const entryObj = core?.registry.getInstanceByName(request.entryInstance);
         const entryRemoteAcl = entryDesc?.config.remoteAcl ?? entryObj?.remoteAcl ?? [];
-        const entryControlInstances =
-            entryDesc?.config.controlInstances ??
-            (entryObj?.controlMounts?.instances as
-                readonly ControlInstanceAdminOperation[] | undefined) ??
-            resolveInstanceControlPermissions({ remote: entryRemoteAcl });
+        const entryControlInstances = resolveEntryInstanceControlPermissions({
+            fallbackMounts: entryObj?.controlMounts?.instances,
+            remoteAcl: entryRemoteAcl,
+            runtime: entryDesc,
+        });
 
         let targetInstance = request.entryInstance;
         if (
@@ -388,10 +390,9 @@ export class ModelCommandBroker {
         // Fail closed if the authoritative entry instance is stopped/disabled/missing.
         const entryDesc = this.#deps.instances.list().find((i) => i.config.name === entryInstance);
         const entryRemoteAcl = entryDesc ? entryDesc.config.remoteAcl : [];
-        const entryControlInstances = entryDesc
-            ? (entryDesc.config.controlInstances ??
-              resolveInstanceControlPermissions({ remote: entryRemoteAcl }))
-            : [];
+        const entryControlInstances = resolveEntryInstanceControlPermissions({
+            runtime: entryDesc,
+        });
         const outcome = await this.#authorizeAndInvoke({
             argv,
             commandId: commandId ?? "",

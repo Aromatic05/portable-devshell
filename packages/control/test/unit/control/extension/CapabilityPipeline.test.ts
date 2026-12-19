@@ -16,8 +16,7 @@ import {
     normalizeConfigInstanceDraft,
 } from "@portable-devshell/shared";
 
-import type { CodeObjectDescriptor, CodeObjectProvider } from "../../../../src/code/Api.ts";
-import { CodeService } from "../../../../src/code/Service.ts";
+import type { CodeObjectDescriptor, CodeObjectProvider } from "../../../../src/object/Api.ts";
 import { ExtensionObjectCapabilityControl } from "../../../../src/extension/api/cap/object/index.ts";
 import { CliExtensionCommandService } from "../../../../src/extension/api/point/cli/command/Service.ts";
 import { syncCapabilityObjectHandlers } from "../../../../src/extension/api/point/capability/Guard.ts";
@@ -25,22 +24,84 @@ import {
     capabilityObjectsSandboxCodec,
     createCapabilityObjectSandboxBinding,
 } from "../../../../src/extension/api/point/capability/index.ts";
-import { CodeExtensionObjectService } from "../../../../src/extension/api/point/code/Service.ts";
 import { McpExtensionService } from "../../../../src/extension/api/point/mcp/index.ts";
 import {
     createControlExtensionPointRegistry,
     createControlExtensionSandboxPointRegistry,
 } from "../../../../src/extension/registration/Points.ts";
 import {
+    buildCapabilityObjectDefinition,
     createObjectCore,
     ownerPrincipalFromControlSubject,
 } from "../../../../src/object/Public.ts";
+import { createObjectCoreCapabilityProvider } from "../../../../src/object/route/Providers.ts";
+import { CodeService } from "../../../../src/object/sandbox/Eval.ts";
 import { syncTestInstanceCaps, syncTestInstances } from "../../object/ObjectTestHarness.ts";
 import { ToolCallRegistryState } from "../../../../src/toolcall/Registry.ts";
 import { capCtx, deferred } from "./host/SandboxHarness.ts";
 
 const UUID_A = "11111111-1111-4111-8111-111111111111";
+const UUID_B = "22222222-2222-4222-8222-222222222222";
 const OWNER = ownerPrincipalFromControlSubject({ id: "uid:1000", kind: "local-owner" })!;
+
+function createCapCodeProvider(
+    extensions: Parameters<typeof syncCapabilityObjectHandlers>[0]["extensions"],
+    opts: {
+        instances?: readonly { readonly id: string; readonly name: string }[];
+        isExtensionEnabled?: (instance: string, extensionId: string) => boolean;
+    } = {},
+): { provider: CodeObjectProvider; sync: () => void } {
+    const core = createObjectCore();
+    const instances = opts.instances ?? [
+        { id: UUID_A, name: "box-a" },
+        { id: UUID_B, name: "box-b" },
+    ];
+    for (const inst of instances) {
+        core.registry.upsertInstance({
+            enabled: true,
+            id: inst.id,
+            name: inst.name,
+            provider: "local",
+            remoteAcl: [],
+            status: "active",
+        });
+    }
+    let disposeHandlers: (() => void) | undefined;
+    const sync = () => {
+        disposeHandlers?.();
+        disposeHandlers = syncCapabilityObjectHandlers({
+            dispatcher: core.dispatcher,
+            extensions,
+            isExtensionEnabled: opts.isExtensionEnabled,
+        });
+        for (const reg of extensions.listDeclarations(capabilityObjects.id)) {
+            const decl = reg.declaration as CanonicalCapabilityObjectDescriptor;
+            const def = buildCapabilityObjectDefinition(decl, reg.extensionId);
+            core.registry.registerDefinition(def);
+            if (decl.scopeLevel === "instance") {
+                for (const inst of instances) {
+                    core.registry.upsertCapability({
+                        capabilityId: decl.id,
+                        definitionId: def.id,
+                        instanceId: inst.id,
+                        status:
+                            opts.isExtensionEnabled?.(inst.name, reg.extensionId) === false
+                                ? "disabled"
+                                : "active",
+                    });
+                }
+            } else {
+                core.registry.upsertControlObject(
+                    `/extensions/${reg.extensionId}/capabilities/${decl.id}`,
+                    def.id,
+                    "active",
+                );
+            }
+        }
+    };
+    sync();
+    return { provider: createObjectCoreCapabilityProvider(core), sync };
+}
 interface MockEntry {
     readonly binding: unknown;
     readonly declaration: unknown;
@@ -228,7 +289,7 @@ test("single defineCapabilityObject declaration drives PointRegistry, ObjectCore
     );
 
     const code = new CodeService({
-        providers: [new CodeExtensionObjectService(host, undefined, { isExtensionEnabled })],
+        providers: [createCapCodeProvider(host, { isExtensionEnabled }).provider],
     });
     const cfgBefore = code.larkGrammar();
     assert.match(cfgBefore, /"demo"/u);
@@ -363,15 +424,21 @@ test("CodeExtensionObjectService.owns respects targetInstance, ToolCallRegistry 
     const isExtensionEnabled = (inst: string, extId: string) =>
         extId === "demo-ext" ? (enabledByInstance.get(inst) ?? true) : true;
 
-    const codeService = new CodeExtensionObjectService(host, undefined, { isExtensionEnabled });
+    const codeService = createCapCodeProvider(host, { isExtensionEnabled }).provider;
     const principal = {
         audience: "model" as const,
         instance: "box-a",
         localOwner: false,
         requestId: "r1",
     };
-    assert.equal(codeService.owns("demo", principal, "box-a"), false);
-    assert.equal(codeService.owns("demo", principal, "box-b"), true);
+    assert.equal(
+        codeService.describe(principal, "box-a").some((d) => d.id === "demo"),
+        false,
+    );
+    assert.equal(
+        codeService.describe(principal, "box-b").some((d) => d.id === "demo"),
+        true,
+    );
 
     const toolRegistry = new ToolCallRegistryState({ isExtensionEnabled });
     const uninstall = new McpExtensionService(host, { isExtensionEnabled }).install(toolRegistry);
@@ -508,10 +575,9 @@ test("Code Mode requiresWorkspace overrides (direct + instance handle), async ho
         describe: () => [instDesc],
         describeGlobal: () => [instDesc],
         invoke: async () => ({}),
-        owns: (id) => id === "instance",
     };
     const isExtensionEnabled = () => enabled;
-    const codeService = new CodeExtensionObjectService(host, undefined, { isExtensionEnabled });
+    const codeService = createCapCodeProvider(host, { isExtensionEnabled }).provider;
     const code = new CodeService({ providers: [codeService, instProvider] });
     const noWs = {
         audience: "native" as const,
@@ -596,7 +662,7 @@ test("Code Mode requiresWorkspace overrides (direct + instance handle), async ho
         },
         {
             pattern: /not available on instance "box-a"/u,
-            run: () => codeService.openHandle("wshandle", {}, mCtx("r-async-2")),
+            run: () => codeService.openHandle!("wshandle", {}, mCtx("r-async-2")),
         },
         {
             pattern: /unavailable on instance "box-a"/u,
@@ -726,7 +792,7 @@ test("overlapping capability generations keep their own handle IDs, help descrip
         };
     };
     let active = makeGen("old", "Read from old generation.");
-    const provider = new CodeExtensionObjectService({
+    const { provider } = createCapCodeProvider({
         acquireRegistration: async () => ({
             extensionId: "sessions",
             lease: active.lease,

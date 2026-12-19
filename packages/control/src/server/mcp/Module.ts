@@ -23,12 +23,11 @@ import {
     Http,
 } from "@portable-devshell/shared";
 import type { InstanceRegistry } from "../../instance/Api.js";
-import { McpEndpointFactory } from "./Endpoint.js";
-import { McpRuntimeFactory } from "./Runtime.js";
+import { McpEndpointFactory, McpRuntimeFactory } from "./Runtime.js";
 import type { ControlPathHome } from "@portable-devshell/shared";
 import type { ToolCallRegistry } from "../../toolcall/Api.js";
 
-export interface McpControlModuleOptions {
+interface McpControlModuleOptions {
     config: ControlConfig;
     context: Pick<ContextTransport, "resolve" | "validateForInstance">;
     objectRegistry?: ObjectRegistry;
@@ -48,25 +47,14 @@ export class McpControlModule {
     #publicBaseUrl?: string;
     #oauthApproval: ControlConfig["mcp"]["oauth2"];
     #host?: McpHost;
+    readonly #options: McpControlModuleOptions;
     readonly #factory: McpRuntimeFactory;
-    readonly #instances: InstanceRegistry;
-    readonly #http: McpHttpAccess;
-    readonly #controlPaths: ControlPathHome;
     readonly #runtimeState: McpServer;
-    readonly #toolRegistry: ToolCallRegistry;
-    readonly #requestLogger?: (line: string) => void;
-    readonly #contextRecords?: () => Promise<ContextRecord[]>;
-    readonly #objectRegistry?: ObjectRegistry;
     #unsubscribeContexts?: () => void;
 
     constructor(options: McpControlModuleOptions) {
-        const factory = options.factory ?? new McpRuntimeFactory();
-        this.#factory = factory;
-        this.#instances = options.instances;
-        this.#http = options.http;
-        this.#controlPaths = options.controlPaths;
-        this.#toolRegistry = options.toolRegistry;
-        this.#requestLogger = options.requestLogger;
+        this.#options = options;
+        this.#factory = options.factory ?? new McpRuntimeFactory();
         this.#runtimeState = new McpServer({
             context: options.context,
             endpoint: options.endpoint,
@@ -75,8 +63,6 @@ export class McpControlModule {
             mcpAppLeaseFile: options.controlPaths.mcpAppLeasesFile,
             toolProvenanceFile: options.controlPaths.toolProvenanceFile,
         });
-        this.#contextRecords = options.contextRecords;
-        this.#objectRegistry = options.objectRegistry;
         if (this.#runtimeState.protocol === undefined)
             throw new Error("MCP protocol provenance runtime is unavailable.");
         this.toolProvenance = this.#runtimeState.protocol.provenance;
@@ -98,15 +84,7 @@ export class McpControlModule {
                 else await this.#runtimeState.app.revokeInstance(instance);
             },
         };
-        this.#host = factory.wire(config, options.instances, {
-            storageDir: options.controlPaths.oauthDir,
-            runtimeState: this.#runtimeState,
-            http: this.#http,
-            toolProvenance: this.toolProvenance,
-            toolSource: this.#toolRegistry,
-            requestLogger: this.#requestLogger,
-            mcpAppLeaseFile: options.controlPaths.mcpAppLeasesFile,
-        });
+        this.#host = this.#wireHost(config);
         this.#subscribeContexts();
     }
 
@@ -126,15 +104,7 @@ export class McpControlModule {
         previousConfig: ControlConfig,
         config: ControlConfig,
     ): Promise<McpHost | undefined> {
-        const next = this.#factory.wire(config, this.#instances, {
-            storageDir: this.#controlPaths.oauthDir,
-            runtimeState: this.#runtimeState,
-            http: this.#http,
-            toolProvenance: this.toolProvenance,
-            toolSource: this.#toolRegistry,
-            requestLogger: this.#requestLogger,
-            mcpAppLeaseFile: this.#controlPaths.mcpAppLeasesFile,
-        });
+        const next = this.#wireHost(config);
         const previous = this.#host;
         const sameEndpointAsPrevious =
             previous !== undefined && Http.sameEndpoint(previousConfig.mcp, config.mcp);
@@ -219,7 +189,7 @@ export class McpControlModule {
 
     #subscribeContexts(): void {
         if (this.#unsubscribeContexts !== undefined) return;
-        this.#unsubscribeContexts = this.#objectRegistry?.onChange((event) => {
+        this.#unsubscribeContexts = this.#options.objectRegistry?.onChange((event) => {
             if (
                 event.kind !== "context" ||
                 typeof event.detail !== "object" ||
@@ -242,12 +212,26 @@ export class McpControlModule {
             await this.#runtimeState.app.flushContextCleanup().catch((error) => {
                 console.warn("MCP App startup Context cleanup deferred:", error);
             });
-            if (this.#contextRecords !== undefined)
-                await this.#runtimeState.app.reconcileContexts(await this.#contextRecords());
+            if (this.#options.contextRecords !== undefined)
+                await this.#runtimeState.app.reconcileContexts(
+                    await this.#options.contextRecords(),
+                );
         } catch (error) {
             console.warn("MCP App state unavailable; core MCP will continue:", error);
         }
         if (this.#host !== undefined) await this.#startHost(this.#host);
+    }
+
+    #wireHost(config: ControlConfig): McpHost | undefined {
+        return this.#factory.wire(config, this.#options.instances, {
+            storageDir: this.#options.controlPaths.oauthDir,
+            runtimeState: this.#runtimeState,
+            http: this.#options.http,
+            toolProvenance: this.toolProvenance,
+            toolSource: this.#options.toolRegistry,
+            requestLogger: this.#options.requestLogger,
+            mcpAppLeaseFile: this.#options.controlPaths.mcpAppLeasesFile,
+        });
     }
 
     // Physical HTTP listening is controlled by ControlServer through this module.

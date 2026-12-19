@@ -8,21 +8,15 @@ import { entries, type SkillEntryDeclaration } from "@portable-devshell/extensio
 
 import type { ExtensionRuntime } from "../../../Api.js";
 
-export interface BuiltinSkillManifestEntry {
+interface BuiltinSkillManifestEntry {
     readonly extensionId: string;
     readonly hash: string;
     readonly requiresRemoteAcl: boolean;
 }
 
-export interface BuiltinSkillManifest {
+interface BuiltinSkillManifest {
     readonly entries: Record<string, BuiltinSkillManifestEntry>;
     readonly version: 1;
-}
-
-export interface BuiltinSkillSyncResult {
-    readonly removed: readonly string[];
-    readonly skippedCustomized: readonly string[];
-    readonly synced: readonly string[];
 }
 
 export function managedSkillsRoot(homeDirectory = homedir()): string {
@@ -40,7 +34,7 @@ export function builtinSkillManifestFile(homeDirectory = homedir()): string {
 export async function syncExtensionBuiltinSkills(
     extensions: Pick<ExtensionRuntime, "generationDirectory" | "listDeclarations">,
     options: { homeDirectory?: string } = {},
-): Promise<BuiltinSkillSyncResult> {
+) {
     const home = resolve(options.homeDirectory ?? homedir());
     const skillsRoot = managedSkillsRoot(home);
     const manifestPath = builtinSkillManifestFile(home);
@@ -65,7 +59,22 @@ export async function syncExtensionBuiltinSkills(
             "Skill directory",
             "the Extension code directory",
         );
-        if (!(await isPlainSkillDirectory(sourceDir))) continue;
+        const sourceDirInfo = await lstat(sourceDir).catch(() => undefined);
+        if (
+            sourceDirInfo === undefined ||
+            sourceDirInfo.isSymbolicLink() ||
+            !sourceDirInfo.isDirectory()
+        ) {
+            continue;
+        }
+        const skillFileInfo = await lstat(join(sourceDir, "SKILL.md")).catch(() => undefined);
+        if (
+            skillFileInfo === undefined ||
+            skillFileInfo.isSymbolicLink() ||
+            !skillFileInfo.isFile()
+        ) {
+            continue;
+        }
 
         const sourceHash = await hashSkillDirectory(sourceDir);
         const targetDir = join(skillsRoot, declaration.id);
@@ -146,10 +155,14 @@ export async function syncExtensionBuiltinSkills(
     }
 
     if (Object.keys(nextEntries).length > 0 || Object.keys(previous.entries).length > 0) {
-        await writeManifest(manifestPath, {
-            entries: nextEntries,
-            version: 1,
-        });
+        await mkdir(dirname(manifestPath), { mode: 0o700, recursive: true });
+        const temp = `${manifestPath}.${randomUUID()}.tmp`;
+        await writeFile(
+            temp,
+            `${JSON.stringify({ entries: nextEntries, version: 1 } satisfies BuiltinSkillManifest, null, 2)}\n`,
+            { encoding: "utf8", mode: 0o600 },
+        );
+        await rename(temp, manifestPath);
     }
 
     return { removed, skippedCustomized, synced };
@@ -241,15 +254,6 @@ async function hashSkillDirectory(root: string): Promise<string> {
     return `sha256-${hash.digest("hex")}`;
 }
 
-async function isPlainSkillDirectory(directory: string): Promise<boolean> {
-    const dirInfo = await lstat(directory).catch(() => undefined);
-    if (dirInfo === undefined || dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
-        return false;
-    }
-    const skillFile = await lstat(join(directory, "SKILL.md")).catch(() => undefined);
-    return skillFile !== undefined && !skillFile.isSymbolicLink() && skillFile.isFile();
-}
-
 async function readManifest(path: string): Promise<BuiltinSkillManifest> {
     try {
         const raw = await readFile(path, "utf8");
@@ -269,16 +273,6 @@ async function readManifest(path: string): Promise<BuiltinSkillManifest> {
         // Missing or unreadable manifest starts fresh.
     }
     return { entries: {}, version: 1 };
-}
-
-async function writeManifest(path: string, manifest: BuiltinSkillManifest): Promise<void> {
-    await mkdir(dirname(path), { mode: 0o700, recursive: true });
-    const temp = `${path}.${randomUUID()}.tmp`;
-    await writeFile(temp, `${JSON.stringify(manifest, null, 2)}\n`, {
-        encoding: "utf8",
-        mode: 0o600,
-    });
-    await rename(temp, path);
 }
 
 function normalizePosix(path: string): string {

@@ -4,7 +4,7 @@ import test from "node:test";
 import type { ExtensionManifest, ExtensionPointDeclaration } from "@portable-devshell/extension";
 
 import { CliExtensionCommandService } from "../../../src/extension/api/point/cli/command/Service.ts";
-import { CodeExtensionObjectService } from "../../../src/extension/api/point/code/Service.ts";
+import { acquireAndInvokeCapability } from "../../../src/extension/api/point/capability/Guard.ts";
 import { resolveExecutionDrivers } from "../../../src/extension/api/point/execution/index.ts";
 import { McpExtensionService } from "../../../src/extension/api/point/mcp/index.ts";
 import { ToolCallExtensionBinding } from "../../../src/extension/api/point/toolcall/index.ts";
@@ -14,7 +14,7 @@ import { ExtensionGeneration } from "../../../src/extension/registration/Generat
 import { createControlExtensionPointRegistry } from "../../../src/extension/registration/Points.ts";
 import { ExtensionRegistrationSet } from "../../../src/extension/registration/Registration.ts";
 import { ExtensionWebGateway } from "../../../src/server/web/extension/application/Gateway.ts";
-import { WebExtensionPageService } from "../../../src/server/web/extension/page/Service.ts";
+import { WebExtensionPageService } from "../../../src/server/web/extension/page/Snapshot.ts";
 import {
     CAPABILITY_POINT,
     capabilityDescriptor,
@@ -188,7 +188,14 @@ const adapterCases: readonly AdapterCase[] = [
         declaration: sharedCapability,
         changedDeclaration: capabilityChanged,
         invoke: (host, signal) =>
-            new CodeExtensionObjectService(host).invoke("shared", "run", {}, baseCtx(signal)),
+            acquireAndInvokeCapability({
+                context: baseCtx(signal),
+                extensions: host,
+                input: {},
+                method: "run",
+                objectId: "shared",
+                surfaceLabel: "Namespace",
+            }),
     },
     {
         label: "tui.pages",

@@ -25,17 +25,10 @@ import {
     type InstanceIdResolver,
 } from "../../capability/Guard.js";
 
-export type CliExtensionCommandSurface = "model" | "native";
+type CliExtensionCommandSurface = "model" | "native";
 
 export interface CliCommandExecutionOptions {
     readonly authorizeMethod?: (canonicalMethod: string) => void;
-}
-
-export interface CliExtensionCommandServiceOptions {
-    isExtensionEnabled?: InstanceExtensionEnableCheck;
-    resolveInstanceId?: InstanceIdResolver;
-    surface: CliExtensionCommandSurface;
-    secretService?: SecretServiceApi;
 }
 
 export class CliExtensionCommandService {
@@ -47,7 +40,12 @@ export class CliExtensionCommandService {
 
     constructor(
         extensions: Pick<ExtensionHost, "acquireRegistration" | "listDeclarations">,
-        options: CliExtensionCommandServiceOptions,
+        options: {
+            isExtensionEnabled?: InstanceExtensionEnableCheck;
+            resolveInstanceId?: InstanceIdResolver;
+            surface: CliExtensionCommandSurface;
+            secretService?: SecretServiceApi;
+        },
     ) {
         this.#extensions = extensions;
         this.#isExtensionEnabled = options.isExtensionEnabled;

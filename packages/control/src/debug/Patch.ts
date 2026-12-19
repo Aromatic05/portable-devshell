@@ -10,7 +10,7 @@ import type {
 } from "@portable-devshell/shared";
 import { Worker } from "node:worker_threads";
 
-export interface DebugMethodAdapter {
+interface DebugMethodAdapter {
     project(args: readonly unknown[]): JsonValue;
     scope?(args: readonly unknown[]): DebugPatchScope | undefined;
     signal?(args: readonly unknown[]): AbortSignal | undefined;
@@ -28,12 +28,13 @@ interface MethodPatch {
     wrapper: (...args: unknown[]) => unknown;
 }
 
-interface HoldState {
-    release(): void;
-}
-
 interface ActivePatch {
-    holds: Map<string, HoldState>;
+    holds: Map<
+        string,
+        {
+            release(): void;
+        }
+    >;
     methods: MethodPatch[];
     program: DebugPatchProgram;
     summary: DebugPatchSummary;
@@ -46,12 +47,6 @@ type DebugDirective =
     | { action: "hold"; label?: string }
     | { action: "return"; value: JsonValue };
 
-export interface DebugPatchManagerOptions {
-    evaluationTimeoutMs?: number;
-    historyLimit?: number;
-    initializationTimeoutMs?: number;
-}
-
 export class DebugPatchManager {
     readonly #active = new Map<string, ActivePatch>();
     readonly #closingPrograms = new Set<Promise<void>>();
@@ -62,7 +57,13 @@ export class DebugPatchManager {
     readonly #targetPatch = new Map<string, string>();
     readonly #targets = new Map<string, DebugTarget>();
 
-    constructor(options: DebugPatchManagerOptions = {}) {
+    constructor(
+        options: {
+            evaluationTimeoutMs?: number;
+            historyLimit?: number;
+            initializationTimeoutMs?: number;
+        } = {},
+    ) {
         this.#evaluationTimeoutMs = options.evaluationTimeoutMs ?? 1_000;
         this.#historyLimit = options.historyLimit ?? 32;
         this.#initializationTimeoutMs = options.initializationTimeoutMs ?? 1_000;
@@ -241,7 +242,11 @@ export class DebugPatchManager {
         if (adapter === undefined) return await Reflect.apply(original, receiver, args);
         if (active.summary.scope !== undefined) {
             const actualScope = adapter.scope?.(args);
-            if (!matchesScope(active.summary.scope, actualScope)) {
+            if (
+                actualScope?.ctxId !== active.summary.scope.ctxId ||
+                (active.summary.scope.toolName !== undefined &&
+                    actualScope.toolName !== active.summary.scope.toolName)
+            ) {
                 return await Reflect.apply(original, receiver, args);
             }
         }
@@ -354,7 +359,9 @@ export class DebugPatchManager {
         if (fault !== undefined) active.summary.fault = fault;
         this.#history.unshift(cloneSummary(active.summary));
         this.#history.splice(this.#historyLimit);
-        this.#scheduleProgramClose(active.program);
+        const closing = active.program.close();
+        this.#closingPrograms.add(closing);
+        void closing.finally(() => this.#closingPrograms.delete(closing));
         return cloneSummary(active.summary);
     }
 
@@ -373,12 +380,6 @@ export class DebugPatchManager {
 
     #rememberInvocation(active: ActivePatch, invocation: DebugInvocationSummary): void {
         active.summary.lastInvocation = { ...invocation };
-    }
-
-    #scheduleProgramClose(program: DebugPatchProgram): void {
-        const closing = program.close();
-        this.#closingPrograms.add(closing);
-        void closing.finally(() => this.#closingPrograms.delete(closing));
     }
 }
 
@@ -399,24 +400,20 @@ function readDirective(value: unknown): DebugDirective {
     }
     if (directive.action === "return") {
         if (!("value" in directive)) throw invalidPatch("Debug return directive requires value.");
-        return { action: "return", value: cloneJsonValue(directive.value) };
+        try {
+            const serialized = JSON.stringify(directive.value);
+            if (serialized === undefined) throw new Error("value is not JSON serializable");
+            return { action: "return", value: JSON.parse(serialized) as JsonValue };
+        } catch (error) {
+            throw invalidPatch(
+                `Debug return value must be JSON serializable: ${Errors.message(error)}`,
+            );
+        }
     }
     if (directive.action === "error" && typeof directive.message === "string") {
         return { action: "error", message: directive.message };
     }
     throw invalidPatch("Debug patch returned an unsupported directive.");
-}
-
-function cloneJsonValue(value: unknown): JsonValue {
-    try {
-        const serialized = JSON.stringify(value);
-        if (serialized === undefined) throw new Error("value is not JSON serializable");
-        return JSON.parse(serialized) as JsonValue;
-    } catch (error) {
-        throw invalidPatch(
-            `Debug return value must be JSON serializable: ${Errors.message(error)}`,
-        );
-    }
 }
 
 function invalidPatch(message: string) {
@@ -441,11 +438,6 @@ function abortReason(signal: AbortSignal): Error {
         : new Error(String(signal.reason ?? "Debug hold aborted."));
 }
 
-function matchesScope(expected: DebugPatchScope, actual: DebugPatchScope | undefined): boolean {
-    if (actual?.ctxId !== expected.ctxId) return false;
-    return expected.toolName === undefined || actual.toolName === expected.toolName;
-}
-
 function cloneSummary(summary: DebugPatchSummary): DebugPatchSummary {
     return {
         ...summary,
@@ -454,18 +446,6 @@ function cloneSummary(summary: DebugPatchSummary): DebugPatchSummary {
             ? {}
             : { lastInvocation: { ...summary.lastInvocation } }),
     };
-}
-
-interface DebugPatchProgramOptions {
-    evaluationTimeoutMs: number;
-    initializationTimeoutMs: number;
-    onFault?(error: Error): void;
-}
-
-interface PendingEvaluation {
-    reject(error: Error): void;
-    resolve(value: JsonValue): void;
-    timer: NodeJS.Timeout;
 }
 
 type WorkerMessage =
@@ -519,17 +499,31 @@ try {
 
 const DEBUG_WORKER_TERMINATE_WAIT_MS = 1_000;
 
-export class DebugPatchProgram {
+class DebugPatchProgram {
     readonly #evaluationTimeoutMs: number;
     readonly #initializationTimeoutMs: number;
     readonly #onFault?: (error: Error) => void;
-    readonly #pending = new Map<string, PendingEvaluation>();
+    readonly #pending = new Map<
+        string,
+        {
+            reject(error: Error): void;
+            resolve(value: JsonValue): void;
+            timer: NodeJS.Timeout;
+        }
+    >();
     readonly #ready: Promise<void>;
     readonly #worker: Worker;
     #closing = false;
     #faulted = false;
 
-    constructor(source: string, options: DebugPatchProgramOptions) {
+    constructor(
+        source: string,
+        options: {
+            evaluationTimeoutMs: number;
+            initializationTimeoutMs: number;
+            onFault?(error: Error): void;
+        },
+    ) {
         this.#evaluationTimeoutMs = options.evaluationTimeoutMs;
         this.#initializationTimeoutMs = options.initializationTimeoutMs;
         this.#onFault = options.onFault;
@@ -570,7 +564,15 @@ export class DebugPatchProgram {
             };
             this.#worker.on("message", ready);
         });
-        this.#worker.on("message", (message: WorkerMessage) => this.#accept(message));
+        this.#worker.on("message", (message: WorkerMessage) => {
+            if (message.type !== "result" && message.type !== "resultError") return;
+            const pending = this.#pending.get(message.id);
+            if (pending === undefined) return;
+            this.#pending.delete(message.id);
+            clearTimeout(pending.timer);
+            if (message.type === "result") pending.resolve(message.value);
+            else pending.reject(new Error(message.error));
+        });
         this.#worker.on("error", (error) => this.#fault(error));
         this.#worker.on("exit", (code) => {
             if (!this.#closing && !this.#faulted) {
@@ -625,20 +627,12 @@ export class DebugPatchProgram {
             () => undefined,
             () => undefined,
         );
-        await Promise.race([terminated, delay(DEBUG_WORKER_TERMINATE_WAIT_MS)]);
-    }
-
-    #accept(message: WorkerMessage): void {
-        if (message.type !== "result" && message.type !== "resultError") return;
-        const pending = this.#pending.get(message.id);
-        if (pending === undefined) return;
-        this.#pending.delete(message.id);
-        clearTimeout(pending.timer);
-        if (message.type === "result") {
-            pending.resolve(message.value);
-            return;
-        }
-        pending.reject(new Error(message.error));
+        await Promise.race([
+            terminated,
+            new Promise<void>((resolve) => {
+                setTimeout(resolve, DEBUG_WORKER_TERMINATE_WAIT_MS).unref();
+            }),
+        ]);
     }
 
     #fault(error: Error): void {
@@ -652,11 +646,4 @@ export class DebugPatchProgram {
         void this.#worker.terminate().catch(() => undefined);
         this.#onFault?.(error);
     }
-}
-
-function delay(ms: number): Promise<void> {
-    return new Promise((resolve) => {
-        const timer = setTimeout(resolve, ms);
-        timer.unref();
-    });
 }

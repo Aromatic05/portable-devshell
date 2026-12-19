@@ -1,19 +1,15 @@
 import { ControlSocketListener } from "../channel/Socket.js";
 import { ControlTransportServer, type ControlTransportRouteProvider } from "./Server.js";
 
-export type ControlRouteProvider = ControlTransportRouteProvider;
-
-export interface ControlSocketServerOptions {
-    onConnectionDetached?: (connectionId: string) => void;
-    routes: ControlRouteProvider;
-    socketPath: string;
-}
-
 export class ControlSocketServer {
     readonly #listener: ControlSocketListener;
     readonly #server: ControlTransportServer;
 
-    constructor(options: ControlSocketServerOptions) {
+    constructor(options: {
+        onConnectionDetached?: (connectionId: string) => void;
+        routes: ControlTransportRouteProvider;
+        socketPath: string;
+    }) {
         this.#listener = new ControlSocketListener({
             socketPath: options.socketPath,
         });

@@ -20,13 +20,12 @@ import {
     resolveRemoteInstanceAcl,
 } from "@portable-devshell/shared";
 import {
-    compileCapabilityToObjectDefinition,
     objects as capabilityObjectPoint,
     type CanonicalCapabilityObjectDescriptor,
 } from "@portable-devshell/extension/capability";
 import { ReverseConnections } from "@portable-devshell/core";
 import { createExtensionRuntime } from "./extension/index.js";
-import { CodeExtensionObjectService, syncCapabilityObjectHandlers } from "./extension/Public.js";
+import { syncCapabilityObjectHandlers } from "./extension/Public.js";
 import type { ExtensionRuntime } from "./extension/Api.js";
 import { ExtensionArtifactCapabilityControl } from "./extension/api/cap/artifact/index.js";
 import { ExtensionAssetCapabilityControl } from "./extension/api/cap/asset/index.js";
@@ -46,14 +45,19 @@ import type { ExtensionInstallLimits } from "./extension/install/Policy.js";
 import { ExtensionConfigControl } from "./extension/api/cap/config/index.js";
 import { McpRuntimeFactory } from "./server/mcp/Runtime.js";
 import { createArtifactRuntime } from "./artifact/index.js";
-import { createCodeRuntime } from "./code/index.js";
 import { ControlServer } from "./server/index.js";
 import { ControlHttpServer } from "./server/http/index.js";
 import { ControlState } from "./State.js";
 import type { ControlConfig } from "./config/index.js";
 import type { ControlInstances } from "./instance/index.js";
-import { createInstanceAccessors, readInstanceRemoteAcl } from "./instance/Public.js";
 import {
+    createInstanceAccessors,
+    readInstanceRemoteAcl,
+    resolveEntryInstanceControlPermissions,
+} from "./instance/Public.js";
+import {
+    buildCapabilityObjectDefinition,
+    createCodeRuntime,
     createObjectCore,
     registerEventStreams,
     resolveConfiguredInstanceObjectId,
@@ -86,18 +90,18 @@ export function shouldLogAuthAuditEvent(event: ObjectAuthAuditEvent): boolean {
     return !QUIET_OWNER_ROOT_AUDIT_CALLS.has(`${event.path}#${event.method ?? ""}`);
 }
 
-export interface ControlFactoryOptions {
-    builtinExtensionSources?: readonly BuiltinExtensionSource[];
-    mcpFactory?: McpRuntimeFactory;
-    extensionSandbox?: boolean;
-}
-
 export class ControlFactory {
     readonly #builtinExtensionSources: readonly BuiltinExtensionSource[];
     readonly #mcpFactory: McpRuntimeFactory;
     readonly #extensionSandbox: boolean;
 
-    constructor(options: ControlFactoryOptions = {}) {
+    constructor(
+        options: {
+            builtinExtensionSources?: readonly BuiltinExtensionSource[];
+            mcpFactory?: McpRuntimeFactory;
+            extensionSandbox?: boolean;
+        } = {},
+    ) {
         this.#builtinExtensionSources = Object.freeze([
             ...(options.builtinExtensionSources ?? readBuiltinExtensionSources()),
         ]);
@@ -538,13 +542,10 @@ export class ControlFactory {
                             ? resolveEffectiveInstanceId(configured)
                             : runtime.config.id;
                     return {
-                        controlInstances:
-                            configured !== undefined
-                                ? [...resolveInstanceControlPermissions(configured.security)]
-                                : (runtime.config.controlInstances ??
-                                  resolveInstanceControlPermissions({
-                                      remote: runtime.config.remoteAcl,
-                                  })),
+                        controlInstances: resolveEntryInstanceControlPermissions({
+                            configured,
+                            runtime,
+                        }),
                         ...(disabledExtensions === undefined || disabledExtensions.length === 0
                             ? {}
                             : { disabledExtensions }),
@@ -738,7 +739,7 @@ export class ControlFactory {
                 const configured = getConfig().instances;
                 for (const registration of extensions.listDeclarations(capabilityObjectPoint.id)) {
                     const decl = registration.declaration as CanonicalCapabilityObjectDescriptor;
-                    const def = compileCapabilityToObjectDefinition(decl);
+                    const def = buildCapabilityObjectDefinition(decl, registration.extensionId);
                     const curDef = objectCore.registry.getDefinition(def.id);
                     if (!curDef || JSON.stringify(curDef) !== JSON.stringify(def))
                         objectCore.registry.registerDefinition(def);
@@ -810,12 +811,6 @@ export class ControlFactory {
                 instanceEditor,
                 instances: options.instances.registry,
                 objectCore,
-                providers: [
-                    new CodeExtensionObjectService(extensions, () => composedState?.secretService, {
-                        isExtensionEnabled: isExtensionEnabledOnInstance,
-                        resolveInstanceId: resolveConfiguredInstanceId,
-                    }),
-                ],
                 toolRegistry,
             });
             const state = new ControlState({

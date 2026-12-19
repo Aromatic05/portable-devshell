@@ -50,17 +50,15 @@ export function applyStaticSecurityHeaders(res: ServerResponse, filePath?: strin
     }
 }
 
-export interface ServeStaticOptions {
-    awaitFinish?: boolean;
-    directory: string;
-    encodedRelativePath: string;
-    onError?: (statusCode: 400 | 403 | 404) => void;
-}
-
 export async function serveContainedStaticFile(
     req: IncomingMessage,
     res: ServerResponse,
-    options: ServeStaticOptions,
+    options: {
+        awaitFinish?: boolean;
+        directory: string;
+        encodedRelativePath: string;
+        onError?: (statusCode: 400 | 403 | 404) => void;
+    },
 ): Promise<void> {
     const fail = (statusCode: 400 | 403 | 404): void => {
         if (options.onError !== undefined) {

@@ -18,7 +18,7 @@ const MAX_INVITE_USES = 100;
 const RESERVATION_TTL_MS = 2 * 60 * 1000;
 const STATE_PATH = "/network/reverse/invites";
 
-export interface StoredInviteReservation {
+interface StoredInviteReservation {
     allocationId?: string;
     commitToken: string;
     expiresAt: string;
@@ -35,9 +35,15 @@ interface StoredInviteRecord extends ReverseInviteRecord {
     version: 1;
 }
 
-export interface CreatedReverseInvite {
+interface ReverseInviteReservationResult {
+    aborted?: true;
+    allocationId?: string;
+    commitToken: string;
+    committed?: true;
+    instance?: string;
     invite: ReverseInviteRecord;
-    inviteCode: string;
+    inviteId: string;
+    reservationId: string;
 }
 
 export class ReverseInviteStore {
@@ -47,7 +53,7 @@ export class ReverseInviteStore {
         this.#state = openRegistryState(objectRegistry, STATE_PATH, "network.reverse.invites", {});
     }
 
-    async createInvite(input: ReverseInviteCreateInput = {}): Promise<CreatedReverseInvite> {
+    async createInvite(input: ReverseInviteCreateInput = {}) {
         const ttlSeconds = normalizeTtlSeconds(input.ttlSeconds);
         const maxUses = normalizeMaxUses(input.maxUses);
         const label = normalizeLabel(input.label);
@@ -107,26 +113,8 @@ export class ReverseInviteStore {
     async reserveInvite(
         inviteCode: string,
         attemptId?: string,
-    ): Promise<{
-        aborted?: true;
-        allocationId?: string;
-        commitToken: string;
-        committed?: true;
-        instance?: string;
-        invite: ReverseInviteRecord;
-        inviteId: string;
-        reservationId: string;
-    }> {
-        let result!: {
-            aborted?: true;
-            allocationId?: string;
-            commitToken: string;
-            committed?: true;
-            instance?: string;
-            invite: ReverseInviteRecord;
-            inviteId: string;
-            reservationId: string;
-        };
+    ): Promise<ReverseInviteReservationResult> {
+        let result!: ReverseInviteReservationResult;
         await this.#state.update((records) => {
             const matched = findByCode(records, inviteCode);
             const reservationId =

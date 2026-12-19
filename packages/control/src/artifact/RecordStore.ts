@@ -45,9 +45,7 @@ export interface StoredArtifactTransfer {
     version: number;
 }
 
-export type InstanceSlotRef = readonly [name: string, id: string | undefined, unbound?: boolean];
-
-export function matchesArtifactInstance(
+function matchesArtifactInstance(
     recordedName: string,
     recordedId: string | undefined,
     legacyUnbound: boolean,
@@ -62,7 +60,7 @@ export function matchesArtifactInstance(
 }
 
 export const matchesAnyInstanceSlot = (
-    slots: readonly InstanceSlotRef[],
+    slots: readonly (readonly [name: string, id: string | undefined, unbound?: boolean])[],
     targetName: string,
     targetId: string | undefined,
 ): boolean =>
@@ -70,7 +68,7 @@ export const matchesAnyInstanceSlot = (
         matchesArtifactInstance(name, id, unbound === true, targetName, targetId),
     );
 
-export function migrateInstanceSlot(
+function migrateInstanceSlot(
     recordedName: string,
     currentId: string | undefined,
     alreadyUnbound: boolean,
@@ -196,15 +194,13 @@ export const artifactRemoteError = (
     retryable = false,
 ) => createRemoteError({ code, message, retryable, ...(details !== undefined ? { details } : {}) });
 
-interface StoredArtifactState {
-    shares: Record<string, StoredArtifactShare>;
-    transfers: Record<string, StoredArtifactTransfer>;
-}
-
 const ARTIFACT_STATE_PATH = "/artifacts/state";
 
 export class ArtifactRecordStore {
-    readonly #state: StateNode<StoredArtifactState>;
+    readonly #state: StateNode<{
+        shares: Record<string, StoredArtifactShare>;
+        transfers: Record<string, StoredArtifactTransfer>;
+    }>;
 
     constructor(objectRegistry: ObjectRegistry) {
         this.#state = openRegistryState(objectRegistry, ARTIFACT_STATE_PATH, "artifacts.state", {

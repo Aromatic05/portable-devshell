@@ -10,16 +10,16 @@ export interface ExtensionToolCallDecorator {
     decorate(instance: string, records: readonly ToolCallRecord[]): Promise<ToolCallRecord[]>;
 }
 
-export interface ExtensionToolCallHistoryCapabilityControlOptions {
-    allowed: boolean;
-    extensionId: string;
-    instances: InstanceRegistry;
-    readToolCalls(instance: string, query?: ToolCallQuery): Promise<ToolCallRecord[]>;
-    toolCallDecorator?: ExtensionToolCallDecorator;
-}
-
 export class ExtensionToolCallHistoryCapabilityControl implements ToolCallHistoryCapability {
-    constructor(private readonly options: ExtensionToolCallHistoryCapabilityControlOptions) {}
+    constructor(
+        private readonly options: {
+            allowed: boolean;
+            extensionId: string;
+            instances: InstanceRegistry;
+            readToolCalls(instance: string, query?: ToolCallQuery): Promise<ToolCallRecord[]>;
+            toolCallDecorator?: ExtensionToolCallDecorator;
+        },
+    ) {}
 
     async listInstances(): Promise<readonly string[]> {
         this.#assertAllowed();

@@ -15,9 +15,9 @@ import {
     type AuthExplainResult,
     type JsonValue,
 } from "@portable-devshell/shared";
-import type { CodeObjectProvider } from "../../../src/code/Api.js";
-import { createCodeRouteModule } from "../../../src/code/Route.js";
-import { CodeService } from "../../../src/code/Service.js";
+import type { CodeObjectProvider } from "../../../src/object/Api.js";
+import { createCodeRouteModule } from "../../../src/object/Public.js";
+import { CodeService } from "../../../src/object/sandbox/Eval.js";
 import {
     ModelCommandBroker,
     extractExplicitInstanceArg,
@@ -31,9 +31,9 @@ import {
     ObjectError,
     createObjectRouteModule,
     downgradeOwnerPrincipal,
-    isOwnerActor,
     isOwnerPrincipal,
     registerControlObjects,
+    statelessContextIdForInstance,
 } from "../../../src/object/Public.js";
 import {
     OWNER_SUBJECT,
@@ -53,7 +53,11 @@ function seedAuthCore(onAuthAudit?: (event: ObjectAuthAuditEvent) => void) {
         instanceId: UUID_A,
         status: "disabled",
     });
-    core.projection.maskInstance("ctx-1", UUID_B);
+    core.registry.upsertContext({
+        ctxId: "ctx-1",
+        entryInstanceId: UUID_A,
+        maskedInstanceIds: [UUID_B],
+    });
     return core;
 }
 
@@ -75,7 +79,7 @@ test("downgradeOwnerPrincipal enforces Owner root boundary and ObjectDispatcher 
         [
             isOwnerPrincipal(root),
             isOwnerPrincipal(downgraded),
-            isOwnerActor(downgraded.actor),
+            downgraded.actor.kind === "owner",
             downgraded.audience,
             downgraded.effectiveSpace,
         ],
@@ -253,7 +257,7 @@ test("auth.explain RPC is owner-only, table-drives refusal layers, returns trace
         [
             core.registry.policyEpoch,
             core.registry.listContexts().length,
-            core.registry.getStatelessContext(UUID_A),
+            core.registry.getContext(statelessContextIdForInstance(UUID_A)),
         ],
         [epochBefore, ctxCountBefore, undefined],
     );
@@ -376,12 +380,6 @@ test("CLI Endpoint + ModelCommandBroker enforce --as policy, descriptor-driven b
         definitionId: "browser",
         instanceId: UUID_B,
         status: "active",
-    });
-    core.projection.setRef("ctx-2", {
-        kind: "bind-bundle",
-        permission: { allowCapabilities: ["file", "browser"], readOnly: true },
-        targetInstanceId: UUID_B,
-        workspace: "/srv/b",
     });
     assert.deepEqual(extractExplicitInstanceArg(["-i=box-b", "list"]), {
         explicitInstance: "box-b",
@@ -588,53 +586,6 @@ test("CLI Endpoint + ModelCommandBroker enforce --as policy, descriptor-driven b
             { argv: ["rm", "k"], asSpace: "ctx-1", commandId: "secret" },
             "visibility",
         ],
-        [
-            "bind-bundle cap excluded",
-            { argv: ["-i=box-b", "list"], asSpace: "ctx-2", commandId: "skill" },
-            "bundle-permission",
-        ],
-        [
-            "bind-bundle readOnly",
-            { argv: ["-i=box-b", "write"], asSpace: "ctx-2", commandId: "file" },
-            "bundle-permission",
-            "write",
-        ],
-        [
-            "browser global flag --profile click",
-            {
-                argv: ["-i=box-b", "--profile", "work", "click", "e1"],
-                asSpace: "ctx-2",
-                commandId: "browser",
-            },
-            "bundle-permission",
-            "click",
-        ],
-        [
-            "browser 2-word alias profile create",
-            {
-                argv: ["-i=box-b", "profile", "create", "work"],
-                asSpace: "ctx-2",
-                commandId: "browser",
-            },
-            "bundle-permission",
-            "createProfile",
-        ],
-        [
-            "browser 2-word alias files export",
-            {
-                argv: ["-i=box-b", "files", "export", "a", "b"],
-                asSpace: "ctx-2",
-                commandId: "browser",
-            },
-            "bundle-permission",
-            "exportFile",
-        ],
-        [
-            "browser fallback exec reload",
-            { argv: ["-i=box-b", "reload"], asSpace: "ctx-2", commandId: "browser" },
-            "bundle-permission",
-            "exec",
-        ],
     ];
     const callsBeforeDenies = modelCalls.length;
     for (const [label, payload, expectedLayer, expectedMethod] of denyCases) {
@@ -778,7 +729,6 @@ test("Code Route emits AUTH_AUDIT for code.describe and code.eval (native, --as,
             });
             return { method };
         },
-        owns: (id) => id === "secret",
     };
     const codePort = createCodeRouteModule(new CodeService({ providers: [provider] }), {
         contexts: {

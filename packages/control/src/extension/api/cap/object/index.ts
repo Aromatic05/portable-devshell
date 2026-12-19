@@ -27,7 +27,7 @@ import {
     type InstanceExtensionEnableCheck,
 } from "../../point/capability/Guard.js";
 
-export interface ExtensionObjectHostPort {
+interface ExtensionObjectHostPort {
     acquireRegistrationForCaller(
         callerExtensionId: string | undefined,
         pointId: string,
@@ -36,14 +36,6 @@ export interface ExtensionObjectHostPort {
     ): Promise<ExtensionRegistrationLease>;
     getCatalogExtension(id: string): ExtensionCatalogGeneration | undefined;
     listDeclarations(pointId: string): readonly ExtensionCatalogRegistration[];
-}
-
-export interface ExtensionObjectCapabilityControlOptions {
-    readonly allowed: boolean;
-    readonly callerExtensionId: string;
-    readonly host: () => ExtensionObjectHostPort | undefined;
-    readonly isExtensionEnabled?: InstanceExtensionEnableCheck | undefined;
-    readonly manifest: ExtensionManifest;
 }
 
 function parseCapabilityTarget(
@@ -68,7 +60,13 @@ export class ExtensionObjectCapabilityControl implements ExtensionObjectCapabili
     readonly #host: () => ExtensionObjectHostPort | undefined;
     readonly #isExtensionEnabled?: InstanceExtensionEnableCheck | undefined;
 
-    constructor(options: ExtensionObjectCapabilityControlOptions) {
+    constructor(options: {
+        readonly allowed: boolean;
+        readonly callerExtensionId: string;
+        readonly host: () => ExtensionObjectHostPort | undefined;
+        readonly isExtensionEnabled?: InstanceExtensionEnableCheck | undefined;
+        readonly manifest: ExtensionManifest;
+    }) {
         this.#allowed = options.allowed;
         this.#callerExtensionId = options.callerExtensionId;
         this.#host = options.host;

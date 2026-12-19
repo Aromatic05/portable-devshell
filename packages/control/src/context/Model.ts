@@ -4,6 +4,12 @@ import type {
     ContextEnvironmentCleanup,
     ContextRecord,
 } from "@portable-devshell/shared";
+import {
+    createRemoteError,
+    Input,
+    runtimeErrorCodes,
+    toRemoteErrorBody,
+} from "@portable-devshell/shared";
 
 import type { ObjectRegistry } from "../object/Api.js";
 
@@ -36,46 +42,63 @@ export interface ContextRegistryOptions {
     ttlMs?: number;
 }
 
-export interface ContextDocument {
-    contexts: ContextStoredRecord[];
-    version: 2;
-}
-
 export function parseContextEnvironments(value: unknown): ContextEnvironment[] | undefined {
     if (!Array.isArray(value)) return undefined;
     const environments: ContextEnvironment[] = [];
     const instances = new Set<string>();
     for (const candidate of value) {
-        const environment = parseEnvironment(candidate);
-        if (environment === undefined || instances.has(environment.instance)) return undefined;
-        instances.add(environment.instance);
-        environments.push(environment);
+        if (typeof candidate !== "object" || candidate === null || Array.isArray(candidate))
+            return undefined;
+        const env = candidate as Partial<ContextEnvironment>;
+        if (
+            typeof env.instance !== "string" ||
+            env.instance.length === 0 ||
+            (env.workspace !== undefined && typeof env.workspace !== "string") ||
+            (env.workspaceEnvEntry !== undefined &&
+                (typeof env.workspaceEnvEntry !== "string" ||
+                    env.workspaceEnvEntry.length === 0)) ||
+            (env.temporaryDirectory !== undefined && typeof env.temporaryDirectory !== "string") ||
+            instances.has(env.instance)
+        )
+            return undefined;
+        instances.add(env.instance);
+        environments.push(
+            Input.compact({
+                instance: env.instance,
+                temporaryDirectory: env.temporaryDirectory,
+                workspace: env.workspace,
+                workspaceEnvEntry: env.workspaceEnvEntry,
+            }),
+        );
     }
     return environments;
 }
 
-function parseEnvironment(value: unknown): ContextEnvironment | undefined {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-    const environment = value as Partial<ContextEnvironment>;
-    if (
-        typeof environment.instance !== "string" ||
-        environment.instance.length === 0 ||
-        (environment.workspace !== undefined && typeof environment.workspace !== "string") ||
-        (environment.workspaceEnvEntry !== undefined &&
-            (typeof environment.workspaceEnvEntry !== "string" ||
-                environment.workspaceEnvEntry.length === 0)) ||
-        (environment.temporaryDirectory !== undefined &&
-            typeof environment.temporaryDirectory !== "string")
-    )
-        return undefined;
-    return {
-        instance: environment.instance,
-        ...(environment.temporaryDirectory === undefined
-            ? {}
-            : { temporaryDirectory: environment.temporaryDirectory }),
-        ...(environment.workspace === undefined ? {} : { workspace: environment.workspace }),
-        ...(environment.workspaceEnvEntry === undefined
-            ? {}
-            : { workspaceEnvEntry: environment.workspaceEnvEntry }),
-    };
+export function rethrowReverseOffline(error: unknown): never {
+    const body = toRemoteErrorBody(error);
+    if (body?.code !== runtimeErrorCodes.reverseSelfManagedOffline) throw error;
+    throw createRemoteError({
+        code: runtimeErrorCodes.reverseSelfManagedOffline,
+        details: body.details,
+        message:
+            "Reverse instance is offline. Inform the user that the remote device is unavailable and ask them to restore it before continuing.",
+        retryable: true,
+    });
+}
+
+export function leaseInstanceOrThrow(
+    leaseInstance: (instance: string) => { release(): void },
+    instance: string,
+    suffix = "",
+): { release(): void } {
+    try {
+        return leaseInstance(instance);
+    } catch {
+        throw createRemoteError({
+            code: runtimeErrorCodes.instanceNotReady,
+            details: { instance },
+            message: `Instance ${instance} is unavailable.${suffix}`,
+            retryable: false,
+        });
+    }
 }

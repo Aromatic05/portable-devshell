@@ -17,20 +17,18 @@ export interface ConfigDomainStatePort {
     write(value: Readonly<Record<string, JsonValue>>): Promise<void> | void;
 }
 
-export interface ConfigDomainControllerOptions {
-    definition: ConfigDomainDefinition;
-    mutationRunner: ControlConfigMutationRunner;
-    registry: ConfigRegistry;
-    store: ConfigDomainStatePort;
-}
-
 export class ConfigDomainController {
     readonly #definition: ConfigDomainDefinition;
     readonly #mutationRunner: ControlConfigMutationRunner;
     readonly #registry: ConfigRegistry;
     readonly #store: ConfigDomainStatePort;
 
-    constructor(options: ConfigDomainControllerOptions) {
+    constructor(options: {
+        definition: ConfigDomainDefinition;
+        mutationRunner: ControlConfigMutationRunner;
+        registry: ConfigRegistry;
+        store: ConfigDomainStatePort;
+    }) {
         this.#definition = normalizeConfigDomainDefinition(options.definition);
         this.#mutationRunner = options.mutationRunner;
         this.#registry = options.registry;
@@ -66,7 +64,12 @@ export class ConfigDomainController {
         previous: Readonly<Record<string, JsonValue>>;
     }> {
         return await this.#mutationRunner.runExclusive(async () => {
-            this.#assertCurrentOwner();
+            const owner = this.#registry.get(this.#definition.id);
+            if (owner === undefined || !sameConfigOwner(owner.owner, this.#definition.owner)) {
+                throw new Error(
+                    `Config domain ${this.#definition.id} is not writable by this generation.`,
+                );
+            }
             const stored = await this.#store.read();
             const current = stored ?? this.#definition.defaultValue;
             if (current === undefined) {
@@ -84,15 +87,6 @@ export class ConfigDomainController {
                 previous,
             };
         });
-    }
-
-    #assertCurrentOwner(): void {
-        const current = this.#registry.get(this.#definition.id);
-        if (current === undefined || !sameConfigOwner(current.owner, this.#definition.owner)) {
-            throw new Error(
-                `Config domain ${this.#definition.id} is not writable by this generation.`,
-            );
-        }
     }
 }
 

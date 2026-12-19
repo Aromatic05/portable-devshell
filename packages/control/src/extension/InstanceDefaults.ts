@@ -2,28 +2,14 @@ import type { ControlInstanceConfig } from "@portable-devshell/shared";
 
 import type { InstanceRegistry } from "../instance/Api.js";
 
-export interface InstanceDefaultCandidate {
-    readonly createdAt?: string;
-    readonly enabled: boolean;
-    readonly live: boolean;
-    readonly name: string;
-    readonly provider: ControlInstanceConfig["provider"];
-}
-
-export interface ResolveInstanceDefaultsOptions {
+interface ResolveInstanceDefaultsOptions {
     readonly configuredDefault?: string;
     readonly configuredInstances?: readonly ControlInstanceConfig[];
 }
 
-export interface ResolveDefaultLocalInstanceOptions extends ResolveInstanceDefaultsOptions {
+interface ResolveDefaultLocalInstanceOptions extends ResolveInstanceDefaultsOptions {
     readonly explicitDefault?: string;
     readonly instances?: Pick<InstanceRegistry, "list">;
-}
-
-export interface DefaultLocalInstanceResolution {
-    readonly defaultInstance?: string;
-    /** Set when `control.defaultInstance` is configured but missing or disabled. */
-    readonly invalidConfiguredDefault?: string;
 }
 
 export function isInstanceLive(instance: ReturnType<InstanceRegistry["list"]>[number]): boolean {
@@ -33,9 +19,7 @@ export function isInstanceLive(instance: ReturnType<InstanceRegistry["list"]>[nu
     );
 }
 
-export function resolveDefaultLocalInstance(
-    options: ResolveDefaultLocalInstanceOptions,
-): DefaultLocalInstanceResolution {
+export function resolveDefaultLocalInstance(options: ResolveDefaultLocalInstanceOptions) {
     const { defaultInstance, invalidConfiguredDefault } = resolveDefaultsCore(options, false);
     return {
         ...(defaultInstance === undefined ? {} : { defaultInstance }),
@@ -47,7 +31,7 @@ export function resolveInstanceDefaults(
     explicitDefault: string | undefined,
     instances: Pick<InstanceRegistry, "list"> | undefined,
     options: ResolveInstanceDefaultsOptions = {},
-): DefaultLocalInstanceResolution & { availableInstances?: readonly string[] } {
+) {
     const { availableInstances, defaultInstance, invalidConfiguredDefault } = resolveDefaultsCore(
         {
             ...options,
@@ -66,8 +50,17 @@ export function resolveInstanceDefaults(
 function resolveDefaultsCore(
     options: ResolveDefaultLocalInstanceOptions,
     allowSingleNonLocalFallback: boolean,
-): DefaultLocalInstanceResolution & { availableInstances: string[] } {
-    const byName = new Map<string, InstanceDefaultCandidate>();
+) {
+    const byName = new Map<
+        string,
+        {
+            readonly createdAt?: string;
+            readonly enabled: boolean;
+            readonly live: boolean;
+            readonly name: string;
+            readonly provider: ControlInstanceConfig["provider"];
+        }
+    >();
     const record = (
         config: Pick<ControlInstanceConfig, "createdAt" | "enabled" | "name" | "provider">,
         live: boolean,

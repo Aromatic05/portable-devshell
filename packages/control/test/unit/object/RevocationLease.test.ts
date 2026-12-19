@@ -195,7 +195,7 @@ test("RevocationLease 3-state transitions, renewal denial, reentrant revoke, ide
             ttlMs: 5_000,
         });
         assert.deepEqual(
-            [lease.state, lease.renew().allowed, core.leases.listActive().length],
+            [lease.state, lease.renew().allowed, core.leases.list().length],
             ["active", true, 1],
         );
         const revoking = lease.revoke("policy-changed");
@@ -205,10 +205,10 @@ test("RevocationLease 3-state transitions, renewal denial, reentrant revoke, ide
         );
         gate.resolve();
         await revoking;
-        lease.confirmStopped();
+        lease.dispose();
         assert.deepEqual(
-            [reasons, lease.state, core.leases.listActive().length, core.leases.get(lease.id)],
-            [["policy-changed"], "confirmed-stopped", 0, undefined],
+            [reasons, lease.state, core.leases.list().length],
+            [["policy-changed"], "confirmed-stopped", 0],
         );
 
         let valid = true;
@@ -243,7 +243,7 @@ test("RevocationLease 3-state transitions, renewal denial, reentrant revoke, ide
         const p1 = l1.revoke("first");
         assert.equal(reentrant, p1);
         await p1;
-        l1.confirmStopped();
+        l1.dispose();
         assert.deepEqual([r2, l1.revocationReason], [["first"], "first"]);
         const l2 = core.leases.create({
             id: "dup",
@@ -251,7 +251,10 @@ test("RevocationLease 3-state transitions, renewal denial, reentrant revoke, ide
             revalidate: () => true,
         });
         l1.dispose();
-        assert.equal(core.leases.get("dup"), l2);
+        assert.equal(
+            core.leases.list().some((e) => e.id === l2.id),
+            true,
+        );
 
         seedTwo(core, "ctx-1");
         const space = {
@@ -264,7 +267,11 @@ test("RevocationLease 3-state transitions, renewal denial, reentrant revoke, ide
             dependencies: { ctxId: "ctx-1", instanceIds: [UUID_A, UUID_B], policyScope: true },
             revalidate: () => core.projection.project(space).instancesById.has(UUID_B),
         });
-        core.projection.maskInstance("ctx-1", UUID_B);
+        core.registry.upsertContext({
+            ctxId: "ctx-1",
+            entryInstanceId: UUID_A,
+            maskedInstanceIds: [UUID_B],
+        });
         assert.equal(projLease.state, "committed");
     } finally {
         core.dispose();
@@ -293,7 +300,12 @@ test("RevocationLeaseManager triggers on ObjectRegistry mutations and dual-side 
         ],
         [
             "mask",
-            (c: ReturnType<typeof createObjectCore>) => c.projection.maskInstance("ctx-1", UUID_B),
+            (c: ReturnType<typeof createObjectCore>) =>
+                c.registry.upsertContext({
+                    ctxId: "ctx-1",
+                    entryInstanceId: UUID_A,
+                    maskedInstanceIds: [UUID_B],
+                }),
         ],
         [
             "policy",
@@ -303,7 +315,12 @@ test("RevocationLeaseManager triggers on ObjectRegistry mutations and dual-side 
         [
             "capability-disabled",
             (c: ReturnType<typeof createObjectCore>) =>
-                c.registry.setCapabilityStatus(UUID_B, "artifact", "disabled"),
+                c.registry.upsertCapability({
+                    capabilityId: "artifact",
+                    definitionId: "artifact",
+                    instanceId: UUID_B,
+                    status: "disabled",
+                }),
         ],
     ] as const) {
         const core = createObjectCore();
@@ -344,7 +361,12 @@ test("RevocationLeaseManager triggers on ObjectRegistry mutations and dual-side 
             "capability-disabled",
             (c: ReturnType<typeof createObjectCore>, d: string[]) => {
                 d.push("artifact");
-                c.registry.setCapabilityStatus(UUID_B, "artifact", "disabled");
+                c.registry.upsertCapability({
+                    capabilityId: "artifact",
+                    definitionId: "artifact",
+                    instanceId: UUID_B,
+                    status: "disabled",
+                });
             },
         ],
         [
@@ -437,18 +459,17 @@ test("RevocationLeaseManager triggers on ObjectRegistry mutations and dual-side 
             "tok-1",
         )) as { transfer: { transferId: string } };
         await writeStarted.promise;
-        const [lease] = core.leases.listActive();
-        assert.ok(lease && beginCalls[0]?.operationLeaseId === lease.id, name);
+        const [leaseInfo] = core.leases.list();
+        assert.ok(leaseInfo && beginCalls[0]?.operationLeaseId === leaseInfo.id, name);
         mutate(core, disabledOnB);
-        assert.deepEqual([lease.signal.aborted, lease.renew().allowed], [true, false], name);
         assert.deepEqual(
             [
                 (await service.waitForTransfer(started.transfer.transferId)).status,
                 target.finishCalls,
                 target.aborted.length,
-                lease.state,
+                core.leases.list().length,
             ],
-            ["cancelled", 0, 1, "confirmed-stopped"],
+            ["cancelled", 0, 1, 0],
             name,
         );
     }

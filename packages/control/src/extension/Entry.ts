@@ -5,43 +5,18 @@ export function readExtensionModule(value: unknown, id: string): ExtensionModule
     if (!Input.isRecord(value) || typeof value.activate !== "function") {
         throw new TypeError(`Extension ${id} entry must export an activate(context) function.`);
     }
-    if (value.deactivate !== undefined && typeof value.deactivate !== "function") {
-        throw new TypeError(`Extension ${id} deactivate export must be a function.`);
+    const mod: Record<string, unknown> = { activate: value.activate };
+    for (const key of [
+        "deactivate",
+        "contextEnvironmentRetired",
+        "instanceGenerationRetired",
+    ] as const) {
+        const fn = value[key];
+        if (fn === undefined) continue;
+        if (typeof fn !== "function") {
+            throw new TypeError(`Extension ${id} ${key} export must be a function.`);
+        }
+        mod[key] = fn;
     }
-    if (
-        value.contextEnvironmentRetired !== undefined &&
-        typeof value.contextEnvironmentRetired !== "function"
-    ) {
-        throw new TypeError(
-            "Extension " + id + " contextEnvironmentRetired export must be a function.",
-        );
-    }
-    if (
-        value.instanceGenerationRetired !== undefined &&
-        typeof value.instanceGenerationRetired !== "function"
-    ) {
-        throw new TypeError(`Extension ${id} instanceGenerationRetired export must be a function.`);
-    }
-    return {
-        activate: value.activate as ExtensionModule["activate"],
-        ...(value.deactivate === undefined
-            ? {}
-            : {
-                  deactivate: value.deactivate as NonNullable<ExtensionModule["deactivate"]>,
-              }),
-        ...(value.contextEnvironmentRetired === undefined
-            ? {}
-            : {
-                  contextEnvironmentRetired: value.contextEnvironmentRetired as NonNullable<
-                      ExtensionModule["contextEnvironmentRetired"]
-                  >,
-              }),
-        ...(value.instanceGenerationRetired === undefined
-            ? {}
-            : {
-                  instanceGenerationRetired: value.instanceGenerationRetired as NonNullable<
-                      ExtensionModule["instanceGenerationRetired"]
-                  >,
-              }),
-    };
+    return mod as unknown as ExtensionModule;
 }

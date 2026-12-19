@@ -7,18 +7,18 @@ import {
 import { ConfigRegistry, createCoreConfigRegistry } from "./domain/Registry.js";
 import { ControlConfigStore } from "./store/index.js";
 
-export interface ControlConfigOptions {
-    registry?: ConfigRegistry;
-    store?: ControlConfigStore;
-}
-
 export class ControlConfig {
     readonly registry: ConfigRegistry;
     readonly store: ControlConfigStore;
     #document?: ControlConfigDocument;
     #restartRequired = false;
 
-    constructor(options: ControlConfigOptions = {}) {
+    constructor(
+        options: {
+            registry?: ConfigRegistry;
+            store?: ControlConfigStore;
+        } = {},
+    ) {
         this.registry = options.registry ?? createCoreConfigRegistry();
         this.store = options.store ?? new ControlConfigStore({ registry: this.registry });
     }

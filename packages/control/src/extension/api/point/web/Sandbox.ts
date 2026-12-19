@@ -1,5 +1,6 @@
-import { Input } from "@portable-devshell/shared";
-import type { ExtensionJsonValue } from "@portable-devshell/extension";
+import { lstat } from "node:fs/promises";
+import { Fs, Input } from "@portable-devshell/shared";
+import type { ExtensionJsonValue, ExtensionPointDeclaration } from "@portable-devshell/extension";
 import {
     applications,
     pages,
@@ -10,11 +11,12 @@ import {
 } from "@portable-devshell/extension/web";
 
 import type {
+    ExtensionPointDefinition,
     ExtensionPointSandboxBridge,
     ExtensionPointValidationContext,
 } from "../../../registration/PointRegistry.js";
 import type { ExtensionSandboxPointCodec } from "../../../sandbox/bridge/PointCodec.js";
-import { createPageSandboxSupport } from "../PageService.js";
+import { createPageSandboxSupport, parseTitledPointDeclaration } from "../PageService.js";
 
 const webPageSandbox = createPageSandboxSupport<
     WebPageRequest,
@@ -29,7 +31,39 @@ const webPageSandbox = createPageSandboxSupport<
 
 export const webPagesSandboxCodec = webPageSandbox.codec;
 export const createWebPageSandboxBinding = webPageSandbox.createBinding;
-export function validateWebPageBinding(
+
+export const webApplicationsExtensionPointDefinition: ExtensionPointDefinition = Object.freeze({
+    createSandboxBinding: createWebApplicationSandboxBinding,
+    id: applications.id,
+    parseDeclaration: (declaration: ExtensionPointDeclaration) =>
+        parseTitledPointDeclaration(declaration, applications.id),
+    validateBinding: validateWebApplicationBinding,
+    async validateBindingResources(binding: unknown, context: ExtensionPointValidationContext) {
+        const source = (binding as WebApplicationBinding).source;
+        if (source.kind !== "files") return;
+        const directory = Fs.resolveContained(
+            context.codeDirectory,
+            source.directory,
+            "Web application directory",
+            "the Extension code directory",
+        );
+        const info = await lstat(directory).catch(() => undefined);
+        if (info === undefined || !info.isDirectory() || info.isSymbolicLink()) {
+            throw new TypeError(
+                `Extension ${context.extensionId} web.applications/${context.id} files source is not a plain directory.`,
+            );
+        }
+    },
+});
+
+export const webPagesExtensionPointDefinition: ExtensionPointDefinition = Object.freeze({
+    createSandboxBinding: createWebPageSandboxBinding,
+    id: pages.id,
+    parseDeclaration: (declaration: ExtensionPointDeclaration) =>
+        parseTitledPointDeclaration(declaration, pages.id),
+    validateBinding: validateWebPageBinding,
+});
+function validateWebPageBinding(
     value: unknown,
     context: ExtensionPointValidationContext,
 ): asserts value is WebPageBinding {
@@ -117,7 +151,7 @@ export function createWebApplicationSandboxBinding(
     throw new TypeError(`${label} sandbox descriptor is invalid.`);
 }
 
-export function validateWebApplicationBinding(
+function validateWebApplicationBinding(
     value: unknown,
     context: ExtensionPointValidationContext,
 ): asserts value is WebApplicationBinding {

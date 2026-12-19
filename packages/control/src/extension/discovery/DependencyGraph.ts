@@ -5,11 +5,6 @@ import {
 
 import { extensionDependencyUnsatisfied, extensionInvalid } from "../Errors.js";
 
-export interface StartupDependencyPlan {
-    readonly failures: ReadonlyMap<string, Error>;
-    readonly order: readonly string[];
-}
-
 function allDeclaredDependencies(manifest: ExtensionManifest): string[] {
     const ids = new Set<string>([
         ...Object.keys(manifest.extensionDependencies ?? {}),
@@ -151,9 +146,7 @@ export function resolveCascadeDisableOrder(
  * - Returns surviving healthy Extensions in deterministic topological order
  *   (dependencies before dependents).
  */
-export function resolveStartupDependencyPlan(
-    manifests: ReadonlyMap<string, ExtensionManifest>,
-): StartupDependencyPlan {
+export function resolveStartupDependencyPlan(manifests: ReadonlyMap<string, ExtensionManifest>) {
     const surviving = new Map<string, ExtensionManifest>(manifests);
     const failures = new Map<string, Error>();
 

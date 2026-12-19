@@ -10,7 +10,7 @@ import {
     readShareId,
     readTransferId,
 } from "../../../src/artifact/route/Input.ts";
-import { readMcpApprovalDecision, readMcpApprovalId } from "../../../src/server/auth/Input.ts";
+import { readMcpApprovalDecision, readMcpApprovalId } from "../../../src/server/auth/Route.ts";
 import { readProcessSubscriptionFromSeq } from "../../../../core/src/instance/Route.ts";
 import { readTaskSubscriptionFromSeq } from "../../../../core/src/task/wait/Route.ts";
 import {

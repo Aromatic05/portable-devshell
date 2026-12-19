@@ -55,19 +55,16 @@ import {
     type SandboxCapabilityOp,
 } from "./Protocol.js";
 import { SandboxWatchdog } from "./Watchdog.js";
-import {
-    DEFAULT_EXTENSION_SANDBOX_EXTERNAL_MEMORY_LIMIT_MB,
-    DEFAULT_EXTENSION_SANDBOX_RESOURCE_LIMITS,
-    extensionSandboxExecArgv,
-    sandboxWorkerModuleUrl,
-} from "./WorkerBootstrap.js";
 import { ExtensionSandboxWorkerProcessBridge } from "./WorkerProcesses.js";
 import { ExtensionSandboxWorkerSessions } from "./WorkerSessions.js";
 
-export {
-    DEFAULT_EXTENSION_SANDBOX_EXTERNAL_MEMORY_LIMIT_MB,
-    DEFAULT_EXTENSION_SANDBOX_RESOURCE_LIMITS,
-} from "./WorkerBootstrap.js";
+const DEFAULT_EXTENSION_SANDBOX_RESOURCE_LIMITS: Readonly<ResourceLimits> = Object.freeze({
+    maxOldGenerationSizeMb: 128,
+    maxYoungGenerationSizeMb: 16,
+    stackSizeMb: 4,
+});
+
+const DEFAULT_EXTENSION_SANDBOX_EXTERNAL_MEMORY_LIMIT_MB = 128;
 
 export interface ExtensionSandboxHostOptions {
     artifacts: ExtensionArtifactCapability;
@@ -103,10 +100,8 @@ export interface ExtensionSandboxHostOptions {
     workerDelegate: ExtensionWorkerCapability;
     workerExecute: ExtensionWorkerCapability;
     workerProcesses: ExtensionWorkerProcessCapability;
-    workerFactory?: ExtensionSandboxWorkerFactory;
+    workerFactory?: (filename: URL, options: WorkerOptions) => Worker;
 }
-
-export type ExtensionSandboxWorkerFactory = (filename: URL, options: WorkerOptions) => Worker;
 
 const DEFAULT_INITIALIZATION_TIMEOUT_MS = 30_000;
 const DEFAULT_INVOCATION_ABORT_GRACE_MS = 1_000;
@@ -156,13 +151,14 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
         this.#logger = options.logger;
         this.#onFault = options.onFault;
 
-        const externalMemoryLimitBytes =
-            positiveMegabytes(
-                options.externalMemoryLimitMb ?? DEFAULT_EXTENSION_SANDBOX_EXTERNAL_MEMORY_LIMIT_MB,
-                "Extension sandbox external memory limit",
-            ) *
-            1024 *
-            1024;
+        const externalMemoryLimitMb =
+            options.externalMemoryLimitMb ?? DEFAULT_EXTENSION_SANDBOX_EXTERNAL_MEMORY_LIMIT_MB;
+        if (!Number.isFinite(externalMemoryLimitMb) || externalMemoryLimitMb <= 0) {
+            throw new RangeError(
+                "Extension sandbox external memory limit must be greater than zero.",
+            );
+        }
+        const externalMemoryLimitBytes = externalMemoryLimitMb * 1024 * 1024;
         const healthCheckIntervalMs = positiveMilliseconds(
             options.healthCheckIntervalMs ?? DEFAULT_HEALTH_CHECK_INTERVAL_MS,
             "Extension sandbox health check interval",
@@ -176,56 +172,31 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             "Extension sandbox memory watch interval",
         );
 
+        const acceptance = (kind: string) => () =>
+            this.#faulted ??
+            (this.#closing ? new Error(`Extension sandbox stopped accepting ${kind}.`) : undefined);
+
         this.#processes = new ExtensionSandboxProcessBridge({
-            acceptanceError: () =>
-                this.#faulted ??
-                (this.#closing
-                    ? new Error("Extension sandbox stopped accepting processes.")
-                    : undefined),
+            acceptanceError: acceptance("processes"),
             capability: options.processes,
             send: (message) => this.#send(message),
         });
         this.#workerProcesses = new ExtensionSandboxWorkerProcessBridge({
-            acceptanceError: () =>
-                this.#faulted ??
-                (this.#closing
-                    ? new Error("Extension sandbox stopped accepting Worker processes.")
-                    : undefined),
+            acceptanceError: acceptance("Worker processes"),
             capability: options.workerProcesses,
         });
         this.#sessions = new ExtensionSandboxWorkerSessions({
-            acceptanceError: () =>
-                this.#faulted ??
-                (this.#closing
-                    ? new Error("Extension sandbox stopped accepting Worker sessions.")
-                    : undefined),
+            acceptanceError: acceptance("Worker sessions"),
             delegate: options.workerDelegate,
             execute: options.workerExecute,
             send: (message) => this.#send(message),
         });
         this.#dispatcher = new SandboxCapabilityDispatcher({
-            artifacts: options.artifacts,
-            assets: options.assets,
-            ...(options.config === undefined ? {} : { config: options.config }),
-            ...(options.configCore === undefined ? {} : { configCore: options.configCore }),
-            contextObserve: options.contextObserve,
-            ...(options.database === undefined ? {} : { database: options.database }),
-            instanceEventPublish: options.instanceEventPublish,
-            instanceManage: options.instanceManage,
-            instanceObserve: options.instanceObserve,
-            ...(options.isInstanceMasked === undefined
-                ? {}
-                : { isInstanceMasked: options.isInstanceMasked }),
+            ...options,
             processes: this.#processes,
-            ...(options.resolveInstancePolicy === undefined
-                ? {}
-                : { resolveInstancePolicy: options.resolveInstancePolicy }),
             resolveInvocationToken: (token) => this.#invocations.resolveToken(token),
-            ...(options.secrets === undefined ? {} : { secrets: options.secrets }),
             send: (message) => this.#send(message),
-            ...(options.objects === undefined ? {} : { objects: options.objects }),
             sessions: this.#sessions,
-            toolCallHistory: options.toolCallHistory,
             workerProcesses: this.#workerProcesses,
         });
         this.#invocations = new SandboxInvocationTracker({
@@ -297,33 +268,26 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
 
     async dispose(): Promise<void> {
         if (this.#closing) return;
-        if (this.#faulted !== undefined) {
-            const cleanupFailure = await this.#closeManagedResources();
-            this.#processes.releaseSubscriptions();
-            this.#releaseConfigSubscription();
-            this.#closing = true;
-            await this.#terminate();
-            if (cleanupFailure !== undefined) throw cleanupFailure;
-            return;
-        }
         let timer: NodeJS.Timeout | undefined;
         let failure: Error | undefined;
-        try {
-            await Promise.race([
-                this.#invoke({ kind: "deactivate" }),
-                new Promise<never>((_resolve, reject) => {
-                    timer = setTimeout(() => {
-                        reject(
-                            new Error(
-                                `Extension sandbox disposal timed out after ${DEFAULT_DISPOSE_TIMEOUT_MS}ms.`,
-                            ),
-                        );
-                    }, DEFAULT_DISPOSE_TIMEOUT_MS);
-                }),
-            ]);
-        } catch (error) {
-            failure = Errors.toError(error);
-            this.#fault(failure);
+        if (this.#faulted === undefined) {
+            try {
+                await Promise.race([
+                    this.#invoke({ kind: "deactivate" }),
+                    new Promise<never>((_resolve, reject) => {
+                        timer = setTimeout(() => {
+                            reject(
+                                new Error(
+                                    `Extension sandbox disposal timed out after ${DEFAULT_DISPOSE_TIMEOUT_MS}ms.`,
+                                ),
+                            );
+                        }, DEFAULT_DISPOSE_TIMEOUT_MS);
+                    }),
+                ]);
+            } catch (error) {
+                failure = Errors.toError(error);
+                this.#fault(failure);
+            }
         }
         if (timer !== undefined) clearTimeout(timer);
         const cleanupFailure = await this.#closeManagedResources();
@@ -367,12 +331,19 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             this.#configCoreUnsubscribe = this.#configCore?.onChange((change) =>
                 this.#send({ change, type: "configCoreChange" }),
             );
-            worker = factory(sandboxWorkerModuleUrl(), {
-                env: { ...process.env, ESBUILD_WORKER_THREADS: "0" },
-                execArgv: extensionSandboxExecArgv(),
-                resourceLimits: options.resourceLimits ?? DEFAULT_EXTENSION_SANDBOX_RESOURCE_LIMITS,
-                workerData,
-            });
+            worker = factory(
+                new URL(
+                    import.meta.url.endsWith(".ts") ? "../Worker.ts" : "../Worker.js",
+                    import.meta.url,
+                ),
+                {
+                    env: { ...process.env, ESBUILD_WORKER_THREADS: "0" },
+                    execArgv: extensionSandboxExecArgv(),
+                    resourceLimits:
+                        options.resourceLimits ?? DEFAULT_EXTENSION_SANDBOX_RESOURCE_LIMITS,
+                    workerData,
+                },
+            );
             ready = new Promise<ExtensionSandboxReadyDescriptor>((resolve, reject) => {
                 this.#readyReject = reject;
                 this.#readyTimer = setTimeout(() => {
@@ -386,30 +357,20 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
                     this.#fault(error);
                 }, this.#initializationTimeoutMs);
                 const onReady = (message: ExtensionSandboxToHostMessage) => {
+                    if (message.type !== "ready" && message.type !== "initError") return;
+                    if (this.#readyTimer !== undefined) clearTimeout(this.#readyTimer);
+                    this.#readyTimer = undefined;
+                    port.off("message", onReady);
+                    this.#readySettled = true;
+                    this.#readyReject = undefined;
                     if (message.type === "ready") {
-                        if (this.#readyTimer !== undefined) {
-                            clearTimeout(this.#readyTimer);
-                        }
-                        this.#readyTimer = undefined;
-                        port.off("message", onReady);
-                        this.#readySettled = true;
-                        this.#readyReject = undefined;
                         this.#watchdog.scheduleHealthCheck();
                         resolve(message.descriptor);
                         return;
                     }
-                    if (message.type === "initError") {
-                        if (this.#readyTimer !== undefined) {
-                            clearTimeout(this.#readyTimer);
-                        }
-                        this.#readyTimer = undefined;
-                        port.off("message", onReady);
-                        this.#readySettled = true;
-                        const error = deserializeSandboxError(message.error);
-                        this.#readyReject = undefined;
-                        reject(error);
-                        this.#fault(error);
-                    }
+                    const error = deserializeSandboxError(message.error);
+                    reject(error);
+                    this.#fault(error);
                 };
                 port.on("message", onReady);
             });
@@ -630,24 +591,22 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
         this.#capabilityControllers.clear();
         this.#processes.releaseSubscriptions();
         this.#releaseConfigSubscription();
-        void this.#sessions.closeAll().catch((cleanupError: unknown) => {
-            this.#logger.warn(
-                "Extension sandbox Worker sessions did not close cleanly after a fault.",
-                {
-                    error:
-                        cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
-                },
-            );
-        });
-        void this.#workerProcesses.closeAll().catch((cleanupError: unknown) => {
-            this.#logger.warn(
-                "Extension sandbox Worker processes did not close cleanly after a fault.",
-                {
-                    error:
-                        cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
-                },
-            );
-        });
+        for (const [label, close] of [
+            ["sessions", () => this.#sessions.closeAll()],
+            ["processes", () => this.#workerProcesses.closeAll()],
+        ] as const) {
+            void close().catch((cleanupError: unknown) => {
+                this.#logger.warn(
+                    `Extension sandbox Worker ${label} did not close cleanly after a fault.`,
+                    {
+                        error:
+                            cleanupError instanceof Error
+                                ? cleanupError.message
+                                : String(cleanupError),
+                    },
+                );
+            });
+        }
         this.#onFault?.(error);
         void this.#terminate();
     }
@@ -683,15 +642,11 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             () => undefined,
             () => undefined,
         );
-        await Promise.race([termination, delay(WORKER_TERMINATE_WAIT_MS)]);
+        await Promise.race([
+            termination,
+            new Promise<void>((resolve) => setTimeout(resolve, WORKER_TERMINATE_WAIT_MS)),
+        ]);
     }
-}
-
-function positiveMegabytes(value: number, label: string): number {
-    if (!Number.isFinite(value) || value <= 0) {
-        throw new RangeError(`${label} must be greater than zero.`);
-    }
-    return value;
 }
 
 function positiveMilliseconds(value: number, label: string): number {
@@ -701,6 +656,40 @@ function positiveMilliseconds(value: number, label: string): number {
     return value;
 }
 
-async function delay(ms: number): Promise<void> {
-    await new Promise<void>((resolve) => setTimeout(resolve, ms));
+function extensionSandboxExecArgv(): string[] {
+    const inherited: string[] = [];
+    if (import.meta.url.endsWith(".ts")) {
+        inherited.push(
+            "--enable-source-maps",
+            "--disable-warning=ExperimentalWarning",
+            `--import=${new URL("../SourceLoader.mjs", import.meta.url).href}`,
+        );
+    } else {
+        for (let index = 0; index < process.execArgv.length; index += 1) {
+            const argument = process.execArgv[index]!;
+            if (
+                argument === "--enable-source-maps" ||
+                argument.startsWith("--import=") ||
+                argument.startsWith("--loader=") ||
+                argument.startsWith("--experimental-loader=") ||
+                argument.startsWith("--require=")
+            ) {
+                inherited.push(argument);
+            } else if (
+                ["--import", "--loader", "--experimental-loader", "--require", "-r"].includes(
+                    argument,
+                )
+            ) {
+                const value = process.execArgv[++index];
+                if (value !== undefined) inherited.push(argument, value);
+            }
+        }
+    }
+    return [
+        ...inherited,
+        "--permission",
+        "--allow-fs-read=*",
+        "--allow-fs-write=*",
+        "--disable-warning=SecurityWarning",
+    ];
 }

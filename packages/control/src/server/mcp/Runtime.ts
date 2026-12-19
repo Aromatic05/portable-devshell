@@ -1,5 +1,6 @@
 import {
     McpHost,
+    type McpHostInstanceConfig,
     type McpHttpAccess,
     McpServer,
     resolvePortableDevshellApplicationVersion,
@@ -7,10 +8,32 @@ import {
     type McpToolSource,
     type McpToolProvenanceRecorder,
 } from "@portable-devshell/mcp";
-import type { ControlConfig } from "@portable-devshell/shared";
+import type { ControlConfig, ControlMcpAuthConfig } from "@portable-devshell/shared";
+import type { Instance } from "@portable-devshell/core";
 
 import type { InstanceRegistry } from "../../instance/Api.js";
-import { McpEndpointFactory } from "./Endpoint.js";
+
+export class McpEndpointFactory {
+    map(
+        descriptor: Instance,
+        auth: ControlMcpAuthConfig = { mode: "none" },
+    ): McpHostInstanceConfig {
+        return {
+            auth:
+                auth.mode === "none"
+                    ? { enabled: false, provider: "none" }
+                    : auth.mode === "token"
+                      ? { enabled: true, provider: "token", token: auth.token }
+                      : { enabled: true, provider: "oauth2", oauth2: auth.oauth2 },
+            inlineToolCalls:
+                descriptor.config.workspaceEnabled === true &&
+                descriptor.config.inlineToolCalls === true,
+            name: descriptor.config.name,
+            path: descriptor.config.mcpPath,
+            remoteAcl: () => descriptor.config.remoteAcl,
+        };
+    }
+}
 
 export class McpRuntimeFactory {
     readonly #mapper: McpEndpointFactory;

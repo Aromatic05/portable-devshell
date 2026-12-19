@@ -1,8 +1,8 @@
 import type { InstanceRegistry } from "./Registry.js";
 export type { InstanceRegistry } from "./Registry.js";
-export type { DelegatedInstanceSecurityViolation, RemoteInstanceAclLookup } from "./Access.js";
 import type {
     ControlConfig,
+    ControlMcpAuthConfig,
     InstanceCreateResult,
     InstanceCreateSchema,
     InstanceCreateSummary,
@@ -11,7 +11,12 @@ import type {
 
 import type { ObjectRegistry } from "../object/Api.js";
 export type { ReverseCredentials } from "./reverse/Credentials.js";
-export type { InstanceMcpRuntimePort } from "./Mcp.js";
+
+export interface InstanceMcpRuntimePort {
+    registerInstance(instance: string, auth: ControlMcpAuthConfig): void;
+    unregisterInstance(instance: string): void;
+    retireMcpApp(instance: string): Promise<void>;
+}
 import type { InstanceCreateCoordinator } from "./editor/create/index.js";
 import type { InstanceEditorCoordinator } from "./editor/index.js";
 import type { WorkspaceEnvStore } from "./env/Store.js";

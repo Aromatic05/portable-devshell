@@ -16,41 +16,21 @@ import {
     createRemoteError,
     Input,
     STREAM_GAP_CODE,
-    type InstanceCreateResult,
-    type InstanceCreateSchema,
-    type InstanceCreateSummary,
     type InstanceLogEntry,
     type InstanceRuntimeTransport,
     type JsonValue,
     type ProcessTransport,
 } from "@portable-devshell/shared";
+import type { InstanceCreatePort, InstanceEditorPort } from "../../../../instance/Api.js";
 
-export interface ExtensionInstanceCreatePort {
-    createInstance(params?: JsonValue): Promise<InstanceCreateResult>;
-    getSchema(): InstanceCreateSchema;
-    validateDraft(params?: JsonValue): InstanceCreateSummary;
-}
-
-export interface ExtensionInstanceEditorPort {
-    deleteInstance(params?: JsonValue): Promise<JsonValue>;
-    disableInstance(params?: JsonValue): Promise<JsonValue>;
-    enableInstance(params?: JsonValue): Promise<JsonValue>;
-}
-
-export interface ExtensionConfiguredInstance {
-    description?: string;
-    enabled: boolean;
-    mcpEnabled: boolean;
-    name: string;
-    provider: ExtensionInstanceRecord["provider"];
-    tags?: readonly string[];
-}
-
-export interface ExtensionInstanceObserveCapabilityControlOptions {
+interface ExtensionInstanceObserveCapabilityControlOptions {
     allowed: boolean;
     extensionId: string;
     listEnvs?(): Promise<readonly ExtensionWorkspaceEnvRecord[]>;
-    listConfigured(): readonly ExtensionConfiguredInstance[];
+    listConfigured(): readonly Pick<
+        ExtensionInstanceRecord,
+        "description" | "enabled" | "mcpEnabled" | "name" | "provider" | "tags"
+    >[];
     process(name: string): ProcessTransport;
     resolveEnv?(
         instance: string,
@@ -195,10 +175,10 @@ export class ExtensionInstanceObserveCapabilityControl implements ExtensionInsta
     }
 }
 
-export interface ExtensionInstanceManageCapabilityControlOptions {
+interface ExtensionInstanceManageCapabilityControlOptions {
     allowed: boolean;
-    create: ExtensionInstanceCreatePort;
-    editor: ExtensionInstanceEditorPort;
+    create: InstanceCreatePort;
+    editor: Pick<InstanceEditorPort, "deleteInstance" | "disableInstance" | "enableInstance">;
     extensionId: string;
     process(name: string): ProcessTransport;
 }

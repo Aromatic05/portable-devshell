@@ -5,21 +5,6 @@ import { join } from "node:path";
 import test from "node:test";
 import { ObjectRegistry } from "../../../src/object/Public.js";
 
-test("state node CAS serializes writes and rejects stale revisions", async (t) => {
-    const registry = new ObjectRegistry();
-    t.after(() => registry.dispose());
-    const node = registry.state<number>("/config/a", "a", 1, "sqlite");
-
-    const before = registry.revision;
-    assert.equal(await node.cas(1, () => 2), 2);
-    await assert.rejects(
-        node.cas(1, () => 3),
-        /Stale revision/,
-    );
-    assert.equal(node.get(), 2);
-    assert.equal(registry.revision, before + 1);
-});
-
 test("secret-ephemeral nodes stay strictly in memory and wipe when parent context is removed", async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "registry-secret-"));
     t.after(() => rmSync(dir, { force: true, recursive: true }));

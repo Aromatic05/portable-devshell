@@ -1,30 +1,59 @@
-import { randomBytes, randomUUID } from "node:crypto";
-
-import { PeerTrustAuthority } from "./Trust.js";
-
-import type {
-    Host,
-    PeerGrant,
-    PortName,
-    PeerCredential,
-    SignedPeerCredential,
+import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
+import {
+    CREDENTIAL_HEADER,
+    toBase64Url,
+    type Host,
+    type PeerCredential,
+    type PeerGrant,
+    type PortName,
+    type SignedPeerCredential,
 } from "@portable-devshell/shared";
 
-export type PeerNodeKind = "worker" | "tui" | "cli" | "web";
+/** The authority signs public identity bindings; it never receives private node keys. */
+export class PeerTrustAuthority {
+    readonly #key = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    readonly publicKey: string;
 
-export interface PeerTerminalScope {
+    constructor() {
+        const key = this.#key.publicKey.export({ format: "jwk" });
+        this.publicKey = toBase64Url(
+            Buffer.concat([
+                Buffer.of(4),
+                Buffer.from(key.x!, "base64url"),
+                Buffer.from(key.y!, "base64url"),
+            ]),
+        );
+    }
+
+    issue(claims: PeerCredential): SignedPeerCredential {
+        const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+        const message = `${CREDENTIAL_HEADER}.${payload}`;
+        const signature = sign("sha256", Buffer.from(message), {
+            key: this.#key.privateKey,
+            dsaEncoding: "ieee-p1363",
+        });
+        return {
+            authorityKey: this.publicKey,
+            credential: `${message}.${signature.toString("base64url")}`,
+        };
+    }
+}
+
+type PeerNodeKind = "worker" | "tui" | "cli" | "web";
+
+interface PeerTerminalScope {
     readonly terminalId: string;
     readonly generation: number;
     readonly allowTakeover: boolean;
     readonly seqOffset: number;
 }
 
-export interface CredentialLease extends SignedPeerCredential {
+interface CredentialLease extends SignedPeerCredential {
     readonly grantId: string;
     readonly expiresAt: number;
 }
 
-export interface PeerNodeEntry {
+interface PeerNodeEntry {
     readonly host: Host;
     readonly kind: PeerNodeKind;
     readonly instance?: string;
@@ -62,34 +91,25 @@ export interface PeerNodeEntry {
     revokeGrant?(grantId: string, reason: string): Promise<void> | void;
 }
 
-export type PeerLinkPolicyDecision =
-    | {
-          readonly allowed: true;
-          readonly ttlMs?: number;
-      }
-    | {
-          readonly allowed: false;
-          readonly reason: string;
-      };
+type PeerLinkPolicyDecision =
+    | { readonly allowed: true; readonly ttlMs?: number }
+    | { readonly allowed: false; readonly reason: string };
 
-export type PeerLinkPolicyEvaluator = (input: {
+type PeerLinkPolicyEvaluator = (input: {
     readonly initiator: PeerNodeEntry;
     readonly target: PeerNodeEntry;
 }) => Promise<PeerLinkPolicyDecision> | PeerLinkPolicyDecision;
 
-export type PeerPolicyDecision =
+type PeerPolicyDecision =
     | {
           readonly allowed: true;
           readonly allowedPorts: readonly PortName[];
           readonly ttlMs?: number;
           readonly metadata?: Readonly<Record<string, unknown>>;
       }
-    | {
-          readonly allowed: false;
-          readonly reason: string;
-      };
+    | { readonly allowed: false; readonly reason: string };
 
-export type PeerPolicyEvaluator = (input: {
+type PeerPolicyEvaluator = (input: {
     readonly initiator: PeerNodeEntry;
     readonly target: PeerNodeEntry;
     readonly requestedPorts: readonly PortName[];
@@ -106,19 +126,19 @@ export interface PeerAuditEvent {
     readonly reason?: string;
 }
 
-export interface PeerOfferRequest {
+interface PeerOfferRequest {
     readonly initiatorHost: Host;
     readonly targetHost: Host;
     readonly offerSdp: string;
     readonly signal?: AbortSignal;
 }
 
-export interface PeerOfferResponse {
+interface PeerOfferResponse {
     readonly grant: PeerGrant;
     readonly answerSdp: string;
 }
 
-export interface PeerDiscoveryInfo {
+interface PeerDiscoveryInfo {
     readonly host: Host;
     readonly online: boolean;
     readonly kind?: PeerNodeKind;
@@ -126,25 +146,16 @@ export interface PeerDiscoveryInfo {
     readonly peerDirect: boolean;
 }
 
-export interface PeerDiscoveryCaller {
+interface PeerDiscoveryCaller {
     readonly host?: Host;
     readonly isLocalAdmin?: boolean;
 }
 
-export type PeerVisibilityEvaluator = (input: {
+type PeerVisibilityEvaluator = (input: {
     readonly caller?: PeerNodeEntry;
     readonly target: PeerNodeEntry;
     readonly isLocalAdmin: boolean;
 }) => boolean;
-
-export interface PeerCoordinatorOptions {
-    readonly defaultTtlMs?: number;
-    readonly linkPolicy?: PeerLinkPolicyEvaluator;
-    readonly policy?: PeerPolicyEvaluator;
-    readonly canDiscover?: PeerVisibilityEvaluator;
-    readonly onAudit?: (event: PeerAuditEvent) => void;
-    readonly now?: () => number;
-}
 
 const DEFAULT_GRANT_TTL_MS = 10 * 60_000;
 const CLIENT_ALLOWED_DIRECT_PORTS = new Set<PortName>(["terminal"]);
@@ -210,10 +221,6 @@ export function defaultPeerVisibility(input: {
     return input.target.kind === "worker";
 }
 
-type GrantRecord =
-    | { readonly status: "pending"; readonly grant: PeerGrant }
-    | { readonly status: "active"; readonly grant: PeerGrant };
-
 export class PeerCoordinator {
     readonly #trust = new PeerTrustAuthority();
     readonly #credentials = new Map<string, PeerCredential>();
@@ -225,7 +232,10 @@ export class PeerCoordinator {
     readonly #workerKeys = new WeakMap<PeerNodeEntry, string>();
     readonly #trustFailed = new WeakSet<PeerNodeEntry>();
     readonly #nodes = new Map<Host, PeerNodeEntry>();
-    readonly #grants = new Map<string, GrantRecord>();
+    readonly #grants = new Map<
+        string,
+        { readonly status: "pending" | "active"; readonly grant: PeerGrant }
+    >();
     readonly #revokedGrants = new Set<string>();
     readonly #inflightPairs = new Map<string, Host>();
     readonly #audit: PeerAuditEvent[] = [];
@@ -236,7 +246,16 @@ export class PeerCoordinator {
     readonly #onAudit?: (event: PeerAuditEvent) => void;
     readonly #now: () => number;
 
-    constructor(options: PeerCoordinatorOptions = {}) {
+    constructor(
+        options: {
+            readonly defaultTtlMs?: number;
+            readonly linkPolicy?: PeerLinkPolicyEvaluator;
+            readonly policy?: PeerPolicyEvaluator;
+            readonly canDiscover?: PeerVisibilityEvaluator;
+            readonly onAudit?: (event: PeerAuditEvent) => void;
+            readonly now?: () => number;
+        } = {},
+    ) {
         this.#defaultTtlMs = options.defaultTtlMs ?? DEFAULT_GRANT_TTL_MS;
         this.#linkPolicy = options.linkPolicy ?? defaultPeerLinkPolicy;
         this.#policy = options.policy ?? defaultPeerPolicy;
@@ -388,6 +407,16 @@ export class PeerCoordinator {
         return key;
     }
 
+    #denyGrant(request: PeerOfferRequest, reason: string, message = reason): never {
+        this.#recordAudit({
+            event: "peer.grant.denied",
+            initiatorHost: request.initiatorHost,
+            targetHost: request.targetHost,
+            reason,
+        });
+        throw new Error(message);
+    }
+
     async exchangeOffer(request: PeerOfferRequest): Promise<PeerOfferResponse> {
         this.#pruneExpired();
         if (request.initiatorHost === request.targetHost) {
@@ -398,34 +427,24 @@ export class PeerCoordinator {
         }
         const initiator = this.#nodes.get(request.initiatorHost);
         if (initiator === undefined || initiator.isOnline?.() === false) {
-            this.#recordAudit({
-                event: "peer.grant.denied",
-                initiatorHost: request.initiatorHost,
-                targetHost: request.targetHost,
-                reason: `Initiator ${request.initiatorHost} is offline or not registered.`,
-            });
-            throw new Error(
+            this.#denyGrant(
+                request,
+                `Initiator ${request.initiatorHost} is offline or not registered.`,
                 `Initiator host ${request.initiatorHost} is offline or not registered.`,
             );
         }
         const target = this.#nodes.get(request.targetHost);
         if (target === undefined || target.isOnline?.() === false) {
-            this.#recordAudit({
-                event: "peer.grant.denied",
-                initiatorHost: request.initiatorHost,
-                targetHost: request.targetHost,
-                reason: `Target ${request.targetHost} is offline.`,
-            });
-            throw new Error(`Target host ${request.targetHost} is offline.`);
+            this.#denyGrant(
+                request,
+                `Target ${request.targetHost} is offline.`,
+                `Target host ${request.targetHost} is offline.`,
+            );
         }
         if (!target.capabilities.includes("peer_direct") || target.acceptOffer === undefined) {
-            this.#recordAudit({
-                event: "peer.grant.denied",
-                initiatorHost: request.initiatorHost,
-                targetHost: request.targetHost,
-                reason: `Target ${request.targetHost} does not support peer_direct.`,
-            });
-            throw new Error(
+            this.#denyGrant(
+                request,
+                `Target ${request.targetHost} does not support peer_direct.`,
                 `Target host ${request.targetHost} does not support direct peer links.`,
             );
         }
@@ -435,13 +454,7 @@ export class PeerCoordinator {
             target,
         });
         if (!decision.allowed) {
-            this.#recordAudit({
-                event: "peer.grant.denied",
-                initiatorHost: request.initiatorHost,
-                targetHost: request.targetHost,
-                reason: decision.reason,
-            });
-            throw new Error(decision.reason);
+            this.#denyGrant(request, decision.reason);
         }
 
         // Strict per-pair mutual exclusion & deterministic glare arbitration:
@@ -459,12 +472,7 @@ export class PeerCoordinator {
         const grantId = randomUUID();
         try {
             // Re-verify node liveness after async policy evaluation.
-            if (
-                this.#nodes.get(request.initiatorHost) !== initiator ||
-                this.#nodes.get(request.targetHost) !== target ||
-                initiator.isOnline?.() === false ||
-                target.isOnline?.() === false
-            ) {
+            if (!this.#isPairLive(initiator, target)) {
                 throw new Error("Peer node disconnected or was replaced during policy evaluation.");
             }
             const grant: PeerGrant = {
@@ -482,10 +490,7 @@ export class PeerCoordinator {
             if (
                 this.#revokedGrants.has(grantId) ||
                 this.#grants.get(grantId)?.status !== "pending" ||
-                this.#nodes.get(request.initiatorHost) !== initiator ||
-                this.#nodes.get(request.targetHost) !== target ||
-                initiator.isOnline?.() === false ||
-                target.isOnline?.() === false
+                !this.#isPairLive(initiator, target)
             ) {
                 this.#markRevoked(grantId);
                 try {
@@ -582,12 +587,7 @@ export class PeerCoordinator {
         );
         const targetKey = await this.initializeTrust(target.host);
         input.signal?.throwIfAborted();
-        if (
-            this.#nodes.get(initiator.host) !== initiator ||
-            this.#nodes.get(target.host) !== target ||
-            initiator.isOnline?.() === false ||
-            target.isOnline?.() === false
-        )
+        if (!this.#isPairLive(initiator, target))
             throw new Error("Peer identity changed while issuing credential.");
         if (initiator.kind !== "worker") {
             const prior = this.#clientKeys.get(initiator);
@@ -617,13 +617,7 @@ export class PeerCoordinator {
                 await initiator.installCredential(issued.credential);
             }
             input.signal?.throwIfAborted();
-            if (
-                this.#nodes.get(initiator.host) !== initiator ||
-                this.#nodes.get(target.host) !== target ||
-                initiator.isOnline?.() === false ||
-                target.isOnline?.() === false ||
-                !this.#credentials.has(claims.grantId)
-            )
+            if (!this.#isPairLive(initiator, target) || !this.#credentials.has(claims.grantId))
                 throw new Error("Peer identity changed while installing credential.");
         } catch (error) {
             this.revokeGrant(claims.grantId);
@@ -668,12 +662,7 @@ export class PeerCoordinator {
         const current = () =>
             !this.#closed &&
             this.#credentials.get(id) === claims &&
-            initiator !== undefined &&
-            target !== undefined &&
-            this.#nodes.get(initiator.host) === initiator &&
-            this.#nodes.get(target.host) === target &&
-            initiator.isOnline?.() !== false &&
-            target.isOnline?.() !== false &&
+            this.#isPairLive(initiator, target) &&
             claims.expiresAt > this.#now();
         try {
             if (!initiator || !target || !current())
@@ -725,10 +714,7 @@ export class PeerCoordinator {
             if (
                 this.#closed ||
                 this.#credentials.get(id) !== renewed ||
-                this.#nodes.get(initiator.host) !== initiator ||
-                this.#nodes.get(target.host) !== target ||
-                initiator.isOnline?.() === false ||
-                target.isOnline?.() === false ||
+                !this.#isPairLive(initiator, target) ||
                 renewed.expiresAt <= this.#now()
             )
                 throw new Error("Peer credential revoked during renewal.");
@@ -931,25 +917,31 @@ export class PeerCoordinator {
             if (credential.initiatorHost === host || credential.targetHost === host) {
                 if (this.#revokeCredential(id)) count++;
             }
-        for (const [grantId, record] of [...this.#grants]) {
-            const { grant } = record;
-            if (grant.initiatorHost === host || grant.targetHost === host) {
-                this.#markRevoked(grantId);
-                this.#grants.delete(grantId);
-                this.#notifyRevoked(grant, reason);
-                count++;
-            }
-        }
-        return count;
+        return (
+            count +
+            this.#revokeGrants(
+                (grant) => grant.initiatorHost === host || grant.targetHost === host,
+                reason,
+                true,
+            )
+        );
     }
 
     revokeWhere(
         predicate: (grant: PeerGrant) => boolean,
         reason = "Peer grant invalidated.",
     ): number {
+        return this.#revokeGrants(predicate, reason, false);
+    }
+
+    #revokeGrants(
+        predicate: (grant: PeerGrant) => boolean,
+        reason: string,
+        includePending: boolean,
+    ): number {
         let count = 0;
         for (const [grantId, record] of [...this.#grants]) {
-            if (record.status === "active" && predicate(record.grant)) {
+            if ((includePending || record.status === "active") && predicate(record.grant)) {
                 this.#markRevoked(grantId);
                 this.#grants.delete(grantId);
                 this.#notifyRevoked(record.grant, reason);
@@ -957,6 +949,17 @@ export class PeerCoordinator {
             }
         }
         return count;
+    }
+
+    #isPairLive(initiator: PeerNodeEntry | undefined, target: PeerNodeEntry | undefined): boolean {
+        return (
+            initiator !== undefined &&
+            target !== undefined &&
+            this.#nodes.get(initiator.host) === initiator &&
+            this.#nodes.get(target.host) === target &&
+            initiator.isOnline?.() !== false &&
+            target.isOnline?.() !== false
+        );
     }
 
     /**
@@ -1133,6 +1136,6 @@ export class PeerCoordinator {
     }
 }
 
-export function canonicalPairKey(left: Host, right: Host): string {
+function canonicalPairKey(left: Host, right: Host): string {
     return left < right ? `${left}\u0000${right}` : `${right}\u0000${left}`;
 }

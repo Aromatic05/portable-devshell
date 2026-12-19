@@ -16,7 +16,7 @@ const OFFER_TIMEOUT_MS = 10_000;
 const OPEN_TIMEOUT_MS = 15_000;
 const MAX_FRAME_BYTES = 16 * 1024 * 1024 + 4096;
 
-export interface ControlWebRtcOfferInput {
+interface ControlWebRtcOfferInput {
     readonly excludeInterfaces?: readonly string[];
     readonly iceCandidates?: readonly string[];
     readonly includeInterfaces?: readonly string[];
@@ -26,7 +26,7 @@ export interface ControlWebRtcOfferInput {
     readonly udpPortRange?: readonly [number, number];
 }
 
-export interface ControlWebRtcOfferResult {
+interface ControlWebRtcOfferResult {
     readonly sdp: string;
     readonly sessionId: string;
 }
@@ -37,25 +37,7 @@ export interface ControlWebRtcBridgeLike {
     closeSession(sessionId: string): void;
 }
 
-export interface ControlWebRtcBridgeOptions {
-    readonly homeDirectory?: string;
-    readonly offerTimeoutMs?: number;
-    readonly openTimeoutMs?: number;
-    readonly workerExecutable?: string;
-}
-
 type BridgeChild = ChildProcessByStdio<Writable, Readable, Readable>;
-
-interface PendingOffer {
-    readonly reject: (error: Error) => void;
-    readonly resolve: (sdp: string) => void;
-    readonly timer: ReturnType<typeof setTimeout>;
-}
-
-interface PendingOpen {
-    readonly onOpen: (channel: Channel) => void;
-    readonly timer: ReturnType<typeof setTimeout>;
-}
 
 class WebRtcServerChannel extends ChannelBase {
     readonly #onCloseSession: () => void;
@@ -132,8 +114,21 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
     readonly #homeDirectory?: string;
     readonly #offerTimeoutMs: number;
     readonly #openTimeoutMs: number;
-    readonly #pendingOffers = new Map<string, PendingOffer>();
-    readonly #pendingOpens = new Map<string, PendingOpen>();
+    readonly #pendingOffers = new Map<
+        string,
+        {
+            readonly reject: (error: Error) => void;
+            readonly resolve: (sdp: string) => void;
+            readonly timer: ReturnType<typeof setTimeout>;
+        }
+    >();
+    readonly #pendingOpens = new Map<
+        string,
+        {
+            readonly onOpen: (channel: Channel) => void;
+            readonly timer: ReturnType<typeof setTimeout>;
+        }
+    >();
     readonly #workerExecutable?: string;
     #child?: BridgeChild;
     #closed = false;
@@ -141,7 +136,14 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
     #stderrTail = "";
     #writeTail: Promise<void> = Promise.resolve();
 
-    constructor(options: ControlWebRtcBridgeOptions = {}) {
+    constructor(
+        options: {
+            readonly homeDirectory?: string;
+            readonly offerTimeoutMs?: number;
+            readonly openTimeoutMs?: number;
+            readonly workerExecutable?: string;
+        } = {},
+    ) {
         this.#homeDirectory = options.homeDirectory;
         this.#offerTimeoutMs = options.offerTimeoutMs ?? OFFER_TIMEOUT_MS;
         this.#openTimeoutMs = options.openTimeoutMs ?? OPEN_TIMEOUT_MS;
@@ -149,41 +151,10 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
     }
 
     async acceptOffer(input: ControlWebRtcOfferInput): Promise<ControlWebRtcOfferResult> {
-        if (this.#closed) {
-            throw new Error("Control WebRTC bridge is closed.");
-        }
-        const child = this.#ensureChild();
-        const sessionId = randomUUID();
-
-        const answerPromise = new Promise<string>((resolveAnswer, rejectAnswer) => {
-            const timer = setTimeout(() => {
-                this.#pendingOffers.delete(sessionId);
-                this.#clearPendingOpen(sessionId);
-                this.closeSession(sessionId);
-                rejectAnswer(new Error("WebRTC offer negotiation timed out."));
-            }, this.#offerTimeoutMs);
-            timer.unref?.();
-            this.#pendingOffers.set(sessionId, {
-                reject: rejectAnswer,
-                resolve: resolveAnswer,
-                timer,
-            });
-        });
-
-        const openTimer = setTimeout(() => {
-            const pending = this.#pendingOpens.get(sessionId);
-            if (pending === undefined) return;
-            this.#pendingOpens.delete(sessionId);
-            this.closeSession(sessionId);
-        }, this.#openTimeoutMs);
-        openTimer.unref?.();
-        this.#pendingOpens.set(sessionId, {
-            onOpen: input.onOpen,
-            timer: openTimer,
-        });
-
-        try {
-            await this.#writeControl(child, {
+        return this.#startSession(
+            input.onOpen,
+            "WebRTC offer negotiation timed out.",
+            (sessionId) => ({
                 excludeInterfaces: [...(input.excludeInterfaces ?? [])],
                 iceCandidates: [...(input.iceCandidates ?? [])],
                 includeInterfaces: [...(input.includeInterfaces ?? [])],
@@ -194,14 +165,8 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
                 ...(input.udpPortRange === undefined
                     ? {}
                     : { udpPortRange: [input.udpPortRange[0], input.udpPortRange[1]] }),
-            });
-            const sdp = await answerPromise;
-            return { sdp, sessionId };
-        } catch (error) {
-            this.#clearPendingOffer(sessionId);
-            this.#clearPendingOpen(sessionId);
-            throw error;
-        }
+            }),
+        );
     }
 
     /**
@@ -216,18 +181,42 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
         readonly sdp: string;
         readonly sessionId: string;
     }> {
-        if (this.#closed) {
-            throw new Error("Control WebRTC bridge is closed.");
-        }
+        const { sdp, sessionId } = await this.#startSession(
+            input.onOpen,
+            "WebRTC dial timed out.",
+            (id) => ({
+                op: "dial",
+                sessionId: id,
+                stunServers: [...(input.stunServers ?? [])],
+            }),
+        );
+        return {
+            acceptAnswer: async (answerSdp: string) => {
+                const active = this.#child;
+                if (active === undefined || this.#closed)
+                    throw new Error("WebRTC bridge stopped before answer.");
+                await this.#writeControl(active, { op: "answer", sdp: answerSdp, sessionId });
+            },
+            sdp,
+            sessionId,
+        };
+    }
+
+    async #startSession(
+        onOpen: (channel: Channel) => void,
+        timeoutMessage: string,
+        buildPayload: (sessionId: string) => Record<string, unknown>,
+    ): Promise<ControlWebRtcOfferResult> {
+        if (this.#closed) throw new Error("Control WebRTC bridge is closed.");
         const child = this.#ensureChild();
         const sessionId = randomUUID();
 
         const offerPromise = new Promise<string>((resolveOffer, rejectOffer) => {
             const timer = setTimeout(() => {
                 this.#pendingOffers.delete(sessionId);
-                this.#clearPendingOpen(sessionId);
+                this.#clearPendingTimer(this.#pendingOpens, sessionId);
                 this.closeSession(sessionId);
-                rejectOffer(new Error("WebRTC dial timed out."));
+                rejectOffer(new Error(timeoutMessage));
             }, this.#offerTimeoutMs);
             timer.unref?.();
             this.#pendingOffers.set(sessionId, {
@@ -238,48 +227,25 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
         });
 
         const openTimer = setTimeout(() => {
-            const pending = this.#pendingOpens.get(sessionId);
-            if (pending === undefined) return;
+            if (!this.#pendingOpens.has(sessionId)) return;
             this.#pendingOpens.delete(sessionId);
             this.closeSession(sessionId);
         }, this.#openTimeoutMs);
         openTimer.unref?.();
-        this.#pendingOpens.set(sessionId, {
-            onOpen: input.onOpen,
-            timer: openTimer,
-        });
+        this.#pendingOpens.set(sessionId, { onOpen, timer: openTimer });
 
         try {
-            await this.#writeControl(child, {
-                op: "dial",
-                sessionId,
-                stunServers: [...(input.stunServers ?? [])],
-            });
-            const sdp = await offerPromise;
-            return {
-                acceptAnswer: async (answerSdp: string) => {
-                    const active = this.#child;
-                    if (active === undefined || this.#closed) {
-                        throw new Error("WebRTC bridge stopped before answer.");
-                    }
-                    await this.#writeControl(active, {
-                        op: "answer",
-                        sdp: answerSdp,
-                        sessionId,
-                    });
-                },
-                sdp,
-                sessionId,
-            };
+            await this.#writeControl(child, buildPayload(sessionId));
+            return { sdp: await offerPromise, sessionId };
         } catch (error) {
-            this.#clearPendingOffer(sessionId);
-            this.#clearPendingOpen(sessionId);
+            this.#clearPendingTimer(this.#pendingOffers, sessionId);
+            this.#clearPendingTimer(this.#pendingOpens, sessionId);
             throw error;
         }
     }
 
     closeSession(sessionId: string): void {
-        this.#clearPendingOpen(sessionId);
+        this.#clearPendingTimer(this.#pendingOpens, sessionId);
         const channel = this.#channels.get(sessionId);
         if (channel !== undefined) {
             this.#channels.delete(sessionId);
@@ -422,18 +388,7 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
             if (eventType === "error") {
                 const message =
                     typeof event.message === "string" ? event.message : "WebRTC bridge error.";
-                const pending = this.#pendingOffers.get(sessionId);
-                if (pending !== undefined) {
-                    this.#pendingOffers.delete(sessionId);
-                    clearTimeout(pending.timer);
-                    pending.reject(new Error(message));
-                }
-                this.#clearPendingOpen(sessionId);
-                const channel = this.#channels.get(sessionId);
-                if (channel !== undefined) {
-                    this.#channels.delete(sessionId);
-                    channel.remoteClose(message);
-                }
+                this.#terminateSession(sessionId, message, message);
                 return;
             }
             if (eventType === "open") {
@@ -450,7 +405,15 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
                         if (active === undefined || active.killed || active.exitCode !== null) {
                             throw new Error("WebRTC bridge is not running.");
                         }
-                        await this.#writeData(active, sessionId, data);
+                        const sid = Buffer.from(sessionId, "utf8");
+                        const frame = Buffer.allocUnsafe(2 + sid.byteLength + data.byteLength);
+                        frame.writeUInt16BE(sid.byteLength, 0);
+                        sid.copy(frame, 2);
+                        Buffer.from(data.buffer, data.byteOffset, data.byteLength).copy(
+                            frame,
+                            2 + sid.byteLength,
+                        );
+                        await this.#writeFrame(active, KIND_DATA, frame);
                     },
                     () => {
                         if (this.#channels.get(sessionId) === channel) {
@@ -475,18 +438,7 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
             }
             if (eventType === "closed") {
                 const reason = typeof event.reason === "string" ? event.reason : undefined;
-                const pendingOffer = this.#pendingOffers.get(sessionId);
-                if (pendingOffer !== undefined) {
-                    this.#pendingOffers.delete(sessionId);
-                    clearTimeout(pendingOffer.timer);
-                    pendingOffer.reject(new Error(reason ?? "WebRTC session closed."));
-                }
-                this.#clearPendingOpen(sessionId);
-                const channel = this.#channels.get(sessionId);
-                if (channel !== undefined) {
-                    this.#channels.delete(sessionId);
-                    channel.remoteClose(reason);
-                }
+                this.#terminateSession(sessionId, reason ?? "WebRTC session closed.", reason);
             }
             return;
         }
@@ -503,21 +455,24 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
         }
     }
 
+    #terminateSession(sessionId: string, rejectMessage: string, closeReason?: string): void {
+        const pendingOffer = this.#pendingOffers.get(sessionId);
+        if (pendingOffer !== undefined) {
+            this.#pendingOffers.delete(sessionId);
+            clearTimeout(pendingOffer.timer);
+            pendingOffer.reject(new Error(rejectMessage));
+        }
+        this.#clearPendingTimer(this.#pendingOpens, sessionId);
+        const channel = this.#channels.get(sessionId);
+        if (channel !== undefined) {
+            this.#channels.delete(sessionId);
+            channel.remoteClose(closeReason);
+        }
+    }
+
     #writeControl(child: BridgeChild, payload: Record<string, unknown>): Promise<void> {
         const encoded = Buffer.from(JSON.stringify(payload), "utf8");
         return this.#writeFrame(child, KIND_CTRL_IN, encoded);
-    }
-
-    #writeData(child: BridgeChild, sessionId: string, data: Uint8Array): Promise<void> {
-        const sid = Buffer.from(sessionId, "utf8");
-        const payload = Buffer.allocUnsafe(2 + sid.byteLength + data.byteLength);
-        payload.writeUInt16BE(sid.byteLength, 0);
-        sid.copy(payload, 2);
-        Buffer.from(data.buffer, data.byteOffset, data.byteLength).copy(
-            payload,
-            2 + sid.byteLength,
-        );
-        return this.#writeFrame(child, KIND_DATA, payload);
     }
 
     #writeFrame(child: BridgeChild, kind: number, payload: Buffer): Promise<void> {
@@ -546,17 +501,10 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
         return operation;
     }
 
-    #clearPendingOffer(sessionId: string): void {
-        const pending = this.#pendingOffers.get(sessionId);
+    #clearPendingTimer(map: Map<string, { timer: NodeJS.Timeout }>, sessionId: string): void {
+        const pending = map.get(sessionId);
         if (pending === undefined) return;
-        this.#pendingOffers.delete(sessionId);
-        clearTimeout(pending.timer);
-    }
-
-    #clearPendingOpen(sessionId: string): void {
-        const pending = this.#pendingOpens.get(sessionId);
-        if (pending === undefined) return;
-        this.#pendingOpens.delete(sessionId);
+        map.delete(sessionId);
         clearTimeout(pending.timer);
     }
 
@@ -577,7 +525,7 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
     }
 }
 
-export function resolveWebRtcBridgeExecutable(
+function resolveWebRtcBridgeExecutable(
     options: {
         readonly homeDirectory?: string;
         readonly workerExecutable?: string;

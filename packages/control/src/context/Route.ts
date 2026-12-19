@@ -1,9 +1,7 @@
-import type { ContextEnvironmentPort, ContextRecordSourcePort } from "./Api.js";
+import type { ContextApi, ContextEnvironmentPort, ContextRecordSourcePort } from "./Api.js";
 import type {
     ContextAutoSessionInput,
-    ContextAutoSessionResult,
     ContextQuery,
-    ContextRecord,
     ContextResolveInput,
     JsonValue,
 } from "@portable-devshell/shared";
@@ -21,32 +19,24 @@ import {
     isOwnerPrincipal,
 } from "../object/Public.js";
 
-type ContextAdminRegistryPort = Pick<
-    ContextRecordSourcePort,
-    | "getEntryInstance"
-    | "list"
-    | "maskRemoteInstance"
-    | "objectRegistry"
-    | "referenceInstance"
-    | "snapshot"
-    | "validateForInstance"
->;
-
-export interface ContextAdminPort {
+export interface ContextAdminPort extends Pick<
+    ContextApi,
+    "disable" | "ensureAutoSession" | "detachInstance" | "reconcileInstance" | "renew" | "resolve"
+> {
     readonly environment?: Pick<
         ContextEnvironmentPort,
         "attachRemote" | "maskRemote" | "prepareLocal"
     >;
-    readonly registry: ContextAdminRegistryPort;
-    disable(ctxId: string): Promise<ContextRecord>;
-    ensureAutoSession?(
-        input: ContextAutoSessionInput,
-        signal?: AbortSignal,
-    ): Promise<ContextAutoSessionResult>;
-    detachInstance(instance: string): Promise<ContextRecord[]>;
-    reconcileInstance(instance: string): Promise<void>;
-    renew(ctxId: string): Promise<ContextRecord>;
-    resolve(input: ContextResolveInput): Promise<ContextRecord>;
+    readonly registry: Pick<
+        ContextRecordSourcePort,
+        | "getEntryInstance"
+        | "list"
+        | "maskRemoteInstance"
+        | "objectRegistry"
+        | "referenceInstance"
+        | "snapshot"
+        | "validateForInstance"
+    >;
 }
 
 export function createContextControlObject(

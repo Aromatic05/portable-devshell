@@ -1,5 +1,4 @@
 import {
-    configInputError,
     parseConfigInstanceDraft,
     type ConfigInstanceDraft,
     type ControlInstanceConfig,
@@ -7,29 +6,13 @@ import {
 } from "@portable-devshell/shared";
 
 import type { ConfigTomlDocument } from "../TomlCodec.js";
+import { readVersionedTomlRecord } from "./Global.js";
 
 export class ControlInstanceTomlDocument {
     decode(document: ConfigTomlDocument): ConfigInstanceDraft {
-        const record = Input.record(document, "config", () =>
-            configInputError("parse", [], "config.document.object", "must be an object"),
-        );
-        const version = readDocumentVersion(record.version);
-        if (version !== 4) {
-            throw configInputError(
-                "parse",
-                ["version"],
-                "config.document.versionUnsupported",
-                "must be 4",
-            );
-        }
-        rejectLegacyField(record, "workerBinaryPath", "is not supported");
-        rejectLegacyField(record, "host", "is not supported; use ssh.command");
-        rejectLegacyField(record, "remoteCwd", "is not supported");
-        rejectLegacyField(record, "sshBinary", "is not supported; use ssh.command");
-        const { version: _version, ...versionless } = record;
+        const cleaned = readVersionedTomlRecord(document, 4);
         // Retire persisted v4 selectors (mcp.contextMode and legacy array extensions.model) on read
         // while preserving per-instance `[extensions.<id>]` toggle tables.
-        const cleaned: Record<string, unknown> = { ...versionless };
         const { extensions } = cleaned;
         if (
             typeof extensions === "object" &&
@@ -95,23 +78,5 @@ export class ControlInstanceTomlDocument {
             security: instance.security,
             workspace: instance.workspace,
         });
-    }
-}
-
-function readDocumentVersion(value: unknown): number {
-    if (typeof value !== "number" || !Number.isSafeInteger(value)) {
-        throw configInputError(
-            "parse",
-            ["version"],
-            "config.document.versionType",
-            "must be an integer",
-        );
-    }
-    return value;
-}
-
-function rejectLegacyField(record: Record<string, unknown>, key: string, message: string): void {
-    if (record[key] !== undefined) {
-        throw configInputError("parse", [key], "config.document.legacyField", message);
     }
 }

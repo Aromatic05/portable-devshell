@@ -23,8 +23,8 @@ import { createCliRouteModule } from "../../../../src/extension/api/point/cli/En
 import { TuiExtensionPageService } from "../../../../src/extension/api/point/tui/index.ts";
 import { createExtensionControlObject } from "../../../../src/extension/manager/Endpoint.ts";
 import type { ExtensionCatalogRegistration } from "../../../../src/extension/discovery/Catalog.ts";
-import { WebApplicationCatalog } from "../../../../src/server/web/extension/application/Catalog.ts";
-import { WebExtensionPageService } from "../../../../src/server/web/extension/page/Service.ts";
+import { WebApplicationCatalog } from "../../../../src/server/web/extension/application/Gateway.ts";
+import { WebExtensionPageService } from "../../../../src/server/web/extension/page/Snapshot.ts";
 
 const capReg = (extensionId: string, spec: CapabilityObjectSpec): ExtensionCatalogRegistration =>
     ({

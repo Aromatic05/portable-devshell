@@ -71,39 +71,28 @@ export class ExtensionRetirementTracker {
         const retired = [...(this.#retired.get(id) ?? [])].filter(
             (entry) => generation === undefined || entry.generation === generation,
         );
-        const settled = await Promise.allSettled(
-            retired.map((generation) => this.#retire(id, generation)),
+        await settleDrains(
+            retired.map((entry) => this.#retire(id, entry)),
+            `Extension ${id} failed to drain cleanly.`,
         );
-        const failures = uniqueFailures([
-            ...settled.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
-        ]);
-        if (failures.length > 0) {
-            throw new AggregateError(failures, `Extension ${id} failed to drain cleanly.`);
-        }
     }
 
     async drainAll(): Promise<void> {
-        const settled = await Promise.allSettled(
+        await settleDrains(
             [...this.#retired].flatMap(([id, generations]) =>
                 [...generations].map((generation) => this.#retire(id, generation)),
             ),
+            "Extension generations failed to dispose cleanly.",
         );
-        const failures = uniqueFailures([
-            ...settled.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
-        ]);
-        if (failures.length > 0) {
-            throw new AggregateError(failures, "Extension generations failed to dispose cleanly.");
-        }
     }
 }
 
-function uniqueFailures(failures: readonly unknown[]): unknown[] {
-    const unique: unknown[] = [];
-    const seen = new Set<unknown>();
-    for (const failure of failures) {
-        if (seen.has(failure)) continue;
-        seen.add(failure);
-        unique.push(failure);
-    }
-    return unique;
+async function settleDrains(tasks: Promise<void>[], message: string): Promise<void> {
+    const settled = await Promise.allSettled(tasks);
+    const failures = [
+        ...new Set(
+            settled.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
+        ),
+    ];
+    if (failures.length > 0) throw new AggregateError(failures, message);
 }

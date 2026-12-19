@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 
 import type {
+    CliCommandInputOptions,
     CliCommandIo,
     CliCommandResult,
     CliNativeCommandInvocationContext,
@@ -9,6 +10,7 @@ import {
     Errors,
     Input,
     controlErrorCodes,
+    createRemoteError,
     isLocalHostControlSubject,
     isOwnerControlSubject,
     requirePort,
@@ -20,6 +22,7 @@ import {
     type ControlPortDefinition,
     type ControlStreamMessage,
     type JsonValue,
+    type MessageStream,
 } from "@portable-devshell/shared";
 
 import type { ContextApi } from "../../../../context/Api.js";
@@ -39,7 +42,6 @@ import {
     firstCommandMethod,
     type DowngradedModelCommandRequest,
 } from "./command/Broker.js";
-import { CliCommandStreamIo } from "./command/Io.js";
 import type { CliCommandExecutionOptions } from "./command/Service.js";
 
 export interface DowngradedCliCommandExecutor {
@@ -57,7 +59,7 @@ export interface CliCommandPort {
     list(): readonly CliCommandDescriptor[];
 }
 
-export interface CliRouteModuleOptions {
+interface CliRouteModuleOptions {
     readonly configuredDefault?: () => string | undefined;
     readonly contexts?: Pick<ContextApi, "registry">;
     readonly instances?: Pick<InstanceRegistry, "list">;
@@ -311,4 +313,83 @@ function assertCommandResult(value: CliCommandResult, commandId: string): CliCom
         };
     }
     return failed(`CLI command ${commandId} returned an invalid result.`);
+}
+
+class CliCommandStreamIo implements CliCommandIo {
+    readonly #queue: Buffer[] = [];
+    readonly #waiters: Array<(chunk: Buffer | undefined) => void> = [];
+    #closed = false;
+    #stream?: MessageStream;
+
+    bind(stream: MessageStream): void {
+        if (this.#stream !== undefined) {
+            throw new Error("CLI command stream I/O is already bound.");
+        }
+        this.#stream = stream;
+    }
+
+    accept(event: ControlStreamMessage): void {
+        if (this.#closed) return;
+        if (event.name === "eof") {
+            this.closeInput();
+            return;
+        }
+        if (event.name !== "input") {
+            throw createRemoteError({
+                code: controlErrorCodes.methodNotFound,
+                message: `CLI command stream does not accept ${event.name}.`,
+                retryable: false,
+            });
+        }
+        const payload = Input.asRecord(event.payload);
+        if (typeof payload?.data !== "string") {
+            throw createRemoteError({
+                code: controlErrorCodes.invalidTarget,
+                message: "cli.input requires base64 data.",
+                retryable: false,
+            });
+        }
+        const chunk = Buffer.from(payload.data, "base64");
+        const waiter = this.#waiters.shift();
+        if (waiter !== undefined) waiter(chunk);
+        else this.#queue.push(chunk);
+    }
+
+    closeInput(): void {
+        if (this.#closed) return;
+        this.#closed = true;
+        for (const waiter of this.#waiters.splice(0)) waiter(undefined);
+    }
+
+    async readInput(): Promise<Buffer | undefined> {
+        const chunk = this.#queue.shift();
+        if (chunk !== undefined) return chunk;
+        if (this.#closed) return undefined;
+        return await new Promise<Buffer | undefined>((resolve) => this.#waiters.push(resolve));
+    }
+
+    async requestInput(options: CliCommandInputOptions = {}): Promise<void> {
+        await this.#requireStream().send({
+            name: "terminal",
+            payload: { raw: options.raw === true },
+        });
+    }
+
+    async writeStderr(chunk: string): Promise<void> {
+        await this.#write("stderr", chunk);
+    }
+
+    async writeStdout(chunk: string): Promise<void> {
+        await this.#write("stdout", chunk);
+    }
+
+    async #write(name: "stderr" | "stdout", chunk: string): Promise<void> {
+        if (chunk.length === 0) return;
+        await this.#requireStream().send({ name, payload: { chunk } });
+    }
+
+    #requireStream(): MessageStream {
+        if (this.#stream === undefined) throw new Error("CLI command stream I/O is not bound.");
+        return this.#stream;
+    }
 }

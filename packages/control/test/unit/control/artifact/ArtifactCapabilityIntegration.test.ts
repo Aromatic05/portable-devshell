@@ -5,15 +5,24 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { artifactErrorCodes, type WorkerArtifactApi } from "@portable-devshell/shared";
+import {
+    objects as capabilityObjects,
+    type CanonicalCapabilityObjectDescriptor,
+} from "@portable-devshell/extension/capability";
 import { ArtifactService } from "../../../../src/artifact/Service.js";
-import { CodeService } from "../../../../src/code/Service.js";
 import { ExtensionArtifactCapabilityControl } from "../../../../src/extension/api/cap/artifact/index.js";
 import { CliExtensionCommandService } from "../../../../src/extension/api/point/cli/command/Service.js";
-import { CodeExtensionObjectService } from "../../../../src/extension/api/point/code/Service.js";
+import { syncCapabilityObjectHandlers } from "../../../../src/extension/api/point/capability/Guard.js";
 import { createExtensionRuntime } from "../../../../src/extension/index.js";
 import { InstanceRegistry } from "../../../../src/instance/Registry.js";
 import { createTestObjectRegistry } from "../../../support/ObjectRegistry.ts";
-import { ObjectRegistry } from "../../../../src/object/Public.js";
+import {
+    ObjectRegistry,
+    buildCapabilityObjectDefinition,
+    createObjectCore,
+} from "../../../../src/object/Public.js";
+import { createObjectCoreCapabilityProvider } from "../../../../src/object/route/Providers.js";
+import { CodeService } from "../../../../src/object/sandbox/Eval.js";
 
 const ARTIFACT_DIST_DIR = fileURLToPath(
     new URL("../../../../../../extensions/artifact/dist/builtin", import.meta.url),
@@ -165,13 +174,41 @@ test("Artifact capability end-to-end: stateless same-entry isolation, disabled m
     const isExtensionEnabled = (inst: string, extId: string) =>
         boxes.get(inst)?.disabledExtensions.includes(extId) !== true;
     const resolveInstanceId = (n: string) => boxes.get(n)?.id;
+    const objectCore = createObjectCore();
+    const syncBoxes = () => {
+        for (const [name, b] of boxes) {
+            objectCore.registry.upsertInstance({
+                enabled: true,
+                id: b.id,
+                name,
+                provider: "local",
+                remoteAcl: [...b.remoteAcl],
+                status: "active",
+            });
+        }
+        for (const reg of extensions.listDeclarations(capabilityObjects.id)) {
+            const decl = reg.declaration as CanonicalCapabilityObjectDescriptor;
+            const def = buildCapabilityObjectDefinition(decl, reg.extensionId);
+            objectCore.registry.registerDefinition(def);
+            for (const [name, b] of boxes) {
+                objectCore.registry.upsertCapability({
+                    capabilityId: decl.id,
+                    definitionId: def.id,
+                    instanceId: b.id,
+                    status: isExtensionEnabled(name, reg.extensionId) ? "active" : "disabled",
+                });
+            }
+        }
+    };
+    syncBoxes();
+    syncCapabilityObjectHandlers({
+        dispatcher: objectCore.dispatcher,
+        extensions,
+        isExtensionEnabled,
+        resolveInstanceId,
+    });
     const code = new CodeService({
-        providers: [
-            new CodeExtensionObjectService(extensions, undefined, {
-                isExtensionEnabled,
-                resolveInstanceId,
-            }),
-        ],
+        providers: [createObjectCoreCapabilityProvider(objectCore)],
     });
     const nativeCli = new CliExtensionCommandService(extensions, {
         isExtensionEnabled,
@@ -262,6 +299,7 @@ test("Artifact capability end-to-end: stateless same-entry isolation, disabled m
     ).value as { shareId: string; url: string };
     const shareToken = ctxShare.url.split("/").pop()!;
     boxes.get("box-a")!.disabledExtensions = ["artifact"];
+    syncBoxes();
 
     assert.equal(await download(shareToken), "hello-from-a");
     assert.equal(
@@ -311,6 +349,7 @@ test("Artifact capability end-to-end: stateless same-entry isolation, disabled m
 
     // 3. Rename preserves share identity; delete + same-name recreate isolates old shares while Owner --all sees history
     boxes.get("box-a")!.disabledExtensions = [];
+    syncBoxes();
     const renameShare = (
         await evalAs(
             "box-a",
@@ -322,6 +361,7 @@ test("Artifact capability end-to-end: stateless same-entry isolation, disabled m
     boxes.delete("box-a");
     boxA.name = "box-renamed";
     boxes.set("box-renamed", boxA);
+    syncBoxes();
     const afterRename = artifactService
         .listShares()
         .find((s) => s.shareId === renameShare.shareId)!;
@@ -332,6 +372,7 @@ test("Artifact capability end-to-end: stateless same-entry isolation, disabled m
     assert.equal(await download(renameShare.url.split("/").pop()!), "hello-from-a");
 
     await artifactService.retireInstance("box-renamed", uuidA);
+    objectCore.registry.removeInstance(uuidA);
     boxes.set("box-renamed", {
         disabledExtensions: [],
         id: uuidA2,
@@ -339,6 +380,7 @@ test("Artifact capability end-to-end: stateless same-entry isolation, disabled m
         remoteAcl: [],
         worker: makeWorker("brand-new-box"),
     });
+    syncBoxes();
     assert.deepEqual(
         (
             await evalAs("box-renamed", `return await devshell.artifact.shares();`, {

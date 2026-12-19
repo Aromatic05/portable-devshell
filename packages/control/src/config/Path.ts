@@ -4,13 +4,7 @@ import type { JsonValue } from "@portable-devshell/shared";
 const segmentPattern = /^[A-Za-z][A-Za-z0-9_-]*$/u;
 const domainPattern = /^[a-z][a-z0-9-]*$/u;
 
-export interface ConfigPath {
-    readonly domain: string;
-    readonly relative: string;
-    readonly segments: readonly string[];
-}
-
-export function parseConfigPath(path: string): ConfigPath {
+export function parseConfigPath(path: string) {
     const parts = path.split(".");
     const domain = parts.shift();
     if (

@@ -6,11 +6,6 @@ import type {
 
 import { SandboxHandlePool } from "./HandlePool.js";
 
-export interface ExtensionSandboxWorkerProcessBridgeOptions {
-    acceptanceError?: () => Error | undefined;
-    capability: ExtensionWorkerProcessCapability;
-}
-
 /** Sandbox-local handles; the capability owns the physical process lifetime. */
 export class ExtensionSandboxWorkerProcessBridge {
     readonly #capability: ExtensionWorkerProcessCapability;
@@ -22,7 +17,11 @@ export class ExtensionSandboxWorkerProcessBridge {
 
     constructor(
         optionsOrCapability:
-            ExtensionSandboxWorkerProcessBridgeOptions | ExtensionWorkerProcessCapability,
+            | {
+                  acceptanceError?: () => Error | undefined;
+                  capability: ExtensionWorkerProcessCapability;
+              }
+            | ExtensionWorkerProcessCapability,
     ) {
         const options =
             "capability" in optionsOrCapability

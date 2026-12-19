@@ -28,18 +28,6 @@ export interface ResolvedSandboxInvocationToken {
     readonly scope: ExtensionPointSandboxInvocationScope;
 }
 
-interface StoredInvocationToken {
-    aborted: boolean;
-    readonly scope: ExtensionPointSandboxInvocationScope;
-}
-
-export interface SandboxInvocationTrackerOptions {
-    invocationAbortGraceMs: number;
-    onActivity: () => void;
-    onFault: (error: Error) => void;
-    send: (message: ExtensionHostToSandboxMessage) => void;
-}
-
 export class SandboxInvocationTracker {
     readonly #interfaces = new Map<string, ExtensionPointSandboxInterfacePort>();
     readonly #invocationAbortGraceMs: number;
@@ -47,13 +35,24 @@ export class SandboxInvocationTracker {
     readonly #onFault: (error: Error) => void;
     readonly #pending = new Map<string, PendingInvocation>();
     readonly #send: (message: ExtensionHostToSandboxMessage) => void;
-    readonly #tokens = new Map<string, StoredInvocationToken>();
+    readonly #tokens = new Map<
+        string,
+        {
+            aborted: boolean;
+            readonly scope: ExtensionPointSandboxInvocationScope;
+        }
+    >();
 
     get size(): number {
         return this.#pending.size;
     }
 
-    constructor(options: SandboxInvocationTrackerOptions) {
+    constructor(options: {
+        invocationAbortGraceMs: number;
+        onActivity: () => void;
+        onFault: (error: Error) => void;
+        send: (message: ExtensionHostToSandboxMessage) => void;
+    }) {
         this.#invocationAbortGraceMs = options.invocationAbortGraceMs;
         this.#onActivity = options.onActivity;
         this.#onFault = options.onFault;

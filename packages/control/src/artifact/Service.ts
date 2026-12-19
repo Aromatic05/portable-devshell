@@ -63,33 +63,32 @@ export class ArtifactService implements ArtifactApi {
             storageDir: options.storageDir,
         });
         this.#recordStore = new ArtifactRecordStore(this.#objectRegistry);
-        this.#shareService = new ArtifactShareService({
-            recordEvent: (instance, type, data) => this.#recordEvent(instance, type, data),
+        const shared = {
+            recordEvent: (instance: string, type: ArtifactEventType, data?: JsonValue) => {
+                if (this.#eventStream === undefined || this.#streamAbort?.signal.aborted) return;
+                const seq = this.#eventStream.append(type, "info", {
+                    instance,
+                    ...(data === undefined ? {} : { data }),
+                });
+                if (seq > this.#eventHistoryLimit && seq % 64 === 0) this.#objectRegistry.sweep();
+            },
             recordStore: this.#recordStore,
             resolveEndpoint: options.resolveEndpoint,
-            ...(options.resolveInstanceId === undefined
-                ? {}
-                : { resolveInstanceId: options.resolveInstanceId }),
-            ...(options.resolveInstanceName === undefined
-                ? {}
-                : { resolveInstanceName: options.resolveInstanceName }),
-            shareUrl: options.shareUrl,
+            ...Input.compact({
+                resolveInstanceId: options.resolveInstanceId,
+                resolveInstanceName: options.resolveInstanceName,
+            }),
             terminalHistoryLimit,
+        };
+        this.#shareService = new ArtifactShareService({
+            ...shared,
+            shareUrl: options.shareUrl,
         });
         this.#transferService = new ArtifactTransferService({
+            ...shared,
             chunkBytes,
             directTransfer: options.directTransfer,
-            recordEvent: (instance, type, data) => this.#recordEvent(instance, type, data),
-            recordStore: this.#recordStore,
-            resolveEndpoint: options.resolveEndpoint,
-            ...(options.resolveInstanceId === undefined
-                ? {}
-                : { resolveInstanceId: options.resolveInstanceId }),
-            ...(options.resolveInstanceName === undefined
-                ? {}
-                : { resolveInstanceName: options.resolveInstanceName }),
             schedule: options.schedule,
-            terminalHistoryLimit,
         });
     }
 
@@ -327,15 +326,6 @@ export class ArtifactService implements ArtifactApi {
     async waitForTransfer(transferId: string): Promise<ArtifactTransferRecord> {
         return await this.#transferService.waitForTransfer(transferId);
     }
-
-    #recordEvent(instance: string, type: ArtifactEventType, data?: JsonValue): void {
-        if (this.#eventStream === undefined || this.#streamAbort?.signal.aborted) return;
-        const seq = this.#eventStream.append(type, "info", {
-            instance,
-            ...(data === undefined ? {} : { data }),
-        });
-        if (seq > this.#eventHistoryLimit && seq % 64 === 0) this.#objectRegistry.sweep();
-    }
 }
 
 function toArtifactEvent(entry: StreamEvent): ArtifactEvent {
@@ -372,3 +362,4 @@ interface ArtifactServiceOptions {
     storageDir: string;
     terminalHistoryLimit?: number;
 }
+import { Input } from "@portable-devshell/shared";

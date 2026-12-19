@@ -35,7 +35,7 @@ import {
 } from "./auth/Access.js";
 import { ControlWebRtcBridge, type ControlWebRtcBridgeLike } from "./WebRtc.js";
 
-export interface ControlWebRtcOptions {
+interface ControlWebRtcOptions {
     readonly bridge?: ControlWebRtcBridgeLike;
     readonly enabled: boolean;
     readonly excludeInterfaces?: readonly string[];
@@ -47,7 +47,7 @@ export interface ControlWebRtcOptions {
     readonly workerExecutable?: string;
 }
 
-export interface ControlWebSocketListenerOptions {
+interface ControlWebSocketListenerOptions {
     access?: ControlWebSocketAccessAuthorizer;
     assetDirectory?: string;
     basePath?: string;
@@ -138,7 +138,18 @@ export class ControlWebSocketListener implements ControlTransportListener {
                     "get",
                     `${this.#basePath}/webrtc/config`,
                     async (request, response) => {
-                        await this.#handleWebRtcConfig(request, response);
+                        if (!this.#started) {
+                            writeJsonResponse(response, 503, { error: "Service Unavailable" });
+                            return;
+                        }
+                        if ((await this.#requireBrowserAccess(request, response)) === undefined)
+                            return;
+                        const enabled =
+                            this.#webrtc?.enabled === true && this.#webrtcBridge !== undefined;
+                        writeJsonResponse(response, 200, {
+                            enabled,
+                            stunServers: enabled ? [...(this.#webrtc?.stunServers ?? [])] : [],
+                        });
                     },
                 ),
             );
@@ -242,12 +253,8 @@ export class ControlWebSocketListener implements ControlTransportListener {
             writeUpgradeError(socket, 403, "Forbidden");
             return;
         }
-        const access = await this.#access.authorize(request);
-        if (access === undefined || access.kind !== expectedAccessKind) {
-            writeUpgradeError(socket, 401, "Unauthorized");
-            return;
-        }
-        if (access.expiresAtMs !== undefined && access.expiresAtMs <= Date.now()) {
+        const access = await this.#authorizeAccess(request, expectedAccessKind);
+        if (access === undefined) {
             writeUpgradeError(socket, 401, "Unauthorized");
             return;
         }
@@ -278,27 +285,6 @@ export class ControlWebSocketListener implements ControlTransportListener {
         });
     }
 
-    async #handleWebRtcConfig(request: IncomingMessage, response: ServerResponse): Promise<void> {
-        if (!this.#started) {
-            writeJsonResponse(response, 503, { error: "Service Unavailable" });
-            return;
-        }
-        if (!hasSameOrigin(request)) {
-            writeJsonResponse(response, 403, { error: "Forbidden" });
-            return;
-        }
-        const access = await this.#authorizeBrowser(request);
-        if (access === undefined) {
-            writeJsonResponse(response, 401, { error: "Unauthorized" });
-            return;
-        }
-        const enabled = this.#webrtc?.enabled === true && this.#webrtcBridge !== undefined;
-        writeJsonResponse(response, 200, {
-            enabled,
-            stunServers: enabled ? [...(this.#webrtc?.stunServers ?? [])] : [],
-        });
-    }
-
     updateWebRtcNetwork(options: {
         readonly excludeInterfaces?: readonly string[];
         readonly iceCandidates?: readonly string[];
@@ -326,15 +312,8 @@ export class ControlWebSocketListener implements ControlTransportListener {
             writeJsonResponse(response, 404, { error: "WebRTC transport is disabled." });
             return;
         }
-        if (!hasSameOrigin(request)) {
-            writeJsonResponse(response, 403, { error: "Forbidden" });
-            return;
-        }
-        const access = await this.#authorizeBrowser(request);
-        if (access === undefined) {
-            writeJsonResponse(response, 401, { error: "Unauthorized" });
-            return;
-        }
+        const access = await this.#requireBrowserAccess(request, response);
+        if (access === undefined) return;
         let body: unknown;
         try {
             body = await readJsonBody(request, WEBRTC_OFFER_MAX_BODY_BYTES);
@@ -435,10 +414,32 @@ export class ControlWebSocketListener implements ControlTransportListener {
         }
     }
 
-    async #authorizeBrowser(request: IncomingMessage): Promise<ControlWebSocketAccess | undefined> {
+    async #authorizeAccess(
+        request: IncomingMessage,
+        expectedKind: ControlWebSocketAccess["kind"],
+    ): Promise<ControlWebSocketAccess | undefined> {
         const access = await this.#access.authorize(request);
-        if (access === undefined || access.kind !== "browser") return undefined;
-        if (access.expiresAtMs !== undefined && access.expiresAtMs <= Date.now()) {
+        if (
+            access === undefined ||
+            access.kind !== expectedKind ||
+            (access.expiresAtMs !== undefined && access.expiresAtMs <= Date.now())
+        ) {
+            return undefined;
+        }
+        return access;
+    }
+
+    async #requireBrowserAccess(
+        request: IncomingMessage,
+        response: ServerResponse,
+    ): Promise<ControlWebSocketAccess | undefined> {
+        if (!hasSameOrigin(request)) {
+            writeJsonResponse(response, 403, { error: "Forbidden" });
+            return undefined;
+        }
+        const access = await this.#authorizeAccess(request, "browser");
+        if (access === undefined) {
+            writeJsonResponse(response, 401, { error: "Unauthorized" });
             return undefined;
         }
         return access;
@@ -533,45 +534,17 @@ function writeJsonResponse(response: ServerResponse, statusCode: number, payload
 }
 
 async function readJsonBody(request: IncomingMessage, maxBytes: number): Promise<unknown> {
-    return await new Promise<unknown>((resolveBody, rejectBody) => {
-        const chunks: Buffer[] = [];
-        let totalBytes = 0;
-        let settled = false;
-        const fail = (error: Error) => {
-            if (settled) return;
-            settled = true;
-            request.off("data", onData);
-            request.off("end", onEnd);
-            request.off("error", onError);
-            request.off("aborted", onAborted);
-            rejectBody(error);
-        };
-        const onData = (chunk: Buffer | string) => {
-            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
-            totalBytes += buf.byteLength;
-            if (totalBytes > maxBytes) {
-                fail(new Error("Body too large."));
-                return;
-            }
-            chunks.push(buf);
-        };
-        const onEnd = () => {
-            if (settled) return;
-            settled = true;
-            request.off("data", onData);
-            request.off("error", onError);
-            request.off("aborted", onAborted);
-            try {
-                resolveBody(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-            } catch {
-                rejectBody(new Error("Invalid JSON body."));
-            }
-        };
-        const onError = (error: Error) => fail(error);
-        const onAborted = () => fail(new Error("Request aborted."));
-        request.on("data", onData);
-        request.once("end", onEnd);
-        request.once("error", onError);
-        request.once("aborted", onAborted);
-    });
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    for await (const chunk of request) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string, "utf8");
+        totalBytes += buf.byteLength;
+        if (totalBytes > maxBytes) throw new Error("Body too large.");
+        chunks.push(buf);
+    }
+    try {
+        return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch {
+        throw new Error("Invalid JSON body.");
+    }
 }

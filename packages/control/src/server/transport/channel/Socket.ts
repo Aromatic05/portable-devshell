@@ -1,5 +1,5 @@
 import { createServer } from "node:net";
-import type { Server, Socket } from "node:net";
+import type { Server } from "node:net";
 import { chmod } from "node:fs/promises";
 import {
     LocalChannel,
@@ -9,19 +9,17 @@ import {
 import type { ControlClientKind, ControlPeerSubject } from "@portable-devshell/shared";
 import type { ControlAcceptedChannel, ControlTransportListener } from "./Listener.js";
 
-export interface ControlSocketListenerOptions {
-    allowedPeers?: readonly ControlClientKind[];
-    socketPath: string;
-    subject?: ControlPeerSubject;
-}
-
 export class ControlSocketListener implements ControlTransportListener {
     readonly #allowedPeers: readonly ControlClientKind[];
     readonly #socketPath: string;
     readonly #subject: ControlPeerSubject;
     #server?: Server;
 
-    constructor(options: ControlSocketListenerOptions) {
+    constructor(options: {
+        allowedPeers?: readonly ControlClientKind[];
+        socketPath: string;
+        subject?: ControlPeerSubject;
+    }) {
         this.#allowedPeers = options.allowedPeers ?? ["cli", "tui"];
         this.#socketPath = options.socketPath;
         this.#subject = options.subject ?? localControlSubject();
@@ -32,7 +30,15 @@ export class ControlSocketListener implements ControlTransportListener {
             return;
         }
         await removeControlIpcEndpoint(this.#socketPath);
-        const server = createServer((socket) => accept(this.#accept(socket)));
+        const server = createServer((socket) =>
+            accept({
+                admission: {
+                    allowedPeers: this.#allowedPeers,
+                    subject: this.#subject,
+                },
+                channel: LocalChannel.accept(socket),
+            }),
+        );
         this.#server = server;
         try {
             await new Promise<void>((resolve, reject) => {
@@ -65,16 +71,6 @@ export class ControlSocketListener implements ControlTransportListener {
 
     async removeEndpoint(): Promise<void> {
         await removeControlIpcEndpoint(this.#socketPath);
-    }
-
-    #accept(socket: Socket): ControlAcceptedChannel {
-        return {
-            admission: {
-                allowedPeers: this.#allowedPeers,
-                subject: this.#subject,
-            },
-            channel: LocalChannel.accept(socket),
-        };
     }
 }
 

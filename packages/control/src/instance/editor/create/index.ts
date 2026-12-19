@@ -17,12 +17,11 @@ import {
     resolveInstanceCreateSchema,
     summarizeInstanceCreate,
 } from "./Config.js";
-import type { InstanceMcpRuntimePort } from "../../Mcp.js";
+import type { InstanceMcpRuntimePort } from "../../Api.js";
 import type { ObjectRegistry } from "../../../object/Api.js";
 import type { ConfigEngine } from "../../../config/engine/index.js";
-import { closeDescriptorResourcesBestEffort } from "../retirement/State.js";
 
-export interface InstanceCreateCoordinatorOptions {
+interface InstanceCreateCoordinatorOptions {
     assertCleanupSettled?: (instance: string, reconcile?: boolean) => Promise<void>;
     createRuntimeInstance(config: ControlConfig["instances"][number]): Instance;
     engine: ConfigEngine;
@@ -35,36 +34,20 @@ export interface InstanceCreateCoordinatorOptions {
 }
 
 export class InstanceCreateCoordinator {
-    readonly #assertCleanupSettled: (instance: string, reconcile?: boolean) => Promise<void>;
-    readonly #createRuntimeInstance: InstanceCreateCoordinatorOptions["createRuntimeInstance"];
-    readonly #engine: ConfigEngine;
-    readonly #finalizeRuntimeInstance: InstanceCreateCoordinatorOptions["finalizeRuntimeInstance"];
-    readonly #objectRegistry: ObjectRegistry;
-    readonly #instanceRegistry: InstanceRegistry;
-    readonly #mcp?: InstanceMcpRuntimePort;
-    readonly #platform: NodeJS.Platform;
-    readonly #sshHosts: () => readonly string[];
+    readonly #options: InstanceCreateCoordinatorOptions;
 
     constructor(options: InstanceCreateCoordinatorOptions) {
-        this.#assertCleanupSettled = options.assertCleanupSettled ?? (async () => {});
-        this.#createRuntimeInstance = options.createRuntimeInstance;
-        this.#engine = options.engine;
-        this.#finalizeRuntimeInstance = options.finalizeRuntimeInstance;
-        this.#objectRegistry = options.objectRegistry;
-        this.#instanceRegistry = options.instanceRegistry;
-        this.#mcp = options.mcp;
-        this.#platform = options.platform ?? process.platform;
-        this.#sshHosts = options.sshHosts ?? discoverSshConfigHosts;
+        this.#options = options;
     }
 
     getSchema(): InstanceCreateSchema {
-        const hasLocal = this.#engine.current.instances.some(
+        const hasLocal = this.#options.engine.current.instances.some(
             (instance) => instance.provider === "local",
         );
         return resolveInstanceCreateSchema({
             hasLocal,
-            platform: this.#platform,
-            sshHosts: this.#sshHosts(),
+            platform: this.#options.platform ?? process.platform,
+            sshHosts: (this.#options.sshHosts ?? discoverSshConfigHosts)(),
         });
     }
 
@@ -72,7 +55,11 @@ export class InstanceCreateCoordinator {
         // Assign an ephemeral UUIDv4 for semantic validation (never persisted or
         // returned in summary) so pre-validation matches createInstance semantics
         // instead of deriving a legacy:<name> fallback UUID.
-        const normalized = normalizeInstanceCreateDraft(params, this.#platform, { assignId: true });
+        const normalized = normalizeInstanceCreateDraft(
+            params,
+            this.#options.platform ?? process.platform,
+            { assignId: true },
+        );
         this.#validateMergedConfig(normalized);
         return summarizeInstanceCreate(normalized);
     }
@@ -81,7 +68,11 @@ export class InstanceCreateCoordinator {
         params: JsonValue | undefined,
         inviteReservation?: string,
     ): Promise<InstanceCreateResult> {
-        const normalized = normalizeInstanceCreateDraft(params, this.#platform, { assignId: true });
+        const normalized = normalizeInstanceCreateDraft(
+            params,
+            this.#options.platform ?? process.platform,
+            { assignId: true },
+        );
         if (inviteReservation !== undefined) {
             if (normalized.provider !== "reverse")
                 throw new Error("Invite enrollment requires a Reverse Instance.");
@@ -89,25 +80,28 @@ export class InstanceCreateCoordinator {
         }
         // Historical cleanup may need an unavailable remote Worker. Resolve
         // it before acquiring the global config mutation lock.
-        await this.#assertCleanupSettled(normalized.name);
-        return await this.#engine.runExclusive(
+        await this.#options.assertCleanupSettled?.(normalized.name);
+        return await this.#options.engine.runExclusive(
             async () => await this.#createNormalized(normalized),
         );
     }
     async #createNormalized(normalized: ControlInstanceConfig): Promise<InstanceCreateResult> {
+        const { engine, instanceRegistry, mcp, objectRegistry } = this.#options;
         // Revalidate under the lock without retrying remote cleanup there.
-        await this.#assertCleanupSettled(normalized.name, false);
-        const previousConfig = this.#engine.current;
+        await this.#options.assertCleanupSettled?.(normalized.name, false);
+        const previousConfig = engine.current;
         const nextConfig = this.#validateMergedConfig(normalized);
-        const descriptor = normalized.enabled ? this.#createRuntimeInstance(normalized) : undefined;
+        const descriptor = normalized.enabled
+            ? this.#options.createRuntimeInstance(normalized)
+            : undefined;
         let persisted = false;
 
         try {
-            await this.#engine.persist(nextConfig);
+            await engine.persist(nextConfig);
             persisted = true;
 
             if (!normalized.enabled || descriptor === undefined) {
-                this.#engine.publishCommittedChange(previousConfig, nextConfig);
+                engine.publishCommittedChange(previousConfig, nextConfig);
                 return {
                     enabled: false,
                     mcpPath: normalized.mcp.enabled ? normalized.mcp.path : undefined,
@@ -115,12 +109,12 @@ export class InstanceCreateCoordinator {
                 };
             }
 
-            this.#instanceRegistry.add(descriptor);
-            this.#objectRegistry.notify("instance", "registry");
+            instanceRegistry.add(descriptor);
+            objectRegistry.notify("instance", "registry");
             if (nextConfig.mcp.enabled && normalized.mcp.enabled) {
-                this.#mcp?.registerInstance(normalized.name, normalized.mcp.auth);
+                mcp?.registerInstance(normalized.name, normalized.mcp.auth);
             }
-            this.#engine.publishCommittedChange(previousConfig, nextConfig);
+            engine.publishCommittedChange(previousConfig, nextConfig);
 
             return {
                 enabled: true,
@@ -130,35 +124,34 @@ export class InstanceCreateCoordinator {
         } catch (error) {
             const failures: unknown[] = [error];
             try {
-                this.#mcp?.unregisterInstance(normalized.name);
+                mcp?.unregisterInstance(normalized.name);
             } catch (cleanupError) {
                 failures.push(cleanupError);
             }
-            const current = this.#instanceRegistry.get(normalized.name);
+            const current = instanceRegistry.get(normalized.name);
             if (descriptor !== undefined) {
                 if (current === descriptor) {
-                    await this.#instanceRegistry
+                    await instanceRegistry
                         .remove(normalized.name, descriptor)
                         .catch((cleanupError) => failures.push(cleanupError));
                 } else {
                     await descriptor.retire().catch((cleanupError) => failures.push(cleanupError));
                 }
-                await closeDescriptorResourcesBestEffort(
-                    descriptor,
-                    this.#finalizeRuntimeInstance,
-                ).catch((cleanupError) => failures.push(cleanupError));
+                await this.#options
+                    .finalizeRuntimeInstance(descriptor)
+                    .catch((cleanupError) => failures.push(cleanupError));
             } else if (current !== undefined) {
-                await this.#instanceRegistry
+                await instanceRegistry
                     .remove(normalized.name, current)
                     .catch((cleanupError) => failures.push(cleanupError));
             }
             if (persisted) {
-                await this.#engine
+                await engine
                     .persist(previousConfig)
                     .catch((rollbackError) => failures.push(rollbackError));
             }
             if (current === descriptor && descriptor !== undefined) {
-                this.#objectRegistry.notify("instance", "registry");
+                objectRegistry.notify("instance", "registry");
             }
             if (failures.length === 1) throw error;
             throw new AggregateError(
@@ -169,7 +162,7 @@ export class InstanceCreateCoordinator {
     }
 
     #validateMergedConfig(instance: ControlInstanceConfig): ControlConfig {
-        const currentConfig = this.#engine.current;
+        const currentConfig = this.#options.engine.current;
         if (currentConfig.instances.some((entry) => entry.name === instance.name)) {
             throw createRemoteError({
                 code: controlErrorCodes.instanceAlreadyExists,
@@ -180,7 +173,7 @@ export class InstanceCreateCoordinator {
         }
 
         try {
-            return this.#engine.validateConfig({
+            return this.#options.engine.validateConfig({
                 ...currentConfig,
                 instances: [...currentConfig.instances, instance],
             });
@@ -191,28 +184,17 @@ export class InstanceCreateCoordinator {
 }
 
 function toConfigInvalidError(error: unknown): Error {
-    if (isStructuredError(error)) {
-        return createRemoteError({
-            code: controlErrorCodes.configInvalid,
-            cause: error,
-            details: error.details,
-            message: error.message,
-            retryable: false,
-        });
-    }
+    const structured =
+        typeof error === "object" &&
+        error !== null &&
+        typeof (error as { message?: unknown }).message === "string"
+            ? (error as { details?: JsonValue; message: string })
+            : undefined;
     return createRemoteError({
         code: controlErrorCodes.configInvalid,
         cause: error,
-        message: error instanceof Error ? error.message : String(error),
+        ...(structured?.details === undefined ? {} : { details: structured.details }),
+        message: structured?.message ?? (error instanceof Error ? error.message : String(error)),
         retryable: false,
     });
-}
-
-function isStructuredError(error: unknown): error is { details?: JsonValue; message: string } {
-    return (
-        typeof error === "object" &&
-        error !== null &&
-        "message" in error &&
-        typeof error.message === "string"
-    );
 }

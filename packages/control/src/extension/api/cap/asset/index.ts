@@ -21,7 +21,7 @@ import {
     type ExtensionInstallLimits,
 } from "../../../install/Policy.js";
 
-export interface ExtensionAssetCapabilityControlOptions {
+interface ExtensionAssetCapabilityControlOptions {
     allowed: boolean;
     dataDirectory: string;
     extensionId: string;
@@ -83,7 +83,11 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
                     try {
                         await rename(staging, destination);
                     } catch (error) {
-                        if (!isAlreadyExists(error)) throw error;
+                        const code =
+                            typeof error === "object" && error !== null && "code" in error
+                                ? (error as NodeJS.ErrnoException).code
+                                : undefined;
+                        if (code !== "EEXIST" && code !== "ENOTEMPTY") throw error;
                         await Fs.assertPlainDirectory(
                             destination,
                             `Extension asset bundle ${generation}`,
@@ -106,8 +110,11 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
     async installDirectory(sourcePath: string): Promise<ExtensionAssetBundle> {
         this.#assertAllowed();
         const source = await this.#statLocalSource(sourcePath, "directory");
+        const lowerSourcePath = sourcePath.toLowerCase();
         const isTarball =
-            !source.isSymbolicLink() && source.isFile() && isGzipTarballPath(sourcePath);
+            !source.isSymbolicLink() &&
+            source.isFile() &&
+            (lowerSourcePath.endsWith(".tar.gz") || lowerSourcePath.endsWith(".tgz"));
         if (isTarball) {
             if (source.size > this.#limits.maxCompressedBytes) {
                 throw new TypeError("Extension asset archive exceeds the compressed byte limit.");
@@ -174,7 +181,9 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
 
     async resolveBundle(generation: string): Promise<ExtensionAssetBundle | undefined> {
         this.#assertAllowed();
-        assertBundleGeneration(generation);
+        if (!isBundleGeneration(generation)) {
+            throw new TypeError(`Invalid Extension asset bundle generation: ${generation}.`);
+        }
         const directory = join(this.#bundleRoot(), generation);
         const metadata = await lstat(directory).catch((error: unknown) => {
             if (Errors.isEnoent(error)) return undefined;
@@ -301,23 +310,6 @@ async function snapshotPlainFile(
     }
 }
 
-function assertBundleGeneration(value: string): void {
-    if (!isBundleGeneration(value)) {
-        throw new TypeError(`Invalid Extension asset bundle generation: ${value}.`);
-    }
-}
-
 function isBundleGeneration(value: string): boolean {
     return /^sha256-[0-9a-f]{64}$/u.test(value);
-}
-
-function isGzipTarballPath(sourcePath: string): boolean {
-    const normalized = sourcePath.toLowerCase();
-    return normalized.endsWith(".tar.gz") || normalized.endsWith(".tgz");
-}
-
-function isAlreadyExists(error: unknown): boolean {
-    if (typeof error !== "object" || error === null || !("code" in error)) return false;
-    const code = (error as NodeJS.ErrnoException).code;
-    return code === "EEXIST" || code === "ENOTEMPTY";
 }

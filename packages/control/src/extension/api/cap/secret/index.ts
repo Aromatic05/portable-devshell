@@ -6,7 +6,7 @@ import type {
 } from "@portable-devshell/extension/secret";
 import type { PersistentSecretStoreApi } from "../../../../secret/Api.js";
 
-export interface ExtensionSecretCapabilityControlOptions {
+interface ExtensionSecretCapabilityControlOptions {
     allowed: boolean;
     extensionId: string;
     onConsumed?: (scope: string, key: string) => void;

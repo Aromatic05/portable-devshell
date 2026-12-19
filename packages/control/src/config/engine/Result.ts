@@ -13,21 +13,12 @@ export interface ConfigApplyChange {
     target: string;
 }
 
-export interface ConfigApplyResult {
-    affectedInstances: string[];
-    affectedMcpEndpoints: string[];
-    affectedListeners: string[];
-    appliedChanges: ConfigApplyChange[];
-    reloadRequired: boolean;
-    restartControlRequired: boolean;
-}
-
 export function buildApplyResult(
     previous: ControlConfig,
     next: ControlConfig,
     appliedChanges: ConfigApplyChange[],
     hotApplied = false,
-): ConfigApplyResult {
+) {
     const affectedInstances = new Set<string>();
     const affectedMcpEndpoints = new Set<string>();
     const affectedListeners = new Set<string>();

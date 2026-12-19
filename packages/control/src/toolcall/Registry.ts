@@ -132,7 +132,7 @@ export class ToolCallRegistryState implements ToolCallRegistry {
         scope: string,
         definitions: readonly ToolDefinition[],
     ): ToolCallDefinitionRegistration {
-        validateScope(scope);
+        if (scope !== allToolCallInstances) validateInstance(scope);
         const id = Symbol(scope);
         const registration: StoredRegistration = {
             definitions: normalizeDefinitions(definitions),
@@ -481,7 +481,12 @@ export class ToolCallRegistryState implements ToolCallRegistry {
 
     #assertNoConflicts(candidate: StoredRegistration, replacing?: symbol): void {
         for (const current of this.#registrations.values()) {
-            if (current.id === replacing || !scopesOverlap(current.scope, candidate.scope))
+            if (
+                current.id === replacing ||
+                (current.scope !== allToolCallInstances &&
+                    candidate.scope !== allToolCallInstances &&
+                    current.scope !== candidate.scope)
+            )
                 continue;
             for (const toolName of candidate.definitions.keys()) {
                 if (!current.definitions.has(toolName)) continue;
@@ -496,7 +501,11 @@ export class ToolCallRegistryState implements ToolCallRegistry {
 function normalizeDefinitions(definitions: readonly ToolDefinition[]): Map<string, ToolDefinition> {
     const normalized = new Map<string, ToolDefinition>();
     for (const definition of definitions) {
-        validateDefinition(definition);
+        const namespace = toolNamespace(definition.name);
+        if (namespace === undefined || definition.group !== namespace)
+            throw new Error(
+                `Tool ${definition.name} group ${definition.group} must match its namespace.`,
+            );
         if (normalized.has(definition.name))
             throw new Error(
                 `Tool ${definition.name} is registered more than once in the same registration.`,
@@ -506,30 +515,12 @@ function normalizeDefinitions(definitions: readonly ToolDefinition[]): Map<strin
     return normalized;
 }
 
-function validateDefinition(definition: ToolDefinition): void {
-    const namespace = toolNamespace(definition.name);
-    if (namespace === undefined || definition.group !== namespace)
-        throw new Error(
-            `Tool ${definition.name} group ${definition.group} must match its namespace.`,
-        );
-}
-
 function readToolExtensionId(definition: ToolDefinition): string | undefined {
-    const meta = definition._meta;
-    if (typeof meta !== "object" || meta === null || Array.isArray(meta)) {
-        return undefined;
-    }
-    const devshell = (meta as Record<string, unknown>).devshell;
-    if (typeof devshell !== "object" || devshell === null || Array.isArray(devshell)) {
-        return undefined;
-    }
-    const extId = (devshell as Record<string, unknown>).extensionId;
+    const devshell = (definition._meta as { devshell?: { extensionId?: unknown } } | undefined)
+        ?.devshell;
+    const extId =
+        typeof devshell === "object" && devshell !== null ? devshell.extensionId : undefined;
     return typeof extId === "string" && extId.length > 0 ? extId : undefined;
-}
-
-function validateScope(scope: string): void {
-    if (scope === allToolCallInstances) return;
-    validateInstance(scope);
 }
 
 function validateInstance(instance: string): void {
@@ -537,22 +528,14 @@ function validateInstance(instance: string): void {
         throw new Error("ToolCall instance scope must be a non-empty instance name.");
 }
 
-function scopesOverlap(left: string, right: string): boolean {
-    return left === allToolCallInstances || right === allToolCallInstances || left === right;
-}
-
-export interface InstallInstanceToolDefinitionsOptions {
+/** Install Control registrations into every live Instance and project its catalog to MCP. */
+export function installInstanceToolDefinitions(options: {
     changes: { onChange(listener: () => void): () => void };
     hooks: ToolCallRegistry;
     instances: {
         list(): readonly InstanceToolCatalogSource[];
         onAdding(install: (instance: InstanceToolCatalogSource) => () => void): () => void;
     };
-}
-
-/** Install Control registrations into every live Instance and project its catalog to MCP. */
-export function installInstanceToolDefinitions(
-    options: InstallInstanceToolDefinitionsOptions,
-): () => void {
+}): () => void {
     return options.hooks.bind({ changes: options.changes, instances: options.instances });
 }

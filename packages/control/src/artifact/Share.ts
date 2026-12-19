@@ -13,7 +13,6 @@ import {
 } from "@portable-devshell/shared";
 import {
     ARTIFACT_RECORD_VERSION,
-    ArtifactRecordStore,
     applyInstanceSlotMigration,
     artifactRemoteError,
     compactTerminalRecords,
@@ -25,12 +24,12 @@ import {
     type StoredArtifactShare,
 } from "./RecordStore.js";
 import type { ArtifactOwnershipOptions } from "./Api.js";
-import type { ArtifactEventRecorder } from "./Api.js";
 import {
     readSharePayloadSourceInput,
     readSourceInstance,
     requireArtifactEndpoint,
     sourceDescriptor,
+    type ArtifactSubServiceOptions,
 } from "./Source.js";
 
 const DEFAULT_ARTIFACT_SHARE_TTL_SECONDS = 60 * 60;
@@ -42,17 +41,8 @@ export interface ArtifactShareAccess {
     sourceInstance: string;
 }
 
-interface ArtifactShareServiceOptions {
-    recordEvent: ArtifactEventRecorder;
-    recordStore: ArtifactRecordStore;
-    resolveEndpoint: (
-        instance: string,
-        authorityInstance?: string,
-    ) => WorkerArtifactApi | undefined;
-    resolveInstanceId?: (instanceName: string) => string | undefined;
-    resolveInstanceName?: (instanceId: string) => string | undefined;
+interface ArtifactShareServiceOptions extends ArtifactSubServiceOptions {
     shareUrl: (token: string) => string;
-    terminalHistoryLimit: number;
 }
 
 interface InFlightShareCreation {

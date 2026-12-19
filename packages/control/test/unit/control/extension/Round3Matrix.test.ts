@@ -14,7 +14,7 @@ import {
     ExtensionRegistrationBuilder,
     ExtensionRegistrationSet,
 } from "../../../../src/extension/registration/Registration.ts";
-import { WebExtensionPageService } from "../../../../src/server/web/extension/page/Service.ts";
+import { WebExtensionPageService } from "../../../../src/server/web/extension/page/Snapshot.ts";
 import { capCtx, capDecl, capManifest, deferred } from "./host/SandboxHarness.ts";
 
 const manifest = (extensions: Record<string, unknown[]> = {}) =>

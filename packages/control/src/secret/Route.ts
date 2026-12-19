@@ -14,19 +14,11 @@ import type {
     SecretSshTransport,
 } from "./Api.js";
 import { validateSecretVisibility } from "./PersistentSecretStore.js";
+import { requirePersistent, withDecodedBytes } from "./Service.js";
 
 const VALID_SOURCES = new Set<string>(["cli", "webui", "tui", "stdin", "worker-file", "ssh-file"]);
 
 export function createSecretControlObject(service: SecretServiceApi): ControlObjectSpec {
-    const requirePersistent = <T>(fn: T | undefined): T => {
-        if (fn !== undefined) return fn;
-        throw createRemoteError({
-            code: "secret.persistentUnavailable",
-            message: "Control persistent secret vault is unavailable.",
-            retryable: false,
-        });
-    };
-
     return ControlObject.define({
         objectId: "/control/secret",
         methods: {
@@ -61,7 +53,6 @@ export function createSecretControlObject(service: SecretServiceApi): ControlObj
             persistentSet: ControlObject.ownerWrite((payload, context) => {
                 const setPersistent = requirePersistent(service.setPersistent);
                 const v = readRecord(payload, "secret.persistentSet");
-                const ttlSec = optNum(v.ttlSec);
                 const visibility =
                     v.visibility === undefined ? undefined : validateSecretVisibility(v.visibility);
                 return withDecodedBytes(readString(v.bytesBase64, "bytesBase64"), (bytes) =>
@@ -70,8 +61,7 @@ export function createSecretControlObject(service: SecretServiceApi): ControlObj
                         key: readString(v.key, "key"),
                         scope: readString(v.scope, "scope"),
                         source: readSource(v.source, context),
-                        ...(ttlSec === undefined ? {} : { ttlSec }),
-                        ...(visibility === undefined ? {} : { visibility }),
+                        ...Input.compact({ ttlSec: optNum(v.ttlSec), visibility }),
                     }),
                 ) as unknown as JsonValue;
             }),
@@ -83,79 +73,62 @@ export function createSecretControlObject(service: SecretServiceApi): ControlObj
             }),
             putToFile: ControlObject.ownerWrite(async (payload, context) => {
                 const v = readRecord(payload, "secret.putToFile");
-                const mode = optNum(v.mode);
-                const path = optStr(v.path);
-                const ssh = optSsh(v.ssh);
-                const transport = optTransport(v.transport);
-                const workspace = optStr(v.workspace);
                 return (await service.putToFile(
                     {
                         ctxId: readString(v.ctxId, "ctxId"),
                         instance: readString(v.instance, "instance"),
                         key: readString(v.key, "key"),
-                        ...(mode === undefined ? {} : { mode }),
-                        ...(v.overwrite === true ? { overwrite: true } : {}),
-                        ...(path === undefined ? {} : { path }),
-                        ...(ssh === undefined ? {} : { ssh }),
-                        ...(transport === undefined ? {} : { transport }),
-                        ...(workspace === undefined ? {} : { workspace }),
+                        ...Input.compact({
+                            mode: optNum(v.mode),
+                            overwrite: v.overwrite === true ? true : undefined,
+                            path: optStr(v.path),
+                            ssh: optSsh(v.ssh),
+                            transport: optTransport(v.transport),
+                            workspace: optStr(v.workspace),
+                        }),
                     },
                     context.signal,
                 )) as unknown as JsonValue;
             }),
             set: ControlObject.ownerWrite((payload, context) => {
                 const v = readRecord(payload, "secret.set");
-                const ttlSec = optNum(v.ttlSec);
-                const instance = optStr(v.instance);
                 return withDecodedBytes(readString(v.bytesBase64, "bytesBase64"), (bytes) =>
                     service.set({
                         bytes,
                         ctxId: readString(v.ctxId, "ctxId"),
-                        ...(instance === undefined ? {} : { instance }),
                         key: readString(v.key, "key"),
-                        ...(v.once === true ? { once: true } : {}),
                         source: readSource(v.source, context),
-                        ...(ttlSec === undefined ? {} : { ttlSec }),
+                        ...Input.compact({
+                            instance: optStr(v.instance),
+                            once: v.once === true ? true : undefined,
+                            ttlSec: optNum(v.ttlSec),
+                        }),
                     }),
                 ) as unknown as JsonValue;
             }),
             setFromFile: ControlObject.ownerWrite(async (payload, context) => {
                 const v = readRecord(payload, "secret.setFromFile");
-                const maxBytes = optNum(v.maxBytes);
-                const path = optStr(v.path);
-                const scopeInstance = optStr(v.scopeInstance);
-                const ssh = optSsh(v.ssh);
-                const transport = optTransport(v.transport);
-                const ttlSec = optNum(v.ttlSec);
-                const workspace = optStr(v.workspace);
                 return (await service.setFromFile(
                     {
                         ctxId: readString(v.ctxId, "ctxId"),
                         instance: readString(v.instance, "instance"),
                         key: readString(v.key, "key"),
-                        ...(maxBytes === undefined ? {} : { maxBytes }),
-                        ...(v.once === true ? { once: true } : {}),
-                        ...(path === undefined ? {} : { path }),
-                        ...(scopeInstance === undefined ? {} : { scopeInstance }),
-                        ...(ssh === undefined ? {} : { ssh }),
-                        ...(transport === undefined ? {} : { transport }),
-                        ...(ttlSec === undefined ? {} : { ttlSec }),
-                        ...(workspace === undefined ? {} : { workspace }),
+                        ...Input.compact({
+                            maxBytes: optNum(v.maxBytes),
+                            once: v.once === true ? true : undefined,
+                            path: optStr(v.path),
+                            scopeInstance: optStr(v.scopeInstance),
+                            ssh: optSsh(v.ssh),
+                            transport: optTransport(v.transport),
+                            ttlSec: optNum(v.ttlSec),
+                            workspace: optStr(v.workspace),
+                        }),
                     },
                     context.signal,
                 )) as unknown as JsonValue;
             }),
         },
     });
-}
-
-function withDecodedBytes<T>(bytesBase64: string, fn: (bytes: Uint8Array) => T): T {
-    const decoded = Buffer.from(bytesBase64, "base64");
-    try {
-        return fn(new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength));
-    } finally {
-        decoded.fill(0);
-    }
 }
 
 function readSource(

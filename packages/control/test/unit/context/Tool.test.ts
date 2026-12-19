@@ -22,7 +22,7 @@ import {
 
 import { createTestObjectRegistry } from "../../support/ObjectRegistry.ts";
 
-import { createCodeTargetRouting } from "../../../src/code/Routing.ts";
+import { createCodeTargetRouting } from "../../../src/object/sandbox/TargetRouting.ts";
 import type { ContextApi } from "../../../src/context/Api.ts";
 import { createContextRuntime } from "../../../src/context/index.ts";
 import { contextToolDefinitions, installContextTools } from "../../../src/context/Public.ts";

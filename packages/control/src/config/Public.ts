@@ -6,6 +6,7 @@ export {
     resolveControlConfigSchema,
 } from "./Route.js";
 export { ConfigDomainController } from "./domain/Controller.js";
+export { readConfigInput } from "./engine/Validator.js";
 export { ConfigRegistry, createCoreConfigRegistry } from "./domain/Registry.js";
 export {
     diffConfigPaths,

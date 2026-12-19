@@ -1,7 +1,19 @@
 import { Input } from "@portable-devshell/shared";
-import type { WebPageSnapshot } from "@portable-devshell/extension/web";
+import { pages, type WebPageRequest, type WebPageSnapshot } from "@portable-devshell/extension/web";
+import type { WebPageSnapshot as SharedWebPageSnapshot } from "@portable-devshell/shared";
+import type { ExtensionRuntime } from "../../../../extension/Api.js";
+import { ExtensionPageService } from "../../../../extension/Public.js";
 
-export function validateWebPageSnapshot(value: WebPageSnapshot, pageId: string): WebPageSnapshot {
+export class WebExtensionPageService extends ExtensionPageService<
+    WebPageRequest,
+    SharedWebPageSnapshot
+> {
+    constructor(extensions: Pick<ExtensionRuntime, "acquireRegistration" | "listDeclarations">) {
+        super(extensions, pages.id, "Web", validateWebPageSnapshot);
+    }
+}
+
+function validateWebPageSnapshot(value: WebPageSnapshot, pageId: string): WebPageSnapshot {
     if (!Input.isRecord(value) || !Array.isArray(value.tables))
         throw new TypeError(`Web page ${pageId} returned an invalid snapshot.`);
     const tableIds = new Set<string>();

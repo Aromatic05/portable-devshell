@@ -7,14 +7,13 @@ import {
     type JsonValue,
 } from "@portable-devshell/shared";
 import type { ObjectRegistry, StreamNode } from "../../object/Api.js";
-import type { ConfigRegistry } from "../../config/Api.js";
+import { ConfigRegistry, createCoreConfigRegistry } from "../../config/Public.js";
+import {
+    assertExtensionCoreConfigAccess,
+    extensionConfigDomainDefinition,
+} from "../api/cap/config/index.js";
 
 import { ExtensionGeneration, type ExtensionGenerationLease } from "../registration/Generation.js";
-import {
-    notifyContextEnvironmentRetired,
-    notifyInstanceGenerationRetired,
-    retireInstanceHostResources,
-} from "../registration/GenerationEvents.js";
 import {
     ExtensionCatalog,
     type ExtensionCatalogGeneration,
@@ -28,9 +27,11 @@ import {
     resolveCascadeDisableOrder,
     resolveStartupDependencyPlan,
 } from "../discovery/DependencyGraph.js";
-import { ExtensionRetirementTracker } from "../registration/Retirement.js";
+import {
+    ExtensionRetirementTracker,
+    type ExtensionRetiredGenerationRecord,
+} from "../registration/Retirement.js";
 import type { ExtensionPointRegistry } from "../registration/PointRegistry.js";
-import { ExtensionConfigPublisher } from "./ConfigPublisher.js";
 import {
     ExtensionCandidatePublicationError,
     extensionDependencyUnsatisfied,
@@ -45,7 +46,6 @@ import {
     type ExtensionRegistryPort,
     type ExtensionRegistrySnapshot,
 } from "../state/Model.js";
-import { projectExtensionRuntimeRecord, type ExtensionFailureRecord } from "./Record.js";
 import type { ExtensionRegistrationLease } from "../Api.js";
 
 export interface ExtensionGenerationLoader {
@@ -55,7 +55,7 @@ export interface ExtensionGenerationLoader {
     readManifest(id: string, generation: string): Promise<ExtensionManifest>;
 }
 
-export interface ExtensionHostOptions {
+interface ExtensionHostOptions {
     configRegistry?: ConfigRegistry;
     loader: ExtensionGenerationLoader;
     objectRegistry?: ObjectRegistry;
@@ -516,9 +516,14 @@ export class ExtensionHost {
     async retireInstanceGeneration(instance: string): Promise<void> {
         await this.#withLifecycleGenerations(async (generations) => {
             const failures: unknown[] = [];
-            await notifyInstanceGenerationRetired(generations, instance).catch((error) =>
-                failures.push(error),
-            );
+            const event = { instance };
+            await broadcastToGenerations(
+                generations,
+                (generation) => generation.instanceGenerationRetired(event),
+                (id) =>
+                    `Extension ${id} failed to handle Instance generation retirement for ${instance}.`,
+                `Extensions failed to handle Instance generation retirement for ${instance}.`,
+            ).catch((error) => failures.push(error));
             await retireInstanceHostResources(generations, instance).catch((error) =>
                 failures.push(error),
             );
@@ -538,7 +543,13 @@ export class ExtensionHost {
         reason: "disabled" | "expired";
     }): Promise<void> {
         await this.#withLifecycleGenerations(async (generations) => {
-            await notifyContextEnvironmentRetired(generations, input);
+            await broadcastToGenerations(
+                generations,
+                (generation) => generation.contextEnvironmentRetired(input),
+                (id) =>
+                    `Extension ${id} failed to handle retired Context environment ${input.ctxId}.`,
+                `Extensions failed to handle retired Context environment ${input.ctxId}.`,
+            );
         });
     }
 
@@ -901,7 +912,13 @@ export class ExtensionHost {
     ): void {
         this.#catalog.assertCanReplace(id, generation, manifest);
         this.#config.assertCanReplace(id, generation, manifest);
-        if (checkDeps) this.#assertDependencyGraphAllows(id, manifest);
+        if (checkDeps) {
+            const nextManifests = new Map(this.#catalog.listManifests());
+            nextManifests.set(id, manifest);
+            assertNoDependencyCycle(nextManifests);
+            assertStrongDependenciesSatisfied(id, manifest, nextManifests);
+            assertUpgradePreservesDependents(id, manifest, nextManifests);
+        }
     }
 
     #clearFailures(id: string): void {
@@ -958,14 +975,6 @@ export class ExtensionHost {
         } catch (cleanupError) {
             return new AggregateError([primaryError, cleanupError], aggregateMessage);
         }
-    }
-
-    #assertDependencyGraphAllows(id: string, manifest: ExtensionManifest): void {
-        const nextManifests = new Map(this.#catalog.listManifests());
-        nextManifests.set(id, manifest);
-        assertNoDependencyCycle(nextManifests);
-        assertStrongDependenciesSatisfied(id, manifest, nextManifests);
-        assertUpgradePreservesDependents(id, manifest, nextManifests);
     }
 
     async #commitCandidate(
@@ -1042,14 +1051,13 @@ export class ExtensionHost {
                 // a subsequent invocation can reactivate this same generation.
                 await this.#retirement.retire(id, candidate);
             }).catch((error: unknown) => {
-                console.warn("Extension idle retirement failed", {
-                    extensionId: id,
-                    generation: candidate.generation,
-                    errorCode:
-                        error instanceof Error && "code" in error
-                            ? String(error.code)
-                            : "extension.retirementFailed",
-                });
+                this.#warnBackgroundFailure(
+                    "Extension idle retirement failed",
+                    id,
+                    candidate.generation,
+                    error,
+                    "extension.retirementFailed",
+                );
             });
         });
         candidate.onFault(() => {
@@ -1065,14 +1073,13 @@ export class ExtensionHost {
                 if (this.#stopping || !this.#started || this.#active.get(id) !== candidate) return;
                 await this.#recoverFaulted(id, candidate);
             }).catch((error: unknown) => {
-                console.warn("Extension sandbox recovery unavailable", {
-                    extensionId: id,
-                    generation: candidate.generation,
-                    errorCode:
-                        error instanceof Error && "code" in error
-                            ? String(error.code)
-                            : "extension.recoveryFailed",
-                });
+                this.#warnBackgroundFailure(
+                    "Extension sandbox recovery unavailable",
+                    id,
+                    candidate.generation,
+                    error,
+                    "extension.recoveryFailed",
+                );
             });
         });
         if (previous !== undefined) this.#retirement.track(id, previous);
@@ -1180,6 +1187,21 @@ export class ExtensionHost {
             throw extensionFailure("host", undefined, new Error("Extension host is stopping."));
     }
 
+    #warnBackgroundFailure(
+        message: string,
+        extensionId: string,
+        generation: string,
+        error: unknown,
+        fallbackCode: string,
+    ): void {
+        console.warn(message, {
+            extensionId,
+            generation,
+            errorCode:
+                error instanceof Error && "code" in error ? String(error.code) : fallbackCode,
+        });
+    }
+
     async #exclusive<T>(operation: () => Promise<T>): Promise<T> {
         const previous = this.#mutationTail;
         let release!: () => void;
@@ -1215,4 +1237,133 @@ function assertRegistrationIdentity(
 
 function uniqueDefined(...values: readonly (string | undefined)[]): string[] {
     return [...new Set(values.filter((value): value is string => value !== undefined))];
+}
+
+interface ExtensionFailureRecord {
+    generation?: string;
+    message: string;
+}
+
+class ExtensionConfigPublisher {
+    readonly #published = new Set<string>();
+    readonly #registry: ConfigRegistry;
+
+    constructor(registry: ConfigRegistry = createCoreConfigRegistry()) {
+        this.#registry = registry;
+    }
+
+    assertCanReplace(id: string, generation: string, manifest: ExtensionManifest): void {
+        if (manifest.config === undefined) return;
+        if (manifest.config.coreAccess !== undefined) {
+            assertExtensionCoreConfigAccess(id, this.#registry, manifest.config.coreAccess);
+        }
+        const definition = extensionConfigDomainDefinition(id, generation, manifest.config);
+        if (definition !== undefined) this.#registry.assertCanReplace(definition);
+    }
+
+    replace(id: string, generation: string, manifest: ExtensionManifest): void {
+        if (manifest.config === undefined) {
+            this.remove(id);
+            return;
+        }
+        if (manifest.config.coreAccess !== undefined) {
+            assertExtensionCoreConfigAccess(id, this.#registry, manifest.config.coreAccess);
+        }
+        const definition = extensionConfigDomainDefinition(id, generation, manifest.config);
+        if (definition === undefined) {
+            this.remove(id);
+            return;
+        }
+        this.#registry.replace(definition);
+        this.#published.add(id);
+    }
+
+    remove(id: string): void {
+        const definition = this.#registry.get(id);
+        if (definition?.owner.kind === "extension" && definition.owner.extensionId === id) {
+            this.#registry.remove(id, definition.owner);
+        }
+        this.#published.delete(id);
+    }
+
+    clear(): void {
+        for (const id of [...this.#published]) this.remove(id);
+    }
+}
+
+function projectExtensionRuntimeRecord(input: {
+    active?: ExtensionGeneration;
+    catalogManifest?: ExtensionManifest;
+    entry: ExtensionRegistryEntry;
+    failure?: ExtensionFailureRecord;
+    id: string;
+    retired: readonly ExtensionRetiredGenerationRecord[];
+}): ExtensionRuntimeRecord {
+    const manifest = input.active?.manifest ?? input.catalogManifest;
+    const activeFailure =
+        input.active?.state === "faulted"
+            ? {
+                  generation: input.active.generation,
+                  message:
+                      input.active.faultError instanceof Error
+                          ? input.active.faultError.message
+                          : String(input.active.faultError ?? "Extension sandbox faulted."),
+              }
+            : undefined;
+    const failure = activeFailure ?? input.failure;
+    return {
+        ...(input.active === undefined ? {} : { activeGeneration: input.active.generation }),
+        enabled: input.entry.enabled,
+        ...(failure === undefined ? {} : { failure: { ...failure } }),
+        id: input.id,
+        ...(input.entry.lastKnownGoodGeneration === undefined
+            ? {}
+            : { lastKnownGoodGeneration: input.entry.lastKnownGoodGeneration }),
+        ...(manifest === undefined ? {} : { name: manifest.name }),
+        retired: [...input.retired],
+        ...(input.entry.selectedGeneration === undefined
+            ? {}
+            : { selectedGeneration: input.entry.selectedGeneration }),
+        state: !input.entry.enabled
+            ? "disabled"
+            : input.active?.state === "faulted"
+              ? "failed"
+              : input.active !== undefined
+                ? "active"
+                : failure !== undefined
+                  ? "failed"
+                  : "installed",
+        ...(manifest === undefined ? {} : { version: manifest.version }),
+    };
+}
+
+async function broadcastToGenerations(
+    active: ReadonlyMap<string, ExtensionGeneration>,
+    invoke: (generation: ExtensionGeneration) => Promise<void>,
+    itemMessage: (id: string) => string,
+    summaryMessage: string,
+): Promise<void> {
+    const failures: unknown[] = [];
+    await Promise.all(
+        [...active.entries()].map(async ([id, generation]) => {
+            try {
+                await invoke(generation);
+            } catch (error) {
+                failures.push(new Error(itemMessage(id), { cause: error }));
+            }
+        }),
+    );
+    if (failures.length > 0) throw new AggregateError(failures, summaryMessage);
+}
+
+async function retireInstanceHostResources(
+    active: ReadonlyMap<string, ExtensionGeneration>,
+    instance: string,
+): Promise<void> {
+    await broadcastToGenerations(
+        active,
+        (generation) => generation.retireInstanceHostResources(instance),
+        (id) => `Extension ${id} failed to retire host-managed resources for instance ${instance}.`,
+        `Extensions failed to retire host-managed resources for instance ${instance}.`,
+    );
 }

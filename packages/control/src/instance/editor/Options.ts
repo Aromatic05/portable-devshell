@@ -4,7 +4,7 @@ import type { ControlConfig } from "@portable-devshell/shared";
 
 import type { ObjectRegistry } from "../../object/Api.js";
 import type { ConfigEngine } from "../../config/engine/index.js";
-import type { InstanceMcpRuntimePort } from "../Mcp.js";
+import type { InstanceMcpRuntimePort } from "../Api.js";
 
 export interface InstanceEditorCoordinatorOptions {
     createRuntimeInstance(config: ControlConfig["instances"][number]): Instance;

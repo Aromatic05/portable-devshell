@@ -4,7 +4,6 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname } from "node:path";
 
 import type { ControlHttpLease } from "../../http/Api.js";
-type HttpHost = Pick<ControlHttpLease, "registerRawRoute">;
 import {
     CONTROL_WEB_BASE_PATH,
     type ControlWebAuthConfig,
@@ -19,17 +18,6 @@ const MAX_MOBILE_PAIR_BODY_BYTES = 4 * 1024;
 const MAX_TIMER_DELAY_MS = 24 * 60 * 60 * 1_000;
 const DEFAULT_MAX_SESSIONS = 16;
 const SESSION_COOKIE_NAME = "devshell_web_session";
-
-export interface ControlWebSessionServiceOptions {
-    auth?: ControlWebAuthConfig;
-    basePath?: string;
-    maxSessions?: number;
-    now?: () => number;
-    secureCookie?: boolean;
-    sessionTtlMs?: number;
-    storageFile?: string;
-    tokenFactory?: () => string;
-}
 
 export class ControlWebSessionService {
     readonly #auth: ControlWebAuthConfig;
@@ -47,7 +35,18 @@ export class ControlWebSessionService {
     readonly #pairCodes = new Map<string, number>();
     #installed = false;
 
-    constructor(options: ControlWebSessionServiceOptions = {}) {
+    constructor(
+        options: {
+            auth?: ControlWebAuthConfig;
+            basePath?: string;
+            maxSessions?: number;
+            now?: () => number;
+            secureCookie?: boolean;
+            sessionTtlMs?: number;
+            storageFile?: string;
+            tokenFactory?: () => string;
+        } = {},
+    ) {
         this.#auth = options.auth ?? { mode: "none" };
         this.#authFingerprint = computeAuthFingerprint(this.#auth);
         this.#basePath = Protocol.normalizeBasePath(options.basePath ?? CONTROL_WEB_BASE_PATH);
@@ -70,7 +69,7 @@ export class ControlWebSessionService {
         return this.#auth;
     }
 
-    install(http: HttpHost): () => void {
+    install(http: Pick<ControlHttpLease, "registerRawRoute">): () => void {
         if (this.#installed) {
             return () => undefined;
         }
@@ -81,23 +80,18 @@ export class ControlWebSessionService {
                 writeJsonError(response, 401, "Unauthorized");
                 return;
             }
-            this.#create(response);
+            this.setSessionCookie(response);
+            Http.writeJson(response, 200, { authenticated: true });
         });
         const removeRead = http.registerRawRoute("get", sessionPath, (request, response) => {
-            if (!this.authorize(request)) {
-                Http.writeJson(response, 200, {
-                    auth: this.#auth.mode,
-                    authenticated: false,
-                });
-                return;
-            }
             Http.writeJson(response, 200, {
                 auth: this.#auth.mode,
-                authenticated: true,
+                authenticated: this.authorize(request),
             });
         });
         const removeDelete = http.registerRawRoute("delete", sessionPath, (request, response) => {
-            this.#revoke(request);
+            const token = Http.readCookie(request.headers.cookie, SESSION_COOKIE_NAME);
+            if (token !== undefined) this.#deleteSession(token);
             response.setHeader("Set-Cookie", this.#cookie("", 0));
             writeNoContent(response);
         });
@@ -226,25 +220,20 @@ export class ControlWebSessionService {
             writeJsonError(response, 400, "Invalid JSON body.");
             return;
         }
-        if (code === undefined || code.length === 0 || !this.#consumePairCode(code)) {
+        let matchedKey: string | undefined;
+        if (code !== undefined && code.length > 0) {
+            this.#prunePairCodes();
+            for (const stored of this.#pairCodes.keys()) {
+                if (Http.constantTimeEquals(code, stored)) matchedKey = stored;
+            }
+        }
+        if (matchedKey === undefined) {
             writeJsonError(response, 401, "Invalid or expired pairing code.");
             return;
         }
+        this.#pairCodes.delete(matchedKey);
         this.setSessionCookie(response);
         Http.writeJson(response, 200, { auth: this.#auth.mode, authenticated: true });
-    }
-
-    #consumePairCode(candidate: string): boolean {
-        this.#prunePairCodes();
-        let matchedKey: string | undefined;
-        for (const stored of this.#pairCodes.keys()) {
-            if (Http.constantTimeEquals(candidate, stored)) {
-                matchedKey = stored;
-            }
-        }
-        if (matchedKey === undefined) return false;
-        this.#pairCodes.delete(matchedKey);
-        return true;
     }
 
     #prunePairCodes(): void {
@@ -254,11 +243,6 @@ export class ControlWebSessionService {
                 this.#pairCodes.delete(code);
             }
         }
-    }
-
-    #create(response: ServerResponse): void {
-        this.setSessionCookie(response);
-        Http.writeJson(response, 200, { authenticated: true });
     }
 
     #registerSession(): string {
@@ -303,13 +287,6 @@ export class ControlWebSessionService {
         }, delay);
         timer.unref?.();
         this.#expiryTimers.set(token, timer);
-    }
-
-    #revoke(request: IncomingMessage): void {
-        const token = Http.readCookie(request.headers.cookie, SESSION_COOKIE_NAME);
-        if (token !== undefined) {
-            this.#deleteSession(token);
-        }
     }
 
     #prune(): void {

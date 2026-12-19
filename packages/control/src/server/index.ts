@@ -43,11 +43,11 @@ import type { ControlTransportListener } from "./transport/channel/Listener.js";
 import { ControlSocketListener } from "./transport/channel/Socket.js";
 import { ControlTransportServer } from "./transport/endpoint/Server.js";
 import { ControlWebRuntime } from "./web/Runtime.js";
-import { WebApplicationCatalog } from "./web/extension/application/Catalog.js";
-import { WebExtensionPageService } from "./web/extension/page/Service.js";
+import { WebApplicationCatalog } from "./web/extension/application/Gateway.js";
+import { WebExtensionPageService } from "./web/extension/page/Snapshot.js";
 import { ControlServerConfig } from "./Config.js";
 
-export interface ControlServerOptions {
+interface ControlServerOptions {
     config: () => ControlConfig;
     configEditor: ConfigEditorPort;
     configRegistry?: ConfigDomainSchemaProvider;
@@ -587,6 +587,26 @@ export class ControlServer {
                 rpc.close();
             }
         };
+        const peerRpc = async (
+            method: string,
+            payload: Record<string, unknown>,
+            signal?: AbortSignal,
+            requireConnected = false,
+        ): Promise<unknown> => {
+            if (requireConnected && !endpoint.connected) {
+                throw new Error(`Worker ${workerHost} transport is disconnected.`);
+            }
+            const effectiveSignal =
+                signal ?? (requireConnected ? AbortSignal.timeout(5000) : undefined);
+            const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, effectiveSignal);
+            const rpc = new Rpc(conn);
+            try {
+                return await rpc.request(method, payload, effectiveSignal);
+            } finally {
+                rpc.close();
+            }
+        };
+
         const unregisterNode = this.#peer.registerNode({
             host: workerHost,
             kind: "worker",
@@ -639,79 +659,46 @@ export class ControlServer {
                 };
             },
             dialOffer: async (stunServers, signal) => {
-                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal);
-                const rpc = new Rpc(conn);
-                try {
-                    const reply = (await rpc.request(
-                        "peer.dial",
-                        stunServers === undefined ? {} : { stunServers },
-                        signal,
-                    )) as { dialId?: string; offerSdp?: string };
-                    if (typeof reply?.dialId !== "string" || typeof reply?.offerSdp !== "string") {
-                        throw new Error(
-                            `Worker ${workerHost} returned an invalid peer.dial response.`,
-                        );
-                    }
-                    return { dialId: reply.dialId, offerSdp: reply.offerSdp };
-                } finally {
-                    rpc.close();
+                const reply = (await peerRpc(
+                    "peer.dial",
+                    stunServers === undefined ? {} : { stunServers },
+                    signal,
+                )) as { dialId?: string; offerSdp?: string };
+                if (typeof reply?.dialId !== "string" || typeof reply?.offerSdp !== "string") {
+                    throw new Error(`Worker ${workerHost} returned an invalid peer.dial response.`);
                 }
+                return { dialId: reply.dialId, offerSdp: reply.offerSdp };
             },
             completeDial: async (dialId, grant, answerSdp, signal) => {
-                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal);
-                const rpc = new Rpc(conn);
-                try {
-                    await rpc.request("peer.completeDial", { dialId, grant, answerSdp }, signal);
-                } finally {
-                    rpc.close();
-                }
+                await peerRpc("peer.completeDial", { dialId, grant, answerSdp }, signal);
             },
             cancelDial: async (dialId) => {
-                if (!endpoint.connected) {
-                    throw new Error(`Worker ${workerHost} transport is disconnected.`);
-                }
-                const signal = AbortSignal.timeout(5000);
-                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal);
-                const rpc = new Rpc(conn);
-                try {
-                    await rpc.request("peer.cancelDial", { dialId }, signal);
-                } finally {
-                    rpc.close();
-                }
+                await peerRpc("peer.cancelDial", { dialId }, undefined, true);
             },
             acceptOffer: async (grant, offerSdp, signal) => {
-                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal);
-                const rpc = new Rpc(conn);
-                try {
-                    const reply = (await rpc.request(
-                        "peer.acceptOffer",
-                        { grant, offerSdp },
-                        signal,
-                    )) as { answerSdp?: string };
-                    if (typeof reply?.answerSdp !== "string" || reply.answerSdp.length === 0) {
-                        throw new Error(`Worker ${workerHost} returned an invalid answerSdp.`);
-                    }
-                    return { answerSdp: reply.answerSdp };
-                } finally {
-                    rpc.close();
+                const reply = (await peerRpc("peer.acceptOffer", { grant, offerSdp }, signal)) as {
+                    answerSdp?: string;
+                };
+                if (typeof reply?.answerSdp !== "string" || reply.answerSdp.length === 0) {
+                    throw new Error(`Worker ${workerHost} returned an invalid answerSdp.`);
                 }
+                return { answerSdp: reply.answerSdp };
             },
             revokeGrant: async (grantId, reason) => {
-                if (!endpoint.connected) {
-                    throw new Error(`Worker ${workerHost} transport is disconnected.`);
-                }
-                const signal = AbortSignal.timeout(5000);
-                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal);
-                const rpc = new Rpc(conn);
-                try {
-                    await rpc.request("peer.revoke", { grantId, reason }, signal);
-                } finally {
-                    rpc.close();
-                }
+                await peerRpc("peer.revoke", { grantId, reason }, undefined, true);
             },
         });
         let offTransportClose: (() => void) | undefined;
         let offTransportOpen: (() => void) | undefined;
+        const cleanup = () => {
+            offTransportOpen?.();
+            offTransportClose?.();
+            endpoint.setExternalForwarder(undefined);
+            if (this.#workerEndpoints.get(workerHost) === endpoint) {
+                this.#workerEndpoints.delete(workerHost);
+            }
+            unregisterNode();
+        };
         try {
             this.#workerEndpoints.set(workerHost, endpoint);
             // Star-topology switch: hook this Worker Endpoint once into the central
@@ -742,24 +729,9 @@ export class ControlServer {
             offTransportOpen = endpoint.onTransportOpen(initializeTrust);
             if (endpoint.connected) initializeTrust();
         } catch (error) {
-            offTransportOpen?.();
-            offTransportClose?.();
-            endpoint.setExternalForwarder(undefined);
-            if (this.#workerEndpoints.get(workerHost) === endpoint) {
-                this.#workerEndpoints.delete(workerHost);
-            }
-            unregisterNode();
+            cleanup();
             throw error;
         }
-        const cleanup = () => {
-            offTransportOpen?.();
-            offTransportClose?.();
-            endpoint.setExternalForwarder(undefined);
-            if (this.#workerEndpoints.get(workerHost) === endpoint) {
-                this.#workerEndpoints.delete(workerHost);
-            }
-            unregisterNode();
-        };
         this.#peerWorkerCleanups.set(workerHost, cleanup);
         return cleanup;
     }
@@ -806,48 +778,42 @@ export class ControlServer {
             unregister();
         }
         const failures: unknown[] = [];
-        try {
-            this.#artifactUninstall?.();
-        } catch (error) {
-            failures.push(error);
+        const steps: Array<() => unknown> = [
+            () => {
+                const uninstall = this.#artifactUninstall;
+                this.#artifactUninstall = undefined;
+                uninstall?.();
+            },
+            () => this.#reverseIngress?.uninstall(),
+            () => this.#reverseDirectHost?.stop(),
+            () => {
+                const lease = this.#artifactHttp;
+                this.#artifactHttp = undefined;
+                return lease?.dispose();
+            },
+            () => {
+                const lease = this.#reverseHttp;
+                this.#reverseHttp = undefined;
+                return lease?.dispose();
+            },
+            () => this.#reverseCredentials?.stopInviteCleanup(),
+            () => this.#internalControlEndpoint.close(),
+            () => this.#transport.close(),
+            () => this.#web.stopHost(),
+            () => this.#web.stop(),
+            () => this.#mcp.stop(),
+            () => this.#http.close(),
+            () => this.#reverseIngress?.stop(),
+            () => this.#routes.dispose(),
+            () => this.#socketListener.removeEndpoint(),
+        ];
+        for (const step of steps) {
+            try {
+                await step();
+            } catch (error) {
+                failures.push(error);
+            }
         }
-        this.#artifactUninstall = undefined;
-        try {
-            this.#reverseIngress?.uninstall();
-        } catch (error) {
-            failures.push(error);
-        }
-        await this.#reverseDirectHost?.stop().catch((error) => failures.push(error));
-        await this.#artifactHttp?.dispose().catch((error) => failures.push(error));
-        await this.#reverseHttp?.dispose().catch((error) => failures.push(error));
-        await this.#reverseCredentials?.stopInviteCleanup().catch((error) => failures.push(error));
-        this.#artifactHttp = undefined;
-        this.#reverseHttp = undefined;
-        try {
-            this.#internalControlEndpoint.close();
-        } catch (error) {
-            failures.push(error);
-        }
-        await this.#transport.close().catch((error) => failures.push(error));
-        await this.#web.stopHost().catch((error) => failures.push(error));
-        try {
-            this.#web.stop();
-        } catch (error) {
-            failures.push(error);
-        }
-        await this.#mcp.stop().catch((error) => failures.push(error));
-        await this.#http.close().catch((error) => failures.push(error));
-        try {
-            this.#reverseIngress?.stop();
-        } catch (error) {
-            failures.push(error);
-        }
-        try {
-            this.#routes.dispose();
-        } catch (error) {
-            failures.push(error);
-        }
-        await this.#socketListener.removeEndpoint().catch((error) => failures.push(error));
         if (failures.length > 0) {
             throw new AggregateError(failures, "Control server runtime failed to stop cleanly.");
         }

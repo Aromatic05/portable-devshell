@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 const DEFAULT_IDLE_MEMORY_WATCH_INTERVAL_MS = 5_000;
 
-export interface SandboxWatchdogOptions {
+interface SandboxWatchdogOptions {
     externalMemoryLimitBytes: number;
     getHeapStatistics: () => Promise<{ external_memory: number }>;
     hasPendingInvocations: () => boolean;
@@ -17,18 +17,7 @@ export interface SandboxWatchdogOptions {
 }
 
 export class SandboxWatchdog {
-    readonly #externalMemoryLimitBytes: number;
-    readonly #getHeapStatistics: () => Promise<{ external_memory: number }>;
-    readonly #hasPendingInvocations: () => boolean;
-    readonly #healthCheckIntervalMs: number;
-    readonly #healthCheckTimeoutMs: number;
-    readonly #isActive: () => boolean;
-    readonly #isReady: () => boolean;
-    readonly #isStopped: () => boolean;
-    readonly #memoryWatchIntervalMs: number;
-    readonly #onFault: (error: Error) => void;
-    readonly #sendHealthPing: (id: string) => void;
-
+    readonly #options: SandboxWatchdogOptions;
     #healthDeadlineTimer?: NodeJS.Timeout;
     #healthGraceUsed = false;
     #healthProbeId?: string;
@@ -39,17 +28,7 @@ export class SandboxWatchdog {
     #workerOnline = false;
 
     constructor(options: SandboxWatchdogOptions) {
-        this.#externalMemoryLimitBytes = options.externalMemoryLimitBytes;
-        this.#getHeapStatistics = options.getHeapStatistics;
-        this.#hasPendingInvocations = options.hasPendingInvocations;
-        this.#healthCheckIntervalMs = options.healthCheckIntervalMs;
-        this.#healthCheckTimeoutMs = options.healthCheckTimeoutMs;
-        this.#isActive = options.isActive;
-        this.#isReady = options.isReady;
-        this.#isStopped = options.isStopped;
-        this.#memoryWatchIntervalMs = options.memoryWatchIntervalMs;
-        this.#onFault = options.onFault;
-        this.#sendHealthPing = options.sendHealthPing;
+        this.#options = options;
     }
 
     markWorkerOnline(): void {
@@ -60,14 +39,16 @@ export class SandboxWatchdog {
     scheduleMemoryWatch(): void {
         if (
             !this.#workerOnline ||
-            this.#isStopped() ||
+            this.#options.isStopped() ||
             this.#memoryWatchTimer !== undefined ||
             this.#memoryWatchInFlight
         ) {
             return;
         }
-        const delayMs = this.#memoryWatchDelayMs();
-        this.#memoryWatchIsIdle = delayMs > this.#memoryWatchIntervalMs;
+        const delayMs = this.#options.isActive()
+            ? this.#options.memoryWatchIntervalMs
+            : Math.max(this.#options.memoryWatchIntervalMs, DEFAULT_IDLE_MEMORY_WATCH_INTERVAL_MS);
+        this.#memoryWatchIsIdle = delayMs > this.#options.memoryWatchIntervalMs;
         this.#memoryWatchTimer = setTimeout(() => {
             this.#memoryWatchTimer = undefined;
             this.#memoryWatchIsIdle = false;
@@ -77,7 +58,7 @@ export class SandboxWatchdog {
     }
 
     wakeMemoryWatch(): void {
-        if (!this.#workerOnline || this.#isStopped()) return;
+        if (!this.#workerOnline || this.#options.isStopped()) return;
         if (this.#memoryWatchTimer !== undefined && this.#memoryWatchIsIdle) {
             clearTimeout(this.#memoryWatchTimer);
             this.#memoryWatchTimer = undefined;
@@ -88,8 +69,8 @@ export class SandboxWatchdog {
 
     scheduleHealthCheck(): void {
         if (
-            this.#isStopped() ||
-            !this.#isReady() ||
+            this.#options.isStopped() ||
+            !this.#options.isReady() ||
             this.#healthTimer !== undefined ||
             this.#healthProbeId !== undefined
         ) {
@@ -97,8 +78,16 @@ export class SandboxWatchdog {
         }
         this.#healthTimer = setTimeout(() => {
             this.#healthTimer = undefined;
-            this.#checkHealth();
-        }, this.#healthCheckIntervalMs);
+            if (this.#options.isStopped()) return;
+            if (this.#options.hasPendingInvocations()) {
+                this.scheduleHealthCheck();
+                return;
+            }
+            const id = randomUUID();
+            this.#healthProbeId = id;
+            this.#options.sendHealthPing(id);
+            this.#armHealthDeadline(id);
+        }, this.#options.healthCheckIntervalMs);
         this.#healthTimer.unref();
     }
 
@@ -126,22 +115,16 @@ export class SandboxWatchdog {
         this.#clearHealthProbe();
     }
 
-    #memoryWatchDelayMs(): number {
-        return this.#isActive()
-            ? this.#memoryWatchIntervalMs
-            : Math.max(this.#memoryWatchIntervalMs, DEFAULT_IDLE_MEMORY_WATCH_INTERVAL_MS);
-    }
-
     async #checkExternalMemory(): Promise<void> {
-        if (this.#isStopped()) return;
+        if (this.#options.isStopped()) return;
         this.#memoryWatchInFlight = true;
         try {
-            const statistics = await this.#getHeapStatistics();
-            if (this.#isStopped()) return;
-            if (statistics.external_memory > this.#externalMemoryLimitBytes) {
+            const statistics = await this.#options.getHeapStatistics();
+            if (this.#options.isStopped()) return;
+            if (statistics.external_memory > this.#options.externalMemoryLimitBytes) {
                 const observedMiB = Math.ceil(statistics.external_memory / (1024 * 1024));
-                const limitMiB = Math.floor(this.#externalMemoryLimitBytes / (1024 * 1024));
-                this.#onFault(
+                const limitMiB = Math.floor(this.#options.externalMemoryLimitBytes / (1024 * 1024));
+                this.#options.onFault(
                     new Error(
                         `Extension sandbox external memory exceeded ${limitMiB} MiB (observed ${observedMiB} MiB).`,
                     ),
@@ -149,8 +132,8 @@ export class SandboxWatchdog {
                 return;
             }
         } catch (error) {
-            if (!this.#isStopped()) {
-                this.#onFault(error instanceof Error ? error : new Error(String(error)));
+            if (!this.#options.isStopped()) {
+                this.#options.onFault(error instanceof Error ? error : new Error(String(error)));
             }
             return;
         } finally {
@@ -159,22 +142,10 @@ export class SandboxWatchdog {
         this.scheduleMemoryWatch();
     }
 
-    #checkHealth(): void {
-        if (this.#isStopped()) return;
-        if (this.#hasPendingInvocations()) {
-            this.scheduleHealthCheck();
-            return;
-        }
-        const id = randomUUID();
-        this.#healthProbeId = id;
-        this.#sendHealthPing(id);
-        this.#armHealthDeadline(id);
-    }
-
     #armHealthDeadline(id: string): void {
         this.#healthDeadlineTimer = setTimeout(() => {
-            if (this.#healthProbeId !== id || this.#isStopped()) return;
-            if (this.#hasPendingInvocations()) {
+            if (this.#healthProbeId !== id || this.#options.isStopped()) return;
+            if (this.#options.hasPendingInvocations()) {
                 // A call started after the idle ping was sent. The sandbox
                 // may legitimately be busy until its invocation deadline;
                 // the idle watchdog must not terminate that invocation.
@@ -190,12 +161,12 @@ export class SandboxWatchdog {
                 this.#armHealthDeadline(id);
                 return;
             }
-            this.#onFault(
+            this.#options.onFault(
                 new Error(
-                    `Extension sandbox did not respond to an idle health check within ${this.#healthCheckTimeoutMs * 2}ms.`,
+                    `Extension sandbox did not respond to an idle health check within ${this.#options.healthCheckTimeoutMs * 2}ms.`,
                 ),
             );
-        }, this.#healthCheckTimeoutMs);
+        }, this.#options.healthCheckTimeoutMs);
         this.#healthDeadlineTimer.unref();
     }
 

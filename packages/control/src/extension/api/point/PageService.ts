@@ -9,13 +9,7 @@ import type {
 } from "../../registration/PointRegistry.js";
 import type { ExtensionSandboxPointCodec } from "../../sandbox/bridge/PointCodec.js";
 
-export interface ExtensionPageDescriptorBase {
-    readonly extensionId: string;
-    readonly id: string;
-    readonly title: string;
-}
-
-export interface ExtensionPageInvocationContext {
+interface ExtensionPageInvocationContext {
     readonly localOwner?: boolean;
     readonly requestId: string;
     readonly signal: AbortSignal;
@@ -41,7 +35,7 @@ export class ExtensionPageService<TRequest, TSnapshot> {
         this.#validate = validate;
     }
 
-    list(): readonly ExtensionPageDescriptorBase[] {
+    list() {
         return this.#extensions
             .listDeclarations(this.#pointId)
             .map((registration) => {
@@ -106,13 +100,6 @@ export function parseTitledPointDeclaration(
     return Object.freeze({ id: value.id, title: record.title });
 }
 
-export interface PageSandboxConfig {
-    readonly idField: "itemId" | "rowId";
-    readonly includeLocalOwnerInWireContext: boolean;
-    readonly label: string;
-    readonly pointId: string;
-}
-
 export function createPageSandboxSupport<
     TRequest extends
         { readonly kind: "read" } | { readonly kind: "action"; readonly actionId: string },
@@ -122,7 +109,12 @@ export function createPageSandboxSupport<
         readonly signal: AbortSignal;
     },
     TSnapshot,
->(config: PageSandboxConfig) {
+>(config: {
+    readonly idField: "itemId" | "rowId";
+    readonly includeLocalOwnerInWireContext: boolean;
+    readonly label: string;
+    readonly pointId: string;
+}) {
     type Binding = (request: TRequest, invocation: TInvocation) => Promise<TSnapshot> | TSnapshot;
 
     const validateBinding = (

@@ -13,13 +13,9 @@ export interface ConfigRuntimeChangeSet {
     web: boolean;
 }
 
-export interface ControlConfigWriter {
-    write(config: ControlConfig, homeDirectory?: string): Promise<void>;
-}
-
 export interface ConfigEngineOptions {
     onConfigChange?: (paths: readonly string[]) => void;
-    configStore: ControlConfigWriter;
+    configStore: { write(config: ControlConfig, homeDirectory?: string): Promise<void> };
     getConfig: () => ControlConfig;
     getRestartControlRequired?: () => boolean;
     homeDirectory?: string;

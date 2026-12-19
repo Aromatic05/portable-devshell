@@ -4,7 +4,6 @@ import type {
     WorkspaceEnvLookupInput,
     WorkspaceEnvSetInput,
     WorkspaceEnvTarget,
-    WorkspaceEnvUnsetInput,
 } from "@portable-devshell/shared";
 import {
     asInstanceName,
@@ -102,10 +101,19 @@ export function createInstanceConfigControlObject(
                         revision: options.objectRegistry.revision,
                     }) as never,
             ),
-            unsetWorkspaceEnv: ControlObject.ownerWrite(
-                async (input) =>
-                    (await envStore().unset(readWorkspaceEnvUnsetPayload(input))) as never,
-            ),
+            unsetWorkspaceEnv: ControlObject.ownerWrite(async (input) => {
+                const base = readWorkspaceEnvLookupPayload(input);
+                const record = input as Record<string, JsonValue>;
+                return (await envStore().unset({
+                    ...base,
+                    targetInstance: Input.string(
+                        record.targetInstance,
+                        "targetInstance",
+                        { trim: true },
+                        () => Errors.invalidTarget("unsetWorkspaceEnv requires targetInstance."),
+                    ),
+                })) as never;
+            }),
             updateInstance: ControlObject.ownerWrite(
                 async (input) => await editor().updateInstanceConfig(input),
             ),
@@ -216,16 +224,5 @@ function readWorkspaceEnvSetPayload(payload?: JsonValue): WorkspaceEnvSetInput {
         ...base,
         ...(record.description === undefined ? {} : { description: record.description }),
         environments,
-    };
-}
-
-function readWorkspaceEnvUnsetPayload(payload?: JsonValue): WorkspaceEnvUnsetInput {
-    const base = readWorkspaceEnvLookupPayload(payload);
-    const record = payload as Record<string, JsonValue>;
-    return {
-        ...base,
-        targetInstance: Input.string(record.targetInstance, "targetInstance", { trim: true }, () =>
-            Errors.invalidTarget("unsetWorkspaceEnv requires targetInstance."),
-        ),
     };
 }

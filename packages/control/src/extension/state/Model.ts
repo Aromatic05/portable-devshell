@@ -25,7 +25,7 @@ export function createExtensionRegistryPort(objectRegistry: ObjectRegistry): Ext
     };
 }
 
-export const EXTENSION_REGISTRY_SCHEMA_VERSION = 1;
+const EXTENSION_REGISTRY_SCHEMA_VERSION = 1;
 
 export interface ExtensionRegistryEntry {
     enabled: boolean;

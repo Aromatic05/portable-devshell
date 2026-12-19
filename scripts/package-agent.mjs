@@ -74,7 +74,7 @@ export async function packageAgentArtifacts(options = {}) {
             extensionDirectory,
             extensionAsset,
             manifest,
-            policyModule.DEFAULT_EXTENSION_INSTALL_LIMITS,
+            policyModule.resolveExtensionInstallLimits(),
         );
         await writeSha256(extensionAsset);
         return { extensionAsset, manifest };

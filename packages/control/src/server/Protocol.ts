@@ -10,7 +10,7 @@ import {
     type JsonValue,
 } from "@portable-devshell/shared";
 
-export interface ControlHelloRequest {
+interface ControlHelloRequest {
     clientKind: ControlClientKind;
     clientVersion?: string;
     protocolRange: {

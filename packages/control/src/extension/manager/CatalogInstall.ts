@@ -16,17 +16,30 @@ import {
     resolveOfficialReleaseTarget,
     type ExtensionCatalogInstallResult,
     type ExtensionCatalogRuntimeInstallResult,
+    type ExtensionRuntimeRecord,
     type JsonValue,
     type OfficialExtensionCatalogEntry,
     type OfficialReleaseUrlOptions,
 } from "@portable-devshell/shared";
 
-import { requireRecord } from "./Record.js";
 import { resolveInstanceDefaults } from "../InstanceDefaults.js";
 import type { CliCommandPort, ExtensionControlPort } from "../Api.js";
 import type { InstanceRegistry } from "../../instance/Api.js";
 
-export interface ControlCatalogInstallOptions {
+export async function requireRecord(
+    port: ExtensionControlPort,
+    id: string,
+): Promise<ExtensionRuntimeRecord> {
+    const record = (await port.list()).find((candidate) => candidate.id === id);
+    if (record !== undefined) return record;
+    throw createRemoteError({
+        code: controlErrorCodes.extensionNotFound,
+        details: { extensionId: id },
+        message: `Extension ${id} is not installed.`,
+        retryable: false,
+    });
+}
+export async function installOfficialExtensionInControl(options: {
     readonly cliCommands?: CliCommandPort;
     readonly configuredDefault?: string;
     readonly env?: NodeJS.ProcessEnv;
@@ -40,11 +53,7 @@ export interface ControlCatalogInstallOptions {
     readonly requestId?: string;
     readonly signal?: AbortSignal;
     readonly version?: string;
-}
-
-export async function installOfficialExtensionInControl(
-    options: ControlCatalogInstallOptions,
-): Promise<ExtensionCatalogInstallResult> {
+}): Promise<ExtensionCatalogInstallResult> {
     options.signal?.throwIfAborted();
     const entry = findOfficialExtensionById(options.extensionId);
     if (entry === undefined) {
@@ -105,39 +114,35 @@ export async function installOfficialExtensionInControl(
             return { extension: record, version: resolvedVersion };
         }
 
+        const finish = (
+            runtimeInstall: ExtensionCatalogInstallResult["runtimeInstall"],
+        ): ExtensionCatalogInstallResult => ({
+            extension: record,
+            runtimeInstall,
+            version: resolvedVersion,
+        });
+
         if (entry.runtime.kind === "on-demand") {
-            return {
-                extension: record,
-                runtimeInstall: {
-                    hint: `Run "${entry.runtime.prepareCommand}" to download Playwright + Chromium on demand.`,
-                    status: "on-demand",
-                },
-                version: resolvedVersion,
-            };
+            return finish({
+                hint: `Run "${entry.runtime.prepareCommand}" to download Playwright + Chromium on demand.`,
+                status: "on-demand",
+            });
         }
 
         if (!record.enabled) {
-            return {
-                extension: record,
-                runtimeInstall: {
-                    hint: retryHint,
-                    reason: "Extension is disabled.",
-                    status: "skipped",
-                },
-                version: resolvedVersion,
-            };
+            return finish({
+                hint: retryHint,
+                reason: "Extension is disabled.",
+                status: "skipped",
+            });
         }
 
         if (options.cliCommands === undefined) {
-            return {
-                extension: record,
-                runtimeInstall: {
-                    hint: retryHint,
-                    reason: "Control CLI command bridge is unavailable for runtime installation.",
-                    status: "skipped",
-                },
-                version: resolvedVersion,
-            };
+            return finish({
+                hint: retryHint,
+                reason: "Control CLI command bridge is unavailable for runtime installation.",
+                status: "skipped",
+            });
         }
 
         const runtimeInstall = await installReleaseRuntime({
@@ -166,7 +171,7 @@ export async function installOfficialExtensionInControl(
     }
 }
 
-export function buildOfficialRetryHint(
+function buildOfficialRetryHint(
     extensionId: string,
     options: { readonly instance?: string; readonly version?: string } = {},
 ): string {
@@ -240,6 +245,15 @@ async function installReleaseRuntime(input: {
     }
 
     const runtimePath = join(input.stagingRoot, runtimeSpec.assetName);
+    const skipOnError = (error: unknown) => {
+        if (input.signal?.aborted === true) throw error;
+        return {
+            hint: input.retryHint,
+            instance,
+            reason: error instanceof Error ? error.message : String(error),
+            status: "skipped" as const,
+        };
+    };
     try {
         await downloadVerifiedAsset({
             assetName: runtimeSpec.assetName,
@@ -250,13 +264,7 @@ async function installReleaseRuntime(input: {
             url: runtimeSpec.url,
         });
     } catch (error) {
-        if (input.signal?.aborted === true) throw error;
-        return {
-            hint: input.retryHint,
-            instance,
-            reason: error instanceof Error ? error.message : String(error),
-            status: "skipped",
-        };
+        return skipOnError(error);
     }
 
     input.signal?.throwIfAborted();
@@ -278,13 +286,7 @@ async function installReleaseRuntime(input: {
             status: "installed",
         };
     } catch (error) {
-        if (input.signal?.aborted === true) throw error;
-        return {
-            hint: input.retryHint,
-            instance,
-            reason: error instanceof Error ? error.message : String(error),
-            status: "skipped",
-        };
+        return skipOnError(error);
     }
 }
 

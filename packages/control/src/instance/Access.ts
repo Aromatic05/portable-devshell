@@ -8,14 +8,16 @@ import {
     isRemoteInstanceAllowed,
     parseDelegatedInstanceSecurity,
     resolveEffectiveInstanceId,
+    resolveInstanceControlPermissions,
     resolveRemoteInstanceAcl,
     type ControlConfig,
     type ControlInstanceAdminOperation,
+    type ControlInstanceConfig,
 } from "@portable-devshell/shared";
 
 import type { InstanceRegistry } from "./Registry.js";
 
-export type RemoteInstanceAclLookup = Pick<InstanceRegistry, "get">;
+type RemoteInstanceAclLookup = Pick<InstanceRegistry, "get">;
 
 export function readInstanceRemoteAcl(
     instances: RemoteInstanceAclLookup,
@@ -100,10 +102,34 @@ export function createInstanceAccessors(
     };
 }
 
-export interface DelegatedInstanceSecurityViolation {
-    readonly code: "invalidTarget" | "ownerAccessDenied";
-    readonly field: string;
-    readonly message: string;
+export function resolveEntryInstanceControlPermissions(input: {
+    readonly configured?: Pick<ControlInstanceConfig, "enabled" | "security">;
+    readonly fallbackMounts?: readonly string[];
+    readonly remoteAcl?: readonly string[];
+    readonly runtime?: {
+        readonly config: {
+            readonly controlInstances?: readonly ControlInstanceAdminOperation[];
+            readonly remoteAcl?: readonly string[];
+        };
+    };
+}): readonly ControlInstanceAdminOperation[] {
+    if (input.configured !== undefined) {
+        return input.configured.enabled
+            ? resolveInstanceControlPermissions(input.configured.security)
+            : [];
+    }
+    if (input.runtime !== undefined) {
+        return (
+            input.runtime.config.controlInstances ??
+            resolveInstanceControlPermissions({ remote: input.runtime.config.remoteAcl })
+        );
+    }
+    if (input.fallbackMounts !== undefined) {
+        return input.fallbackMounts as readonly ControlInstanceAdminOperation[];
+    }
+    return input.remoteAcl !== undefined
+        ? resolveInstanceControlPermissions({ remote: input.remoteAcl })
+        : [];
 }
 
 export function validateDelegatedInstanceSecurity(
@@ -113,7 +139,7 @@ export function validateDelegatedInstanceSecurity(
         readonly controlInstances: readonly ControlInstanceAdminOperation[];
         readonly remoteAcl?: readonly string[];
     },
-): DelegatedInstanceSecurityViolation | undefined {
+) {
     let parsed: ReturnType<typeof parseDelegatedInstanceSecurity>;
     try {
         parsed = parseDelegatedInstanceSecurity(security);

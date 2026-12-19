@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-export interface SandboxHandlePoolOptions<T> {
+interface SandboxHandlePoolOptions<T> {
     readonly acceptanceError?: () => Error | undefined;
     readonly closeItem?: (item: T) => Promise<void> | void;
     readonly closeErrorMessage: string;
@@ -73,20 +73,20 @@ export class SandboxHandlePool<T> {
     }
 
     async closeAll(): Promise<void> {
-        this.#cleanup ??= this.#closeAllOnce();
+        this.#cleanup ??= (async () => {
+            const items = [...this.#items.values()];
+            this.#items.clear();
+            if (this.#closeItem === undefined) return;
+            const closeItem = this.#closeItem;
+            const settled = await Promise.allSettled(
+                items.map(async (item) => await closeItem(item)),
+            );
+            const failures = settled.flatMap((result) =>
+                result.status === "rejected" ? [result.reason] : [],
+            );
+            if (failures.length === 1) throw failures[0];
+            if (failures.length > 1) throw new AggregateError(failures, this.#closeErrorMessage);
+        })();
         await this.#cleanup;
-    }
-
-    async #closeAllOnce(): Promise<void> {
-        const items = [...this.#items.values()];
-        this.#items.clear();
-        if (this.#closeItem === undefined) return;
-        const closeItem = this.#closeItem;
-        const settled = await Promise.allSettled(items.map(async (item) => await closeItem(item)));
-        const failures = settled.flatMap((result) =>
-            result.status === "rejected" ? [result.reason] : [],
-        );
-        if (failures.length === 1) throw failures[0];
-        if (failures.length > 1) throw new AggregateError(failures, this.#closeErrorMessage);
     }
 }

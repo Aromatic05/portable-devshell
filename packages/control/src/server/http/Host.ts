@@ -49,7 +49,7 @@ function matches(path: string, target: string, prefix: boolean): boolean {
     );
 }
 
-export function isLoopbackAddress(address: string | undefined): boolean {
+function isLoopbackAddress(address: string | undefined): boolean {
     if (address === undefined) return false;
     return (
         address === "::1" ||

@@ -8,30 +8,14 @@ export interface OperationalOverviewApi {
     read(): Promise<OperationalOverview>;
 }
 
-export interface OperationalOverviewRegistryPort {
-    list(): readonly Instance[];
-}
-
-export interface OperationalOverviewApprovalPort {
-    list(): Promise<readonly OAuthApprovalRequest[]>;
-}
-
-export interface OperationalOverviewInstanceCollectorPort {
-    collect(descriptor: Instance, now: Date): Promise<OperationalOverviewInstanceCollection>;
-}
-
-export interface OperationalOverviewSystemCollectorPort {
-    collect(): Promise<OperationalOverviewSystemCollection>;
-}
-
-export interface OperationalOverviewRuntime extends OperationalOverviewApi {}
-
 export interface OperationalOverviewRuntimeOptions {
-    instanceCollector: OperationalOverviewInstanceCollectorPort;
-    instances: OperationalOverviewRegistryPort;
+    instanceCollector: {
+        collect(descriptor: Instance, now: Date): Promise<OperationalOverviewInstanceCollection>;
+    };
+    instances: { list(): readonly Instance[] };
     now?: () => Date;
-    oauthApprovals?: () => OperationalOverviewApprovalPort | undefined;
+    oauthApprovals?: () => { list(): Promise<readonly OAuthApprovalRequest[]> } | undefined;
     processId?: () => number;
-    systemCollector?: OperationalOverviewSystemCollectorPort;
+    systemCollector?: { collect(): Promise<OperationalOverviewSystemCollection> };
     uptimeSeconds?: () => number;
 }

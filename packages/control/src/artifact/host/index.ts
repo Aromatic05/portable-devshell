@@ -1,17 +1,26 @@
 import { join } from "node:path";
 
-import { createRemoteError, type WorkerArtifactApi } from "@portable-devshell/shared";
+import {
+    createRemoteError,
+    type EffectiveSecurityMode,
+    type WorkerArtifactApi,
+} from "@portable-devshell/shared";
 
 import { artifactBlake3 } from "./Hash.js";
 import { ArtifactHostPayloadStore } from "./PayloadStore.js";
 import { ArtifactHostReceiveStore } from "./ReceiveStore.js";
-import type { ArtifactHostAccessContext, ArtifactHostBridgeOptions } from "./Model.js";
+
+export interface ArtifactHostAccessContext {
+    authorityInstance: string;
+    provider: string;
+    securityMode: EffectiveSecurityMode;
+}
 
 export class ArtifactHostBridge {
     readonly #payloads: ArtifactHostPayloadStore;
     readonly #receives: ArtifactHostReceiveStore;
 
-    constructor(options: ArtifactHostBridgeOptions) {
+    constructor(options: { homeDirectory: string; storageDir: string }) {
         this.#payloads = new ArtifactHostPayloadStore({
             homeDirectory: options.homeDirectory,
             root: join(options.storageDir, "payloads"),
@@ -28,46 +37,30 @@ export class ArtifactHostBridge {
     }
 
     endpointFor(context: ArtifactHostAccessContext): WorkerArtifactApi {
+        const unsupported = (message: string): Promise<never> =>
+            Promise.reject(
+                createRemoteError({
+                    code: "artifact.hostHandleUnsupported",
+                    message,
+                    retryable: false,
+                }),
+            );
+        const directoryUnsupported = () =>
+            unsupported("Directory Artifacts require a Worker instance.");
         return {
-            commitDirectory: async () => {
-                throw createRemoteError({
-                    code: "artifact.hostHandleUnsupported",
-                    message: "Directory Artifacts require a Worker instance.",
-                    retryable: false,
-                });
-            },
-            inspectDirectory: async () => {
-                throw createRemoteError({
-                    code: "artifact.hostHandleUnsupported",
-                    message: "Directory Artifacts require a Worker instance.",
-                    retryable: false,
-                });
-            },
-            listDirectories: async () => {
-                throw createRemoteError({
-                    code: "artifact.hostHandleUnsupported",
-                    message: "Directory Artifacts require a Worker instance.",
-                    retryable: false,
-                });
-            },
-            retainText: async () => {
-                throw createRemoteError({
-                    code: "artifact.hostHandleUnsupported",
-                    message: "Retained tool-result text requires a Worker instance.",
-                    retryable: false,
-                });
-            },
+            commitDirectory: directoryUnsupported,
+            inspectDirectory: directoryUnsupported,
+            listDirectories: directoryUnsupported,
+            retainText: () => unsupported("Retained tool-result text requires a Worker instance."),
             abortArtifactReceive: async (receiveId) => await this.#receives.abort(receiveId),
             beginArtifactReceive: async (input) => await this.#receives.begin(input),
             closeArtifactPayload: async (payloadId) => await this.#payloads.close(payloadId),
             finishArtifactReceive: async (receiveId) => await this.#receives.finish(receiveId),
             openArtifactPayload: async (input) => {
                 if ("handle" in input && input.handle !== undefined) {
-                    throw createRemoteError({
-                        code: "artifact.hostHandleUnsupported",
-                        message: "Artifact handles cannot use the host pseudo-instance.",
-                        retryable: false,
-                    });
+                    return await unsupported(
+                        "Artifact handles cannot use the host pseudo-instance.",
+                    );
                 }
                 if (!("path" in input) || input.path === undefined) {
                     throw createRemoteError({
@@ -93,5 +86,3 @@ export class ArtifactHostBridge {
         return await artifactBlake3(bytes);
     }
 }
-
-export type { ArtifactHostAccessContext, ArtifactHostBridgeOptions } from "./Model.js";
