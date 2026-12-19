@@ -68,6 +68,9 @@ export interface ObjectSubscribeOptions {
     readonly as?: string;
     readonly fromRevision?: number;
     readonly fromSeq?: number;
+    readonly level?: string;
+    readonly limit?: number;
+    readonly type?: string;
     readonly uuid?: string;
 }
 
@@ -140,6 +143,9 @@ export function createObjectClient(endpoint: Endpoint): ObjectClient {
                     ? {}
                     : { fromRevision: options.fromRevision }),
                 ...(options?.fromSeq === undefined ? {} : { fromSeq: options.fromSeq }),
+                ...(options?.level === undefined ? {} : { level: options.level }),
+                ...(options?.limit === undefined ? {} : { limit: options.limit }),
+                ...(options?.type === undefined ? {} : { type: options.type }),
                 ...(options?.uuid === undefined ? {} : { uuid: options.uuid }),
                 path,
             }),

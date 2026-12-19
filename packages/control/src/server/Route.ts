@@ -292,6 +292,7 @@ export class ControlRouteRegistry {
                 options.config,
                 options.configRegistry,
                 options.instanceLoadFailures,
+                objectCore.registry,
             ),
             createInstanceConfigControlObject({
                 configuredInstances: options.configuredInstances,

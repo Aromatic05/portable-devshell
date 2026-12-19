@@ -1,10 +1,12 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import {
     ControlPathHome,
     CONTROL_PROTOCOL_RANGE,
     Endpoint,
+    Errors,
     Rpc,
     connectControlChannel,
     controlErrorCodes,
@@ -18,6 +20,7 @@ import {
     resolveEffectiveInstanceId,
     resolveInstanceControlPermissions,
     resolveRemoteInstanceAcl,
+    type JsonValue,
 } from "@portable-devshell/shared";
 import {
     objects as capabilityObjectPoint,
@@ -59,6 +62,7 @@ import {
     buildCapabilityObjectDefinition,
     createCodeRuntime,
     createObjectCore,
+    parseWorkerMethod,
     registerEventStreams,
     resolveConfiguredInstanceObjectId,
 } from "./object/Public.js";
@@ -390,7 +394,11 @@ export class ControlFactory {
             syncConfigInstanceNodes();
             const reloadConfig = async () =>
                 await configMutationRunner.runExclusive(async () => {
-                    await options.config.load(options.homeDirectory);
+                    const previous = getConfig();
+                    const pending = options.config.restartRequired;
+                    const next = await options.config.load(options.homeDirectory);
+                    if (pending || !isDeepStrictEqual(previous, next))
+                        options.config.markRestartRequired();
                     syncConfigInstanceNodes();
                     syncInstancesNow();
                     objectCore.registry.notify(
@@ -723,12 +731,18 @@ export class ControlFactory {
                 disposeCapabilityHandlers?.();
                 disposeCapabilityHandlers = undefined;
             });
+            const { dispatcher } = objectCore;
             const mountedInstCaps = new Map<string, string>();
             const mountedCtrlCaps = new Map<string, string>();
+            const workerHandlers: (() => void)[] = [];
+            objectCoreCleanups.push(() => {
+                for (const dispose of workerHandlers.splice(0)) dispose();
+            });
             const syncCapabilitiesNow = () => {
                 disposeCapabilityHandlers?.();
+                for (const dispose of workerHandlers.splice(0)) dispose();
                 disposeCapabilityHandlers = syncCapabilityObjectHandlers({
-                    dispatcher: objectCore.dispatcher,
+                    dispatcher,
                     extensions,
                     isExtensionEnabled: isExtensionEnabledOnInstance,
                     resolveInstanceId: resolveConfiguredInstanceId,
@@ -767,6 +781,79 @@ export class ControlFactory {
                         objectCore.registry.upsertControlObject(objectId, def.id, "active");
                     }
                 }
+                for (const inst of configured) {
+                    const instanceId = resolveConfiguredInstanceObjectId(inst);
+                    if (!objectCore.registry.getInstanceById(instanceId)) continue;
+                    const grouped = new Map<
+                        string,
+                        Array<{
+                            method: string;
+                            tool: ReturnType<typeof toolRegistry.list>[number]["definition"];
+                        }>
+                    >();
+                    for (const { definition } of toolRegistry.list(inst.name, {
+                        includeDisabledMcp: true,
+                    })) {
+                        const parsed = parseWorkerMethod(definition.name);
+                        if (!parsed) continue;
+                        const { namespace: ns, method } = parsed;
+                        const list = grouped.get(ns) ?? [];
+                        list.push({ method, tool: definition });
+                        grouped.set(ns, list);
+                    }
+                    const tools = createToolTransport(internalEndpoint, inst.name);
+                    for (const [ns, items] of grouped) {
+                        const capabilityId = `worker.${ns}`;
+                        const defId = `${capabilityId}.${instanceId}`;
+                        const def = {
+                            id: defId,
+                            kind: "capability" as const,
+                            methods: items.map(({ method, tool }) => ({
+                                inputSchema: tool.inputSchema as JsonValue,
+                                mutating: tool.requiredCapabilities?.some(
+                                    (c) => c === "write" || c === "execute" || c === "manage",
+                                ),
+                                name: method,
+                                requiresWorkspace: true,
+                                summary: tool.description,
+                                visibility: "context" as const,
+                            })),
+                            scope: "instance" as const,
+                        };
+                        const curDef = objectCore.registry.getDefinition(defId);
+                        if (!curDef || JSON.stringify(curDef) !== JSON.stringify(def))
+                            objectCore.registry.registerDefinition(def);
+                        workerHandlers.push(
+                            dispatcher.registerHandler(defId, async (node, method, input, ctx) => {
+                                const space = ctx.principal.effectiveSpace;
+                                const ctxId =
+                                    space.kind === "context" && !space.stateless
+                                        ? space.ctxId
+                                        : undefined;
+                                const env = contexts.api.registry;
+                                const workspace = ctxId
+                                    ? (await env.resolveEnvironment(ctxId, inst.name))?.workspace
+                                    : node.workspace;
+                                const name = `${ns}_${method}`;
+                                if (!workspace)
+                                    throw Errors.invalidTarget(
+                                        `Worker tool ${name} requires a workspace.`,
+                                    );
+                                return tools.callStreaming(name, input ?? {}, workspace, {
+                                    ctxId,
+                                    signal: ctx.signal,
+                                });
+                            }),
+                        );
+                        nextInst.set(`${instanceId}:${capabilityId}`, defId);
+                        objectCore.registry.upsertCapability({
+                            capabilityId,
+                            definitionId: defId,
+                            instanceId,
+                            status: "active",
+                        });
+                    }
+                }
                 for (const key of mountedInstCaps.keys()) {
                     if (!nextInst.has(key)) {
                         const i = key.indexOf(":");
@@ -794,14 +881,15 @@ export class ControlFactory {
                 if (event.kind === "config") {
                     syncConfigInstanceNodes();
                     contexts.api.registry.syncObjectRegistry?.();
-                    syncCapabilitiesNow();
                     toolRegistry.refreshCatalog?.();
+                    syncCapabilitiesNow();
                 } else if (event.kind === "instance" && event.detail !== undefined) {
                     contexts.api.registry.syncObjectRegistry?.();
                     syncCapabilitiesNow();
                 }
             };
             objectCoreCleanups.push(extensions.onChange(syncCapabilitiesNow));
+            objectCoreCleanups.push(toolRegistry.onCatalogChange(syncCapabilitiesNow));
             const code = createCodeRuntime({
                 config: getConfig,
                 contexts: contexts.api,
@@ -841,9 +929,11 @@ export class ControlFactory {
                 http,
                 config: getConfig,
                 configEditor: {
+                    mutationRunner: configMutationRunner,
                     getConfigView: () => configEditor.getConfigView(),
                     reload: reloadConfig,
                     updateConfig: (params) => configEditor.updateConfig(params),
+                    updateCorePaths: (patch) => configEditor.updateCorePaths(patch),
                     updateMcpConfig: (params) => configEditor.updateMcpConfig(params),
                     updateWebConfig: (params) => configEditor.updateWebConfig(params),
                     validateConfigDraft: (params) => configEditor.validateConfigDraft(params),

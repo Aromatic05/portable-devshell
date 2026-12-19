@@ -6,6 +6,7 @@ import { Errors } from "./Errors.js";
 export type ControlObjectVisibility = "caller" | "context" | "owner" | "public";
 
 export interface ControlObjectMethodDescriptor {
+    readonly maintenanceWhenDisabled?: boolean;
     readonly mutating?: boolean;
     readonly name: string;
     readonly visibility: ControlObjectVisibility;
@@ -36,10 +37,11 @@ export interface ControlObjectMethodSpec {
 }
 
 export interface ControlObjectDefinitionSpec {
+    readonly authorizationMethods?: readonly ControlObjectMethodDescriptor[];
     readonly id: string;
-    readonly kind: "context" | "control";
+    readonly kind: "context" | "control" | "instance-bundle";
     readonly methods: readonly ControlObjectMethodDescriptor[];
-    readonly scope: "context" | "control";
+    readonly scope: "context" | "control" | "instance";
 }
 
 export type ControlObjectDispatchHandler = (
@@ -89,21 +91,19 @@ export const ControlObject = Object.freeze({
             spec.definitionId ??
             `control.${spec.objectId.replace(/^\/(?:control\/)?/u, "").replaceAll("/", ".")}`;
         const entries = Object.entries(spec.methods);
-        const descriptors: ControlObjectMethodDescriptor[] = [
-            ...(spec.extraMethods ?? []),
-            ...entries.map(([name, m]) =>
-                Object.freeze({
-                    ...(m.mutating === true ? { mutating: true } : {}),
-                    name,
-                    visibility: m.visibility ?? "owner",
-                }),
-            ),
-        ];
+        const descriptors = entries.map(([name, m]) =>
+            Object.freeze({
+                ...(m.mutating === true ? { mutating: true } : {}),
+                name,
+                visibility: m.visibility ?? "owner",
+            }),
+        );
         const methodMap = new Map<string, ControlObjectMethodHandler>(
             entries.map(([name, m]) => [name, m.handle]),
         );
         return {
             definition: Object.freeze({
+                ...(spec.extraMethods ? { authorizationMethods: spec.extraMethods } : {}),
                 id: definitionId,
                 kind: "control",
                 methods: Object.freeze(descriptors),

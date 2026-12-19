@@ -171,7 +171,10 @@ export class ObjectDispatcher {
         const resolved = this.#resolveTarget(principal, path);
         if (!resolved.ok) return { ...resolved.decision, method };
         trace?.push("space", "path");
-        return this.#evaluateMethod(principal, resolved.handle, method, trace);
+        const operation = this.#registry
+            .getDefinition(resolved.handle.definitionId)
+            ?.authorizationMethods?.find((m) => m.name === method);
+        return this.#evaluateMethod(principal, resolved.handle, method, trace, operation);
     }
     recordAudit(principal: Principal, path: string, method: string, decision: AuthDecision): void {
         this.#audit(principal, decision, path, method, decision.targetUuid);
@@ -364,7 +367,7 @@ export class ObjectDispatcher {
     ): ResolveResult {
         if (parsed.kind === "control") {
             const mount = view.controlObjects.get(parsed.objectId);
-            if (!mount || (mount.object.status !== "active" && mount.object.status !== "error")) {
+            if (!mount) {
                 return fail(
                     principal.effectiveSpace.kind !== "root"
                         ? this.#deny(
@@ -728,7 +731,7 @@ const mkControlHandle = (
     freezeCompact<ObjectHandle>({
         allowedMethods: mount.allowedMethods,
         definitionId: mount.object.definitionId,
-        disabledMaintenanceFacet: mount.object.status === "error" || undefined,
+        disabledMaintenanceFacet: mount.object.status !== "active" || undefined,
         kind: "control",
         objectId: mount.object.objectId,
         path,

@@ -10,7 +10,9 @@ import {
     createObjectCore,
     createObjectRouteModule,
     registerControlObjects,
+    registerEventStreams,
 } from "../../../src/object/Public.js";
+import { OWNER } from "./ObjectTestHarness.js";
 import type { ConfigDomainSchemaProvider } from "../../../src/config/Api.js";
 import {
     createConfigControlObject,
@@ -23,14 +25,14 @@ function createTestSchemaRegistry(): ConfigDomainSchemaProvider {
         {
             exports: { enabled: "read" },
             id: "ext.demo",
-            owner: { extensionId: "demo", kind: "extension" },
+            owner: { extensionId: "demo", generation: "gen-1", kind: "extension" },
             schema: {
                 additionalProperties: false,
                 properties: { enabled: { type: "boolean" } },
                 type: "object",
             },
         },
-    ];
+    ] as const;
     return {
         get: (id) => entries.find((e) => e.id === id),
         list: () => entries,
@@ -253,6 +255,17 @@ test("stream replay detects eviction, rejects replaced UUID, and closes on revoc
         },
     } as never;
 
+    const invalid = { limit: 0, path };
+    await assert.rejects(
+        async () =>
+            await subscribe(
+                stream,
+                { id: "invalid", name: "subscribe", payload: invalid },
+                makeContext("local-owner"),
+            ),
+        { code: controlErrorCodes.invalidTarget },
+    );
+    assert.deepEqual(frames, []);
     const open = () =>
         subscribe(
             stream,
@@ -277,4 +290,18 @@ test("stream replay detects eviction, rejects replaced UUID, and closes on revoc
     });
     core.registry.stream(path, "events", "replacement", quota);
     await assert.rejects(async () => await open(), /matching UUID/);
+});
+
+test("stream pagination requires the seed UUID and returns the preceding page in order", async (t) => {
+    const core = createObjectCore();
+    t.after(() => core.dispose());
+    const path = "/debug/events";
+    const stream = registerEventStreams(core)(path);
+    for (const type of ["first", "second", "third"]) stream.append(type, "info", null);
+    const { uuid, events } = stream.read({ limit: 1 });
+    const cursor = { beforeSeq: events[0]!.seq, limit: 2 };
+    const read = (input: JsonValue) => core.dispatcher.invoke(OWNER, path, "read", input);
+    await assert.rejects(read(cursor), /Stream identity changed/u);
+    await assert.rejects(read({ limit: 0 }), { code: controlErrorCodes.invalidTarget });
+    assert.deepEqual(await read({ ...cursor, uuid }), stream.read({ fromSeq: 1, limit: 2 }));
 });

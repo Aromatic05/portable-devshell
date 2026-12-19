@@ -47,7 +47,7 @@ export {
 } from "./route/ObjectRoute.js";
 export { createCodeRouteModule } from "./route/CodeRoute.js";
 export { installCodeTools } from "./sandbox/Tool.js";
-export { buildCapabilityObjectDefinition } from "./route/Providers.js";
+export { buildCapabilityObjectDefinition, parseWorkerMethod } from "./route/Providers.js";
 
 const m = (
     name: string,
@@ -76,6 +76,7 @@ export const BUILTIN_CONTEXT_DEFINITION: ObjectDefinition = Object.freeze({
     id: "context",
     kind: "context",
     methods: Object.freeze([
+        m("get", "caller"),
         m("info", "caller"),
         m("attach", "context", true),
         m("mask", "context", true),

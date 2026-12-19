@@ -754,6 +754,12 @@ export function createControlCodeObjectProvider(options: {
 }
 
 const RESERVED_TOOL_NAMESPACES = new Set(["code", "environ", "mcpapp", "workspace"]);
+export function parseWorkerMethod(name: string) {
+    const match = /^([a-z][a-zA-Z0-9]*)_([a-zA-Z][a-zA-Z0-9_]*)$/u.exec(name);
+    if (!match || RESERVED_TOOL_NAMESPACES.has(match[1]!)) return undefined;
+    return { namespace: match[1]!, method: match[2]! };
+}
+
 const OPEN_OBJECT_SCHEMA: JsonValue = { additionalProperties: true, type: "object" };
 type ToolBucketMap = Map<
     string,
@@ -851,16 +857,9 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
     ): ToolBucketMap {
         const result: ToolBucketMap = new Map();
         for (const { definition } of entries) {
-            const sep = definition.name.indexOf("_");
-            if (sep <= 0 || sep === definition.name.length - 1) continue;
-            const namespace = definition.name.slice(0, sep);
-            const method = definition.name.slice(sep + 1);
-            if (
-                !/^[a-z][a-zA-Z0-9]*$/u.test(namespace) ||
-                !/^[a-zA-Z][a-zA-Z0-9_]*$/u.test(method) ||
-                RESERVED_TOOL_NAMESPACES.has(namespace)
-            )
-                continue;
+            const parsed = parseWorkerMethod(definition.name);
+            if (!parsed) continue;
+            const { namespace, method } = parsed;
             let bucket = result.get(namespace);
             if (!bucket) {
                 bucket = {
@@ -983,7 +982,8 @@ export function buildCapabilityObjectDefinition(
 }
 
 const isCapDef = (def: ObjectDefinition): boolean =>
-    def.kind === "capability" || (def.kind === "control" && def.extensionId !== undefined);
+    (def.kind === "capability" && !def.id.startsWith("worker.")) ||
+    (def.kind === "control" && def.extensionId !== undefined);
 
 export function createObjectCoreCapabilityProvider(
     objectCore: ObjectCoreRuntime,

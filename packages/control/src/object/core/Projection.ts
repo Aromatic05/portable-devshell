@@ -78,7 +78,12 @@ export class SpaceProjection {
     #projectRoot(space: Extract<EffectiveSpace, { kind: "root" }>): ProjectedSpaceView {
         const controlObjects = new Map<string, ProjectedControlMount>();
         for (const obj of this.#registry.listControlObjects()) {
-            if (obj.status === "active" || obj.status === "error") {
+            if (
+                obj.status === "active" ||
+                obj.status === "error" ||
+                (obj.status === "disabled" &&
+                    hasMaintenanceMethod(this.#registry.getDefinition(obj.definitionId)))
+            ) {
                 controlObjects.set(obj.objectId, { object: obj });
             }
         }

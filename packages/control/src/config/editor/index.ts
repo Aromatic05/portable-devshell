@@ -5,6 +5,7 @@ import {
     normalizeConfigDraft,
     normalizeConfigGlobalDraft,
     parseConfigDraft,
+    parseConfigGlobalDraft,
     parseConfigUpdateMcpRequest,
     parseConfigUpdateWebRequest,
     toConfigView,
@@ -66,6 +67,12 @@ export class ConfigEditorCoordinator {
                     throw new TypeError(`Core Config domain ${parsed.domain} is not an object.`);
                 }
                 setConfigPathValue(domain as Record<string, JsonValue>, parsed.segments, value);
+            }
+            if (next.network !== undefined) {
+                next.network = this.#engine.readInput(() => {
+                    const { network } = parseConfigGlobalDraft({ network: next.network });
+                    return normalizeConfigGlobalDraft({ mcp: next.mcp, network }).network;
+                });
             }
             const validated = this.#engine.validateConfig(next);
             const mcpChanged = diffConfigPaths(previous.mcp, validated.mcp, "mcp").length > 0;
