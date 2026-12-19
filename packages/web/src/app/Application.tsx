@@ -18,6 +18,7 @@ import { Overview } from "../view/page/Overview.js";
 import { Goals } from "../view/page/Goals.js";
 import { ExtensionPage } from "../view/page/Extension.js";
 import { ExtensionsManagerPage } from "../view/page/Extensions.js";
+import { ExplorerPage } from "../view/page/explorer/Page.js";
 import { TerminalPage } from "../view/page/terminal/Page.js";
 import { DevicePage } from "../view/page/Device.js";
 import { getAndroidHost, useAndroidBridgeController } from "./android/Bridge.js";
@@ -102,7 +103,7 @@ function ApplicationBody({
     const [copiedDiagnostics, setCopiedDiagnostics] = useState(false);
 
     useEffect(() => {
-        if (route.page === "overview" || route.page === "instances") {
+        if (route.page === "overview" || route.page === "instances" || route.page === "explorer") {
             domains.overview.start();
             domains.overview.scheduleRefresh(0);
         } else {
@@ -430,6 +431,9 @@ function ApplicationBody({
                     <Messages navigate={navigate} route={route} store={store} />
                 ) : null}
                 {route.page === "goals" ? <Goals /> : null}
+                {route.page === "explorer" ? (
+                    <ExplorerPage disabled={interactionDisabled} route={route} />
+                ) : null}
                 {route.page === "device" ? (
                     <DevicePage
                         authMode={authMode}
@@ -480,6 +484,7 @@ function transportLinkTitle(link: BrowserTransportLinkInfo): string {
 const pageLabels: Record<WebRoute["page"], string> = {
     audit: "Audit",
     device: "Device",
+    explorer: "Explorer",
     extension: "Extension",
     extensions: "Extensions",
     instances: "Instances",

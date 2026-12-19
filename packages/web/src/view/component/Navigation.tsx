@@ -14,6 +14,7 @@ const basePages: Array<{ page: WebPage; label: string }> = [
     { page: "audit", label: "Audit" },
     { page: "goals", label: "Goals" },
     { page: "extensions", label: "Extensions" },
+    { page: "explorer", label: "Explorer" },
 ];
 
 export function PageSwitcher({

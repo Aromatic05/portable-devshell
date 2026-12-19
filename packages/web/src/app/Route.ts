@@ -11,6 +11,7 @@ export const webPages = [
     "audit",
     "goals",
     "extensions",
+    "explorer",
     "device",
 ] as const;
 
@@ -49,6 +50,7 @@ export type WebRoute =
           ctxId?: string;
           callId: string;
       }
+    | { page: "explorer"; path?: string; space?: string }
     | { page: "goals" };
 
 export function pageRoute(page: WebPage): WebRoute {
@@ -98,6 +100,15 @@ export function readHashRoute(hash = window.location.hash): WebRoute {
     const tabParam = searchParams.get("tab");
     if (page === "extensions" && first !== undefined) {
         return { page: "extension", id: first };
+    }
+    if (page === "explorer") {
+        const targetPath = searchParams.get("path") ?? undefined;
+        const space = searchParams.get("space") ?? undefined;
+        return {
+            page,
+            ...(targetPath ? { path: targetPath } : {}),
+            ...(space ? { space } : {}),
+        };
     }
     if (page === "instances") {
         return {
@@ -168,6 +179,13 @@ export function webRouteHref(route: WebRoute): string {
     switch (route.page) {
         case "extension":
             return `#/extensions/${encodeSegment(route.id)}`;
+        case "explorer": {
+            const params = new URLSearchParams();
+            if (route.space) params.set("space", route.space);
+            if (route.path) params.set("path", route.path);
+            const qs = params.toString();
+            return qs ? `#/explorer?${qs}` : "#/explorer";
+        }
         case "instances": {
             const base =
                 route.instance === undefined
