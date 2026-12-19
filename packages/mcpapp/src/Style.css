@@ -67,17 +67,6 @@ body {
     text-align: center;
     padding: 20px 8px;
 }
-.workspace-emblem {
-    width: 42px;
-    height: 42px;
-    display: grid;
-    place-items: center;
-    border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
-    border-radius: 12px;
-    margin-bottom: 14px;
-    font-size: 21px;
-    opacity: 0.65;
-}
 h1 {
     margin: 0;
     font-size: 16px;
@@ -171,17 +160,6 @@ p {
         padding: 20px 24px;
     }
 }
-
-.workspace[data-view="interaction"] {
-    min-height: 140px;
-    gap: 10px;
-}
-.workspace[data-view="interaction"] .workspace-content {
-    padding: 10px 0;
-}
-.workspace[data-view="interaction"] .workspace-emblem {
-    display: none;
-}
 .workspace[data-view="interaction"] .workspace-foot {
     display: none;
 }
@@ -273,8 +251,6 @@ p {
 .toolcall-line strong {
     font-size: 12px;
     white-space: nowrap;
-}
-.toolcall-line strong {
     overflow: hidden;
     text-overflow: ellipsis;
 }
@@ -322,18 +298,8 @@ p {
 }
 .toolcall-expanded {
     min-width: 0;
-    padding: 0 10px 10px;
+    padding: 10px;
     border-top: 1px solid color-mix(in srgb, currentColor 9%, transparent);
-}
-.toolcall-target {
-    color: inherit;
-    font:
-        11px/1.5 ui-monospace,
-        monospace;
-    opacity: 0.75;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    max-width: unset;
 }
 .toolcall-result-text {
     overflow: auto;
@@ -346,9 +312,6 @@ p {
     border-radius: 7px;
     padding: 10px;
     background: color-mix(in srgb, currentColor 4%, transparent);
-}
-.toolcall-expanded {
-    padding: 10px;
 }
 .toolcall-expanded .tc-summary {
     margin-top: 9px;
@@ -501,9 +464,7 @@ p {
     font-weight: 700;
 }
 .tc-file,
-.tc-pane,
-.tc-edit-operation,
-.tc-checkpoint {
+.tc-edit-operation {
     display: grid;
     gap: 7px;
     min-width: 0;
@@ -530,11 +491,6 @@ p {
     font:
         10px ui-monospace,
         monospace;
-}
-.tc-section-title {
-    margin: 0;
-    font-size: 11px;
-    font-weight: 700;
 }
 .tc-code {
     display: grid;
@@ -709,44 +665,9 @@ p {
 .tc-tree-file {
     opacity: 0.85;
 }
-.tc-progress {
-    height: 5px;
-    border-radius: 6px;
-    overflow: hidden;
-    background: color-mix(in srgb, currentColor 12%, transparent);
-}
-.tc-progress span {
-    display: block;
-    height: 100%;
-    background: #16875d;
-}
-.tc-task-status {
-    border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
-    border-radius: 5px;
-    font:
-        10px ui-monospace,
-        monospace;
-    padding: 3px 6px;
-}
-.tc-task-status[data-tone="done"] {
-    color: #16875d;
-}
-.tc-task-status[data-tone="failed"] {
-    color: #c4514b;
-}
-.tc-task-status[data-tone="running"] {
-    color: #b68a3b;
-}
-.tc-pane-list,
 .tc-files {
     display: grid;
     gap: 8px;
-}
-.tc-checkpoint p {
-    max-width: unset;
-    margin: 0;
-    font-size: 11px;
-    white-space: pre-wrap;
 }
 .tc-report {
     font-size: 11px;
@@ -944,8 +865,7 @@ p {
     gap: 8px;
 }
 .dashboard-empty,
-.dashboard-notice,
-.dashboard-help {
+.dashboard-notice {
     margin: 0;
     max-width: unset;
     text-align: left;
@@ -954,10 +874,6 @@ p {
     border: 1px solid color-mix(in srgb, #c89136 35%, transparent);
     border-radius: 8px;
     padding: 10px;
-}
-.dashboard-help {
-    border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
-    padding-top: 12px;
 }
 .workspace-landing {
     display: grid;
@@ -1036,102 +952,17 @@ p {
         font-size: 9px;
     }
 }
-.dashboard-activity-head,
-.activity-card-head {
+.dashboard-activity-head {
     display: flex;
     align-items: center;
     gap: 11px;
-}
-.dashboard-activity-head {
     justify-content: space-between;
 }
 .dashboard-activity-head h2 {
     margin: 0;
 }
-.activity-card-head .activity-entry {
-    flex: 1;
-}
-.activity-purpose,
-.activity-summary {
-    margin: 0;
-    max-width: none;
-    text-align: left;
-    font-size: 11px;
-}
-.activity-purpose {
-    font-weight: 550;
-    opacity: 0.9;
-}
-.activity-summary {
-    opacity: 0.66;
-    font-family: ui-monospace, monospace;
-}
-.activity-target {
-    font:
-        11px/1.5 ui-monospace,
-        monospace;
-    opacity: 0.85;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-}
-.dashboard-timeline .activity-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 999px;
-    background: #a1a1aa;
-    flex-shrink: 0;
-}
-.dashboard-timeline li[data-state="completed"] .activity-dot {
-    background: #16875d;
-}
-.dashboard-timeline li[data-state="failed"] .activity-dot,
-.dashboard-timeline li[data-state="denied"] .activity-dot {
-    background: #b55e54;
-}
-.dashboard-timeline li[data-state="running"] .activity-dot,
-.dashboard-timeline li[data-state="queued"] .activity-dot {
-    background: #b68a3b;
-}
-.dashboard-timeline .activity-entry {
-    display: grid;
-    flex: 1;
-    min-width: 0;
-    gap: 3px;
-}
-.dashboard-timeline .activity-entry strong {
-    font-size: 12px;
-    overflow-wrap: anywhere;
-}
-.dashboard-timeline .activity-entry span,
 .dashboard-timeline time {
     font-size: 10px;
     opacity: 0.65;
     white-space: nowrap;
-}
-
-.toolcall-purpose {
-    margin: 8px 0 4px;
-    font-size: 11px;
-    font-weight: 550;
-    text-align: left;
-    max-width: unset;
-}
-.toolcall-result-summary {
-    margin: 5px 0 0;
-    opacity: 0.58;
-    font:
-        10px ui-monospace,
-        monospace;
-    max-width: unset;
-}
-.toolcall-output-preview {
-    color: inherit;
-    margin: 8px 0 0;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    font:
-        10px/1.45 ui-monospace,
-        monospace;
-    opacity: 0.74;
-    max-width: unset;
 }

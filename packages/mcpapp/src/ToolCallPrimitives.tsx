@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { number, record, redact, safeValue, string } from "./ToolCallModel.js";
+import { number, record, redact, safeValue } from "./ToolCallModel.js";
 
 export function ValueRows({ value, depth = 0 }: { value: unknown; depth?: number }): ReactNode {
     const data = record(safeValue(value));
@@ -316,23 +316,6 @@ export function FileTree({
             )}
             {entries.length > 180 && <div className="tc-limit">Showing first 180 entries</div>}
         </div>
-    );
-}
-
-export function TaskState({ status }: { status: unknown }): ReactNode {
-    const state = string(status) ?? "unknown";
-    const tone =
-        state === "completed" || state === "0"
-            ? "done"
-            : state === "failed" || (/^\d+$/u.test(state) && state !== "0")
-              ? "failed"
-              : state === "running" || state === "in_progress"
-                ? "running"
-                : "other";
-    return (
-        <span className="tc-task-status" data-tone={tone}>
-            {state.replaceAll("_", " ")}
-        </span>
     );
 }
 

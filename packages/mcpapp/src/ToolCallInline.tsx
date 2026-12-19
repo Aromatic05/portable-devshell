@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useToolCallDisplay } from "./Preferences.js";
+import { record } from "./ToolCallModel.js";
 import {
     ToolCallCard,
     readToolCallResult,
@@ -179,10 +180,4 @@ function outputImageRefs(output: unknown): string[] {
 
 function sameRefList(left: readonly string[], right: readonly string[]): boolean {
     return left.length === right.length && left.every((value, index) => value === right[index]);
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? (value as Record<string, unknown>)
-        : undefined;
 }

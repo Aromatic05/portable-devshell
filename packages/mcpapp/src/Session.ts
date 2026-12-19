@@ -1,3 +1,5 @@
+import { record } from "./ToolCallModel.js";
+
 export interface McpAppSession {
     ctxId: string;
     token: string;
@@ -64,82 +66,57 @@ export function restoreMcpAppSession(): McpAppSession | undefined {
 /** Prevents a Host iframe remount from reopening a dismissed fullscreen
  * Workspace. An explicit mcpapp_open creates a fresh UI presentation.
  */
+interface OpenAiWidgetHost {
+    widgetState?: Record<string, unknown>;
+    setWidgetState?: (state: unknown) => void;
+}
+
+function openaiHost(): OpenAiWidgetHost | undefined {
+    if (typeof window === "undefined") return undefined;
+    return (window as Window & { openai?: OpenAiWidgetHost }).openai;
+}
+
+function updatePrivateContent(
+    transform: (current: Record<string, unknown>) => Record<string, unknown>,
+): void {
+    const openai = openaiHost();
+    if (!openai?.setWidgetState) return;
+    const current = openai.widgetState ?? {};
+    openai.setWidgetState({
+        modelContent: current.modelContent ?? null,
+        privateContent: transform(record(current.privateContent) ?? {}),
+        imageIds: Array.isArray(current.imageIds) ? current.imageIds : [],
+    });
+}
+
 export function hasMcpAppFullscreenClaim(ctxId: string): boolean {
-    if (typeof window === "undefined") return false;
-    const openai = (
-        window as Window & {
-            openai?: {
-                widgetState?: { privateContent?: unknown };
-            };
-        }
-    ).openai;
-    return record(openai?.widgetState?.privateContent)?.portableDevshellFullscreenClaim === ctxId;
+    return (
+        record(openaiHost()?.widgetState?.privateContent)?.portableDevshellFullscreenClaim === ctxId
+    );
 }
 
 export function saveMcpAppFullscreenClaim(ctxId: string): void {
-    const openai = (
-        window as Window & {
-            openai?: {
-                widgetState?: Record<string, unknown>;
-                setWidgetState?: (state: unknown) => void;
-            };
-        }
-    ).openai;
-    if (!openai?.setWidgetState) return;
-    const current = openai.widgetState ?? {};
-    const privateContent = record(current.privateContent) ?? {};
-    openai.setWidgetState({
-        modelContent: current.modelContent ?? null,
-        privateContent: { ...privateContent, portableDevshellFullscreenClaim: ctxId },
-        imageIds: Array.isArray(current.imageIds) ? current.imageIds : [],
-    });
+    updatePrivateContent((privateContent) => ({
+        ...privateContent,
+        portableDevshellFullscreenClaim: ctxId,
+    }));
 }
 
 export function saveMcpAppSession(session: McpAppSession): void {
-    const openai = (
-        window as Window & {
-            openai?: {
-                widgetState?: Record<string, unknown>;
-                setWidgetState?: (state: unknown) => void;
-            };
-        }
-    ).openai;
-    if (!openai?.setWidgetState) return;
-    const current = openai.widgetState ?? {};
-    const privateContent = record(current.privateContent) ?? {};
-    openai.setWidgetState({
-        modelContent: current.modelContent ?? null,
-        privateContent: { ...privateContent, portableDevshellMcpApp: session },
-        imageIds: Array.isArray(current.imageIds) ? current.imageIds : [],
-    });
+    updatePrivateContent((privateContent) => ({
+        ...privateContent,
+        portableDevshellMcpApp: session,
+    }));
 }
 
 export function clearMcpAppSession(): void {
-    const openai = (
-        window as Window & {
-            openai?: {
-                widgetState?: Record<string, unknown>;
-                setWidgetState?: (state: unknown) => void;
-            };
-        }
-    ).openai;
-    if (!openai?.setWidgetState) return;
-    const current = openai.widgetState ?? {};
-    const {
-        portableDevshellMcpApp: _capability,
-        portableDevshellFullscreenClaim: _claim,
-        portableDevshellPiPClaim: _legacyClaim,
-        ...privateContent
-    } = record(current.privateContent) ?? {};
-    openai.setWidgetState({
-        modelContent: current.modelContent ?? null,
-        privateContent,
-        imageIds: Array.isArray(current.imageIds) ? current.imageIds : [],
+    updatePrivateContent((current) => {
+        const {
+            portableDevshellMcpApp: _capability,
+            portableDevshellFullscreenClaim: _claim,
+            portableDevshellPiPClaim: _legacyClaim,
+            ...privateContent
+        } = current;
+        return privateContent;
     });
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? (value as Record<string, unknown>)
-        : undefined;
 }
