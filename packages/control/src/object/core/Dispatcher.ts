@@ -47,14 +47,6 @@ export interface ObjectInvokeOptions {
     readonly signal?: AbortSignal;
     readonly workspace?: string;
 }
-export interface ObjectDispatcherOptions {
-    readonly onAuthAudit?: (event: ObjectAuthAuditEvent) => void;
-    readonly projection: SpaceProjection;
-    readonly registry: ObjectRegistry;
-}
-export type CapabilityMethodAccessResult =
-    | { readonly allowed: true }
-    | { readonly allowed: false; readonly layer: "status" | "visibility"; readonly reason: string };
 
 export function evaluateCapabilityMethodAccess(input: {
     readonly enabled: boolean;
@@ -64,7 +56,13 @@ export function evaluateCapabilityMethodAccess(input: {
         readonly name?: string;
         readonly visibility?: string;
     };
-}): CapabilityMethodAccessResult {
+}):
+    | { readonly allowed: true }
+    | {
+          readonly allowed: false;
+          readonly layer: "status" | "visibility";
+          readonly reason: string;
+      } {
     if (input.method?.visibility === "owner" && !input.isOwner)
         return {
             allowed: false,
@@ -106,7 +104,7 @@ const notFound = (
     code: ObjectErrorCode = "object.notFound",
 ): AuthDecision => Input.compact<AuthDecision>({ allowed: false, code, layer, reason, ...extra });
 
-export interface ObjectHandleOps {
+interface ObjectHandleOps {
     close?(handleId: string): Promise<void>;
     invoke(
         handleId: string,
@@ -125,7 +123,11 @@ export class ObjectDispatcher {
     readonly #streamHandlers = new Map<string, ObjectStreamHandler>();
     readonly #handleOps = new Map<string, ObjectHandleOps>();
 
-    constructor(options: ObjectDispatcherOptions) {
+    constructor(options: {
+        readonly onAuthAudit?: (event: ObjectAuthAuditEvent) => void;
+        readonly projection: SpaceProjection;
+        readonly registry: ObjectRegistry;
+    }) {
         this.#registry = options.registry;
         this.#projection = options.projection;
         this.#onAuthAudit = options.onAuthAudit;

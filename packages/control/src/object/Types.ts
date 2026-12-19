@@ -12,11 +12,9 @@ import {
 export const CONTROL_ROOT_UUID = "00000000-0000-4000-8000-000000000001";
 export const DEVSHELL_CONTEXT_NAMESPACE = "6ba7b814-9dad-11d1-80b4-00c04fd430c8";
 
-export type DevObjectKind = "capability" | "context" | "control" | "instance-bundle";
+type DevObjectKind = "capability" | "context" | "control" | "instance-bundle";
 export type { DevObjectStatus, TreeNodeKind };
-export type ObjectVisibility = "caller" | "context" | "owner" | "public";
-export type ObjectAudience = "human" | "model";
-export type OwnerChannel = "bearer-token" | "local-socket" | "oauth2" | "pair-code" | "web-session";
+type ObjectAudience = "human" | "model";
 export type ObjectErrorCode =
     "object.invalidPath" | "object.invalidTarget" | "object.notFound" | "object.permissionDenied";
 export type AuthDecisionLayer =
@@ -33,7 +31,12 @@ export type AuthDecisionLayer =
     | "visibility";
 
 export type Actor =
-    | { readonly channel: OwnerChannel; readonly kind: "owner"; readonly subjectId: string }
+    | {
+          readonly channel:
+              "bearer-token" | "local-socket" | "oauth2" | "pair-code" | "web-session";
+          readonly kind: "owner";
+          readonly subjectId: string;
+      }
     | {
           readonly entryInstanceId: string;
           readonly entryInstanceName: string;
@@ -112,7 +115,7 @@ export interface ObjectMethodDescriptor {
     readonly outputSchema?: JsonValue;
     readonly requiresWorkspace?: boolean;
     readonly summary?: string;
-    readonly visibility: ObjectVisibility;
+    readonly visibility: "caller" | "context" | "owner" | "public";
 }
 export interface ObjectDefinition {
     readonly callable?: boolean;
@@ -222,7 +225,7 @@ export class ObjectError extends Error {
     }
 }
 
-export interface ObjectInvocationContext {
+interface ObjectInvocationContext {
     readonly decision: AuthDecision;
     readonly portContext?: ControlPortContext;
     readonly principal: Principal;

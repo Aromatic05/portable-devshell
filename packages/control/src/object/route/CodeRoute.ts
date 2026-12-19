@@ -35,7 +35,7 @@ import type {
 import { ownerPrincipalFromControlSubject } from "../Types.js";
 import { parseCodeEvalTimeoutMs } from "../sandbox/ModuleCache.js";
 
-export interface CodeRouteModuleOptions {
+interface CodeRouteModuleOptions {
     readonly contexts?: Pick<ContextApi, "registry">;
     readonly instances?: Pick<InstanceRegistry, "get">;
     readonly objectCore?: ObjectCoreRuntime;

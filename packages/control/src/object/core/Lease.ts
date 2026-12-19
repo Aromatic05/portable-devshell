@@ -9,35 +9,24 @@ import type {
 import { validateMethodCallInput } from "./Projection.js";
 import type { ObjectRegistry, ObjectRegistryChangeEvent } from "./Registry.js";
 
-export type RevocationLeaseState = "active" | "committed" | "notified" | "confirmed-stopped";
-export interface RevocationLeaseDependency {
+type RevocationLeaseState = "active" | "committed" | "notified" | "confirmed-stopped";
+interface RevocationLeaseDependency {
     readonly ctxId?: string;
     readonly extensionIds?: readonly string[];
     readonly instanceIds?: readonly string[];
     readonly policyScope?: boolean;
 }
-export interface RevocationLeaseOptions {
+interface RevocationLeaseOptions {
     readonly dependencies: RevocationLeaseDependency;
     readonly id?: string;
     readonly onRevoke?: (reason: string) => Promise<void> | void;
     readonly revalidate: () => boolean;
     readonly ttlMs?: number;
 }
-export interface RevocationLeaseRenewal {
+interface RevocationLeaseRenewal {
     readonly allowed: boolean;
     readonly expiresAtMs?: number;
     readonly reason?: string;
-}
-export interface RevocationLeaseManagerOptions {
-    readonly defaultTtlMs?: number;
-    readonly now?: () => number;
-}
-export interface RevocationLeaseSummary {
-    readonly dependencies: RevocationLeaseDependency;
-    readonly expiresAtMs: number;
-    readonly id: string;
-    readonly revocationReason?: string;
-    readonly state: RevocationLeaseState;
 }
 export interface RevocationLease {
     readonly expiresAtMs: number;
@@ -179,7 +168,13 @@ export class RevocationLeaseManager {
     #disposed = false;
     #sweeper?: ReturnType<typeof setInterval>;
 
-    constructor(registry: ObjectRegistry, options: RevocationLeaseManagerOptions = {}) {
+    constructor(
+        registry: ObjectRegistry,
+        options: {
+            readonly defaultTtlMs?: number;
+            readonly now?: () => number;
+        } = {},
+    ) {
         this.registry = registry;
         this.#defaultTtlMs = validateTtlMs(options.defaultTtlMs ?? DEFAULT_LEASE_TTL_MS);
         this.#now = options.now ?? (() => Date.now());
@@ -222,7 +217,13 @@ export class RevocationLeaseManager {
     listActive(): readonly RevocationLease[] {
         return [...this.#leases.values()].filter((l) => l.state === "active");
     }
-    list(): RevocationLeaseSummary[] {
+    list(): {
+        readonly dependencies: RevocationLeaseDependency;
+        readonly expiresAtMs: number;
+        readonly id: string;
+        readonly revocationReason?: string;
+        readonly state: RevocationLeaseState;
+    }[] {
         return [...this.#leases.values()].map((lease) => ({
             dependencies: lease.dependencies,
             expiresAtMs: lease.expiresAtMs,
@@ -311,21 +312,6 @@ function matchesDependency(
     return (event.kind === "instance" || event.kind === "capability") && instanceIds.size === 0;
 }
 
-export interface HandleSessionOptions {
-    readonly deadlineMs?: number;
-    readonly parentCallId: string;
-    readonly principal: CodeExecutionPrincipal;
-    readonly remoteAccess?: boolean;
-    readonly revalidateHandle?: (entry: {
-        readonly instance?: string;
-        readonly objectId: string;
-    }) => Promise<CodeObjectDescriptor> | CodeObjectDescriptor;
-    readonly resolveModelInstanceTarget?: (
-        signal: AbortSignal,
-    ) => NonNullable<CodeMethodInvocationContext["resolveInstanceTarget"]>;
-    readonly workingDirectory?: string;
-}
-
 export class HandleSession {
     readonly #handles: Array<{
         readonly descriptor: CodeObjectDescriptor;
@@ -338,7 +324,22 @@ export class HandleSession {
     }> = [];
     #closed = false;
 
-    constructor(private readonly options: HandleSessionOptions) {}
+    constructor(
+        private readonly options: {
+            readonly deadlineMs?: number;
+            readonly parentCallId: string;
+            readonly principal: CodeExecutionPrincipal;
+            readonly remoteAccess?: boolean;
+            readonly revalidateHandle?: (entry: {
+                readonly instance?: string;
+                readonly objectId: string;
+            }) => Promise<CodeObjectDescriptor> | CodeObjectDescriptor;
+            readonly resolveModelInstanceTarget?: (
+                signal: AbortSignal,
+            ) => NonNullable<CodeMethodInvocationContext["resolveInstanceTarget"]>;
+            readonly workingDirectory?: string;
+        },
+    ) {}
 
     buildInvocationContext(o: {
         readonly instance?: string;

@@ -61,30 +61,8 @@ export interface QuickJsHostBridge {
     }): Promise<JsonValue>;
 }
 
-export interface QuickJsEvalInput {
-    readonly bridge: QuickJsHostBridge;
-    readonly filename?: string;
-    readonly limits?: Partial<QuickJsEngineLimits>;
-    readonly onClose?: () => Promise<void>;
-    readonly onLog?: (entry: CodeLogEntry) => void;
-    readonly signal?: AbortSignal;
-    readonly source: string;
-    readonly timeoutDetails?: () => Record<string, JsonValue> | undefined;
-    readonly timeoutMs?: number;
-}
-
-export interface QuickJsEvalOutput {
-    readonly durationMs: number;
-    readonly hasValue: boolean;
-    readonly logs: readonly CodeLogEntry[];
-    readonly toolCalls: number;
-    readonly truncatedLogs: boolean;
-    readonly truncatedValue: boolean;
-    readonly value?: JsonValue;
-}
-
-export const DEFAULT_QUICKJS_SYNC_CPU_MS = 5_000;
-export const DEFAULT_QUICKJS_LIMITS: QuickJsEngineLimits = Object.freeze({
+const DEFAULT_QUICKJS_SYNC_CPU_MS = 5_000;
+const DEFAULT_QUICKJS_LIMITS: QuickJsEngineLimits = Object.freeze({
     defaultTimeoutMs: CODE_EVAL_DEFAULT_TIMEOUT_MS,
     maxConcurrentCalls: 16,
     maxLogBytes: 256 * 1024,
@@ -371,7 +349,25 @@ export class QuickJsEngine {
         return this.#limits;
     }
 
-    async evaluate(input: QuickJsEvalInput): Promise<QuickJsEvalOutput> {
+    async evaluate(input: {
+        readonly bridge: QuickJsHostBridge;
+        readonly filename?: string;
+        readonly limits?: Partial<QuickJsEngineLimits>;
+        readonly onClose?: () => Promise<void>;
+        readonly onLog?: (entry: CodeLogEntry) => void;
+        readonly signal?: AbortSignal;
+        readonly source: string;
+        readonly timeoutDetails?: () => Record<string, JsonValue> | undefined;
+        readonly timeoutMs?: number;
+    }): Promise<{
+        readonly durationMs: number;
+        readonly hasValue: boolean;
+        readonly logs: readonly CodeLogEntry[];
+        readonly toolCalls: number;
+        readonly truncatedLogs: boolean;
+        readonly truncatedValue: boolean;
+        readonly value?: JsonValue;
+    }> {
         const startedAt = Date.now();
         const limits: QuickJsEngineLimits = { ...this.#limits, ...input.limits };
         const timeoutMs = resolveCodeEvalTimeoutMs(input.timeoutMs, limits);

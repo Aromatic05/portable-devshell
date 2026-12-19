@@ -17,7 +17,7 @@ const resolveRef = (
     return { nextSeen, resolved };
 };
 
-export function schemaToTsType(
+function schemaToTsType(
     schema: JsonValue | undefined,
     depth = 0,
     rootSchema: JsonValue | undefined = schema,
@@ -275,10 +275,7 @@ export function emitOverviewDts(objects: readonly CodeObjectDescriptor[], filter
     return lines.join("\n");
 }
 
-export function resolveJsonPointer(
-    root: JsonValue | undefined,
-    pointer: string,
-): JsonValue | undefined {
+function resolveJsonPointer(root: JsonValue | undefined, pointer: string): JsonValue | undefined {
     if (root === undefined || root === null || !pointer.startsWith("#/")) return undefined;
     let cur: JsonValue | undefined = root;
     for (const seg of pointer.slice(2).split("/")) {

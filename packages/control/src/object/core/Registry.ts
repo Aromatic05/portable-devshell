@@ -27,7 +27,7 @@ import {
     type ObjectDefinition,
 } from "../Types.js";
 
-export type ObjectRegistryChangeKind =
+type ObjectRegistryChangeKind =
     | "capability"
     | "config"
     | "context"
@@ -47,37 +47,8 @@ export interface ObjectRegistryChangeEvent {
     readonly revision: number;
     readonly targetUuid?: string;
 }
-export interface ObjectRegistryChangeSlice {
-    readonly changes: readonly ObjectRegistryChangeEvent[];
-    readonly kind: "events" | "gap";
-    readonly latestRevision: number;
-    readonly oldestAvailableRevision: number;
-}
-export interface UpsertInstanceObjectInput {
-    readonly controlMounts?: Readonly<Record<string, readonly string[]>>;
-    readonly enabled: boolean;
-    readonly id: string;
-    readonly name: string;
-    readonly provider: InstanceObjectRecord["provider"];
-    readonly remoteAcl: readonly string[];
-    readonly status?: DevObjectStatus;
-}
-export interface UpsertCapabilityObjectInput {
-    readonly capabilityId: string;
-    readonly definitionId: string;
-    readonly instanceId: string;
-    readonly status?: DevObjectStatus;
-}
-export interface UpsertContextObjectInput {
-    readonly ctxId: string;
-    readonly entryInstanceId: string;
-    readonly maskedInstanceIds?: readonly string[];
-    readonly stateless?: boolean;
-    readonly status?: DevObjectStatus;
-    readonly uuid?: string;
-}
-export type StateBacking = "ephemeral" | "secret-ephemeral" | "sqlite";
-export interface StateNodeOptions {
+type StateBacking = "ephemeral" | "secret-ephemeral" | "sqlite";
+interface StateNodeOptions {
     readonly identity?: string;
     readonly onDispose?: () => void;
     readonly ownerCtxId?: string;
@@ -96,9 +67,6 @@ export interface StateNode<T> {
     get(): T;
     subscribe(listener: (revision: number) => void): () => void;
     update(change: (value: T) => T, status?: DevObjectStatus): Promise<number>;
-}
-export interface ObjectRegistryOptions {
-    readonly historyLimit?: number;
 }
 
 export class ObjectRegistry {
@@ -125,7 +93,12 @@ export class ObjectRegistry {
     #policyEpoch = 1;
     #revision = 0;
 
-    constructor(database = ":memory:", options: ObjectRegistryOptions = {}) {
+    constructor(
+        database = ":memory:",
+        options: {
+            readonly historyLimit?: number;
+        } = {},
+    ) {
         const limit = options.historyLimit ?? 256;
         if (!Number.isSafeInteger(limit) || limit < 1)
             throw new TypeError("ObjectRegistry historyLimit must be a positive integer.");
@@ -177,7 +150,12 @@ export class ObjectRegistry {
         return () => this.#listeners.delete(listener);
     }
 
-    readChangesSince(fromRevision: number): ObjectRegistryChangeSlice {
+    readChangesSince(fromRevision: number): {
+        readonly changes: readonly ObjectRegistryChangeEvent[];
+        readonly kind: "events" | "gap";
+        readonly latestRevision: number;
+        readonly oldestAvailableRevision: number;
+    } {
         const requested = Math.max(1, Math.trunc(fromRevision));
         const oldestAvailableRevision = this.#history[0]?.revision ?? this.#revision + 1;
         const isGap = requested < oldestAvailableRevision || requested > this.#revision + 1;
@@ -512,7 +490,15 @@ export class ObjectRegistry {
         return true;
     }
 
-    upsertInstance(input: UpsertInstanceObjectInput): InstanceObjectRecord {
+    upsertInstance(input: {
+        readonly controlMounts?: Readonly<Record<string, readonly string[]>>;
+        readonly enabled: boolean;
+        readonly id: string;
+        readonly name: string;
+        readonly provider: InstanceObjectRecord["provider"];
+        readonly remoteAcl: readonly string[];
+        readonly status?: DevObjectStatus;
+    }): InstanceObjectRecord {
         const id = normalizeUuid(input.id);
         assertSegment(input.name, "instance name");
         if (input.name === "current") throw new Error('Instance name "current" is reserved.');
@@ -603,7 +589,12 @@ export class ObjectRegistry {
         return true;
     }
 
-    upsertCapability(input: UpsertCapabilityObjectInput): DevObject {
+    upsertCapability(input: {
+        readonly capabilityId: string;
+        readonly definitionId: string;
+        readonly instanceId: string;
+        readonly status?: DevObjectStatus;
+    }): DevObject {
         const instanceId = normalizeUuid(input.instanceId);
         assertSegment(input.capabilityId, "capabilityId");
         const instance = this.#instancesById.get(instanceId);
@@ -704,7 +695,14 @@ export class ObjectRegistry {
             : [];
     }
 
-    upsertContext(input: UpsertContextObjectInput): ContextObjectRecord {
+    upsertContext(input: {
+        readonly ctxId: string;
+        readonly entryInstanceId: string;
+        readonly maskedInstanceIds?: readonly string[];
+        readonly stateless?: boolean;
+        readonly status?: DevObjectStatus;
+        readonly uuid?: string;
+    }): ContextObjectRecord {
         assertSegment(input.ctxId, "ctxId");
         const entryInstanceId = normalizeUuid(input.entryInstanceId);
         const existing = this.#contextsById.get(input.ctxId);

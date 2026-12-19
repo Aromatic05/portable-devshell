@@ -1,20 +1,10 @@
 import type { CodeObjectDescriptor } from "../Api.js";
 import { formatMethodSignature } from "../schema/Emit.js";
 
-export interface CodeBootstrapMethodInfo {
+interface CodeBootstrapMethodInfo {
     readonly name: string;
     readonly requiresWorkspace: boolean;
     readonly signature: string;
-}
-
-export interface CodeBootstrapObjectInfo {
-    readonly callable: boolean;
-    readonly handleMethods?: readonly CodeBootstrapMethodInfo[];
-    readonly id: string;
-    readonly methods: readonly CodeBootstrapMethodInfo[];
-    readonly requiresWorkspace: boolean;
-    readonly scopeLevel: "control" | "instance";
-    readonly summary: string;
 }
 
 export interface CodeBootstrapCatalog {
@@ -22,7 +12,15 @@ export interface CodeBootstrapCatalog {
     readonly activeWorkspace?: string;
     readonly audience: "model" | "native";
     readonly autoRemote?: boolean;
-    readonly objects: readonly CodeBootstrapObjectInfo[];
+    readonly objects: readonly {
+        readonly callable: boolean;
+        readonly handleMethods?: readonly CodeBootstrapMethodInfo[];
+        readonly id: string;
+        readonly methods: readonly CodeBootstrapMethodInfo[];
+        readonly requiresWorkspace: boolean;
+        readonly scopeLevel: "control" | "instance";
+        readonly summary: string;
+    }[];
 }
 
 export function buildBootstrapCatalog(options: {

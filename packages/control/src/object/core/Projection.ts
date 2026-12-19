@@ -53,7 +53,7 @@ export interface ProjectedControlMount {
     readonly object: DevObject;
     readonly permission?: CapabilityPermission;
 }
-export interface ProjectedContextMount {
+interface ProjectedContextMount {
     readonly context: ContextObjectRecord;
     readonly disabledMaintenanceFacet: boolean;
     readonly path: string;

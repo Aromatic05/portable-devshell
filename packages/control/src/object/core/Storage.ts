@@ -15,12 +15,6 @@ export interface StreamEvent {
     readonly seq: number;
     readonly type: string;
 }
-export interface StreamReadOptions {
-    readonly fromSeq?: number;
-    readonly level?: string;
-    readonly limit?: number;
-    readonly type?: string;
-}
 export interface StreamReadResult {
     readonly events: readonly StreamEvent[];
     readonly gap: boolean;
@@ -325,7 +319,14 @@ export class StreamNode {
         return this.read({ limit });
     }
 
-    read(options: StreamReadOptions = {}): StreamReadResult {
+    read(
+        options: {
+            readonly fromSeq?: number;
+            readonly level?: string;
+            readonly limit?: number;
+            readonly type?: string;
+        } = {},
+    ): StreamReadResult {
         if (this.#closed) throw new Error("Removed stream");
         const limit = options.limit ?? 100;
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)

@@ -123,12 +123,6 @@ export function toErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 
-interface ModuleGeneration {
-    readonly ready: Promise<{ module: QuickJSWASMModule; initialBytes: number }>;
-    borrowers: number;
-    discard: boolean;
-}
-
 export interface QuickJsModuleLease {
     readonly module: QuickJSWASMModule;
     release(discard?: boolean): void;
@@ -147,7 +141,11 @@ async function createModule(): Promise<QuickJSWASMModule> {
  */
 export class QuickJsModuleCache {
     readonly #createModule: () => Promise<QuickJSWASMModule>;
-    #current?: ModuleGeneration;
+    #current?: {
+        readonly ready: Promise<{ module: QuickJSWASMModule; initialBytes: number }>;
+        borrowers: number;
+        discard: boolean;
+    };
 
     constructor(factory: () => Promise<QuickJSWASMModule> = createModule) {
         this.#createModule = factory;

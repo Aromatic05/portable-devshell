@@ -27,13 +27,7 @@ export type * from "./core/Lease.js";
 export type * from "./route/ObjectRoute.js";
 export type * from "./route/CodeRoute.js";
 export type * from "./sandbox/TargetRouting.js";
-export type {
-    StreamEvent,
-    StreamNode,
-    StreamReadOptions,
-    StreamReadResult,
-    StreamRetention,
-} from "./core/Storage.js";
+export type { StreamEvent, StreamNode, StreamReadResult, StreamRetention } from "./core/Storage.js";
 
 export interface CreateObjectCoreOptions {
     readonly database?: string;

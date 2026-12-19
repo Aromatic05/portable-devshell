@@ -17,22 +17,6 @@ import type {
     CodeMethodInvocationContext,
 } from "../Api.js";
 
-export interface CodeTargetRoutingOptions {
-    readonly config?: () => ControlConfig;
-    readonly contexts?: ContextApi;
-    readonly instances?: InstanceRegistry;
-}
-
-export interface ResolveTargetWorkspaceOptions {
-    readonly activeInstance?: string;
-    readonly activeWorkspace?: string;
-    readonly principal: CodeExecutionPrincipal;
-    readonly requestedWorkspace?: string;
-    readonly resolvedInstance?: string;
-    readonly signal: AbortSignal;
-    readonly workingDirectory?: string;
-}
-
 export type CodeTargetRouting = ReturnType<typeof createCodeTargetRouting>;
 
 const invalidTarget = (message: string, details: Record<string, JsonValue>) =>
@@ -57,7 +41,13 @@ function normalizeWorkspacePath(value: string): string {
     return norm.length > 1 ? norm.replace(/\/+$/u, "") : norm;
 }
 
-export function createCodeTargetRouting(options: CodeTargetRoutingOptions = {}) {
+export function createCodeTargetRouting(
+    options: {
+        readonly config?: () => ControlConfig;
+        readonly contexts?: ContextApi;
+        readonly instances?: InstanceRegistry;
+    } = {},
+) {
     const { config, contexts, instances } = options;
     const findCfg = (name: string) => config?.().instances.find((item) => item.name === name);
     const hasInstance = (name: string) =>
@@ -223,9 +213,15 @@ export function createCodeTargetRouting(options: CodeTargetRoutingOptions = {}) 
             }
         },
 
-        async resolveTargetWorkspace(
-            o: ResolveTargetWorkspaceOptions,
-        ): Promise<string | undefined> {
+        async resolveTargetWorkspace(o: {
+            readonly activeInstance?: string;
+            readonly activeWorkspace?: string;
+            readonly principal: CodeExecutionPrincipal;
+            readonly requestedWorkspace?: string;
+            readonly resolvedInstance?: string;
+            readonly signal: AbortSignal;
+            readonly workingDirectory?: string;
+        }): Promise<string | undefined> {
             if (
                 o.principal.toolCtxId === statelessMcpContextId &&
                 o.requestedWorkspace !== undefined &&

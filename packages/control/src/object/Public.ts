@@ -46,7 +46,7 @@ export {
 export { createCodeRouteModule } from "./route/CodeRoute.js";
 export { CodeService } from "./sandbox/Eval.js";
 export { createCodeTargetRouting } from "./sandbox/TargetRouting.js";
-export { codeEvalDefinition, codeEvalToolName, installCodeTools } from "./sandbox/Tool.js";
+export { installCodeTools } from "./sandbox/Tool.js";
 export {
     buildCapabilityObjectDefinition,
     createControlCodeObjectProvider,
@@ -58,9 +58,8 @@ export {
     emitObjectDts,
     emitOverviewDts,
     formatMethodSignature,
-    schemaToTsType,
 } from "./schema/Emit.js";
-export { DEFAULT_QUICKJS_LIMITS, QuickJsEngine } from "./sandbox/Engine.js";
+export { QuickJsEngine } from "./sandbox/Engine.js";
 export { QuickJsModuleCache } from "./sandbox/ModuleCache.js";
 
 const m = (

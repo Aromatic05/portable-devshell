@@ -18,14 +18,12 @@ import {
 } from "./ModuleCache.js";
 import { isAbsoluteWorkerPath } from "./TargetRouting.js";
 
-export const codeEvalToolName = "code_eval" as const;
+const codeEvalToolName = "code_eval" as const;
 
 const invalid = (message: string) =>
     createRemoteError({ code: controlErrorCodes.codeEvalInvalid, message, retryable: false });
 
-export function codeEvalDefinition(
-    options: { readonly openaiLarkGrammar?: string } = {},
-): ToolDefinition {
+function codeEvalDefinition(options: { readonly openaiLarkGrammar?: string } = {}): ToolDefinition {
     return {
         _meta: {
             devshell: {

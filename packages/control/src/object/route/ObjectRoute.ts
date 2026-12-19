@@ -31,7 +31,7 @@ import {
     type VisibleObjectEntry,
 } from "../Types.js";
 
-export interface ObjectRouteModuleOptions {
+interface ObjectRouteModuleOptions {
     readonly objectCore: ObjectCoreRuntime;
     readonly resolveDowngradeSpace?: (asSpace: string) => {
         readonly space: Extract<EffectiveSpace, { kind: "context" }>;
@@ -295,7 +295,7 @@ function watchRoot(
     void stream.send({ name: "seed", payload: { revision: registry.revision } }).catch(close);
 }
 
-export interface AttachStreamNodeOptions {
+interface AttachStreamNodeOptions {
     readonly authorize?: () => boolean;
     readonly formatEvent?: (entry: StreamEvent) => {
         readonly payload: JsonValue;
