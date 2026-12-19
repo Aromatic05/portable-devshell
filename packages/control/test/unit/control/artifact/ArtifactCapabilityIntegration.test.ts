@@ -17,12 +17,12 @@ import { createExtensionRuntime } from "../../../../src/extension/index.js";
 import { InstanceRegistry } from "../../../../src/instance/Registry.js";
 import { createTestObjectRegistry } from "../../../support/ObjectRegistry.ts";
 import {
-    CodeService,
     ObjectRegistry,
     buildCapabilityObjectDefinition,
     createObjectCore,
-    createObjectCoreCapabilityProvider,
 } from "../../../../src/object/Public.js";
+import { createObjectCoreCapabilityProvider } from "../../../../src/object/route/Providers.js";
+import { CodeService } from "../../../../src/object/sandbox/Eval.js";
 
 const ARTIFACT_DIST_DIR = fileURLToPath(
     new URL("../../../../../../extensions/artifact/dist/builtin", import.meta.url),

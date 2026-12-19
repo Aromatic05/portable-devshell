@@ -30,12 +30,12 @@ import {
     createControlExtensionSandboxPointRegistry,
 } from "../../../../src/extension/registration/Points.ts";
 import {
-    CodeService,
     buildCapabilityObjectDefinition,
     createObjectCore,
-    createObjectCoreCapabilityProvider,
     ownerPrincipalFromControlSubject,
 } from "../../../../src/object/Public.ts";
+import { createObjectCoreCapabilityProvider } from "../../../../src/object/route/Providers.ts";
+import { CodeService } from "../../../../src/object/sandbox/Eval.ts";
 import { syncTestInstanceCaps, syncTestInstances } from "../../object/ObjectTestHarness.ts";
 import { ToolCallRegistryState } from "../../../../src/toolcall/Registry.ts";
 import { capCtx, deferred } from "./host/SandboxHarness.ts";
@@ -431,8 +431,14 @@ test("CodeExtensionObjectService.owns respects targetInstance, ToolCallRegistry 
         localOwner: false,
         requestId: "r1",
     };
-    assert.equal(codeService.owns("demo", principal, "box-a"), false);
-    assert.equal(codeService.owns("demo", principal, "box-b"), true);
+    assert.equal(
+        codeService.describe(principal, "box-a").some((d) => d.id === "demo"),
+        false,
+    );
+    assert.equal(
+        codeService.describe(principal, "box-b").some((d) => d.id === "demo"),
+        true,
+    );
 
     const toolRegistry = new ToolCallRegistryState({ isExtensionEnabled });
     const uninstall = new McpExtensionService(host, { isExtensionEnabled }).install(toolRegistry);
@@ -569,7 +575,6 @@ test("Code Mode requiresWorkspace overrides (direct + instance handle), async ho
         describe: () => [instDesc],
         describeGlobal: () => [instDesc],
         invoke: async () => ({}),
-        owns: (id) => id === "instance",
     };
     const isExtensionEnabled = () => enabled;
     const codeService = createCapCodeProvider(host, { isExtensionEnabled }).provider;

@@ -9,12 +9,10 @@ import {
 } from "@portable-devshell/shared";
 import type {
     AuthDecisionLayer,
-    DelegationCeiling,
     DevObjectStatus,
     ObjectAuthAuditEvent,
     ObjectDefinition,
     ObjectErrorCode,
-    ObjectHandle,
     ObjectMethodDescriptor,
     Principal,
 } from "../../../src/object/Api.js";
@@ -111,17 +109,6 @@ export const modelInContext = (
         ...(stateless ? { stateless: true } : {}),
     },
 });
-export const extPrincipal = (
-    parent: Principal,
-    extensionId: string,
-    delegationCeiling?: DelegationCeiling,
-): Principal => ({
-    actor: { extensionId, kind: "extension", parentActor: parent.actor },
-    audience: "human",
-    ...(delegationCeiling === undefined ? {} : { delegationCeiling }),
-    effectiveSpace: parent.effectiveSpace,
-});
-
 export const objErr =
     (exp: {
         code?: ObjectErrorCode;
@@ -148,21 +135,12 @@ export const hasCode =
         typeof err === "object" && err !== null && (err as { code?: string }).code === code;
 export const NOT_FOUND = objErr({ code: "object.notFound" }),
     NOT_FOUND_PATH = objErr({ code: "object.notFound", layer: "path" });
-export const DENIED = objErr({ code: "object.permissionDenied" }),
-    DENIED_DELEGATION = objErr({ code: "object.permissionDenied", layer: "delegation" });
-export const INVALID_TARGET = objErr({ code: "object.invalidTarget" });
-export const scrubbedNotFound = (path: string) =>
-    objErr({
-        code: "object.notFound",
-        details: { path },
-        layer: "path",
-        message: `Resource "${path}" was not found.`,
-    });
+export const DENIED = objErr({ code: "object.permissionDenied" });
 
 export const checkExplain = (
     core: TestCore,
     principal: Principal,
-    target: string | ObjectHandle,
+    target: string,
     method: string,
     exp: { allowed?: boolean; layer?: string },
 ): void => {

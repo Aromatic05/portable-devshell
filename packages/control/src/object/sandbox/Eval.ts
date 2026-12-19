@@ -21,7 +21,6 @@ import type {
     CodeObjectDescriptor,
     CodeObjectProvider,
     CodePort,
-    CodeRuntime,
     ObjectCoreRuntime,
     QuickJsEngineLimits,
 } from "../Api.js";
@@ -69,8 +68,8 @@ function renderDts(
     return emitMethodDts(obj, method);
 }
 
-export class CodeService implements CodeRuntime {
-    readonly #providers: Set<CodeObjectProvider>;
+export class CodeService implements CodePort {
+    readonly #providers: readonly CodeObjectProvider[];
     #cachedGrammar?: { readonly fingerprint: string; readonly grammar: string };
     readonly #config?: () => ControlConfig;
     readonly #endpoint?: Endpoint;
@@ -87,27 +86,24 @@ export class CodeService implements CodeRuntime {
             readonly limits?: Partial<QuickJsEngineLimits>;
             readonly objectCore?: ObjectCoreRuntime;
             readonly providers?: readonly CodeObjectProvider[];
+            readonly targets?: CodeTargetRouting;
         } = {},
     ) {
-        this.#providers = new Set(options.providers);
+        this.#providers = [...(options.providers ?? [])];
         this.#config = options.config;
         this.#endpoint = options.endpoint;
         this.#engine = new QuickJsEngine(options.limits);
         this.#instances = options.instances;
-        this.#targets = createCodeTargetRouting(
-            Input.compact({
-                config: options.config,
-                contexts: options.contexts,
-                instances: options.instances,
-            }),
-        );
-    }
-
-    registerProvider(provider: CodeObjectProvider): () => void {
-        this.#providers.add(provider);
-        return () => {
-            this.#providers.delete(provider);
-        };
+        this.#targets =
+            options.targets ??
+            createCodeTargetRouting(
+                Input.compact({
+                    config: options.config,
+                    contexts: options.contexts,
+                    instances: options.instances,
+                    objectCore: options.objectCore,
+                }),
+            );
     }
 
     describe(request: CodeDescribeRequest, principal: CodeExecutionPrincipal): CodeDescribeResult {
@@ -118,7 +114,7 @@ export class CodeService implements CodeRuntime {
                 ? this.#resolveDefaultNativeInstance()
                 : undefined;
         const targetInstance = request.instance ?? defaultInstance ?? principal.instance;
-        const descriptors = this.#collect(principal, targetInstance);
+        const descriptors = this.#collect(principal, targetInstance).map((e) => e.descriptor);
         return {
             dts: renderDts(descriptors, request.target, request.filter),
             namespaces: descriptors.map((d) => d.id),
@@ -163,7 +159,7 @@ export class CodeService implements CodeRuntime {
                 ? workingDirectory
                 : undefined);
 
-        const descriptors = this.#collect(principal, activeInstance);
+        const descriptors = this.#collect(principal, activeInstance).map((e) => e.descriptor);
         const remoteAccess =
             principal.audience === "model" && activeInstance !== undefined
                 ? this.#targets.hasRemoteAccess(activeInstance)
@@ -201,16 +197,16 @@ export class CodeService implements CodeRuntime {
             });
         };
 
-        const requireDescriptor = (objectId: string, instance?: string) => {
-            const descriptor = this.#collect(principal, instance).find(
-                (obj) => obj.id === objectId,
+        const requireObject = (objectId: string, instance?: string) => {
+            const match = this.#collect(principal, instance).find(
+                (entry) => entry.descriptor.id === objectId,
             );
-            if (descriptor === undefined) {
+            if (match === undefined) {
                 throw new TypeError(
                     `Namespace devshell.${objectId} is not available in this session.`,
                 );
             }
-            return descriptor;
+            return match;
         };
 
         const session = new HandleSession({
@@ -226,7 +222,7 @@ export class CodeService implements CodeRuntime {
                         instance,
                     );
                 }
-                return requireDescriptor(objectId, instance);
+                return requireObject(objectId, instance).descriptor;
             },
             resolveModelInstanceTarget: (signal) =>
                 this.#targets.createModelInstanceTargetResolver(
@@ -269,7 +265,7 @@ export class CodeService implements CodeRuntime {
             readonly workspace?: string;
         }) => {
             const target = await resolveTarget(call.instance, call.workspace, call.signal);
-            return { ...target, descriptor: requireDescriptor(call.objectId, target.instance) };
+            return { ...target, ...requireObject(call.objectId, target.instance) };
         };
 
         const activeInstanceLabel =
@@ -282,7 +278,7 @@ export class CodeService implements CodeRuntime {
             this.#collect(
                 principal,
                 this.#targets.resolveCatalogInstance(principal, activeInstance, label),
-            );
+            ).map((e) => e.descriptor);
 
         const bridge: QuickJsHostBridge = {
             catalog: buildBootstrapCatalog({
@@ -314,17 +310,19 @@ export class CodeService implements CodeRuntime {
                     filter,
                 ),
             invoke: async (call) => {
-                const { descriptor, instance, workspace } = await resolveObjectCall(call);
+                const { descriptor, instance, provider, workspace } = await resolveObjectCall(call);
                 const method = descriptor.methods.find((m) => m.name === call.method);
                 if (method === undefined)
                     throw new TypeError(`Unknown method devshell.${call.objectId}.${call.method}.`);
-                const validatedInput = validateMethodCallInput(call.objectId, method, call.input, {
-                    ...(descriptor.requiresWorkspace === undefined
-                        ? {}
-                        : { objectRequiresWorkspace: descriptor.requiresWorkspace }),
-                    ...(workspace === undefined ? {} : { workspace }),
-                });
-                const provider = this.#findProvider(call.objectId, principal, instance);
+                const validatedInput = validateMethodCallInput(
+                    call.objectId,
+                    method,
+                    call.input,
+                    Input.compact({
+                        objectRequiresWorkspace: descriptor.requiresWorkspace,
+                        workspace,
+                    }),
+                );
                 const invocationContext = session.buildInvocationContext({
                     ...Input.compact({ instance, workspace }),
                     signal: call.signal,
@@ -340,10 +338,9 @@ export class CodeService implements CodeRuntime {
                 return result;
             },
             openHandle: async (call) => {
-                const { descriptor, instance, workspace } = await resolveObjectCall(call);
+                const { descriptor, instance, provider, workspace } = await resolveObjectCall(call);
                 if (descriptor.callable !== true)
                     throw new TypeError(`devshell.${call.objectId} is not callable.`);
-                const provider = this.#findProvider(call.objectId, principal, instance);
                 return await session.openHandle({
                     descriptor,
                     ...Input.compact({ instance, workspace }),
@@ -436,8 +433,14 @@ export class CodeService implements CodeRuntime {
         return resolved.defaultInstance;
     }
 
-    #collect(principal: CodeExecutionPrincipal, instance?: string): CodeObjectDescriptor[] {
-        const merged = new Map<string, CodeObjectDescriptor>();
+    #collect(
+        principal: CodeExecutionPrincipal,
+        instance?: string,
+    ): Array<{ readonly descriptor: CodeObjectDescriptor; readonly provider: CodeObjectProvider }> {
+        const merged = new Map<
+            string,
+            { readonly descriptor: CodeObjectDescriptor; readonly provider: CodeObjectProvider }
+        >();
         const allowed = principal.audience === "model" ? principal.allowedExtensions : undefined;
         const forAud = <T extends { readonly audiences: readonly string[] }>(items: readonly T[]) =>
             items.filter((m) => m.audiences.includes(principal.audience));
@@ -447,13 +450,16 @@ export class CodeService implements CodeRuntime {
                 const methods = forAud(d.methods);
                 if ((methods.length === 0 && d.callable !== true) || merged.has(d.id)) continue;
                 merged.set(d.id, {
-                    ...d,
-                    ...(d.handleMethods ? { handleMethods: forAud(d.handleMethods) } : {}),
-                    methods,
+                    descriptor: {
+                        ...d,
+                        ...(d.handleMethods ? { handleMethods: forAud(d.handleMethods) } : {}),
+                        methods,
+                    },
+                    provider,
                 });
             }
         }
-        return [...merged.values()].sort((a, b) => a.id.localeCompare(b.id));
+        return [...merged.values()].sort((a, b) => a.descriptor.id.localeCompare(b.descriptor.id));
     }
 
     #collectGlobal(): CodeObjectDescriptor[] {
@@ -473,16 +479,5 @@ export class CodeService implements CodeRuntime {
             }
         }
         return [...merged.values()].sort((a, b) => a.id.localeCompare(b.id));
-    }
-
-    #findProvider(
-        objectId: string,
-        principal: CodeExecutionPrincipal,
-        instance?: string,
-    ): CodeObjectProvider {
-        for (const provider of this.#providers) {
-            if (provider.owns(objectId, principal, instance)) return provider;
-        }
-        throw new TypeError(`Namespace devshell.${objectId} is not available.`);
     }
 }

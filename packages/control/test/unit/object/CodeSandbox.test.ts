@@ -6,14 +6,14 @@ import type {
     CodeObjectDescriptor,
     CodeObjectProvider,
 } from "../../../src/object/Api.ts";
+import { validateMethodCallInput } from "../../../src/object/core/Projection.ts";
+import { CodeService } from "../../../src/object/sandbox/Eval.ts";
+import { QuickJsModuleCache } from "../../../src/object/sandbox/ModuleCache.ts";
 import {
-    CodeService,
-    QuickJsModuleCache,
     emitCodeModeLarkGrammar,
     emitObjectDts,
     emitOverviewDts,
-    validateMethodInput,
-} from "../../../src/object/Public.ts";
+} from "../../../src/object/schema/Emit.ts";
 
 const NATIVE: CodeExecutionPrincipal = {
     audience: "native",
@@ -95,7 +95,6 @@ function makeEchoProvider(events: string[] = []): CodeObjectProvider {
             events.push(`open:${id}:${JSON.stringify(target)}`);
             return id;
         },
-        owns: (id) => id === "echo",
     };
 }
 
@@ -115,7 +114,7 @@ test("QuickJS sandbox evaluates sync, top-level await, object literals, logs, an
                 return { got: r.reply, ws: devshell.workspace };
             `,
         },
-        { onLog: (e) => streamed.push(e.text), principal: NATIVE },
+        { onLog: (e: { text: string }) => streamed.push(e.text), principal: NATIVE },
     );
     assert.deepEqual(asyncRes.value, { got: "hihi", ws: "/repo" });
     assert.equal(asyncRes.meta.toolCalls, 1);
@@ -204,15 +203,32 @@ test("DTS emitter, Lark CFG emitter, and schema validation enforce method contra
     assert.match(lark, /"say"/u);
 
     assert.deepEqual(
-        validateMethodInput("echo", desc.methods[0]!, { count: 2, text: "ok" } as JsonValue),
+        validateMethodCallInput(
+            "echo",
+            desc.methods[0]!,
+            { count: 2, text: "ok" } as JsonValue,
+            {},
+        ),
         { count: 2, text: "ok" },
     );
     assert.throws(
-        () => validateMethodInput("echo", desc.methods[0]!, { text: 123 } as unknown as JsonValue),
+        () =>
+            validateMethodCallInput(
+                "echo",
+                desc.methods[0]!,
+                { text: 123 } as unknown as JsonValue,
+                {},
+            ),
         /Invalid arguments for devshell\.echo\.ping/u,
     );
     assert.throws(
-        () => validateMethodInput("echo", desc.methods[0]!, { extra: 1, text: "ok" } as JsonValue),
+        () =>
+            validateMethodCallInput(
+                "echo",
+                desc.methods[0]!,
+                { extra: 1, text: "ok" } as JsonValue,
+                {},
+            ),
         /unexpected key "extra"/u,
     );
 });

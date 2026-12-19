@@ -108,7 +108,6 @@ export interface CodeObjectProvider {
         context: CodeMethodInvocationContext,
     ): Promise<JsonValue | undefined>;
     closeHandle?(objectId: string, handleId: string): Promise<void>;
-    owns(objectId: string, principal: CodeExecutionPrincipal, instance?: string): boolean;
 }
 
 export interface CodePort {
@@ -122,10 +121,6 @@ export interface CodePort {
         },
     ): Promise<CodeEvalResult>;
     larkGrammar?(): string;
-}
-
-export interface CodeRuntime extends CodePort {
-    registerProvider(provider: CodeObjectProvider): () => void;
 }
 
 export interface QuickJsEngineLimits {

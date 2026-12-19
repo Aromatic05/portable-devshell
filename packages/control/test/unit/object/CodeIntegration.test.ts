@@ -14,12 +14,9 @@ import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.t
 import { ContextRegistry } from "../../../src/context/registry/index.ts";
 import type { InstanceRegistry } from "../../../src/instance/Api.ts";
 import type { CodeExecutionPrincipal } from "../../../src/object/Api.ts";
-import {
-    CodeService,
-    createCodeRouteModule,
-    createControlCodeObjectProvider,
-    installCodeTools,
-} from "../../../src/object/Public.ts";
+import { createCodeRouteModule, installCodeTools } from "../../../src/object/Public.ts";
+import { createControlCodeObjectProvider } from "../../../src/object/route/Providers.ts";
+import { CodeService } from "../../../src/object/sandbox/Eval.ts";
 import { ToolCallRegistryState } from "../../../src/toolcall/Registry.ts";
 import { createTestObjectRegistry } from "../../support/ObjectRegistry.ts";
 import { OWNER_SUBJECT, makeRpcContext } from "./ObjectTestHarness.ts";

@@ -25,14 +25,14 @@ import {
 import { InstanceToolCatalog } from "../../../../core/src/instance/model/Tools.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 import type { CodeObjectDescriptor, CodeObjectProvider } from "../../../src/object/Api.ts";
+import { installCodeTools } from "../../../src/object/Public.ts";
 import {
-    CodeService,
     ToolCallCodeObjectProvider,
-    createCodeTargetRouting,
     createControlCodeObjectProvider,
     createObjectCoreCapabilityProvider,
-    installCodeTools,
-} from "../../../src/object/Public.ts";
+} from "../../../src/object/route/Providers.ts";
+import { CodeService } from "../../../src/object/sandbox/Eval.ts";
+import { createCodeTargetRouting } from "../../../src/object/sandbox/TargetRouting.ts";
 import { ContextRegistry } from "../../../src/context/registry/index.ts";
 import { ModelCommandBroker } from "../../../src/extension/api/point/cli/command/Broker.ts";
 import { SandboxCapabilityDispatcher } from "../../../src/extension/sandbox/bridge/CapabilityDispatcher.ts";
@@ -56,7 +56,6 @@ import {
     UUID_C,
     createBrokerInstance,
     createSeededCore,
-    extPrincipal,
     hasCode,
     modelInContext,
     syncTestInstanceCaps,
@@ -213,7 +212,6 @@ async function setupHandleRevalHarness(t: TestContext, autoRemote: boolean) {
         describeGlobal: () => [desc],
         invokeHandle: async () => ({ pingCount: ++pingCount }),
         openHandle: async () => "h-remote-1",
-        owns: (id) => id === "session",
         invoke: async (_ns, method, input) => {
             if (method !== "mutate") return { ok: false };
             const mode = (input as { mode?: string }).mode;
@@ -300,20 +298,13 @@ test("entry ACL tightening invalidates bindings/handles while explicit mask surv
         workspace: "/ws-b",
     });
     core.registry.upsertContext({ ctxId: ctx1.ctxId, entryInstanceId: UUID_A });
-    core.projection.setRef(ctx1.ctxId, {
-        alias: "peer-b",
-        kind: "bind-bundle",
-        permission: {},
-        targetInstanceId: UUID_B,
-        workspace: "/ws-b",
-    });
     const p1 = modelInContext(ctx1.ctxId, UUID_A, "box-a"),
-        oldHandle = core.dispatcher.resolve(p1, "/instances/peer-b/file");
-    assert.ok(await core.dispatcher.invoke(p1, oldHandle, "read", {}));
+        oldHandle = core.dispatcher.resolve(p1, "/instances/box-b/file");
+    assert.ok(await core.dispatcher.invoke(p1, oldHandle.path, "read", {}));
 
     entryAcl = [];
     upsertBox(core, UUID_A, "box-a", { provider: "local", remoteAcl: [] });
-    await assert.rejects(() => core.dispatcher.invoke(p1, oldHandle, "read", {}), NOT_FOUND);
+    await assert.rejects(() => core.dispatcher.invoke(p1, oldHandle.path, "read", {}), NOT_FOUND);
     await assert.rejects(
         () => reg1.validateForInstance(ctx1.ctxId, "box-b"),
         /not accessible from box-a/u,
@@ -328,8 +319,11 @@ test("entry ACL tightening invalidates bindings/handles while explicit mask surv
         ctx2.ctxId,
         (await reg1.referenceInstance(ctx2.ctxId, "box-b"))!.handle!,
     );
-    core.registry.upsertContext({ ctxId: ctx2.ctxId, entryInstanceId: UUID_A });
-    core.projection.maskInstance(ctx2.ctxId, UUID_B);
+    core.registry.upsertContext({
+        ctxId: ctx2.ctxId,
+        entryInstanceId: UUID_A,
+        maskedInstanceIds: [UUID_B],
+    });
 
     now += 500;
     await reg1.listCleanupPending();
@@ -382,17 +376,6 @@ test("owner control subjects map uniformly to Root while extensions stay bounded
         assert.deepEqual(await core.dispatcher.invoke(owner, "/instances", "create", {}), {
             controlMethod: "create",
         });
-        for (const extId of ["builtin-helper", "third-party-helper"] as const) {
-            const ext: Principal = extPrincipal(owner, extId, {
-                allowedCapabilities: { file: ["read"] },
-            });
-            assert.ok(await core.dispatcher.invoke(ext, "/instances/box-a/file", "read", {}));
-            for (const [p, m] of [
-                ["/instances/box-a/secret", "get"],
-                ["/instances", "create"],
-            ] as const)
-                await assert.rejects(() => core.dispatcher.invoke(ext, p, m, {}), DENIED);
-        }
     }
     for (const [sec, exp] of [
         [{ remote: ["*"] }, ["create"]],
@@ -565,36 +548,6 @@ test("shared ObjectCore drives CodeService, ModelCommandBroker, and stable Lark 
         )?.exitCode,
         0,
         entry.stderrChunks.join(""),
-    );
-
-    objectCore.projection.setRef(ctxRecord.ctxId, {
-        kind: "bind-control",
-        objectId: "instances",
-        permission: { allowedMethods: ["create"] },
-    });
-    const dtsNarrowed = code.describe({ target: "instance" }, principal).dts;
-    assert.ok(/\bcreate\b/u.test(dtsNarrowed) && !/\bdisable\(/u.test(dtsNarrowed));
-    await assert.rejects(
-        () =>
-            nativeProvider.invoke(
-                "instance",
-                "disable",
-                { name: "peer-a" },
-                { ...principal, parentCallId: "n-dis", signal: new AbortController().signal },
-            ),
-        hasCode(controlErrorCodes.ownerAccessDenied),
-    );
-    assert.equal(
-        (
-            await entry.run({
-                argv: ["instance", "disable", "peer-a"],
-                ctxId: ctxRecord.ctxId,
-                parentCallId: "call-broker",
-                sessionId: "s2",
-                workspace: "/ws-entry",
-            })
-        )?.exitCode,
-        1,
     );
 
     cfg.instances[0] = normalizeConfigInstanceDraft({
@@ -1351,7 +1304,7 @@ test("per-instance [extensions.<id>] hot-disable via capability.objects keeps La
     assert.equal(code.larkGrammar(), cfgBefore);
     assert.deepEqual(code.describe({ instance: "box-a" }, modelCodeP).namespaces, []);
     await assert.rejects(
-        () => core.dispatcher.invoke(modelObj, oldModelHandle, "share", {}),
+        () => core.dispatcher.invoke(modelObj, oldModelHandle.path, "share", {}),
         NOT_FOUND,
     );
     await assert.rejects(

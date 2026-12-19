@@ -17,7 +17,6 @@ import {
 import {
     CONTROL_ROOT_UUID,
     DEVSHELL_CONTEXT_NAMESPACE,
-    defineOwn,
     freezeCompact,
     isValidSegment,
     type ContextObjectRecord,
@@ -59,11 +58,6 @@ export interface StateNode<T> {
     readonly revision: number;
     readonly status: DevObjectStatus;
     readonly uuid: string;
-    cas(
-        expectedRevision: number | undefined,
-        change: (value: T) => T,
-        status?: DevObjectStatus,
-    ): Promise<number>;
     get(): T;
     subscribe(listener: (revision: number) => void): () => void;
     update(change: (value: T) => T, status?: DevObjectStatus): Promise<number>;
@@ -190,15 +184,6 @@ export class ObjectRegistry {
     listControlObjects(): readonly DevObject[] {
         return sorted(this.#controlObjects.values(), (o) => o.objectId);
     }
-    listChildren(prefix: string): readonly DevObject[] {
-        const normalized = prefix.endsWith("/") ? prefix : `${prefix}/`;
-        return this.listControlObjects().filter(
-            (node) => node.path !== undefined && node.path.startsWith(normalized),
-        );
-    }
-    errorCount(prefix: string): number {
-        return this.listChildren(prefix).filter((node) => node.status === "error").length;
-    }
     hasStored(path: string): boolean {
         return this.#storage.get(path) !== undefined;
     }
@@ -230,8 +215,7 @@ export class ObjectRegistry {
         backing: StateBacking,
         options: StateNodeOptions = {},
     ): StateNode<T> {
-        if (!path.startsWith("/")) throw new Error(`StateNode path must be canonical: ${path}`);
-        for (const segment of path.slice(1).split("/")) assertSegment(segment, "object path");
+        assertCanonicalPath(path, "StateNode path");
         if (this.#controlObjects.has(path)) throw new Error(`Duplicate object: ${path}`);
 
         const isSqlite = backing === "sqlite";
@@ -303,16 +287,10 @@ export class ObjectRegistry {
                 value: structuredClone(committed),
             };
         };
-        const cas = (
-            expectedRevision: number | undefined,
-            change: (value: T) => T,
-            nextStatus?: DevObjectStatus,
-        ): Promise<number> =>
+        const update = (change: (value: T) => T, nextStatus?: DevObjectStatus): Promise<number> =>
             this.#locks.run(path, async () => {
                 const current = requireLive();
                 const live = readLiveState();
-                if (expectedRevision !== undefined && expectedRevision !== live.revision)
-                    throw new Error(`Stale revision for ${path}`);
                 const nextValue = structuredClone(change(structuredClone(live.value)));
                 const revision = live.revision + 1;
                 const status = nextStatus ?? live.status;
@@ -330,7 +308,6 @@ export class ObjectRegistry {
             });
 
         const handle: StateNode<T> = {
-            cas,
             get: () => readLiveState().value,
             get path() {
                 return path;
@@ -345,7 +322,7 @@ export class ObjectRegistry {
                 watchers.add(listener);
                 return () => watchers.delete(listener);
             },
-            update: (change, status) => cas(undefined, change, status),
+            update,
             uuid,
         };
         if (isSecret) {
@@ -390,11 +367,6 @@ export class ObjectRegistry {
     listInstances(): readonly InstanceObjectRecord[] {
         return sorted(this.#instancesById.values(), (i) => i.name);
     }
-    getStatelessContext(entryInstanceId: string): ContextObjectRecord | undefined {
-        return this.#contextsById.get(
-            statelessContextIdForInstance(normalizeUuid(entryInstanceId)),
-        );
-    }
     getContext(ctxId: string): ContextObjectRecord | undefined {
         return this.#contextsById.get(ctxId);
     }
@@ -435,9 +407,7 @@ export class ObjectRegistry {
         nodeKind: TreeNodeKind = "capability",
         identity?: string,
     ): DevObject {
-        if (!objectId.startsWith("/"))
-            throw new Error(`Control object path must be canonical: ${objectId}`);
-        for (const segment of objectId.slice(1).split("/")) assertSegment(segment, "object path");
+        assertCanonicalPath(objectId, "Control object path");
         const current = this.#controlObjects.get(objectId);
         const initial = deriveCapabilityUuid(CONTROL_ROOT_UUID, `control:${objectId}`);
         const uuid =
@@ -519,7 +489,7 @@ export class ObjectRegistry {
                         'Control mount "contexts" cannot be delegated into Context spaces.',
                     );
                 assertSegment(objectId, "control mount objectId");
-                defineOwn(out, objectId, Object.freeze([...new Set(methods)]));
+                out[objectId] = Object.freeze([...new Set(methods)]);
             }
             controlMounts = Object.freeze(out);
         }
@@ -556,13 +526,6 @@ export class ObjectRegistry {
             path: `/instances/${input.name}`,
             targetUuid: id,
         });
-    }
-
-    renameInstance(id: string, newName: string): InstanceObjectRecord {
-        const normalizedId = normalizeUuid(id);
-        const existing = this.#instancesById.get(normalizedId);
-        if (existing === undefined) throw new Error(`Instance ${normalizedId} does not exist.`);
-        return this.upsertInstance({ ...existing, name: newName });
     }
 
     removeInstance(id: string): boolean {
@@ -635,27 +598,6 @@ export class ObjectRegistry {
                 kind: "capability",
                 path: `/instances/${instance.name}/${input.capabilityId}`,
                 targetUuid: uuid,
-            },
-        );
-    }
-
-    setCapabilityStatus(
-        instanceId: string,
-        capabilityId: string,
-        status: DevObjectStatus,
-    ): DevObject | undefined {
-        const normalizedId = normalizeUuid(instanceId);
-        const existing = this.getCapability(normalizedId, capabilityId);
-        if (!existing || existing.status === status) return existing;
-        return this.#commit(
-            this.#capabilitiesByUuid,
-            existing.uuid,
-            Object.freeze({ ...existing, revision: existing.revision + 1, status }),
-            {
-                instanceId: normalizedId,
-                kind: "capability",
-                path: existing.path,
-                targetUuid: existing.uuid,
             },
         );
     }
@@ -824,6 +766,10 @@ const sorted = <T>(values: Iterable<T>, key: (v: T) => string): readonly T[] =>
     [...values].sort((a, b) => key(a).localeCompare(key(b)));
 const assertSegment = (value: string, label: string): void => {
     if (!isValidSegment(value)) throw new Error(`Invalid ${label}: "${value}".`);
+};
+const assertCanonicalPath = (path: string, label: string): void => {
+    if (!path.startsWith("/")) throw new Error(`${label} must be canonical: ${path}`);
+    for (const segment of path.slice(1).split("/")) assertSegment(segment, "object path");
 };
 const normalizeUuid = (value: string): string => {
     const t = value.trim().toLowerCase();

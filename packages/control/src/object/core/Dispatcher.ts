@@ -17,19 +17,11 @@ import type { CodeMethodInvocationContext } from "../Api.js";
 import type { ObjectRegistry } from "./Registry.js";
 import {
     ObjectError,
-    containsExtensionActor,
     freezeCompact,
-    intersectBundlePermissions,
-    intersectCapabilityPermissions,
-    own,
-    spaceKeyOf,
     type Actor,
     type AuthDecision,
     type AuthDecisionLayer,
-    type BundlePermission,
-    type CapabilityPermission,
     type ContextObjectRecord,
-    type DelegationCeiling,
     type InstanceObjectRecord,
     type ObjectAuthAuditEvent,
     type ObjectErrorCode,
@@ -38,7 +30,6 @@ import {
     type ObjectMethodHandler,
     type ObjectStreamHandler,
     type Principal,
-    type VisibleMethodEntry,
     type VisibleObjectEntry,
 } from "../Types.js";
 
@@ -97,6 +88,12 @@ type ResolveResult =
 
 const ok = (handle: ObjectHandle): ResolveResult => ({ handle, ok: true });
 const fail = (decision: AuthDecision): ResolveResult => ({ decision, ok: false });
+const registerIn = <T>(map: Map<string, T>, key: string, value: T): (() => void) => {
+    map.set(key, value);
+    return () => {
+        if (map.get(key) === value) map.delete(key);
+    };
+};
 const notFound = (
     layer: AuthDecisionLayer,
     reason: string,
@@ -134,28 +131,16 @@ export class ObjectDispatcher {
     }
 
     registerHandleOps(definitionId: string, ops: ObjectHandleOps): () => void {
-        this.#handleOps.set(definitionId, ops);
-        return () => {
-            if (this.#handleOps.get(definitionId) === ops) this.#handleOps.delete(definitionId);
-        };
+        return registerIn(this.#handleOps, definitionId, ops);
     }
-
     getHandleOps(definitionId: string): ObjectHandleOps | undefined {
         return this.#handleOps.get(definitionId);
     }
-
     registerHandler(definitionId: string, handler: ObjectMethodHandler): () => void {
-        this.#handlers.set(definitionId, handler);
-        return () => {
-            if (this.#handlers.get(definitionId) === handler) this.#handlers.delete(definitionId);
-        };
+        return registerIn(this.#handlers, definitionId, handler);
     }
     registerStreamHandler(definitionId: string, handler: ObjectStreamHandler): () => void {
-        this.#streamHandlers.set(definitionId, handler);
-        return () => {
-            if (this.#streamHandlers.get(definitionId) === handler)
-                this.#streamHandlers.delete(definitionId);
-        };
+        return registerIn(this.#streamHandlers, definitionId, handler);
     }
     hasStreamHandler(definitionId: string): boolean {
         return this.#streamHandlers.has(definitionId);
@@ -165,26 +150,25 @@ export class ObjectDispatcher {
         if (!result.ok) throw this.#toObjectError(principal, result.decision, rawPath);
         return result.handle;
     }
-    describeObject(
-        principal: Principal,
-        target: string | ObjectHandle,
-    ): VisibleObjectEntry | undefined {
-        const resolved = this.#resolveTarget(principal, target);
-        if (!resolved.ok)
-            throw this.#toObjectError(
-                principal,
-                resolved.decision,
-                typeof target === "string" ? target : (target.resolvedPath ?? target.path),
-            );
-        return this.#buildVisibleEntry(principal, resolved.handle);
+    describeObject(principal: Principal, path: string): VisibleObjectEntry | undefined {
+        const resolved = this.#resolveTarget(principal, path);
+        if (!resolved.ok) throw this.#toObjectError(principal, resolved.decision, path);
+        const handle = resolved.handle;
+        const definition = this.#registry.getDefinition(handle.definitionId);
+        if (definition === undefined) return undefined;
+        const methods = definition.methods.filter(
+            (m) => this.#evaluateMethod(principal, handle, m.name).allowed,
+        );
+        if (principal.audience === "model" && methods.length === 0) return undefined;
+        return Input.compact<VisibleObjectEntry>({
+            definition,
+            disabledMaintenanceFacet: handle.disabledMaintenanceFacet || undefined,
+            handle,
+            methods,
+        });
     }
-    explain(
-        principal: Principal,
-        target: string | ObjectHandle,
-        method: string,
-        trace?: string[],
-    ): AuthDecision {
-        const resolved = this.#resolveTarget(principal, target);
+    explain(principal: Principal, path: string, method: string, trace?: string[]): AuthDecision {
+        const resolved = this.#resolveTarget(principal, path);
         if (!resolved.ok) return { ...resolved.decision, method };
         trace?.push("space", "path");
         return this.#evaluateMethod(principal, resolved.handle, method, trace);
@@ -195,19 +179,18 @@ export class ObjectDispatcher {
 
     async invoke(
         principal: Principal,
-        target: string | ObjectHandle,
+        path: string,
         method: string,
         input: JsonValue,
         options: ObjectInvokeOptions = {},
     ): Promise<JsonValue | undefined> {
-        const { decision, displayPath, handle, handler } = this.#authorizeWithHandler(
+        const { decision, handle, handler } = this.#authorizeWithHandler(
             principal,
-            target,
+            path,
             method,
             this.#handlers,
             "handler",
         );
-        this.#audit(principal, decision, displayPath, method, handle.uuid);
         const targetHandle =
             principal.actor.kind === "owner" &&
             principal.effectiveSpace.kind === "root" &&
@@ -224,26 +207,25 @@ export class ObjectDispatcher {
 
     async subscribe(
         principal: Principal,
-        target: string | ObjectHandle,
+        path: string,
         stream: MessageStream,
         input: JsonValue,
         options: ObjectInvokeOptions = {},
     ): Promise<void> {
-        const { decision, displayPath, handle, handler } = this.#authorizeWithHandler(
+        const { decision, handle, handler } = this.#authorizeWithHandler(
             principal,
-            target,
+            path,
             "subscribe",
             this.#streamHandlers,
             "stream handler",
             { name: "subscribe", visibility: "owner" },
         );
-        this.#audit(principal, decision, displayPath, "subscribe", handle.uuid);
         await handler(handle, stream, input, dispatchContext(principal, decision, options));
     }
 
     #authorizeWithHandler<H>(
         principal: Principal,
-        target: string | ObjectHandle,
+        path: string,
         method: string,
         registry: ReadonlyMap<string, H>,
         label: string,
@@ -253,10 +235,8 @@ export class ObjectDispatcher {
             this.#audit(principal, d, p, method, uuid);
             return this.#toObjectError(principal, d, p);
         };
-        const fallbackPath =
-            typeof target === "string" ? target : (target.resolvedPath ?? target.path);
-        const resolved = this.#resolveTarget(principal, target);
-        if (!resolved.ok) throw reject({ ...resolved.decision, method }, fallbackPath);
+        const resolved = this.#resolveTarget(principal, path);
+        if (!resolved.ok) throw reject({ ...resolved.decision, method }, path);
         const handle = resolved.handle;
         const displayPath = handle.resolvedPath ?? handle.path;
         const decision = this.#evaluateMethod(principal, handle, method, undefined, fallbackMethod);
@@ -273,44 +253,8 @@ export class ObjectDispatcher {
                 handle.uuid,
             );
         }
-        return { decision, displayPath, handle, handler };
-    }
-
-    #buildVisibleEntry(principal: Principal, handle: ObjectHandle): VisibleObjectEntry | undefined {
-        if (
-            principal.delegationCeiling &&
-            checkDelegation(handle, principal.delegationCeiling) !== undefined
-        )
-            return undefined;
-        const definition = this.#registry.getDefinition(handle.definitionId);
-        if (definition === undefined) return undefined;
-        const methods: VisibleMethodEntry[] = [];
-        const allowedDescriptors: ObjectMethodDescriptor[] = [];
-        for (const descriptor of definition.methods) {
-            const decision = this.#evaluateMethod(principal, handle, descriptor.name);
-            if (decision.allowed) {
-                methods.push({ allowed: true, descriptor });
-                allowedDescriptors.push(descriptor);
-            } else if (principal.audience === "human")
-                methods.push({ allowed: false, deniedReason: decision.reason, descriptor });
-        }
-        if (principal.audience === "model" && methods.length === 0) return undefined;
-        const exposedDef =
-            principal.audience === "model"
-                ? Object.freeze({ ...definition, methods: Object.freeze(allowedDescriptors) })
-                : definition;
-        return Input.compact<VisibleObjectEntry>({
-            definition: exposedDef,
-            disabledMaintenanceFacet: handle.disabledMaintenanceFacet || undefined,
-            handle,
-            methods,
-        });
-    }
-
-    visibleObjects(principal: Principal): readonly VisibleObjectEntry[] {
-        return this.#visibleHandles(principal).flatMap(
-            (handle) => this.#buildVisibleEntry(principal, handle) ?? [],
-        );
+        this.#audit(principal, decision, displayPath, method, handle.uuid);
+        return { decision, handle, handler };
     }
 
     headers(
@@ -361,39 +305,33 @@ export class ObjectDispatcher {
         if (!view.contextActive) return [];
         const results: ObjectHandle[] = [];
         for (const m of view.controlObjects.values()) {
-            results.push(mkControlHandle(view, m, m.object.objectId, m.object.objectId));
+            results.push(mkControlHandle(m, m.object.objectId, m.object.objectId));
         }
         if (this.#registry.getDefinition("context") !== undefined) {
             if (principal.effectiveSpace.kind === "root") {
                 for (const m of view.contexts.values()) {
-                    results.push(mkMountedContext(view, m, m.path));
+                    results.push(mkMountedContext(m, m.path));
                 }
             } else if (view.selfContext !== undefined) {
-                results.push(
-                    mkContextHandle(view, view.selfContext, "/context", "/context", "context"),
-                );
+                results.push(mkContextHandle(view.selfContext, "/context", "/context", "context"));
             }
         }
         const hasBundleDef = this.#registry.getDefinition("instance-bundle") !== undefined;
         for (const mount of view.instancesByName.values()) {
             if (hasBundleDef && mount.bundleMountable)
-                results.push(mkInstanceHandle(view, mount, mount.path));
+                results.push(mkInstanceHandle(mount, mount.path));
             for (const capMount of mount.capabilities.values())
-                results.push(mkInstanceHandle(view, mount, capMount.path, { capMount }));
+                results.push(mkInstanceHandle(mount, capMount.path, capMount));
         }
         return results;
     }
 
-    #resolveTarget(principal: Principal, target: string | ObjectHandle): ResolveResult {
-        const isPath = typeof target === "string";
-        const displayPath = isPath ? target : (target.resolvedPath ?? target.path);
+    #resolveTarget(principal: Principal, target: string): ResolveResult {
         const parsed =
-            isPath && this.#registry.getControlObject(target)?.path === target
+            this.#registry.getControlObject(target)?.path === target
                 ? { kind: "control" as const, objectId: target }
-                : isPath
-                  ? parseObjectPath(target)
-                  : undefined;
-        if (isPath && parsed === undefined)
+                : parseObjectPath(target);
+        if (parsed === undefined)
             return fail(
                 notFound(
                     "path",
@@ -402,51 +340,20 @@ export class ObjectDispatcher {
                     "object.invalidPath",
                 ),
             );
-        const pf = this.#validatePrincipal(
-            principal,
-            displayPath,
-            isPath ? undefined : target.uuid,
-        );
+        const pf = this.#validatePrincipal(principal, target);
         if (pf !== undefined) return fail(pf);
-        const currentSpaceKey = spaceKeyOf(principal.effectiveSpace);
-        if (!isPath && target.spaceKey !== currentSpaceKey) {
-            return fail(
-                this.#deny(
-                    principal,
-                    "handle",
-                    `Handle resolved in space "${target.spaceKey}" cannot be used in space "${currentSpaceKey}".`,
-                    { path: displayPath, targetUuid: target.uuid },
-                ),
-            );
-        }
         const view = this.#projection.project(principal.effectiveSpace);
         if (!view.contextActive) {
             return fail(
                 this.#deny(
                     principal,
                     "space",
-                    isPath
-                        ? `Context space "${currentSpaceKey}" is inactive, removed, or mismatched with its entry instance.`
-                        : `Context space "${currentSpaceKey}" is no longer active.`,
-                    { path: displayPath, targetUuid: isPath ? undefined : target.uuid },
+                    `Context space "${principal.effectiveSpace.kind === "root" ? "root" : `context:${principal.effectiveSpace.ctxId}:${principal.effectiveSpace.entryInstanceId.trim().toLowerCase()}`}" is inactive, removed, or mismatched with its entry instance.`,
+                    { path: target },
                 ),
             );
         }
-        const res = isPath
-            ? this.#resolveInView(principal, view, parsed!, target)
-            : this.#revalidateInView(principal, view, target, displayPath);
-        if (!res.ok) return res;
-        const delReason = principal.delegationCeiling
-            ? checkDelegation(res.handle, principal.delegationCeiling)
-            : undefined;
-        return delReason
-            ? fail(
-                  this.#deny(principal, "delegation", delReason, {
-                      path: displayPath,
-                      targetUuid: res.handle.uuid,
-                  }),
-              )
-            : res;
+        return this.#resolveInView(principal, view, parsed, target);
     }
 
     #resolveInView(
@@ -471,7 +378,7 @@ export class ObjectDispatcher {
                           }),
                 );
             }
-            return ok(mkControlHandle(view, mount, mount.object.objectId, rawPath));
+            return ok(mkControlHandle(mount, mount.object.objectId, rawPath));
         }
         if (parsed.kind === "contexts") {
             if (principal.effectiveSpace.kind !== "root")
@@ -486,7 +393,7 @@ export class ObjectDispatcher {
             if (parsed.ctxId === undefined) {
                 const mount = view.controlObjects.get("/contexts");
                 return mount?.object.status === "active"
-                    ? ok(mkControlHandle(view, mount, "/contexts", rawPath))
+                    ? ok(mkControlHandle(mount, "/contexts", rawPath))
                     : fail(
                           notFound("path", "Contexts collection object is not mounted.", {
                               path: rawPath,
@@ -495,7 +402,7 @@ export class ObjectDispatcher {
             }
             const ctxMount = view.contexts.get(parsed.ctxId);
             return ctxMount
-                ? ok(mkMountedContext(view, ctxMount, rawPath))
+                ? ok(mkMountedContext(ctxMount, rawPath))
                 : fail(
                       notFound("path", `Context "${parsed.ctxId}" was not found.`, {
                           path: rawPath,
@@ -510,7 +417,7 @@ export class ObjectDispatcher {
                     }),
                 );
             return view.selfContext
-                ? ok(mkContextHandle(view, view.selfContext, "/context", rawPath, "context"))
+                ? ok(mkContextHandle(view.selfContext, "/context", rawPath, "context"))
                 : fail(
                       this.#deny(
                           principal,
@@ -531,120 +438,18 @@ export class ObjectDispatcher {
                     view.maskedInstanceIds,
                 ),
             );
-        return this.#resolveInstanceMount(
-            principal,
-            view,
-            mount,
-            rawPath,
-            parsed.capabilityId,
-            byName === undefined ? parsed.instanceKey : undefined,
-        );
-    }
-
-    #revalidateInView(
-        principal: Principal,
-        view: ProjectedSpaceView,
-        handle: ObjectHandle,
-        displayPath: string,
-    ): ResolveResult {
-        const stale = (reason: string): ResolveResult =>
-            fail(notFound("handle", reason, { path: displayPath, targetUuid: handle.uuid }));
-        if (handle.kind === "control") {
-            const mount = view.controlObjects.get(handle.objectId);
-            const live = mount?.object;
-            if (
-                !mount ||
-                !live ||
-                live.kind !== "control" ||
-                live.uuid !== handle.uuid ||
-                (live.status !== "active" && live.status !== "error")
-            )
-                return stale(`Control object "${handle.objectId}" is no longer available.`);
-            if (handle.controlRefId !== undefined && mount.controlRefId !== handle.controlRefId)
-                return stale(
-                    `Explicit control mount for handle "${displayPath}" was revoked or replaced.`,
-                );
-            return ok(
-                mkControlHandle(
-                    view,
-                    mount,
-                    live.objectId,
-                    displayPath,
-                    intersectCapabilityPermissions(handle.capabilityPermission, mount.permission),
-                ),
-            );
-        }
-        if (handle.kind === "context") {
-            if (principal.effectiveSpace.kind === "root") {
-                const ctxMount = handle.ctxId ? view.contexts.get(handle.ctxId) : undefined;
-                return ctxMount && ctxMount.context.uuid === handle.uuid
-                    ? ok(mkMountedContext(view, ctxMount, displayPath))
-                    : stale(`Context handle "${displayPath}" is no longer available.`);
-            }
-            return view.selfContext &&
-                view.selfContext.uuid === handle.uuid &&
-                view.selfContext.status === "active"
-                ? ok(mkContextHandle(view, view.selfContext, "/context", "/context", "context"))
-                : stale(`Context handle "${displayPath}" is no longer active.`);
-        }
-        if (handle.instanceId === undefined)
-            return stale(`Handle "${displayPath}" is missing its instance UUID.`);
-        const mount = view.instancesById.get(handle.instanceId);
-        if (mount === undefined) {
-            const liveById = this.#registry.getInstanceById(handle.instanceId);
-            return liveById
-                ? fail(
-                      this.#explainMissingInstance(
-                          principal,
-                          liveById,
-                          displayPath,
-                          view.maskedInstanceIds,
-                      ),
-                  )
-                : stale(
-                      `Instance ${handle.instanceName ?? handle.instanceId} (uuid ${handle.instanceId}) no longer exists.`,
-                  );
-        }
-        if (handle.bundleRefId !== undefined && mount.bundleRefId !== handle.bundleRefId)
-            return stale(
-                `Explicit bundle mount for handle "${displayPath}" was revoked or replaced.`,
-            );
-        if (handle.resolvedAlias !== undefined && !mount.aliases.includes(handle.resolvedAlias))
-            return stale(
-                `Alias "${handle.resolvedAlias}" for handle "${displayPath}" is no longer mounted.`,
-            );
-        return this.#resolveInstanceMount(
-            principal,
-            view,
-            mount,
-            displayPath,
-            handle.kind === "instance-bundle"
-                ? undefined
-                : (handle.capabilityId ?? handle.objectId),
-            handle.resolvedAlias,
-            handle,
-            stale,
-        );
+        return this.#resolveInstanceMount(principal, mount, rawPath, parsed.capabilityId);
     }
 
     #resolveInstanceMount(
         principal: Principal,
-        view: ProjectedSpaceView,
         mount: ProjectedInstanceMount,
         path: string,
         capId: string | undefined,
-        resolvedAlias: string | undefined,
-        handle?: ObjectHandle,
-        stale?: (reason: string) => ResolveResult,
     ): ResolveResult {
-        const bundlePermission = handle
-            ? intersectBundlePermissions(handle.bundlePermission, mount.bundlePermission)
-            : mount.bundlePermission;
         if (capId === undefined) {
-            if (handle && mount.instance.id !== handle.uuid)
-                return stale!(`Instance bundle UUID mismatch for "${path}".`);
             return mount.bundleMountable
-                ? ok(mkInstanceHandle(view, mount, path, { bundlePermission, resolvedAlias }))
+                ? ok(mkInstanceHandle(mount, path))
                 : fail(
                       notFound(
                           "status",
@@ -654,26 +459,8 @@ export class ObjectDispatcher {
                   );
         }
         const capMount = mount.capabilities.get(capId);
-        if (!capMount || (handle && capMount.capability.uuid !== handle.uuid))
-            return fail(this.#explainMissingCapability(principal, mount, capId, path));
-        if (
-            handle?.capabilityRefId !== undefined &&
-            capMount.capabilityRefId !== handle.capabilityRefId
-        )
-            return stale!(
-                `Explicit capability mount for handle "${path}" was revoked or replaced.`,
-            );
-        const capabilityPermission = handle
-            ? intersectCapabilityPermissions(handle.capabilityPermission, capMount.permission)
-            : capMount.permission;
-        return ok(
-            mkInstanceHandle(view, mount, path, {
-                bundlePermission,
-                capabilityPermission,
-                capMount,
-                resolvedAlias,
-            }),
-        );
+        if (!capMount) return fail(this.#explainMissingCapability(mount, capId, path));
+        return ok(mkInstanceHandle(mount, path, capMount));
     }
 
     #evaluateMethod(
@@ -713,38 +500,29 @@ export class ObjectDispatcher {
                 principal.effectiveSpace.kind === "root" && hasOwnerRootAuthority(principal.actor),
             method,
         });
-        const checks: ReadonlyArray<readonly [AuthDecisionLayer, string | undefined]> = [
-            ...(baseAccess.allowed
-                ? []
-                : [
-                      [
-                          baseAccess.layer,
-                          baseAccess.layer === "status"
-                              ? `Object "${displayPath}" is disabled or stopped; only maintenance methods are permitted while inactive.`
-                              : baseAccess.reason,
-                      ] as const,
-                  ]),
-            ["visibility", this.#checkContextVisibility(principal, handle, method)],
-            [
-                "bundle-permission",
-                checkBundlePermission(handle, method, handle.bundlePermission, handle.workspace),
-            ],
-            [
-                "capability-permission",
-                checkCapabilityPermission(method, handle.capabilityPermission),
-            ],
-            [
-                "delegation",
-                principal.delegationCeiling
-                    ? checkDelegation(handle, principal.delegationCeiling, methodName)
-                    : undefined,
-            ],
-        ];
-        if (baseAccess.allowed) trace?.push("status");
-        for (const [layer, reason] of checks) {
-            if (reason !== undefined) return this.#deny(principal, layer, reason, extra);
-            trace?.push(layer);
+        if (!baseAccess.allowed) {
+            return this.#deny(
+                principal,
+                baseAccess.layer,
+                baseAccess.layer === "status"
+                    ? `Object "${displayPath}" is disabled or stopped; only maintenance methods are permitted while inactive.`
+                    : baseAccess.reason,
+                extra,
+            );
         }
+        trace?.push("status");
+        const visReason = this.#checkContextVisibility(principal, handle, method);
+        if (visReason !== undefined) return this.#deny(principal, "visibility", visReason, extra);
+        trace?.push("visibility");
+        if (handle.allowedMethods && !handle.allowedMethods.includes(method.name)) {
+            return this.#deny(
+                principal,
+                "capability-permission",
+                `Method "${method.name}" is not in capability allowedMethods.`,
+                extra,
+            );
+        }
+        trace?.push("capability-permission");
         return {
             allowed: true,
             layer: "allowed",
@@ -808,37 +586,17 @@ export class ObjectDispatcher {
                     extra,
                 );
         }
-        if (containsExtensionActor(principal.actor) && principal.delegationCeiling === undefined)
-            return this.#deny(
-                principal,
-                "delegation",
-                "Extension principal must carry an explicit delegationCeiling.",
-                extra,
-            );
         return undefined;
     }
 
     #explainMissingInstance(
         principal: Principal,
-        keyOrRecord: string | InstanceObjectRecord,
+        key: string,
         rawPath: string,
         maskedIds: ReadonlySet<string>,
     ): AuthDecision {
-        let live: InstanceObjectRecord | undefined;
-        if (typeof keyOrRecord === "string") {
-            live = this.#registry.getInstanceByName(keyOrRecord);
-            if (!live && principal.effectiveSpace.kind === "context") {
-                const boundId = this.#projection.resolveBoundAlias(
-                    principal.effectiveSpace.ctxId,
-                    keyOrRecord,
-                );
-                if (boundId !== undefined) live = this.#registry.getInstanceById(boundId);
-            }
-            if (!live)
-                return notFound("path", `Instance "${keyOrRecord}" was not found.`, {
-                    path: rawPath,
-                });
-        } else live = keyOrRecord;
+        const live: InstanceObjectRecord | undefined = this.#registry.getInstanceByName(key);
+        if (!live) return notFound("path", `Instance "${key}" was not found.`, { path: rawPath });
         const extra = { path: rawPath, targetUuid: live.id };
         if (principal.effectiveSpace.kind === "context") {
             if (maskedIds.has(live.id))
@@ -871,7 +629,6 @@ export class ObjectDispatcher {
     }
 
     #explainMissingCapability(
-        principal: Principal,
         mount: ProjectedInstanceMount,
         capabilityId: string,
         rawPath: string,
@@ -883,34 +640,14 @@ export class ObjectDispatcher {
                 `Capability "${capabilityId}" is not mounted on instance "${mount.instance.name}".`,
                 { path: rawPath },
             );
-        const extra = { path: rawPath, targetUuid: liveCap.uuid };
-        if (
+        const inactive =
             liveCap.status !== "active" ||
             !mount.instance.enabled ||
-            mount.instance.status !== "active"
-        )
-            return notFound(
-                "status",
-                `Capability "${capabilityId}" is disabled or stopped on instance "${mount.instance.name}".`,
-                extra,
-            );
-        const perm = mount.bundlePermission;
-        if (
-            perm &&
-            (perm.denyCapabilities?.includes(capabilityId) ||
-                (perm.allowCapabilities && !perm.allowCapabilities.includes(capabilityId)))
-        ) {
-            return this.#deny(
-                principal,
-                "bundle-permission",
-                `Capability "${capabilityId}" is excluded by bundle permission on ${mount.path}.`,
-                extra,
-            );
-        }
+            mount.instance.status !== "active";
         return notFound(
             "status",
-            `Capability "${capabilityId}" is unavailable on instance "${mount.instance.name}".`,
-            extra,
+            `Capability "${capabilityId}" is ${inactive ? "disabled or stopped" : "unavailable"} on instance "${mount.instance.name}".`,
+            { path: rawPath, targetUuid: liveCap.uuid },
         );
     }
 
@@ -984,29 +721,23 @@ export class ObjectDispatcher {
 }
 
 const mkControlHandle = (
-    view: ProjectedSpaceView,
     mount: ProjectedControlMount,
     path: string,
     resolvedPath: string,
-    permission = mount.permission,
 ): ObjectHandle =>
     freezeCompact<ObjectHandle>({
-        capabilityPermission: permission,
-        controlRefId: mount.controlRefId,
+        allowedMethods: mount.allowedMethods,
         definitionId: mount.object.definitionId,
         disabledMaintenanceFacet: mount.object.status === "error" || undefined,
         kind: "control",
         objectId: mount.object.objectId,
         path,
-        resolvedEpoch: view.epoch,
         resolvedPath,
         resolvedRevision: mount.object.revision,
-        spaceKey: view.spaceKey,
         uuid: mount.object.uuid,
     });
 
 const mkContextHandle = (
-    view: ProjectedSpaceView,
     ctx: ContextObjectRecord,
     path: string,
     resolvedPath: string,
@@ -1020,31 +751,18 @@ const mkContextHandle = (
         kind: "context",
         objectId,
         path,
-        resolvedEpoch: view.epoch,
         resolvedPath,
         resolvedRevision: ctx.revision,
-        spaceKey: view.spaceKey,
         uuid: ctx.uuid,
     });
 
 const mkInstanceHandle = (
-    view: ProjectedSpaceView,
     mount: ProjectedInstanceMount,
     resolvedPath: string,
-    opts: {
-        readonly bundlePermission?: BundlePermission;
-        readonly capabilityPermission?: CapabilityPermission;
-        readonly capMount?: ProjectedCapabilityMount;
-        readonly resolvedAlias?: string;
-    } = {},
+    cap?: ProjectedCapabilityMount,
 ): ObjectHandle => {
-    const cap = opts.capMount;
     return freezeCompact<ObjectHandle>({
-        bundlePermission: opts.bundlePermission ?? mount.bundlePermission,
-        bundleRefId: mount.bundleRefId,
         capabilityId: cap?.capability.objectId,
-        capabilityPermission: cap ? (opts.capabilityPermission ?? cap.permission) : undefined,
-        capabilityRefId: cap?.capabilityRefId,
         definitionId: cap ? cap.capability.definitionId : "instance-bundle",
         disabledMaintenanceFacet:
             (cap ? cap.disabledMaintenanceFacet : mount.bundleDisabledMaintenanceFacet) ||
@@ -1054,13 +772,9 @@ const mkInstanceHandle = (
         kind: cap ? "capability" : "instance-bundle",
         objectId: cap ? cap.capability.objectId : mount.instance.name,
         path: cap ? cap.path : mount.path,
-        resolvedAlias: opts.resolvedAlias,
-        resolvedEpoch: view.epoch,
         resolvedPath,
         resolvedRevision: cap ? cap.capability.revision : mount.instance.revision,
-        spaceKey: view.spaceKey,
         uuid: cap ? cap.capability.uuid : mount.instance.id,
-        workspace: mount.workspace,
     });
 };
 
@@ -1079,98 +793,16 @@ const dispatchContext = (
     signal: options.signal ?? options.portContext?.signal ?? new AbortController().signal,
 });
 const mkMountedContext = (
-    view: ProjectedSpaceView,
-    ctxMount: {
-        readonly context: ContextObjectRecord;
-        readonly disabledMaintenanceFacet?: boolean;
-        readonly path: string;
-    },
+    m: { context: ContextObjectRecord; disabledMaintenanceFacet?: boolean; path: string },
     displayPath: string,
 ): ObjectHandle =>
-    mkContextHandle(
-        view,
-        ctxMount.context,
-        ctxMount.path,
-        displayPath,
-        ctxMount.context.ctxId,
-        ctxMount.disabledMaintenanceFacet,
-    );
+    mkContextHandle(m.context, m.path, displayPath, m.context.ctxId, m.disabledMaintenanceFacet);
 const extractActorEntryInstanceId = (actor: Actor): string | undefined =>
     actor.kind === "mcp-client"
         ? actor.entryInstanceId.trim().toLowerCase()
         : actor.kind === "extension"
           ? extractActorEntryInstanceId(actor.parentActor)
           : undefined;
-
-function checkBundlePermission(
-    handle: ObjectHandle,
-    method: ObjectMethodDescriptor,
-    perm: BundlePermission | undefined,
-    workspace: string | undefined,
-): string | undefined {
-    if (perm === undefined) return undefined;
-    if (perm.readOnly && method.mutating)
-        return `Method "${method.name}" is mutating and blocked by read-only bundle permission.`;
-    if (perm.requireWorkspace && method.requiresWorkspace && workspace === undefined)
-        return `Method "${method.name}" requires an attached workspace.`;
-    if (handle.kind !== "capability") return undefined;
-    const capId = handle.capabilityId ?? handle.objectId;
-    if (perm.denyCapabilities?.includes(capId))
-        return `Capability "${capId}" is excluded by bundle denyCapabilities.`;
-    if (perm.allowCapabilities && !perm.allowCapabilities.includes(capId))
-        return `Capability "${capId}" is not in bundle allowCapabilities.`;
-    const allowedForCap = own(perm.allowMethods, capId);
-    return allowedForCap && !allowedForCap.includes(method.name)
-        ? `Method "${method.name}" is not in bundle allowMethods for capability "${capId}".`
-        : undefined;
-}
-
-function checkCapabilityPermission(
-    method: ObjectMethodDescriptor,
-    perm: CapabilityPermission | undefined,
-): string | undefined {
-    if (perm === undefined) return undefined;
-    if (perm.readOnly && method.mutating)
-        return `Method "${method.name}" is mutating and blocked by read-only capability permission.`;
-    if (perm.deniedMethods?.includes(method.name))
-        return `Method "${method.name}" is explicitly denied by capability permission.`;
-    return perm.allowedMethods && !perm.allowedMethods.includes(method.name)
-        ? `Method "${method.name}" is not in capability allowedMethods.`
-        : undefined;
-}
-
-function checkDelegation(
-    handle: ObjectHandle,
-    ceiling: DelegationCeiling,
-    methodName?: string,
-): string | undefined {
-    if (handle.kind === "control") {
-        const isCtx = handle.path === "/contexts";
-        return (isCtx ? ceiling.allowContexts : ceiling.allowControl) === true
-            ? undefined
-            : `Delegated plugin is not permitted to access ${isCtx ? "contexts collection" : "control object"} "${handle.path}".`;
-    }
-    if (handle.kind === "context")
-        return ceiling.allowContexts === true
-            ? undefined
-            : `Delegated plugin is not permitted to access context object "${handle.path}".`;
-    const key =
-        handle.kind === "instance-bundle"
-            ? "instance-bundle"
-            : (handle.capabilityId ?? handle.objectId);
-    if (!Object.hasOwn(ceiling.allowedCapabilities, key)) {
-        return handle.kind === "instance-bundle"
-            ? `Delegated plugin is not permitted to access instance bundle "${handle.path}".`
-            : `Delegated plugin does not have permission for capability "${key}".`;
-    }
-    const allowed = ceiling.allowedCapabilities[key];
-    if (Array.isArray(allowed) && allowed.length === 0)
-        return `Delegated plugin has an empty method allowlist for "${key}".`;
-    return methodName !== undefined &&
-        (allowed === undefined || (allowed !== "*" && !allowed.includes(methodName)))
-        ? `Delegated plugin is not permitted to invoke "${key}.${methodName}".`
-        : undefined;
-}
 
 function parseObjectPath(rawPath: string): ParsedObjectPath | undefined {
     if (!rawPath.startsWith("/") || rawPath.includes("\0") || rawPath.includes("\\"))

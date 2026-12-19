@@ -26,7 +26,6 @@ import {
 } from "../../server/auth/Route.js";
 import type {
     AuthDecision,
-    AuthDecisionLayer,
     CodeExecutionPrincipal,
     CodePort,
     ObjectCoreRuntime,
@@ -44,10 +43,10 @@ interface CodeRouteModuleOptions {
 
 const CODE_CLI_ONLY = "Code Mode route access is currently restricted to CLI clients.";
 const codeInput = Input.parser(controlErrorCodes.codeEvalInvalid);
-const nativeAuditPrincipal = (ctx: ControlPortContext): Principal =>
-    ownerPrincipalFromControlSubject(ctx.subject) ?? fallbackAuditPrincipal(ctx);
-const nativeAuditPath = (instance?: string): string =>
-    instance ? `/instances/${instance}/code` : "/control/code";
+const nativeAudit = (ctx: ControlPortContext, instance?: string) => ({
+    path: instance ? `/instances/${instance}/code` : "/control/code",
+    principal: ownerPrincipalFromControlSubject(ctx.subject) ?? fallbackAuditPrincipal(ctx),
+});
 
 const buildNativePrincipal = (
     ctx: ControlPortContext,
@@ -72,7 +71,9 @@ function readStrings(
     keys: readonly string[],
     out: Record<string, unknown> = {},
 ): Record<string, unknown> {
+    codeInput.onlyKeys(record, keys, label);
     for (const key of keys) {
+        if (key === "source" || key === "timeoutMs") continue;
         const nonEmpty = key === "asSpace";
         const val = codeInput.optionalString(record[key], `${label} ${key}`, {
             nonEmpty,
@@ -119,15 +120,16 @@ export function createCodeRouteModule(
                 const parsed: CodeDescribeRequest =
                     request.payload === undefined
                         ? {}
-                        : (() => {
-                              const rec = codeInput.record(request.payload, "code.describe");
-                              codeInput.onlyKeys(rec, keys, "code.describe");
-                              return readStrings(rec, "code.describe", keys) as CodeDescribeRequest;
-                          })();
+                        : (readStrings(
+                              codeInput.record(request.payload, "code.describe"),
+                              "code.describe",
+                              keys,
+                          ) as CodeDescribeRequest);
                 if (parsed.asSpace === undefined) {
+                    const audit = nativeAudit(context, parsed.instance);
                     return runAuditedDescribe(
-                        nativeAuditPrincipal(context),
-                        nativeAuditPath(parsed.instance),
+                        audit.principal,
+                        audit.path,
                         parsed,
                         buildNativePrincipal(context),
                     );
@@ -157,8 +159,9 @@ export function createCodeRouteModule(
             eval: async (stream, request, context) => {
                 checkCli(context, "eval");
                 const rec = codeInput.record(request.payload, "code.eval");
-                codeInput.onlyKeys(
+                const parsed = readStrings(
                     rec,
+                    "code.eval",
                     [
                         "asSpace",
                         "filename",
@@ -168,17 +171,10 @@ export function createCodeRouteModule(
                         "workingDirectory",
                         "workspace",
                     ],
-                    "code.eval",
-                );
-                if (typeof rec.source !== "string") {
-                    throw codeInput.fail("code.eval requires a string source.");
-                }
-                const parsed = readStrings(
-                    rec,
-                    "code.eval",
-                    ["asSpace", "filename", "instance", "workspace", "workingDirectory"],
                     { source: rec.source },
                 ) as unknown as CodeEvalRequest & { timeoutMs?: number };
+                if (typeof rec.source !== "string")
+                    throw codeInput.fail("code.eval requires a string source.");
                 if (typeof parsed.workingDirectory === "string") {
                     if (!(context.peer === "cli" && isLocalHostControlSubject(context.subject))) {
                         throw Errors.remote(
@@ -213,10 +209,12 @@ export function createCodeRouteModule(
                         parsed.instance,
                         parsed.workspace,
                     );
-                const auditPrincipal = downgraded?.objectPrincipal ?? nativeAuditPrincipal(context);
-                const auditPath = downgraded
-                    ? `/instances/${downgraded.targetInstance}/code`
-                    : nativeAuditPath(parsed.instance);
+                const audit = downgraded
+                    ? {
+                          path: `/instances/${downgraded.targetInstance}/code`,
+                          principal: downgraded.objectPrincipal,
+                      }
+                    : nativeAudit(context, parsed.instance);
                 const evalInput: CodeEvalRequest = downgraded
                     ? (Input.compact({
                           filename: parsed.filename,
@@ -248,11 +246,17 @@ export function createCodeRouteModule(
                         principal,
                         signal,
                     });
-                    recordAllowAudit(options.objectCore, auditPrincipal, auditPath, "eval");
+                    recordAllowAudit(options.objectCore, audit.principal, audit.path, "eval");
                     await logTail.catch(() => undefined);
                     await stream.close(result as unknown as JsonValue);
                 } catch (error) {
-                    recordErrorAudit(options.objectCore, auditPrincipal, auditPath, "eval", error);
+                    recordErrorAudit(
+                        options.objectCore,
+                        audit.principal,
+                        audit.path,
+                        "eval",
+                        error,
+                    );
                     await logTail.catch(() => undefined);
                     await stream.cancel(
                         toRemoteErrorBody(error) ??
@@ -298,16 +302,11 @@ async function buildDowngradedCodePrincipal(
         core.dispatcher.recordAudit(objectPrincipal, path, method, decision);
         throw Errors.remote(controlErrorCodes.codeAccessDenied, decision.reason);
     };
-    const deny = (
-        inst: string,
-        layer: AuthDecisionLayer,
-        reason: string,
-        targetUuid?: string,
-    ): never =>
+    const deny = (inst: string, reason: string, targetUuid?: string): never =>
         denyDecision(`/instances/${inst}/code`, {
             allowed: false,
             code: "object.notFound",
-            layer,
+            layer: "space",
             method,
             path: `/instances/${inst}/code`,
             reason,
@@ -339,7 +338,6 @@ async function buildDowngradedCodePrincipal(
         if (method === "eval") {
             deny(
                 targetInstance,
-                "space",
                 `Downgraded code eval runs on entry instance "${resolved.entryInstanceName}"; reach "${targetInstance}" via devshell.remote().`,
                 mount.instance.id,
             );
@@ -361,7 +359,6 @@ async function buildDowngradedCodePrincipal(
         } catch (error) {
             deny(
                 targetInstance,
-                "space",
                 error instanceof Error
                     ? error.message
                     : `Context "${resolved.ctxId}" is unavailable.`,
@@ -380,7 +377,6 @@ async function buildDowngradedCodePrincipal(
     ) {
         deny(
             targetInstance,
-            "space",
             resolved.stateless
                 ? `Stateless space "${asSpace}" does not allow overriding --workspace.`
                 : `Workspace "${requestedWorkspace}" does not match the bound workspace of context "${resolved.ctxId}".`,

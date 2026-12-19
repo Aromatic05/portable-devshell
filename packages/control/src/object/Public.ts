@@ -1,4 +1,5 @@
 import {
+    Input,
     deriveLegacyInstanceUuid,
     type ControlConfig,
     type ControlInstanceConfig,
@@ -10,7 +11,7 @@ import type { InstanceCreatePort, InstanceEditorPort, InstanceRegistry } from ".
 import type { ToolCallRegistry } from "../toolcall/Api.js";
 import type {
     CodeObjectProvider,
-    CodeRuntime,
+    CodePort,
     ObjectCoreRuntime,
     QuickJsEngineLimits,
 } from "./Api.js";
@@ -24,24 +25,17 @@ import {
     ToolCallCodeObjectProvider,
 } from "./route/Providers.js";
 import { CodeService } from "./sandbox/Eval.js";
+import { createCodeTargetRouting } from "./sandbox/TargetRouting.js";
 import type { ObjectAuthAuditEvent, ObjectDefinition, ObjectMethodDescriptor } from "./Types.js";
 
 export {
     CONTROL_ROOT_UUID,
-    DEVSHELL_CONTEXT_NAMESPACE,
     ObjectError,
-    containsExtensionActor,
     downgradeOwnerPrincipal,
-    intersectBundlePermissions,
-    intersectCapabilityPermissions,
-    intersectDelegationCeilings,
-    isOwnerActor,
     isOwnerPrincipal,
     ownerPrincipalFromControlSubject,
-    spaceKeyOf,
 } from "./Types.js";
 export { ObjectRegistry, statelessContextIdForInstance } from "./core/Registry.js";
-export { SpaceProjection, validateMethodInput } from "./core/Projection.js";
 export { ObjectDispatcher, evaluateCapabilityMethodAccess } from "./core/Dispatcher.js";
 export { RevocationLeaseManager } from "./core/Lease.js";
 export {
@@ -52,23 +46,8 @@ export {
     registerEventStreams,
 } from "./route/ObjectRoute.js";
 export { createCodeRouteModule } from "./route/CodeRoute.js";
-export { CodeService } from "./sandbox/Eval.js";
-export { createCodeTargetRouting } from "./sandbox/TargetRouting.js";
 export { installCodeTools } from "./sandbox/Tool.js";
-export {
-    buildCapabilityObjectDefinition,
-    createControlCodeObjectProvider,
-    createObjectCoreCapabilityProvider,
-    ToolCallCodeObjectProvider,
-} from "./route/Providers.js";
-export {
-    emitCodeModeLarkGrammar,
-    emitObjectDts,
-    emitOverviewDts,
-    formatMethodSignature,
-} from "./schema/Emit.js";
-export { QuickJsEngine } from "./sandbox/Engine.js";
-export { QuickJsModuleCache } from "./sandbox/ModuleCache.js";
+export { buildCapabilityObjectDefinition } from "./route/Providers.js";
 
 const m = (
     name: string,
@@ -162,7 +141,15 @@ export function createCodeRuntime(options: {
     readonly objectCore?: ObjectCoreRuntime;
     readonly providers?: readonly CodeObjectProvider[];
     readonly toolRegistry: ToolCallRegistry;
-}): CodeRuntime {
+}): CodePort {
+    const targets = createCodeTargetRouting(
+        Input.compact({
+            config: options.config,
+            contexts: options.contexts,
+            instances: options.instances,
+            objectCore: options.objectCore,
+        }),
+    );
     const providers: CodeObjectProvider[] = [
         new ToolCallCodeObjectProvider({
             endpoint: options.endpoint,
@@ -177,6 +164,7 @@ export function createCodeRuntime(options: {
             instanceEditor: options.instanceEditor,
             instances: options.instances,
             ...(options.objectCore === undefined ? {} : { objectCore: options.objectCore }),
+            targets,
         }),
         ...(options.objectCore === undefined
             ? []
@@ -191,5 +179,6 @@ export function createCodeRuntime(options: {
         ...(options.limits === undefined ? {} : { limits: options.limits }),
         ...(options.objectCore === undefined ? {} : { objectCore: options.objectCore }),
         providers,
+        targets,
     });
 }

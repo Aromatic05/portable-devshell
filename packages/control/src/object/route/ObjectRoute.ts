@@ -237,9 +237,7 @@ function serializeVisibleObject(entry: VisibleObjectEntry): JsonValue {
             path: entry.handle.path,
             uuid: entry.handle.uuid,
         }),
-        methods: entry.methods
-            .filter((m) => m.allowed)
-            .map(({ descriptor }) => ({ ...descriptor, allowed: true })),
+        methods: entry.methods.map((descriptor) => ({ ...descriptor, allowed: true })),
     }) as unknown as JsonValue;
 }
 
@@ -438,7 +436,10 @@ function watchEvents(
     payload: Record<string, JsonValue>,
     signal?: AbortSignal,
 ): void {
-    const authorize = () => core.dispatcher.explain(principal, handle, "read").allowed;
+    const authorize = () => {
+        const decision = core.dispatcher.explain(principal, handle.path, "read");
+        return decision.allowed && decision.targetUuid === handle.uuid;
+    };
     if (!authorize()) invalidObjectRequest("Stream is not readable.");
     if (
         ((payload.uuid !== undefined || payload.fromSeq !== undefined) &&
@@ -495,7 +496,7 @@ export function createObjectRouteModule(options: ObjectRouteModuleOptions): Cont
                 const principal = resolvePrincipal(context, payload.as, options);
                 try {
                     const match = options.objectCore.dispatcher.describeObject(principal, path);
-                    if (!match?.methods.some((m) => m.allowed))
+                    if (!match?.methods.length)
                         invalidObjectRequest(`Object "${path}" was not found.`);
                     return serializeVisibleObject(match);
                 } catch (error) {
@@ -559,7 +560,7 @@ export function createObjectRouteModule(options: ObjectRouteModuleOptions): Cont
                     if (options.objectCore.dispatcher.hasStreamHandler(handle.definitionId)) {
                         await options.objectCore.dispatcher.subscribe(
                             principal,
-                            handle,
+                            path,
                             stream,
                             payload.input ?? EMPTY_INPUT,
                             { portContext: context, signal: context.signal },

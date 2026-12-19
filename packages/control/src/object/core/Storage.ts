@@ -315,10 +315,6 @@ export class StreamNode {
         return event.seq;
     }
 
-    tail(limit = 100): StreamReadResult {
-        return this.read({ limit });
-    }
-
     read(
         options: {
             readonly fromSeq?: number;

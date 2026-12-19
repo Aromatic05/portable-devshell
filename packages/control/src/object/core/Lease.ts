@@ -34,7 +34,6 @@ export interface RevocationLease {
     readonly revocationReason?: string;
     readonly signal: AbortSignal;
     readonly state: RevocationLeaseState;
-    confirmStopped(): void;
     dispose(): void;
     renew(ttlMs?: number): RevocationLeaseRenewal;
     revoke(reason: string): Promise<void>;
@@ -101,12 +100,9 @@ class ManagedRevocationLease implements RevocationLease {
             return false;
         }
     }
-    confirmStopped(): void {
+    dispose(): void {
         this.#state = "confirmed-stopped";
         this.#onDispose(this.id, this);
-    }
-    dispose(): void {
-        this.confirmStopped();
     }
 
     renew(ttlMs?: number): RevocationLeaseRenewal {
@@ -206,17 +202,17 @@ export class RevocationLeaseManager {
             notify,
         );
         this.#leases.set(id, lease);
-        this.#sweeper ??= setInterval(() => this.sweepExpired(), 1_000).unref();
+        this.#sweeper ??= setInterval(() => {
+            const now = this.#now();
+            for (const item of [...this.#leases.values()]) {
+                if (item.state === "active" && now >= item.expiresAtMs)
+                    void item.revoke("Lease TTL expired.").catch(() => undefined);
+            }
+        }, 1_000).unref();
         notify();
         return lease;
     }
 
-    get(id: string): RevocationLease | undefined {
-        return this.#leases.get(id);
-    }
-    listActive(): readonly RevocationLease[] {
-        return [...this.#leases.values()].filter((l) => l.state === "active");
-    }
     list(): {
         readonly dependencies: RevocationLeaseDependency;
         readonly expiresAtMs: number;
@@ -240,16 +236,6 @@ export class RevocationLeaseManager {
         await lease.revoke(reason);
         return true;
     }
-    sweepExpired(): void {
-        const now = this.#now();
-        for (const lease of [...this.#leases.values()]) {
-            if (lease.state === "active" && now >= lease.expiresAtMs)
-                void lease.revoke("Lease TTL expired.").catch(() => undefined);
-        }
-    }
-    async revokeAll(reason: string): Promise<void> {
-        await Promise.allSettled(this.listActive().map((lease) => lease.revoke(reason)));
-    }
 
     dispose(): void {
         if (this.#disposed) return;
@@ -259,8 +245,10 @@ export class RevocationLeaseManager {
             this.#sweeper = undefined;
         }
         this.#unsubscribe();
-        for (const lease of this.listActive())
-            void lease.revoke("RevocationLeaseManager disposed.").catch(() => undefined);
+        for (const lease of [...this.#leases.values()]) {
+            if (lease.state === "active")
+                void lease.revoke("RevocationLeaseManager disposed.").catch(() => undefined);
+        }
         this.#leases.clear();
     }
 
@@ -356,25 +344,21 @@ export class HandleSession {
         } = this.options;
         return Object.freeze(
             Input.compact({
+                ...principal,
                 allowedExtensions: principal.allowedExtensions
                     ? [...principal.allowedExtensions]
                     : undefined,
-                audience: principal.audience,
                 autoRemote: principal.autoRemote === true ? true : undefined,
-                ctxId: principal.ctxId,
                 deadlineMs,
                 entryInstance: principal.instance,
                 instance: o.instance,
-                localOwner: principal.localOwner,
                 parentCallId,
                 remoteAccess,
-                requestId: principal.requestId,
                 resolveInstanceTarget:
                     principal.audience === "model"
                         ? resolveModelInstanceTarget?.(o.signal)
                         : undefined,
                 signal: o.signal,
-                toolCtxId: principal.toolCtxId,
                 workingDirectory,
                 workspace: o.workspace,
             }),
