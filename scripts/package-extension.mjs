@@ -140,7 +140,7 @@ export async function packageOfficialExtension(extensionId, options = {}) {
             extensionAsset,
         );
         const archiveStat = await stat(extensionAsset);
-        const limits = policyModule.DEFAULT_EXTENSION_INSTALL_LIMITS;
+        const limits = policyModule.resolveExtensionInstallLimits();
         if (archiveStat.size > limits.maxCompressedBytes) {
             throw new Error(
                 `${target.assetName} exceeds maxCompressedBytes (${archiveStat.size} > ${limits.maxCompressedBytes}).`,
