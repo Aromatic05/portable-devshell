@@ -1,6 +1,7 @@
 import type {
     InstanceListEntry,
     JsonValue,
+    ProcessTransport,
     WorkspaceEnvLookupInput,
     WorkspaceEnvSetInput,
     WorkspaceEnvTarget,
@@ -20,8 +21,10 @@ import { attachObjectChangeStream, CONTROL_INSTANCES_CALLER_METHODS } from "../o
 import type { InstanceConfigControlObjectOptions } from "./Api.js";
 
 export function createInstanceConfigControlObject(
-    options: InstanceConfigControlObjectOptions,
+    options: InstanceConfigControlObjectOptions & { process?: (name: string) => ProcessTransport },
 ): ControlObjectSpec {
+    const processFor = (name: string) =>
+        requirePort(options.process, "Instance process is not available.")(name);
     const create = () => requirePort(options.create, "Instance creation is not available.");
     const editor = () => requirePort(options.editor, "Config editing is not available.");
     const envStore = () =>
@@ -45,17 +48,13 @@ export function createInstanceConfigControlObject(
                     kind: "instance-bundle",
                     methods: [
                         { maintenanceWhenDisabled: true, name: "get", visibility: "owner" },
-                        {
-                            maintenanceWhenDisabled: true,
-                            mutating: true,
-                            name: "enable",
-                            visibility: "owner",
-                        },
-                        { mutating: true, name: "disable", visibility: "owner" },
+                        { mutating: true, name: "start", visibility: "owner" },
+                        { mutating: true, name: "stop", visibility: "owner" },
+                        { mutating: true, name: "refresh", visibility: "owner" },
                     ],
                     scope: "instance",
                 },
-                handler: async (handle, method) => {
+                handler: async (handle, method, _input, { signal }) => {
                     const instanceName = handle.objectId;
                     if (method === "get") {
                         const found = readInstances(options).find(
@@ -65,9 +64,14 @@ export function createInstanceConfigControlObject(
                             throw Errors.invalidTarget(`Instance not found: ${instanceName}`);
                         return found as unknown as JsonValue;
                     }
-                    if (method === "enable") return await editor().enableInstance({ instanceName });
-                    if (method === "disable")
-                        return await editor().disableInstance({ instanceName });
+                    const process = processFor(instanceName);
+                    if (method === "start") {
+                        const start = await process.start({ signal });
+                        return (await start.snapshot) as unknown as JsonValue;
+                    }
+                    if (method === "stop") return (await process.stop(signal)) as unknown as JsonValue;
+                    if (method === "refresh")
+                        return (await process.refresh(signal)).snapshot as unknown as JsonValue;
                     throw Errors.invalidTarget(`Unknown instance method: ${method}`);
                 },
             },
