@@ -472,7 +472,7 @@ function createRouteHosts(calls: {
                                             webSupported: true,
                                         };
                                         break;
-                                    case "/artifacts:snapshot":
+                                    case "/extensions/artifact:snapshot":
                                         value = {
                                             lastSeq: 0,
                                             shares: [],
