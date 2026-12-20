@@ -281,6 +281,7 @@ export function syncCapabilityObjectHandlers(options: {
                 : { peer: context.portContext.peer as CodeObjectInvocationContext["peer"] }),
             requestId: `object:${handle.path}:${method}`,
             signal,
+            ...(handle.workspace === undefined ? {} : { workspace: handle.workspace }),
         });
     };
     for (const registration of services.extensions.listDeclarations(capabilityObjects.id)) {

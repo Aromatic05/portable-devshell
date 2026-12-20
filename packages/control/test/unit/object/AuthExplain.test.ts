@@ -122,7 +122,13 @@ test("downgradeOwnerPrincipal enforces Owner root boundary and ObjectDispatcher 
     core.dispatcher.explain(downgraded, "/instances/box-a/file", "read");
     assert.equal(events.length, 0);
     assert.ok(await core.dispatcher.invoke(root, "/instances/box-a/secret", "set", {}));
-    assert.ok(await core.dispatcher.invoke(downgraded, "/instances/box-a/file", "read", {}));
+    core.dispatcher.registerHandler("file", (handle) => handle.workspace ?? null);
+    assert.equal(
+        await core.dispatcher.invoke(downgraded, "/instances/box-a/file", "read", {}, {
+            workspace: "/override",
+        }),
+        null,
+    );
     await assert.rejects(
         () => core.dispatcher.invoke(downgraded, "/instances/box-a/secret", "set", {}),
         ObjectError,

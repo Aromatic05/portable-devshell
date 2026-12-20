@@ -525,9 +525,9 @@ test("Code Mode requiresWorkspace overrides (direct + instance handle), async ho
             },
             {
                 binding: {
-                    invoke: () => {
+                    invoke: (_method: string, _input: unknown, ctx: { workspace?: string }) => {
                         bindingCalls.push("wshandle.status");
-                        return { ok: true };
+                        return ctx.workspace ?? null;
                     },
                     invokeHandle: (
                         _h: string,
@@ -640,6 +640,19 @@ test("Code Mode requiresWorkspace overrides (direct + instance handle), async ho
                 tc.expect,
             );
     }
+
+    for (const principal of [withWs, { ...withWs, audience: "model" as const, localOwner: false }]) {
+        const result = await code.eval(
+            { source: "return [await devshell.wshandle.status(), (await devshell.wshandle({}).wsOp()).workspace];" },
+            { principal },
+        );
+        assert.deepEqual(result.value, ["/ws", "/ws"]);
+    }
+    const selected = await code.eval(
+        { source: 'return await devshell.instance({ name: "box-b", workspace: "/selected" }).wshandle.status();' },
+        { principal: withWs },
+    );
+    assert.equal(selected.value, "/selected");
 
     bindingCalls.length = 0;
     pauseAcquire = true;

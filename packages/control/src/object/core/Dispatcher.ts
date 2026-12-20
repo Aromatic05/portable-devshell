@@ -18,6 +18,7 @@ import type { ObjectRegistry } from "./Registry.js";
 import {
     ObjectError,
     freezeCompact,
+    isOwnerPrincipal,
     type Actor,
     type AuthDecision,
     type AuthDecisionLayer,
@@ -35,6 +36,8 @@ import {
 
 interface ObjectInvokeOptions {
     readonly portContext?: ControlPortContext;
+    /** Code Mode target already resolved by routing, not an RPC workspace override. */
+    readonly resolvedWorkspace?: string;
     readonly signal?: AbortSignal;
     readonly workspace?: string;
 }
@@ -188,12 +191,9 @@ export class ObjectDispatcher {
             this.#handlers,
             "handler",
         );
-        const targetHandle =
-            principal.actor.kind === "owner" &&
-            principal.effectiveSpace.kind === "root" &&
-            options.workspace
-                ? Object.freeze({ ...handle, workspace: options.workspace })
-                : handle;
+        const workspace =
+            options.resolvedWorkspace ?? (isOwnerPrincipal(principal) ? options.workspace : undefined);
+        const targetHandle = workspace ? Object.freeze({ ...handle, workspace }) : handle;
         return await handler(
             targetHandle,
             method,

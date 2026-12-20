@@ -1053,6 +1053,7 @@ export function createObjectCoreCapabilityProvider(
                     : `/instances/${context.instance ?? context.entryInstance ?? ""}/${objectId}`;
             const principal = buildObjectCorePrincipal(objectCore, context, true)!;
             return await objectCore.dispatcher.invoke(principal, path, method, input, {
+                resolvedWorkspace: context.workspace,
                 signal: context.signal,
             });
         },
