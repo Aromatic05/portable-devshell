@@ -193,7 +193,7 @@ try {
     const retiredToken = tokenLine(await config(cancelled));
     await worker(cancelled, ["stop", "--instance", cancelled.name]);
     await withControl((shared, endpoint) =>
-        shared.createInstanceTransport(endpoint).deleteInstance(cancelled.name),
+        shared.createInstanceTransport(endpoint).delete(cancelled.name),
     );
     await assert.rejects(
         () => enroll(cancelled, rejoin.inviteCode),
@@ -207,7 +207,7 @@ try {
     await worker(cancelled, ["stop", "--instance", cancelled.name]);
     await worker(cancelled, ["retire", "--instance", cancelled.name]);
     await withControl((shared, endpoint) =>
-        shared.createInstanceTransport(endpoint).deleteInstance(cancelled.name),
+        shared.createInstanceTransport(endpoint).delete(cancelled.name),
     );
     console.log(
         "PASS deliberate retirement permits a fresh enrollment with the same usable Invite, without replacing a remaining local identity",
@@ -228,7 +228,7 @@ try {
     );
     assert.equal((await currentInvite(revoked.invite.inviteId)).usedCount, 0);
     const registered = await withControl((shared, endpoint) =>
-        shared.createInstanceTransport(endpoint).listInstances(),
+        shared.createInstanceTransport(endpoint).list(),
     );
     assert.ok(
         !registered.some((instance) => instance.name === cancelled.name),
@@ -239,7 +239,7 @@ try {
     );
 
     const code = await withControl(async (shared, endpoint) => {
-        await shared.createInstanceTransport(endpoint).createInstance({
+        await shared.createInstanceTransport(endpoint).create({
             name: legacy.name,
             provider: "reverse",
             enabled: true,
@@ -265,7 +265,7 @@ try {
     console.log("PASS original designated-Instance Device Code enrollment remains usable");
 
     const managedCode = await withControl(async (shared, endpoint) => {
-        await shared.createInstanceTransport(endpoint).createInstance({
+        await shared.createInstanceTransport(endpoint).create({
             name: managed.name,
             provider: "reverse",
             enabled: true,

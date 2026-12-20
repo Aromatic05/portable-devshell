@@ -701,8 +701,6 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                             "/control/auth:status": () => ({ running: false }),
                             "/control/auth:listApprovals": () => [],
                             "/control/overview:get": () => overview(),
-                            "/extensions:tuiPages": () => [],
-                            "/extensions:tuiPage": () => ({}),
                         },
                         { subscribe: emptySubscription },
                     ),

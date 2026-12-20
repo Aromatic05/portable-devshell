@@ -14,7 +14,7 @@ assert.ok(["testspace-local", "testspace-reverse"].includes(instance));
 const state = JSON.parse(await readFile(join(root, "state.json"), "utf8"));
 const workspace = join(root, instance === "testspace-local" ? "workspace" : "reverse-workspace");
 await withTestspaceControlConnection(state.runtimeDirectory, async (shared, endpoint) => {
-    await shared.createInstanceTransport(endpoint).updateInstance({
+    await shared.createInstanceTransport(endpoint).update({
         instanceName: instance,
         patch: { extensions: { browser: { enabled: true } } },
     });

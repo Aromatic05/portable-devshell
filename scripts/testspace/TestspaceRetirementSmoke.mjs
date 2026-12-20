@@ -33,23 +33,23 @@ export async function runTestspaceRetirementSmoke({ runtimeDirectory }) {
         control((shared, endpoint) => operation(shared.createInstanceTransport(endpoint)));
     const worker = (operation) =>
         control((shared, endpoint) => operation(shared.createProcessTransport(endpoint, name)));
-    const baseline = (await instances((client) => client.listInstances()))
+    const baseline = (await instances((client) => client.list()))
         .map((entry) => entry.name)
         .sort();
     const phases = [];
     let exists = false;
     async function create() {
-        await instances((client) => client.createInstance(draft));
+        await instances((client) => client.create(draft));
         exists = true;
         assert.ok(
-            (await instances((client) => client.listInstances())).some(
+            (await instances((client) => client.list())).some(
                 (entry) => entry.name === name,
             ),
         );
         assert.match(await readFile(configPath, "utf8"), /provider = "local"/u);
     }
     async function deleteAndVerify(phase) {
-        const result = await instances((client) => client.deleteInstance(name));
+        const result = await instances((client) => client.delete(name));
         exists = false;
         const debts = await instances((client) => client.listCleanupDebts());
         process.stdout.write(
@@ -73,7 +73,7 @@ export async function runTestspaceRetirementSmoke({ runtimeDirectory }) {
         const deadline = Date.now() + 30_000;
         while (Date.now() < deadline) {
             try {
-                latest = await instances((client) => client.listInstances());
+                latest = await instances((client) => client.list());
                 if (latest.some((entry) => entry.name === name)) return;
             } catch (error) {
                 latest = { error: String(error) };
@@ -98,7 +98,7 @@ export async function runTestspaceRetirementSmoke({ runtimeDirectory }) {
         });
         assert.equal(started.ready, true);
         await control(async (shared, endpoint) => {
-            const current = await shared.createInstanceTransport(endpoint).snapshotInstances();
+            const current = await shared.createInstanceTransport(endpoint).snapshot();
             assert.ok(current.instances.some((entry) => entry.name === name));
             const outcome = await shared
                 .createServerTransport(endpoint, { clientKind: "cli" })
@@ -112,7 +112,7 @@ export async function runTestspaceRetirementSmoke({ runtimeDirectory }) {
         await deleteAndVerify("control-restart-then-stop");
 
         assert.deepEqual(
-            (await instances((client) => client.listInstances())).map((entry) => entry.name).sort(),
+            (await instances((client) => client.list())).map((entry) => entry.name).sort(),
             baseline,
         );
         return {
@@ -124,7 +124,7 @@ export async function runTestspaceRetirementSmoke({ runtimeDirectory }) {
     } finally {
         if (exists) {
             // No silent deletion retries: preserve a failing cleanup diagnosis.
-            const cleanup = await instances((client) => client.deleteInstance(name));
+            const cleanup = await instances((client) => client.delete(name));
             if (cleanup.cleanupPending)
                 process.stderr.write(
                     "[retirement-smoke] cleanupPending after error: " +
