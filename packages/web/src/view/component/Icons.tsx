@@ -108,14 +108,6 @@ export function PageIcon({ page, size = 17 }: IconProps & { page: WebPage }) {
                     <path d="M9.2 12.2L11.1 14.1L15 10.2" />
                 </SvgIcon>
             );
-        case "goals":
-            return (
-                <SvgIcon size={size}>
-                    <circle cx="12" cy="12" r="8.5" />
-                    <circle cx="12" cy="12" r="4.5" />
-                    <circle cx="12" cy="12" fill="currentColor" r="1.4" stroke="none" />
-                </SvgIcon>
-            );
         case "extensions":
             return <ExtensionIcon size={size} />;
         case "explorer":

@@ -881,7 +881,7 @@ function RouteProbe() {
     return (
         <>
             <output>{webRouteHref(route)}</output>
-            <button onClick={() => navigate(pageRoute("goals"))}>Goals</button>
+            <button onClick={() => navigate(pageRoute("terminal"))}>Terminal</button>
         </>
     );
 }
@@ -952,6 +952,7 @@ describe("hash routing", () => {
         for (const alias of [
             "#/activity",
             "#/approvals",
+            "#/goals",
             "#/config/dev%2Fmain",
             "#/connections/dev%2Fmain",
         ]) {
@@ -975,9 +976,9 @@ describe("hash routing", () => {
         render(<RouteProbe />);
         expect(screen.getByText("#/instances")).toBeInTheDocument();
 
-        fireEvent.click(screen.getByRole("button", { name: "Goals" }));
-        expect(window.location.hash).toBe("#/goals");
-        expect(screen.getByText("#/goals")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
+        expect(window.location.hash).toBe("#/terminal");
+        expect(screen.getByText("#/terminal")).toBeInTheDocument();
 
         window.location.hash = "#/audit/context/demo/ctx-a";
         fireEvent(window, new HashChangeEvent("hashchange"));

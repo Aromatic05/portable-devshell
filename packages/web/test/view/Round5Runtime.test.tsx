@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { Audit } from "../../src/view/page/activity/audit/Page.js";
-import { Goals } from "../../src/view/page/Goals.js";
 import { WebStore } from "../../src/state/Store.js";
 import {
     round4Calls,
@@ -173,32 +172,28 @@ it("round5: persisted records stay instance scoped when another instance reloads
     expect(await peer.read("beta", "calls")).toHaveLength(1);
 });
 
-it("round5: crash-recovered goal completion renders its final Note", async () => {
-    const { peer, domains, store, database } = await fixture();
+it("round5: crash-recovered goal completion preserves its final Note", async () => {
+    const { peer, domains } = await fixture();
     await peer.put("alpha", "goals", {
         goals: [{ ...round4Goal(12, "completed"), note: "Recovered completion" }],
         lastSeq: 12,
     });
     await domains.goals.load("alpha");
-    render(withWebDomains(domains.harness, <Goals />));
-    expect(await screen.findByText("Verify round4 persistence")).toBeInTheDocument();
-    expect(screen.getByText("Verify round4 persistence").closest("article")).toHaveAttribute(
-        "data-goal-status",
-        "completed",
-    );
-    expect(screen.getByText("Recovered completion")).toBeInTheDocument();
+    const goal = domains.goals.state.instances.alpha?.goals[0];
+    expect(goal?.objective).toBe("Verify round4 persistence");
+    expect(goal?.status).toBe("completed");
+    expect(goal?.note).toBe("Recovered completion");
 });
 
-it("round5: goal stream revision supersedes stale mounted snapshot and remains after remount", async () => {
-    const { peer, domains, store, database } = await fixture();
+it("round5: goal stream revision supersedes stale snapshot and remains after restart", async () => {
+    const { peer, domains, database } = await fixture();
     await peer.put("alpha", "goals", {
         goals: [{ ...round4Goal(2), note: "Work in progress" }],
         lastSeq: 2,
     });
     await domains.goals.load("alpha");
     await waitFor(async () => expect((await peer.subscribers())["alpha:task"]).toBe(1));
-    const first = render(withWebDomains(domains.harness, <Goals />));
-    expect(await screen.findByText("Verify round4 persistence")).toBeInTheDocument();
+    expect(domains.goals.state.instances.alpha?.goals[0]?.note).toBe("Work in progress");
     await act(async () =>
         peer.put(
             "alpha",
@@ -208,21 +203,13 @@ it("round5: goal stream revision supersedes stale mounted snapshot and remains a
         ),
     );
     await waitFor(() =>
-        expect(screen.getByText("Verify round4 persistence").closest("article")).toHaveAttribute(
-            "data-goal-status",
-            "completed",
-        ),
+        expect(domains.goals.state.instances.alpha?.goals[0]?.status).toBe("completed"),
     );
-    expect(screen.getByText("Verified complete")).toBeInTheDocument();
-    expect(screen.queryByText("Work in progress")).not.toBeInTheDocument();
-    first.unmount();
+    expect(domains.goals.state.instances.alpha?.goals[0]?.note).toBe("Verified complete");
     const restarted = await restartDomains(database, domains);
     await restarted.domains.goals.load("alpha");
-    render(withWebDomains(restarted.domains.harness, <Goals />));
-    expect(await screen.findByText("Verify round4 persistence")).toBeInTheDocument();
-    expect(screen.getByText("Verify round4 persistence").closest("article")).toHaveAttribute(
-        "data-goal-status",
-        "completed",
-    );
-    expect(screen.getByText("Verified complete")).toBeInTheDocument();
+    const restored = restarted.domains.goals.state.instances.alpha?.goals[0];
+    expect(restored?.objective).toBe("Verify round4 persistence");
+    expect(restored?.status).toBe("completed");
+    expect(restored?.note).toBe("Verified complete");
 });

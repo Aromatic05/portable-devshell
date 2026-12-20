@@ -13,7 +13,6 @@ import type { WebAuthMode } from "./session/Session.js";
 import type { ApplicationBusy } from "./session/Hook.js";
 import { Audit } from "../view/page/activity/audit/Page.js";
 import { Messages } from "../view/page/activity/messages/Page.js";
-import { Goals } from "../view/page/Goals.js";
 import { ExtensionPage } from "../view/page/Extension.js";
 import { ExplorerPage } from "../view/page/explorer/Page.js";
 import { TerminalPage } from "../view/page/terminal/Page.js";
@@ -442,7 +441,6 @@ function ApplicationBody({
                 {route.page === "messages" ? (
                     <Messages navigate={navigate} route={route} store={store} />
                 ) : null}
-                {route.page === "goals" ? <Goals /> : null}
                 {explorerRoute !== undefined ? (
                     <ExplorerPage
                         disabled={interactionDisabled}
@@ -509,7 +507,6 @@ const pageLabels: Record<WebRoute["page"], string> = {
     messages: "Messages",
     overview: "Overview",
     terminal: "Terminal",
-    goals: "Goals",
 };
 
 function routeSubtitle(

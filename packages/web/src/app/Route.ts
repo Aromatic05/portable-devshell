@@ -9,7 +9,6 @@ export const webPages = [
     "terminal",
     "messages",
     "audit",
-    "goals",
     "extensions",
     "explorer",
     "device",
@@ -50,8 +49,7 @@ export type WebRoute =
           ctxId?: string;
           callId: string;
       }
-    | { page: "explorer"; path?: string; space?: string }
-    | { page: "goals" };
+    | { page: "explorer"; path?: string; space?: string };
 
 export function pageRoute(page: WebPage): WebRoute {
     switch (page) {

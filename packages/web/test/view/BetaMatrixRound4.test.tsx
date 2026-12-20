@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Audit } from "../../src/view/page/activity/audit/Page.js";
-import { Goals } from "../../src/view/page/Goals.js";
 import { WebStore } from "../../src/state/Store.js";
 import { withWebDomains } from "../support/DomainHarness.js";
 import { deferred, setupAudit } from "../support/BetaMatrixHarness.js";
@@ -111,8 +110,10 @@ it("round4: Goal stream refreshes authoritative revisions over framed transport"
     const domains = round4Domains(peer);
     cleanup.push(() => domains.close());
     await peer.put("alpha", "goals", { goals: [round4Goal(7)], lastSeq: 0 });
-    render(withWebDomains(domains.harness, <Goals />));
-    expect(await screen.findByText("Verify round4 persistence")).toBeInTheDocument();
+    await domains.goals.load("alpha");
+    expect(domains.goals.state.instances.alpha?.goals[0]?.objective).toBe(
+        "Verify round4 persistence",
+    );
     await waitFor(async () => expect((await peer.subscribers())["alpha:task"]).toBe(1));
     await act(async () => {
         await peer.put(
@@ -123,10 +124,7 @@ it("round4: Goal stream refreshes authoritative revisions over framed transport"
         );
     });
     await waitFor(() =>
-        expect(screen.getByText("Verify round4 persistence").closest("article")).toHaveAttribute(
-            "data-goal-status",
-            "completed",
-        ),
+        expect(domains.goals.state.instances.alpha?.goals[0]?.status).toBe("completed"),
     );
 });
 

@@ -11,7 +11,6 @@ const basePages: Array<{ page: WebPage; label: string }> = [
     { page: "terminal", label: "Terminal" },
     { page: "messages", label: "Messages" },
     { page: "audit", label: "Audit" },
-    { page: "goals", label: "Goals" },
 ];
 
 function resolvedNavPage(active: WebRoute): WebPage | "extension" {

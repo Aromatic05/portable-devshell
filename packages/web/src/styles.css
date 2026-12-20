@@ -2661,48 +2661,6 @@ pre {
     margin-top: 0.6rem;
 }
 
-/* Goals MD3 Status Pills */
-.goal-list .card {
-    display: flex;
-    flex-direction: column;
-    gap: 0.45rem;
-}
-
-.goal-list .card h4 {
-    margin: 0;
-    font-size: 0.98rem;
-    line-height: 1.4;
-}
-
-.goal-list .card p {
-    margin: 0;
-    font-size: var(--md-sys-typescale-body-medium-size);
-}
-
-.goal-list .card strong {
-    display: inline-flex;
-    align-self: flex-start;
-    align-items: center;
-    padding: 0.16rem 0.65rem;
-    border-radius: var(--md-sys-shape-corner-full);
-    font-size: 0.72rem;
-    font-weight: 650;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    background: var(--md-sys-color-surface-container-highest);
-    color: var(--md-sys-color-on-surface-variant);
-}
-
-.goal-list .card[data-goal-status="active"] strong {
-    background: var(--md-sys-color-primary-container);
-    color: var(--md-sys-color-on-primary-container);
-}
-
-.goal-list .card[data-goal-status="completed"] strong {
-    background: var(--md-sys-color-success-container);
-    color: var(--md-sys-color-on-success-container);
-}
-
 .goal-list .card[data-goal-status="failed"] strong,
 .goal-list .card[data-goal-status="cancelled"] strong {
     background: var(--md-sys-color-error-container);
@@ -4968,10 +4926,6 @@ main.page-terminal > .global-feedback:empty {
         border-top: 1px solid var(--md-sys-color-outline-variant);
         background: var(--md-sys-color-surface-container);
         box-shadow: var(--md-sys-elevation-2);
-    }
-
-    .app:not([data-android-host="true"]) .desktop-page-nav button[data-page="goals"] {
-        display: none;
     }
 
     .app:not([data-android-host="true"]) .desktop-page-nav button {
