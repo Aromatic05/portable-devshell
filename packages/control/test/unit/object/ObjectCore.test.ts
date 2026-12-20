@@ -298,6 +298,10 @@ test("control-scoped extension capabilities mount under /extensions/<id>/<cap>",
             "capability",
         );
         core.dispatcher.registerHandler("ext-ctrl-cap", (_h, method) => ({ method, ok: true }));
+        const header = core.dispatcher
+            .headers(owner)
+            .find((h) => h.path === "/extensions/ext-ctrl/ext-ctrl-cap");
+        assert.equal(header?.extensionId, "ext-ctrl");
         assert.deepEqual(
             await core.dispatcher.invoke(owner, "/extensions/ext-ctrl/ext-ctrl-cap", "admin", {}),
             { method: "admin", ok: true },

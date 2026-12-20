@@ -10,6 +10,7 @@ export type DevObjectStatus = "active" | "disabled" | "error" | "removed" | "sto
 
 export interface TreeObjectHeader {
     readonly definitionId: string;
+    readonly extensionId?: string;
     readonly kind: TreeNodeKind;
     readonly path: string;
     readonly revision: number;
@@ -32,6 +33,7 @@ export interface ObjectMethodSummary {
 
 export interface VisibleObjectSummary {
     readonly definition: {
+        readonly extensionId?: string;
         readonly id: string;
         readonly kind: string;
         readonly scope: string;
