@@ -449,7 +449,7 @@ test("ControlTransportServer rejects unsupported protocol ranges during first re
     await assert.rejects(
         connection.request("@control", "server", "hello", {
             clientKind: "tui",
-            protocolRange: { max: "2.0.0", min: "2.0.0" },
+            protocolRange: { max: "3.0.0", min: "3.0.0" },
         }),
         (error: unknown) => (error as { code?: string }).code === "protocol.versionUnsupported",
     );

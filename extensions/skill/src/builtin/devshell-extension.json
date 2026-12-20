@@ -1,11 +1,11 @@
 {
-  "schemaVersion": "1.2.0",
-  "apiVersion": "5.0.0",
+  "schemaVersion": "2.0.0",
+  "apiVersion": "6.0.0",
   "activation": "lazy",
   "idleTimeoutMs": 60000,
   "id": "skill",
   "name": "portable-devshell Skill",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "entry": "index.ts",
   "capabilities": ["assets", "instance.observe", "worker.execute"],
   "extensions": {

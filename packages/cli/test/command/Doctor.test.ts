@@ -448,7 +448,7 @@ test("devshell doctor aggregates live Control overview, extensions, and enforces
         server: {
             hello: async () => ({
                 controlVersion: "1.2.0",
-                protocolVersion: "1.0.0",
+                protocolVersion: "2.0.0",
                 serverId: "test",
             }),
         } as unknown as CliClients["server"],

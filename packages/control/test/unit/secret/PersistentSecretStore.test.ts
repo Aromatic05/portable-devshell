@@ -204,14 +204,14 @@ test("dispatchSecretStoreRequest gates persistent operations to localOwner and l
 test("parseExtensionManifest validates secrets.slots and requires schemaVersion >= 1.3.0", () => {
     const base = {
         activation: "lazy",
-        apiVersion: "5.1.0",
+        apiVersion: "6.0.0",
         capabilities: ["secrets"],
         entry: "index.js",
         extensions: {},
         hostDependencies: {},
         id: "web",
         name: "Web",
-        schemaVersion: "1.3.0",
+        schemaVersion: "2.0.0",
         secrets: {
             slots: [
                 {
@@ -231,6 +231,6 @@ test("parseExtensionManifest validates secrets.slots and requires schemaVersion 
 
     assert.throws(
         () => parseExtensionManifest({ ...base, schemaVersion: "1.2.0" }),
-        /requires schemaVersion 1\.3\.0 or newer/u,
+        /Unsupported Extension schemaVersion/u,
     );
 });

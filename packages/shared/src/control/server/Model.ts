@@ -3,7 +3,7 @@
 // owned by the server surface; the server status summary is the control
 // host's own health report.
 
-export const CONTROL_PROTOCOL_VERSION = "1.0.0";
+export const CONTROL_PROTOCOL_VERSION = "2.0.0";
 export const CONTROL_PROTOCOL_RANGE = Object.freeze({
     max: CONTROL_PROTOCOL_VERSION,
     min: CONTROL_PROTOCOL_VERSION,

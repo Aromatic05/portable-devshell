@@ -1,10 +1,10 @@
 {
-  "schemaVersion": "1.4.0",
-  "apiVersion": "5.2.0",
+  "schemaVersion": "2.0.0",
+  "apiVersion": "6.0.0",
   "activation": "lazy",
   "id": "web",
   "name": "portable-devshell Web Research",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "entry": "index.js",
   "capabilities": [
     "assets",
@@ -16,7 +16,7 @@
     "secrets"
   ],
   "optionalExtensionDependencies": {
-    "browser": "^0.1.0"
+    "browser": "^0.2.0"
   },
   "secrets": {
     "slots": [

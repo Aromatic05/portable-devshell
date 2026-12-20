@@ -277,7 +277,7 @@ fn staged_upgrade_starts_installed_inode_and_rejects_expired_ownership() {
         &serde_json::json!({
             "protocol": "rpc", "type": "request", "id": "installed-identity",
             "method": "worker.handshake", "message": {
-                "protocolRange": {"min": "1.0.0", "max": "1.0.0"},
+                "protocolRange": {"min": "1.1.0", "max": "1.1.0"},
                 "clientName": "upgrade-contract", "clientVersion": "1.0.0"
             }
         }),
@@ -319,7 +319,7 @@ fn handshake_tools_and_bash_run_flow_work_over_framed_rpc() {
     );
     assert_eq!(handshake["type"], "reply");
     assert_eq!(handshake["type"], "reply");
-    assert_eq!(handshake["message"]["protocolVersion"], "1.0.0");
+    assert_eq!(handshake["message"]["protocolVersion"], "1.1.0");
     assert_eq!(
         handshake["message"]["workerVersion"],
         env!("CARGO_PKG_VERSION")
@@ -840,7 +840,7 @@ fn handshake_rejects_unsupported_protocol_versions() {
             "id": "4",
             "method": "worker.handshake",
             "message": {
-                "protocolRange": { "min": "1.1.0", "max": "2.0.0" }
+                "protocolRange": { "min": "1.2.0", "max": "2.0.0" }
             }
         }),
     );
@@ -852,8 +852,24 @@ fn handshake_rejects_unsupported_protocol_versions() {
     assert_eq!(handshake["error"]["retryable"], false);
     assert_eq!(
         handshake["error"]["details"]["workerProtocolVersion"],
-        "1.0.0"
+        "1.1.0"
     );
+
+    let legacy_handshake = env.rpc(
+        instance,
+        "core",
+        &serde_json::json!({
+            "protocol": "rpc",
+            "type": "request",
+            "id": "5",
+            "method": "worker.handshake",
+            "message": {
+                "protocolRange": { "min": "1.0.0", "max": "1.0.0" }
+            }
+        }),
+    );
+    assert_eq!(legacy_handshake["type"], "reply", "{legacy_handshake}");
+    assert_eq!(legacy_handshake["message"]["protocolVersion"], "1.0.0");
 
     env.json_command(&["stop", "--instance", instance]);
 }

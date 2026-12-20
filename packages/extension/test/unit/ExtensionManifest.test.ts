@@ -212,7 +212,7 @@ test("Extension manifest always requires activation regardless of schema version
         () =>
             parseExtensionManifest({
                 ...withoutActivation,
-                schemaVersion: "1.0.0",
+                schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION,
             }),
         /activation/u,
     );
@@ -320,16 +320,20 @@ test("Extension manifest defaults extensions and hostDependencies to empty colle
 
 test("Extension manifest accepts compatible same-major string versions and rejects legacy integers", () => {
     const [apiMajor, apiMinor] = EXTENSION_API_VERSION.split(".").map(Number);
+    const [schemaMajor, schemaMinor] = EXTENSION_MANIFEST_SCHEMA_VERSION.split(".").map(Number);
     assert.equal(
         parseExtensionManifest({
             ...base,
-            apiVersion: "5.0.0",
-            schemaVersion: "1.1.0",
+            apiVersion: `${apiMajor}.0.0`,
+            schemaVersion: `${schemaMajor}.0.0`,
         }).apiVersion,
-        "5.0.0",
+        `${apiMajor}.0.0`,
     );
-    assert.throws(() => parseExtensionManifest({ ...base, apiVersion: 5 }), /apiVersion/u);
-    assert.throws(() => parseExtensionManifest({ ...base, schemaVersion: 1 }), /schemaVersion/u);
+    assert.throws(() => parseExtensionManifest({ ...base, apiVersion: apiMajor }), /apiVersion/u);
+    assert.throws(
+        () => parseExtensionManifest({ ...base, schemaVersion: schemaMajor }),
+        /schemaVersion/u,
+    );
     assert.throws(
         () =>
             parseExtensionManifest({
@@ -345,6 +349,14 @@ test("Extension manifest accepts compatible same-major string versions and rejec
                 apiVersion: `${apiMajor + 1}.0.0`,
             }),
         /apiVersion/u,
+    );
+    assert.throws(
+        () =>
+            parseExtensionManifest({
+                ...base,
+                schemaVersion: `${schemaMajor}.${schemaMinor + 1}.0`,
+            }),
+        /schemaVersion/u,
     );
 });
 
@@ -364,7 +376,7 @@ test("Extension manifest validates static secrets.slots declarations", () => {
     const manifest = parseExtensionManifest({
         ...base,
         capabilities: ["secrets"],
-        schemaVersion: "1.3.0",
+        schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION,
         secrets: {
             slots: [
                 {
@@ -390,18 +402,7 @@ test("Extension manifest validates static secrets.slots declarations", () => {
         () =>
             parseExtensionManifest({
                 ...base,
-                schemaVersion: "1.2.0",
-                secrets: {
-                    slots: [{ key: "A", summary: "desc" }],
-                },
-            }),
-        /schemaVersion 1\.3\.0/u,
-    );
-    assert.throws(
-        () =>
-            parseExtensionManifest({
-                ...base,
-                schemaVersion: "1.3.0",
+                schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION,
                 secrets: {
                     slots: [
                         { key: "DUP", summary: "one" },
@@ -423,7 +424,7 @@ test("Extension manifest validates extensionDependencies and optionalExtensionDe
         optionalExtensionDependencies: {
             browser: "^0.1.0",
         },
-        schemaVersion: "1.4.0",
+        schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION,
     });
     assert.deepEqual(manifest.extensionDependencies, { core: "^1.0.0" });
     assert.deepEqual(manifest.optionalExtensionDependencies, {
@@ -433,26 +434,8 @@ test("Extension manifest validates extensionDependencies and optionalExtensionDe
         () =>
             parseExtensionManifest({
                 ...base,
-                extensionDependencies: { core: "^1.0.0" },
-                schemaVersion: "1.3.0",
-            }),
-        /schemaVersion 1\.4\.0/u,
-    );
-    assert.throws(
-        () =>
-            parseExtensionManifest({
-                ...base,
-                optionalExtensionDependencies: { browser: "^0.1.0" },
-                schemaVersion: "1.3.0",
-            }),
-        /schemaVersion 1\.4\.0/u,
-    );
-    assert.throws(
-        () =>
-            parseExtensionManifest({
-                ...base,
                 extensionDependencies: { [base.id]: "^1.0.0" },
-                schemaVersion: "1.4.0",
+                schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION,
             }),
         /self-dependency/u,
     );
@@ -462,7 +445,7 @@ test("Extension manifest validates extensionDependencies and optionalExtensionDe
                 ...base,
                 extensionDependencies: { browser: "^0.1.0" },
                 optionalExtensionDependencies: { browser: "^0.1.0" },
-                schemaVersion: "1.4.0",
+                schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION,
             }),
         /both extensionDependencies and optionalExtensionDependencies/u,
     );
@@ -471,7 +454,7 @@ test("Extension manifest validates extensionDependencies and optionalExtensionDe
             parseExtensionManifest({
                 ...base,
                 extensionDependencies: { browser: ">=0.1.0" },
-                schemaVersion: "1.4.0",
+                schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION,
             }),
         /version range/u,
     );

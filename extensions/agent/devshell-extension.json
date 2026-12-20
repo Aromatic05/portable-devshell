@@ -1,10 +1,10 @@
 {
-  "schemaVersion": "1.1.0",
-  "apiVersion": "5.0.0",
+  "schemaVersion": "2.0.0",
+  "apiVersion": "6.0.0",
   "activation": "lazy",
   "id": "agent",
   "name": "portable-devshell Agent",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "entry": "dist/builtin/index.js",
   "capabilities": ["worker.delegate", "processes", "database"],
   "hostDependencies": {

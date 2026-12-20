@@ -493,7 +493,7 @@ printf '{"DEVSHELL_WORKER_TEST_FAIL_AFTER_BIND":null}'
             &json!({
                 "protocol": "rpc", "type": "request", "id": "updated-identity",
                 "method": "worker.handshake", "message": {
-                    "protocolRange": {"min": "1.0.0", "max": "1.0.0"},
+                    "protocolRange": {"min": "1.1.0", "max": "1.1.0"},
                     "clientName": "update-contract", "clientVersion": "1.0.0"
                 }
             }),

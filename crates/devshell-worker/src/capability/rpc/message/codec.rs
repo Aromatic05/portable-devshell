@@ -7,7 +7,7 @@ use crate::capability::rpc::request::RpcRequest;
 use crate::capability::rpc::response::RpcResponse;
 
 pub const PROTOCOL_MIN_VERSION: &str = "1.0.0";
-pub const PROTOCOL_VERSION: &str = "1.0.0";
+pub const PROTOCOL_VERSION: &str = "1.1.0";
 pub const MAX_FRAME_SIZE: usize = 16 * 1024 * 1024;
 
 pub fn encode_json<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, String> {

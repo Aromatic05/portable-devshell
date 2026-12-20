@@ -220,7 +220,7 @@ describe("Web Extension manifest and CLI parsers", () => {
         const manifest = parseExtensionManifest(JSON.parse(sourceText) as unknown);
         assert.equal(manifest.id, "web");
         assert.equal(manifest.activation, "lazy");
-        assert.deepEqual(manifest.optionalExtensionDependencies, { browser: "^0.1.0" });
+        assert.deepEqual(manifest.optionalExtensionDependencies, { browser: "^0.2.0" });
         for (const cap of ["secrets", "objects", "artifacts", "worker.process"] as const)
             assert.ok(manifest.capabilities.includes(cap));
         assert.deepEqual(

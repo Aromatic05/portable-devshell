@@ -97,7 +97,7 @@ test("ControlSocketServer routes canonical control and instance operations over 
                 "server.hello",
                 {
                     clientKind: "tui",
-                    protocolRange: { max: "2.0.0", min: "2.0.0" },
+                    protocolRange: { max: "3.0.0", min: "3.0.0" },
                 },
                 "tui",
             )

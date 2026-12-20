@@ -171,10 +171,10 @@ export async function preflightControlUpdate(
                     );
                 }
                 const apiVersion = (raw as { apiVersion?: unknown }).apiVersion;
-                if (typeof apiVersion === "string" && /^4\.[0-9]+\.[0-9]+$/u.test(apiVersion)) {
-                    // Historical API 4 generations are retained as data only.
+                if (typeof apiVersion === "string" && /^[45]\.[0-9]+\.[0-9]+$/u.test(apiVersion)) {
+                    // Historical API 4/5 generations are retained as data only.
                     // The host may replace them with current builtins after start;
-                    // it must not execute their incompatible code in ABI 5.
+                    // it must not execute their incompatible code in ABI 6.
                 } else {
                     const manifest = parseExtensionManifest(raw);
                     const lease = resolver.register(

@@ -32,7 +32,7 @@ test("Agent Extension manifest declares host-managed capabilities and domain Ext
     );
     assert.equal(manifest.id, "agent");
     assert.equal(manifest.entry, "dist/builtin/index.js");
-    assert.equal(manifest.apiVersion, "5.0.0");
+    assert.equal(manifest.apiVersion, "6.0.0");
     assert.equal(manifest.activation, "lazy");
     assert.deepEqual(manifest.capabilities, ["worker.delegate", "processes", "database"]);
     assert.deepEqual(manifest.extensions, {

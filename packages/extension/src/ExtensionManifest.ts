@@ -3,8 +3,8 @@ import type { ExtensionJsonValue, ExtensionPointDeclaration } from "./ExtensionC
 
 import type { SecretVisibility } from "./domain/secret.js";
 
-export const EXTENSION_API_VERSION = "5.2.0";
-export const EXTENSION_MANIFEST_SCHEMA_VERSION = "1.4.0";
+export const EXTENSION_API_VERSION = "6.0.0";
+export const EXTENSION_MANIFEST_SCHEMA_VERSION = "2.0.0";
 
 export type ExtensionCoreConfigAccess = "read" | "read-write";
 
@@ -91,16 +91,6 @@ export function parseExtensionManifest(value: unknown): ExtensionManifest {
         throw new TypeError(
             "Extension manifest idleTimeoutMs requires lazy activation and a positive timer interval in milliseconds.",
         );
-    if (
-        idleTimeoutMs !== undefined &&
-        compareSemVer(
-            parseSemVer(schemaVersion, "schemaVersion"),
-            parseSemVer("1.2.0", "schemaVersion"),
-        ) < 0
-    )
-        throw new TypeError(
-            "Extension manifest idleTimeoutMs requires schemaVersion 1.2.0 or newer.",
-        );
     const id = readLocalId(value.id, "id");
     const entry = readString(value.entry, "entry");
     if (entry.startsWith("/") || entry.startsWith("\\") || entry.split(/[\\/]/u).includes("..")) {
@@ -129,15 +119,6 @@ export function parseExtensionManifest(value: unknown): ExtensionManifest {
         );
     }
     const secrets = value.secrets !== undefined ? readSecrets(value.secrets) : undefined;
-    if (
-        secrets !== undefined &&
-        compareSemVer(
-            parseSemVer(schemaVersion, "schemaVersion"),
-            parseSemVer("1.3.0", "schemaVersion"),
-        ) < 0
-    ) {
-        throw new TypeError("Extension manifest secrets requires schemaVersion 1.3.0 or newer.");
-    }
     const extensionDependencies =
         value.extensionDependencies !== undefined
             ? readExtensionDependencies(value.extensionDependencies, "extensionDependencies", id)
@@ -150,17 +131,6 @@ export function parseExtensionManifest(value: unknown): ExtensionManifest {
                   id,
               )
             : undefined;
-    if (
-        (extensionDependencies !== undefined || optionalExtensionDependencies !== undefined) &&
-        compareSemVer(
-            parseSemVer(schemaVersion, "schemaVersion"),
-            parseSemVer("1.4.0", "schemaVersion"),
-        ) < 0
-    ) {
-        throw new TypeError(
-            "Extension manifest extensionDependencies and optionalExtensionDependencies require schemaVersion 1.4.0 or newer.",
-        );
-    }
     if (extensionDependencies !== undefined && optionalExtensionDependencies !== undefined) {
         for (const dependencyId of Object.keys(extensionDependencies)) {
             if (Object.hasOwn(optionalExtensionDependencies, dependencyId)) {

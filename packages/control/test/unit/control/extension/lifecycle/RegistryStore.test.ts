@@ -131,7 +131,7 @@ test("update preflight validates referenced installed Extension generations befo
                     current: null,
                 },
                 worker: {
-                    candidate: { max: "1.0.0", min: "1.0.0" },
+                    candidate: { max: "1.1.0", min: "1.0.0" },
                     compatible: true,
                     current: null,
                 },
@@ -174,7 +174,7 @@ test("update preflight validates current Control Worker and Frame protocol range
     const currentApplicationDirectory = join(root, "current");
     t.after(async () => await rm(root, { force: true, recursive: true }));
     await writeCurrentProtocolModules(currentApplicationDirectory, {
-        control: "1.0.0",
+        control: "2.0.0",
         frame: "1.0.0",
         worker: "1.0.0",
     });
@@ -187,7 +187,7 @@ test("update preflight validates current Control Worker and Frame protocol range
         control: {
             candidate: CONTROL_PROTOCOL_RANGE,
             compatible: true,
-            current: { max: "1.0.0", min: "1.0.0" },
+            current: { max: "2.0.0", min: "2.0.0" },
         },
         frame: {
             candidate: FRAME_PROTOCOL_RANGE,
@@ -195,7 +195,7 @@ test("update preflight validates current Control Worker and Frame protocol range
             current: { max: "1.0.0", min: "1.0.0" },
         },
         worker: {
-            candidate: { max: "1.0.0", min: "1.0.0" },
+            candidate: { max: "1.1.0", min: "1.0.0" },
             compatible: true,
             current: { max: "1.0.0", min: "1.0.0" },
         },
@@ -208,7 +208,7 @@ test("update preflight reports a protocol generation mismatch without blocking a
     const currentApplicationDirectory = join(root, "current");
     t.after(async () => await rm(root, { force: true, recursive: true }));
     await writeCurrentProtocolModules(currentApplicationDirectory, {
-        control: "2.0.0",
+        control: "3.0.0",
         frame: "1.0.0",
         worker: "1.0.0",
     });
@@ -220,7 +220,7 @@ test("update preflight reports a protocol generation mismatch without blocking a
     assert.deepEqual(result.protocols.control, {
         candidate: CONTROL_PROTOCOL_RANGE,
         compatible: false,
-        current: { max: "2.0.0", min: "2.0.0" },
+        current: { max: "3.0.0", min: "3.0.0" },
     });
     assert.equal(result.protocols.frame.compatible, true);
     assert.equal(result.protocols.worker.compatible, true);

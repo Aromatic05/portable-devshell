@@ -161,7 +161,7 @@ test("MCP manifest declares only unified capability.objects matching McpCapabili
     );
     const manifest = parseExtensionManifest(raw);
     assert.equal(manifest.id, "mcp");
-    assert.equal(manifest.apiVersion, "5.0.0");
+    assert.equal(manifest.apiVersion, "6.0.0");
     assert.equal(manifest.activation, "lazy");
     assert.deepEqual(manifest.capabilities, []);
     assert.deepEqual(raw.hostDependencies, { "@modelcontextprotocol/client": "^2.0.0" });
