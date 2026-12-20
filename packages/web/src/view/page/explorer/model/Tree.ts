@@ -266,5 +266,8 @@ export function findMountedExtensionCapabilities(
         for (const child of node.children) walk(child);
     };
     walk(root);
-    return found;
+    return found.sort((a, b) => {
+        if (a.scope !== b.scope) return a.scope === "Control" ? -1 : 1;
+        return a.path.localeCompare(b.path);
+    });
 }
