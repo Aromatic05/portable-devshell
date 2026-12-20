@@ -36,6 +36,7 @@ const workspacePackages = new Map([
         new URL("../../../../extension/src/domain/web.ts", import.meta.url).href,
     ],
     ["@portable-devshell/shared", new URL("../../../../shared/src/index.ts", import.meta.url).href],
+    ["@portable-devshell/shared/util", new URL("../../../../shared/src/util/index.ts", import.meta.url).href],
     [
         "@portable-devshell/shared/transport/frame",
         new URL("../../../../shared/src/transport/frame/Protocol.ts", import.meta.url).href,

@@ -1,4 +1,4 @@
-import { Input } from "@portable-devshell/shared";
+import { Input } from "@portable-devshell/shared/util";
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import type { ExtensionPointDeclaration } from "@portable-devshell/extension";
 import {
@@ -520,4 +520,16 @@ function createInterfacePort(
     });
 }
 
-import { hasCapabilityHostInterface } from "./Guard.js";
+type CapabilityHostInterface = "secret.store";
+export type CapabilityHostInterfaceGrants = Readonly<Record<string, readonly CapabilityHostInterface[]>>;
+const DEFAULT_CAPABILITY_HOST_INTERFACE_GRANTS: CapabilityHostInterfaceGrants = Object.freeze({
+    secret: Object.freeze(["secret.store"] as const),
+});
+
+export function hasCapabilityHostInterface(
+    extensionId: string | undefined,
+    hostInterface: CapabilityHostInterface,
+    grants: CapabilityHostInterfaceGrants = DEFAULT_CAPABILITY_HOST_INTERFACE_GRANTS,
+): boolean {
+    return extensionId !== undefined && (grants[extensionId]?.includes(hostInterface) ?? false);
+}

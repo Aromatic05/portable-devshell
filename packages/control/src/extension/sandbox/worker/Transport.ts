@@ -1,4 +1,4 @@
-import { Errors } from "@portable-devshell/shared";
+import { Errors } from "@portable-devshell/shared/util";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { MessagePort } from "node:worker_threads";

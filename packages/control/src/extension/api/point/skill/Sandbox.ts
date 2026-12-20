@@ -1,6 +1,6 @@
 import { lstat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { Fs } from "@portable-devshell/shared";
+import { Fs } from "@portable-devshell/shared/util";
 import type { ExtensionJsonValue, ExtensionPointDeclaration } from "@portable-devshell/extension";
 import {
     entries,

@@ -17,20 +17,7 @@ import type { SecretServiceApi } from "../../../../secret/Api.js";
 import { dispatchSecretStoreRequest } from "../../../../secret/Public.js";
 import type { ExtensionHost } from "../../../host/index.js";
 import type { ExtensionGenerationLease } from "../../../registration/Generation.js";
-
-type CapabilityHostInterface = "secret.store";
-type CapabilityHostInterfaceGrants = Readonly<Record<string, readonly CapabilityHostInterface[]>>;
-const DEFAULT_CAPABILITY_HOST_INTERFACE_GRANTS: CapabilityHostInterfaceGrants = Object.freeze({
-    secret: Object.freeze(["secret.store"] as const),
-});
-
-export function hasCapabilityHostInterface(
-    extensionId: string | undefined,
-    hostInterface: CapabilityHostInterface,
-    grants: CapabilityHostInterfaceGrants = DEFAULT_CAPABILITY_HOST_INTERFACE_GRANTS,
-): boolean {
-    return extensionId !== undefined && (grants[extensionId]?.includes(hostInterface) ?? false);
-}
+import { hasCapabilityHostInterface, type CapabilityHostInterfaceGrants } from "./index.js";
 
 export type InstanceExtensionEnableCheck = (instance: string, extensionId: string) => boolean;
 export type InstanceIdResolver = (instanceName: string) => string | undefined;
@@ -206,7 +193,7 @@ export async function acquireAndInvokeCapability(
         const secretService = hasCapabilityHostInterface(
             declaredExtensionId,
             "secret.store",
-            options.hostInterfaceGrants ?? DEFAULT_CAPABILITY_HOST_INTERFACE_GRANTS,
+            options.hostInterfaceGrants,
         )
             ? options.secretService?.()
             : undefined;

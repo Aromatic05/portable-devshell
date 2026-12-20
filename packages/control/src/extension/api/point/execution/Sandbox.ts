@@ -1,4 +1,4 @@
-import { Input } from "@portable-devshell/shared";
+import { Input } from "@portable-devshell/shared/util";
 import {
     environment,
     sandbox,

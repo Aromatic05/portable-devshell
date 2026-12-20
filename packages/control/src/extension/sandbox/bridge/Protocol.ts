@@ -47,7 +47,7 @@ import {
     toRemoteErrorBody,
     type RemoteErrorBody,
 } from "@portable-devshell/shared/transport/error";
-import { Input } from "@portable-devshell/shared";
+import { Input } from "@portable-devshell/shared/util";
 
 export {
     EXTENSION_SANDBOX_MAX_MESSAGE_BYTES,

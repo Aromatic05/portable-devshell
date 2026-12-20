@@ -90,11 +90,14 @@
     "dependencies": {
         "typebox": "1.3.30"
     },
+    "devDependencies": {
+        "esbuild": "0.28.2"
+    },
     "files": [
         "dist"
     ],
     "scripts": {
-        "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -b",
+        "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -b && esbuild src/domain/capability.ts --bundle --platform=node --format=esm --outfile=dist/domain/capability.js",
         "typecheck": "tsc --noEmit -p ../../tsconfig.typecheck.json",
         "test": "node ../../test/RunPackageTests.mjs --loader ../core/test/RegisterWorkspacePackages.mjs --concurrency 1 \"test/unit/*.test.ts\""
     }

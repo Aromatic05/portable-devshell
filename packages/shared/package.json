@@ -10,6 +10,10 @@
             "types": "./dist/index.d.ts",
             "default": "./dist/index.js"
         },
+        "./util": {
+            "types": "./dist/util/index.d.ts",
+            "default": "./dist/util/index.js"
+        },
         "./testing": {
             "types": "./dist/testing.d.ts",
             "default": "./dist/testing.js"

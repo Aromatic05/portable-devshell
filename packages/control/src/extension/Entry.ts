@@ -1,4 +1,4 @@
-import { Input } from "@portable-devshell/shared";
+import { Input } from "@portable-devshell/shared/util";
 import type { ExtensionModule } from "@portable-devshell/extension";
 
 export function readExtensionModule(value: unknown, id: string): ExtensionModule {

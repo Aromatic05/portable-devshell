@@ -1,4 +1,4 @@
-import { Input } from "@portable-devshell/shared";
+import { Input } from "@portable-devshell/shared/util";
 import { pages, type TuiPageRequest } from "@portable-devshell/extension/tui";
 import type { TuiPageDescriptor, TuiPageSnapshot } from "@portable-devshell/shared";
 import type { ExtensionHost } from "../../../host/index.js";
