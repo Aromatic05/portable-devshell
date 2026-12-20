@@ -207,6 +207,25 @@ test("Skill manifest declares only capability.objects and skill.entries matching
     assert.equal(skillCapabilityDescriptor.requiresWorkspace, true);
 });
 
+test("skill push passes every positional instance to the binding with a name or --all", async () => {
+    const cli = projectCapabilityObjectToCli(
+        skillCapabilityDescriptor,
+        { invoke: (_, input) => input },
+        "native",
+    );
+    const workspace = "/local/project";
+    const instances = ["build-1", "build-2"];
+    const targets = [...instances, "--workspace", workspace];
+    assert.deepEqual(await cli(["push", "my-skill", ...targets], nativeCtx(workspace)), {
+        kind: "json",
+        value: { instances, name: "my-skill", workspace },
+    });
+    assert.deepEqual(await cli(["push", "--all", ...targets], nativeCtx(workspace)), {
+        kind: "json",
+        value: { all: true, instances, workspace },
+    });
+});
+
 test("Native CLI projection handles list, search, load/inspect, read, push (--all/--instances/--tag), get, and owner gating", async (t) => {
     const root = await mkdtemp(join(tmpdir(), "skill-cap-native-"));
     t.after(async () => await rm(root, { force: true, recursive: true }));
@@ -382,6 +401,10 @@ test("SkillCapability rejects conflicting --instance target selectors on push an
 
     // 1. Conflicting --instance target selectors on push
     await assert.rejects(
+        cli(["push", "--all", "--name", "review"], nativeCtx(root)),
+        /cannot combine "all" with a skill "name"/u,
+    );
+    await assert.rejects(
         async () =>
             await cli(
                 ["push", "review", "--instance", "single", "--tag", "group"],
@@ -400,20 +423,20 @@ test("SkillCapability rejects conflicting --instance target selectors on push an
     await assert.rejects(
         async () =>
             await cli(["push", "review", "positional", "--instance", "single"], nativeCtx(root)),
-        /Duplicate --instance/u,
+        /cannot combine "instance" with "instances"/u,
     );
     await assert.rejects(
         async () => await cli(["push", "review", "box-a", "--instance", "box-a"], nativeCtx(root)),
-        /Duplicate --instance/u,
+        /cannot combine "instance" with "instances"/u,
     );
     await assert.rejects(
         async () =>
             await cli(["push", "--all", "positional", "--instance", "single"], nativeCtx(root)),
-        /cannot combine "all" with a skill "name"/u,
+        /cannot combine "instance" with "instances"/u,
     );
     await assert.rejects(
         async () => await cli(["push", "--all", "box-a", "--instance", "box-a"], nativeCtx(root)),
-        /cannot combine "all" with a skill "name"/u,
+        /cannot combine "instance" with "instances"/u,
     );
     await assert.rejects(
         async () =>
