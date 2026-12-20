@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::capability::rpc::request::RpcOwner;
 use crate::instance::sandbox::SecurityMode;
 use crate::instance::storage::InstancePaths;
 
@@ -79,6 +80,35 @@ pub(super) struct SpawnInput {
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub prepared_env: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LeasedTerminalSpawn {
+    pub spawn: SpawnInput,
+    pub lease: TerminalLease,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct TerminalLease {
+    pub lease_id: String,
+    pub ttl_ms: u64,
+    pub owner: Option<RpcOwner>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct LeaseUpdate {
+    pub lease: TerminalLease,
+    pub extend: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct RevokeLease {
+    pub lease_id: String,
+    pub owner: Option<RpcOwner>,
 }
 
 #[derive(Deserialize)]
@@ -188,6 +218,7 @@ pub(super) struct ReleaseInput {
 #[serde(deny_unknown_fields)]
 pub(super) struct TerminalRequest<T> {
     pub terminal: T,
+    pub owner: Option<RpcOwner>,
 }
 
 #[cfg(test)]

@@ -104,6 +104,8 @@ pub(crate) fn serve(instance: &InstanceName) -> Result<(), String> {
     let security_mode = crate::daemon::process::read_security_mode_from_env();
     let host = Arc::new(Host {
         registry: Mutex::new(Registry::default()),
+        leases: super::OperationLeaseRegistry::new(Arc::new(AtomicBool::new(false))),
+        terminal_leases: crate::capability::rpc::lease::new_resource_lease_bindings(),
         reserved_changed: Condvar::new(),
         shell: ShellRuntime::detect().map_err(|error| error.message)?,
         execution: ExecutionConfig::from_env()?,

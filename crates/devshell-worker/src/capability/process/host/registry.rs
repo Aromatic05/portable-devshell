@@ -1,5 +1,5 @@
 use super::super::protocol::{
-    MAX_INPUT_BYTES, SpawnInput, invalid, serialize, validate_dimensions, validate_terminal_name,
+    MAX_INPUT_BYTES, SpawnInput, TerminalLease, invalid, serialize, validate_dimensions, validate_terminal_name,
 };
 use super::super::resource::{ManagedProcess, SpawnSpec};
 use super::Host;
@@ -57,7 +57,14 @@ impl Host {
     pub(super) fn spawn(
         &self,
         mut input: SpawnInput,
+        lease: Option<TerminalLease>,
     ) -> Result<(Value, Arc<ManagedProcess>), RpcError> {
+        if let Some(lease) = &lease {
+            if !input.tty || !input.interactive || input.id.is_some() {
+                return Err(invalid("leased terminal requires a new interactive PTY"));
+            }
+            self.leases.ensure_registerable(&lease.lease_id, lease.ttl_ms, lease.owner.as_ref())?;
+        }
         if input.command.trim().is_empty() && !input.interactive {
             return Err(invalid("command is required"));
         }
@@ -207,6 +214,28 @@ impl Host {
                 capture_budget: Arc::clone(&self.capture_budget),
             },
         )?;
+        // Bind before publishing the PTY, even if the opening Worker disconnected.
+        if let Some(lease) = lease {
+            // A registration must not pin a finished process in the bounded registry.
+            let weak = Arc::downgrade(&process);
+            self.leases.bind_resource(
+                &self.terminal_leases,
+                id.clone(),
+                &lease.lease_id,
+                lease.ttl_ms,
+                lease.owner.as_ref(),
+                move || {
+                    if let Some(process) = weak.upgrade()
+                        && let Err(error) = process.kill()
+                    {
+                        eprintln!("terminal lease expiry: [{}] {}", error.code, error.message);
+                    }
+                },
+                || {
+                    let _ = process.kill();
+                },
+            )?;
+        }
         let descriptor = process.descriptor();
 
         let retired = {

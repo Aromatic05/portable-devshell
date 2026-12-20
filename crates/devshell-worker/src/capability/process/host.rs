@@ -11,6 +11,7 @@ use super::output::CaptureBudget;
 use super::protocol::Handshake;
 use super::shell::ShellRuntime;
 use crate::capability::execution::ExecutionConfig;
+use crate::capability::rpc::lease::{OperationLeaseRegistry, ResourceLeaseBindings};
 use crate::instance::sandbox::SecurityPolicy;
 use crate::transport::endpoint::channel::LocalIpcStream;
 use registry::Registry;
@@ -21,6 +22,8 @@ use std::time::Duration;
 
 struct Host {
     registry: Mutex<Registry>,
+    leases: Arc<OperationLeaseRegistry>,
+    terminal_leases: ResourceLeaseBindings,
     reserved_changed: Condvar,
     shell: ShellRuntime,
     execution: Option<ExecutionConfig>,

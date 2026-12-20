@@ -191,14 +191,9 @@ pub fn register_control_handlers(
         "process.wait.reconcile".to_string(),
         process_wait::handler(runtime.instance.clone(), "process.v1.reconcileWait"),
     );
-    let terminal_leases = terminal::new_terminal_lease_bindings();
     handlers.insert(
         "terminal.open".to_string(),
-        terminal::open(
-            terminals.clone(),
-            Arc::clone(&leases),
-            Arc::clone(&terminal_leases),
-        ),
+        terminal::open(terminals.clone(), Arc::clone(&leases)),
     );
     handlers.insert(
         "terminal.attach".to_string(),
@@ -214,7 +209,7 @@ pub fn register_control_handlers(
     );
     handlers.insert(
         "terminal.kill".to_string(),
-        terminal::kill(terminals.clone(), Arc::clone(&leases), terminal_leases),
+        terminal::kill(terminals.clone()),
     );
     handlers.insert(
         "terminal.operationLease.renew".to_string(),

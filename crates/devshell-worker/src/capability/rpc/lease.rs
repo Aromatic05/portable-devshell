@@ -3,6 +3,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde_json::json;
+
+use crate::capability::terminal::TerminalManager;
 use crate::capability::rpc::error::RpcError;
 use crate::capability::rpc::request::{RpcOwner, RpcRequestContext};
 
@@ -99,10 +102,15 @@ struct LeaseInner {
 }
 pub struct OperationLeaseRegistry {
     inner: Arc<LeaseInner>,
+    terminals: Option<TerminalManager>,
 }
 
 impl OperationLeaseRegistry {
     pub fn new(shutdown: Arc<AtomicBool>) -> Arc<Self> {
+        Self::start(shutdown, None)
+    }
+
+    pub(crate) fn start(shutdown: Arc<AtomicBool>, terminals: Option<TerminalManager>) -> Arc<Self> {
         let inner = Arc::new(LeaseInner {
             state: Mutex::new(LeaseState::default()),
             wake: Condvar::new(),
@@ -110,7 +118,7 @@ impl OperationLeaseRegistry {
         });
         let bg = Arc::clone(&inner);
         std::thread::spawn(move || reaper_loop(bg));
-        Arc::new(Self { inner })
+        Arc::new(Self { inner, terminals })
     }
     pub fn shutdown(&self) {
         let _guard = self.inner.state.lock();
@@ -167,6 +175,44 @@ impl OperationLeaseRegistry {
         Err(expired_error())
     }
 
+    // A lease can span both registries. Serialize joins and updates with local
+    // owner checks, and only commit locally once the Host accepts the same owner.
+    pub fn spawn_terminal<T>(
+        &self, id: &str, ttl_ms: u64, owner: Option<&RpcOwner>,
+        spawn: impl FnOnce(u64) -> Result<T, RpcError>,
+    ) -> Result<T, RpcError> {
+        self.with_live(id, ttl_ms, owner, |s, now, ttl_ms| {
+            let Some(entry) = s.active.get_mut(id) else { return spawn(ttl_ms) };
+            let remaining = entry.expires_at.duration_since(now).as_millis() as u64;
+            let ttl_ms = ttl_ms.max(remaining);
+            let result = spawn(ttl_ms)?;
+            entry.expires_at = Instant::now() + Duration::from_millis(ttl_ms);
+            self.inner.wake.notify_one();
+            Ok(result)
+        })
+    }
+
+    pub fn update_terminal_lease(
+        &self, id: &str, ttl_ms: u64, owner: Option<&RpcOwner>, extend: bool,
+    ) -> Result<Option<u64>, RpcError> {
+        self.with_live(id, ttl_ms, owner, |s, now, ttl_ms| {
+            let Some(entry) = s.active.get_mut(id) else { return Ok(None) };
+            let deadline = now + Duration::from_millis(ttl_ms);
+            entry.expires_at = if extend { entry.expires_at.max(deadline) } else { deadline };
+            self.inner.wake.notify_one();
+            Ok(Some(entry.expires_at.duration_since(now).as_millis() as u64))
+        })
+    }
+
+    fn sync_terminals(
+        &self, id: &str, ttl_ms: u64, owner: Option<&RpcOwner>, extend: bool,
+    ) -> Result<Option<u64>, RpcError> {
+        let Some(manager) = &self.terminals else { return Ok(None) };
+        manager.lease_rpc("process.v1.terminalLeaseUpdate", json!({
+            "lease": { "leaseId": id, "ttlMs": ttl_ms, "owner": owner }, "extend": extend,
+        }))
+    }
+
     pub fn ensure_registerable(
         &self,
         lease_id: &str,
@@ -184,9 +230,10 @@ impl OperationLeaseRegistry {
         on_expire: impl FnOnce() + Send + 'static,
     ) -> Result<u64, RpcError> {
         self.with_live(lease_id, ttl_ms, owner, |s, now, ttl_ms| {
+            let shared = self.sync_terminals(lease_id, ttl_ms, owner, true)?;
             s.next_registration_id = s.next_registration_id.wrapping_add(1).max(1);
             let reg_id = s.next_registration_id;
-            let candidate = now + Duration::from_millis(ttl_ms);
+            let candidate = now + Duration::from_millis(shared.unwrap_or(ttl_ms));
             if let Some(entry) = s.active.get_mut(lease_id) {
                 entry.on_expire.push((reg_id, Box::new(on_expire)));
                 if candidate > entry.expires_at {
@@ -216,9 +263,13 @@ impl OperationLeaseRegistry {
         owner: Option<&RpcOwner>,
     ) -> Result<u64, RpcError> {
         self.with_live(lease_id, ttl_ms, owner, |s, now, ttl_ms| {
-            let entry = s.active.get_mut(lease_id).ok_or_else(expired_error)?;
-            entry.expires_at = now + Duration::from_millis(ttl_ms);
-            self.inner.wake.notify_one();
+            let hosted = self.sync_terminals(lease_id, ttl_ms, owner, false)?;
+            if let Some(entry) = s.active.get_mut(lease_id) {
+                entry.expires_at = now + Duration::from_millis(ttl_ms);
+                self.inner.wake.notify_one();
+            } else if hosted.is_none() {
+                return Err(expired_error());
+            }
             Ok(now_ms().saturating_add(ttl_ms))
         })
     }
@@ -227,13 +278,16 @@ impl OperationLeaseRegistry {
         validate_lease_id(lease_id)?;
         let cbs = {
             let mut s = self.lock()?;
-            let Some(entry) = s.active.get(lease_id) else {
-                return Ok(false);
-            };
-            if entry.owner.as_ref() != owner {
+            if s.active.get(lease_id).is_some_and(|e| e.owner.as_ref() != owner) {
                 return Err(permission_denied_error());
             }
-            let mut entry = s.active.remove(lease_id).expect("checked active lease");
+            let hosted = match &self.terminals {
+                Some(manager) => manager.lease_rpc("process.v1.terminalLeaseRevoke", json!({
+                    "leaseId": lease_id, "owner": owner,
+                }))?.unwrap_or(false),
+                None => false,
+            };
+            let Some(mut entry) = s.active.remove(lease_id) else { return Ok(hosted) };
             entry.revoked = true;
             s.revoked_or_expired.insert(lease_id.to_string());
             self.inner.wake.notify_one();
