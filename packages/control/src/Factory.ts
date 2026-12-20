@@ -166,7 +166,6 @@ export class ControlFactory {
             objectRegistry: objectCore.registry,
         });
         const objectCoreCleanups: Array<() => void> = [];
-        const mountedLogStreams = new Set<string>();
         let syncingInstances = false;
         const syncInstancesNow = () => {
             if (syncingInstances) return;
@@ -178,7 +177,6 @@ export class ControlFactory {
                     inst,
                 }));
                 const nextIds = new Set(resolved.map((entry) => entry.id));
-                const nextLogs = new Set<string>();
                 for (const existing of objectCore.registry.listInstances()) {
                     if (!nextIds.has(existing.id)) objectCore.registry.removeInstance(existing.id);
                 }
@@ -201,16 +199,7 @@ export class ControlFactory {
                         status,
                     });
                     objectCore.registry.ensureStatelessContext(id);
-                    const logPath = `/instances/${inst.name}/logs`;
-                    nextLogs.add(logPath);
-                    if (!objectCore.registry.getControlObject(logPath))
-                        openStream(logPath, id, "logs");
                 }
-                for (const logPath of mountedLogStreams) {
-                    if (!nextLogs.has(logPath)) objectCore.registry.removeControlObject(logPath);
-                }
-                mountedLogStreams.clear();
-                for (const logPath of nextLogs) mountedLogStreams.add(logPath);
             } finally {
                 syncingInstances = false;
             }
