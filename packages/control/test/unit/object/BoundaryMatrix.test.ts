@@ -207,11 +207,12 @@ async function setupHandleRevalHarness(t: TestContext, autoRemote: boolean) {
         ],
     };
     const provider: CodeObjectProvider = {
-        closeHandle: async () => {},
         describe: () => [desc],
         describeGlobal: () => [desc],
-        invokeHandle: async () => ({ pingCount: ++pingCount }),
-        openHandle: async () => "h-remote-1",
+        openHandle: async () => ({
+            close: async () => {},
+            invoke: async () => ({ pingCount: ++pingCount }),
+        }),
         invoke: async (_ns, method, input) => {
             if (method !== "mutate") return { ok: false };
             const mode = (input as { mode?: string }).mode;

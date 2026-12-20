@@ -13,7 +13,7 @@ import type {
     ProjectedSpaceView,
     SpaceProjection,
 } from "./Projection.js";
-import type { CodeMethodInvocationContext } from "../Api.js";
+import type { CodeMethodInvocationContext, OpenedObjectHandle } from "../Api.js";
 import type { ObjectRegistry } from "./Registry.js";
 import {
     ObjectError,
@@ -101,16 +101,10 @@ const notFound = (
     code: ObjectErrorCode = "object.notFound",
 ): AuthDecision => Input.compact<AuthDecision>({ allowed: false, code, layer, reason, ...extra });
 
-interface ObjectHandleOps {
-    close?(handleId: string): Promise<void>;
-    invoke(
-        handleId: string,
-        method: string,
-        input: JsonValue,
-        context: CodeMethodInvocationContext,
-    ): Promise<JsonValue | undefined>;
-    open(target: JsonValue, context: CodeMethodInvocationContext): Promise<string>;
-}
+type ObjectHandleOpener = (
+    target: JsonValue,
+    context: CodeMethodInvocationContext,
+) => Promise<OpenedObjectHandle>;
 
 export class ObjectDispatcher {
     readonly #registry: ObjectRegistry;
@@ -118,7 +112,7 @@ export class ObjectDispatcher {
     readonly #onAuthAudit?: (event: ObjectAuthAuditEvent) => void;
     readonly #handlers = new Map<string, ObjectMethodHandler>();
     readonly #streamHandlers = new Map<string, ObjectStreamHandler>();
-    readonly #handleOps = new Map<string, ObjectHandleOps>();
+    readonly #handleOpeners = new Map<string, ObjectHandleOpener>();
 
     constructor(options: {
         readonly onAuthAudit?: (event: ObjectAuthAuditEvent) => void;
@@ -130,11 +124,11 @@ export class ObjectDispatcher {
         this.#onAuthAudit = options.onAuthAudit;
     }
 
-    registerHandleOps(definitionId: string, ops: ObjectHandleOps): () => void {
-        return registerIn(this.#handleOps, definitionId, ops);
+    registerHandleOpener(definitionId: string, open: ObjectHandleOpener): () => void {
+        return registerIn(this.#handleOpeners, definitionId, open);
     }
-    getHandleOps(definitionId: string): ObjectHandleOps | undefined {
-        return this.#handleOps.get(definitionId);
+    getHandleOpener(definitionId: string): ObjectHandleOpener | undefined {
+        return this.#handleOpeners.get(definitionId);
     }
     registerHandler(definitionId: string, handler: ObjectMethodHandler): () => void {
         return registerIn(this.#handlers, definitionId, handler);

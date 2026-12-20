@@ -1035,11 +1035,6 @@ export function createObjectCoreCapabilityProvider(
         }
         return out;
     };
-    const requireHandleOps = (objectId: string, label: string) => {
-        const ops = objectCore.dispatcher.getHandleOps(objectId);
-        if (!ops) throw new TypeError(`devshell.${objectId} does not support ${label}.`);
-        return ops;
-    };
     return {
         describe,
         describeGlobal: () =>
@@ -1061,12 +1056,10 @@ export function createObjectCoreCapabilityProvider(
                 signal: context.signal,
             });
         },
-        openHandle: (objectId, target, context) =>
-            requireHandleOps(objectId, "opening handles").open(target, context),
-        invokeHandle: (objectId, handleId, method, input, context) =>
-            requireHandleOps(objectId, "handle methods").invoke(handleId, method, input, context),
-        closeHandle: async (objectId, handleId) => {
-            await objectCore.dispatcher.getHandleOps(objectId)?.close?.(handleId);
+        openHandle: async (objectId, target, context) => {
+            const open = objectCore.dispatcher.getHandleOpener(objectId);
+            if (!open) throw new TypeError(`devshell.${objectId} does not support opening handles.`);
+            return open(target, context);
         },
     };
 }

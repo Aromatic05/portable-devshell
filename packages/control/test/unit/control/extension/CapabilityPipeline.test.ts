@@ -792,7 +792,7 @@ test("overlapping capability generations keep their own handle IDs, help descrip
         };
     };
     let active = makeGen("old", "Read from old generation.");
-    const { provider } = createCapCodeProvider({
+    const { provider, sync } = createCapCodeProvider({
         acquireRegistration: async () => ({
             extensionId: "sessions",
             lease: active.lease,
@@ -810,6 +810,7 @@ test("overlapping capability generations keep their own handle IDs, help descrip
     );
     await paused.promise;
     active = makeGen("new", "Read from new generation.");
+    sync();
     assert.deepEqual(
         (
             await code.eval(
@@ -835,6 +836,46 @@ test("overlapping capability generations keep their own handle IDs, help descrip
         "close old:1",
         "release old",
     ]);
+});
+
+test("losing callability during open revokes invocation but still closes the original handle", async () => {
+    const events: string[] = [];
+    const base = {
+        id: "session",
+        methods: [{ name: "status", summary: "Status." }],
+        scopeLevel: "control" as const,
+        summary: "Sessions.",
+    };
+    let declaration = defineCapabilityObject({
+        ...base,
+        callable: true,
+        handleMethods: [{ name: "read", summary: "Read." }],
+    }).descriptor;
+    const binding = {
+        closeHandle: (id: string) => events.push(`close ${id}`),
+        invokeHandle: () => events.push("invoke"),
+        openHandle: () => {
+            declaration = defineCapabilityObject(base).descriptor;
+            sync();
+            return "1";
+        },
+    };
+    const host = createMockHost(
+        () => [
+            { binding, declaration, extensionId: "sessions", id: base.id, pointId: capabilityObjects.id },
+        ],
+        { onLeaseRelease: () => events.push("release") },
+    );
+    const { provider, sync } = createCapCodeProvider(host);
+    const code = new CodeService({ providers: [provider] });
+    await assert.rejects(
+        code.eval(
+            { source: "return await devshell.session().read();" },
+            { principal: { audience: "native", localOwner: true, requestId: "test" } },
+        ),
+        /is not active/u,
+    );
+    assert.deepEqual(events, ["close 1", "release"]);
 });
 
 test("capabilityObjectsSandboxCodec bridges invocation.io stdin/stdout/stderr/requestInput and omits io when absent", async () => {
