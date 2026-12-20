@@ -18,7 +18,6 @@ import type { AccessProvider, AccessProviderSession } from "./provider/AccessPro
 import { CloudflaredProvider } from "./provider/CloudflaredProvider.js";
 import { FrpProvider } from "./provider/FrpProvider.js";
 import { SshReverseProvider } from "./provider/SshReverseProvider.js";
-import { AccessWebServer } from "./AccessWeb.js";
 
 export type AccessEndpointState = "disabled" | "error" | "running" | "starting" | "waiting";
 
@@ -61,7 +60,6 @@ export class AccessRuntime {
     #reconcileDeadline?: number;
     #reconcilePromise: Promise<void> = Promise.resolve();
     #reconcileTimer?: NodeJS.Timeout;
-    #web?: AccessWebServer;
 
     constructor(context: ExtensionContext, options: AccessRuntimeOptions = {}) {
         const config = context.config;
@@ -202,12 +200,6 @@ export class AccessRuntime {
         await operation;
     }
 
-    async webUpstream(): Promise<URL> {
-        this.#assertOpen();
-        this.#web ??= new AccessWebServer(this);
-        return await this.#web.start();
-    }
-
     async dispose(): Promise<void> {
         if (this.#disposed) return;
         this.#disposed = true;
@@ -224,8 +216,6 @@ export class AccessRuntime {
                 active.session = undefined;
             }),
         );
-        await this.#web?.close().catch((error) => failures.push(error));
-        this.#web = undefined;
         if (failures.length === 1) throw failures[0];
         if (failures.length > 1)
             throw new AggregateError(failures, "Access Extension cleanup was incomplete.");

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { JsonValue, ObjectClient } from "@portable-devshell/shared";
 
@@ -740,5 +740,92 @@ describe("Explorer renderers aligned with unified object tree", () => {
         );
         expect(targetInput).toHaveValue("/instances/demo/bash");
         expect(screen.getByText("ALLOWED")).toBeInTheDocument();
+    });
+
+    it("/extensions/access renders remote access endpoints table with lifecycle actions and upsert form", async () => {
+        const domains = new WebTestDomains();
+        const endpoints = [
+            {
+                enabled: true,
+                id: "cloudflare-mcp",
+                origin: "http://127.0.0.1:4100/mcp",
+                provider: "cloudflared",
+                publicUrl: "https://mcp.example.test",
+                state: "running",
+                target: "mcp",
+            },
+            {
+                enabled: false,
+                error: "ssh exited with code 255",
+                id: "ssh-web",
+                provider: "ssh",
+                state: "disabled",
+                target: "web",
+            },
+        ];
+        const invoke = vi.fn(async (_path: string, method: string, input?: JsonValue) => {
+            if (method === "list") return endpoints as unknown as JsonValue;
+            return { input, method, ok: true } as unknown as JsonValue;
+        });
+        const headers = [
+            {
+                definitionId: "control.extensions.access",
+                kind: "capability" as const,
+                path: "/extensions/access",
+                revision: 1,
+                status: "active" as const,
+                uuid: "ext-access",
+            },
+        ];
+        const ctx = makeContext(domains, headers, "/extensions/access", invoke);
+        const renderer = resolveExplorerOverviewRenderer(ctx.node);
+        render(<WebDomainProvider domains={domains.domains}>{renderer(ctx)}</WebDomainProvider>);
+
+        expect(await screen.findByText("cloudflare-mcp")).toBeInTheDocument();
+        expect(screen.getByText("https://mcp.example.test")).toBeInTheDocument();
+        expect(screen.getByText("ssh exited with code 255")).toBeInTheDocument();
+
+        // Disable running endpoint
+        const cfRow = document.querySelector<HTMLElement>(
+            'tr[data-access-endpoint="cloudflare-mcp"]',
+        )!;
+        fireEvent.click(within(cfRow).getByRole("button", { name: "Disable" }));
+        await screen.findByText(/Disabled endpoint "cloudflare-mcp"/u);
+        expect(invoke).toHaveBeenCalledWith("/extensions/access", "disable", {
+            id: "cloudflare-mcp",
+        });
+
+        // Enable disabled endpoint
+        const sshRow = document.querySelector<HTMLElement>('tr[data-access-endpoint="ssh-web"]')!;
+        fireEvent.click(within(sshRow).getByRole("button", { name: "Enable" }));
+        await screen.findByText(/Enabled endpoint "ssh-web"/u);
+        expect(invoke).toHaveBeenCalledWith("/extensions/access", "enable", { id: "ssh-web" });
+
+        // Reload endpoints
+        fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+        await screen.findByText(/Reloaded access endpoints/u);
+        expect(invoke).toHaveBeenCalledWith("/extensions/access", "reload", undefined);
+
+        // Add endpoint via structured form
+        fireEvent.click(screen.getByRole("button", { name: "+ Add Endpoint" }));
+        fireEvent.change(screen.getByLabelText("Endpoint ID"), {
+            target: { value: "cf-web" },
+        });
+        fireEvent.change(screen.getByLabelText("Tunnel Token"), {
+            target: { value: "secret-token-123" },
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Save Endpoint" }));
+        await screen.findByText(/Saved access endpoint "cf-web"/u);
+        expect(invoke).toHaveBeenCalledWith(
+            "/extensions/access",
+            "set",
+            expect.objectContaining({
+                enabled: true,
+                id: "cf-web",
+                provider: "cloudflared",
+                target: "mcp",
+                token: "secret-token-123",
+            }),
+        );
     });
 });

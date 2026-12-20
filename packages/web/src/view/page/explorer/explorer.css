@@ -1816,6 +1816,18 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     font-size: var(--md-sys-typescale-label-small-size);
 }
 
+/* Access endpoints upsert form grid */
+.explorer-access-upsert-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 0.65rem 0.85rem;
+    margin-bottom: 0.75rem;
+}
+.explorer-error-inline {
+    color: var(--md-sys-color-error);
+    font-size: var(--md-sys-typescale-body-small-size);
+}
+
 /* Mobile Drill-Down */
 @media (max-width: 760px) {
     main.page-explorer,

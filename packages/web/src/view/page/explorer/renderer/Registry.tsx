@@ -43,6 +43,7 @@ import {
 import { StreamPanel } from "../shell/StreamPanel.js";
 import { ConfigEditorView } from "./ConfigEditor.js";
 import {
+    AccessEndpointsView,
     ContextsListView,
     ControlOverviewView,
     ControlServerView,
@@ -1443,6 +1444,13 @@ const RENDERER_REGISTRY: readonly RegisteredRenderer[] = [
         match: (node) =>
             node.path === "/control/secret" || node.header?.definitionId === "control.secret",
         render: (ctx) => <SecretOverviewView ctx={ctx} />,
+    },
+    {
+        match: (node) =>
+            node.path === "/extensions/access" ||
+            node.header?.definitionId === "control.extensions.access" ||
+            node.header?.definitionId === "access",
+        render: (ctx) => <AccessEndpointsView ctx={ctx} />,
     },
     {
         match: (node) =>

@@ -1384,6 +1384,8 @@ const PARTITION_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "/debug/projection": "Object graph projection state and sync diagnostics",
     "/debug/runtime": "Process PID, uptime, and V8/RSS memory breakdown",
     "/extensions": "Installed extensions, versions, reload, and enable/disable controls",
+    "/extensions/access":
+        "Managed remote access tunnels (Cloudflare, FRP, SSH reverse) and public endpoints",
     "/extensions/artifact": "Shared files, artifact transfers, and on-demand download links",
     "/instances": "Managed worker instances, terminals, and process lifecycle",
     "/network": "Reverse invites, peer nodes, and direct transport endpoints",

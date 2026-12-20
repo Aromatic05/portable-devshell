@@ -21,7 +21,7 @@ import { ConfirmationDialog } from "../../../component/Confirm.js";
 import { extensionApplicationHref } from "../../../component/Navigation.js";
 import { ReverseLinkBadge } from "../../../component/ReverseLinkBadge.js";
 import { configInstances } from "../../ConfigDraft.js";
-import { findMountedExtensionCapabilities } from "../model/Tree.js";
+import { findExplorerNode, findMountedExtensionCapabilities } from "../model/Tree.js";
 import {
     CopyButton,
     FilterBar,
@@ -1706,6 +1706,588 @@ const EXT_CONFIG_NAMES = new Set(["mcp", "network", "web"]);
 
 function compactHash(value: string): string {
     return value.length > 30 ? `${value.slice(0, 16)}…${value.slice(-8)}` : value;
+}
+
+const ACCESS_EXTENSION_PATH = "/extensions/access";
+
+interface AccessEndpointRow {
+    readonly enabled: boolean;
+    readonly error?: string;
+    readonly id: string;
+    readonly origin?: string;
+    readonly provider: string;
+    readonly publicUrl?: string;
+    readonly state: string;
+    readonly target: string;
+}
+
+function parseAccessEndpoints(raw: JsonValue | undefined): AccessEndpointRow[] {
+    if (!Array.isArray(raw)) return [];
+    const rows: AccessEndpointRow[] = [];
+    for (const item of raw) {
+        if (!Input.isRecord(item) || typeof item.id !== "string") continue;
+        rows.push({
+            enabled: item.enabled !== false,
+            error: typeof item.error === "string" && item.error.length > 0 ? item.error : undefined,
+            id: item.id,
+            origin:
+                typeof item.origin === "string" && item.origin.length > 0 ? item.origin : undefined,
+            provider: str(item.provider, "unknown"),
+            publicUrl:
+                typeof item.publicUrl === "string" && item.publicUrl.length > 0
+                    ? item.publicUrl
+                    : undefined,
+            state: str(item.state, item.enabled === false ? "disabled" : "waiting"),
+            target: str(item.target, "mcp"),
+        });
+    }
+    return rows;
+}
+
+export function AccessEndpointsView({ ctx }: { ctx: ExplorerNodeContext }) {
+    const query = useRpcQuery(
+        () => ctx.invoke(ACCESS_EXTENSION_PATH, "list"),
+        [ctx.activeSpace.id],
+    );
+    const action = useAsyncAction();
+    const [search, setSearch] = useState("");
+    const [stateFilter, setStateFilter] = useState("all");
+    const [showAdd, setShowAdd] = useState(false);
+
+    // Add / upsert endpoint form state
+    const [endpointId, setEndpointId] = useState("");
+    const [provider, setProvider] = useState<"cloudflared" | "frp" | "ssh">("cloudflared");
+    const [target, setTarget] = useState<"mcp" | "web">("mcp");
+    const [enabled, setEnabled] = useState(true);
+    const [token, setToken] = useState("");
+    const [publicUrl, setPublicUrl] = useState("");
+    const [host, setHost] = useState("");
+    const [user, setUser] = useState("");
+    const [sshPort, setSshPort] = useState("22");
+    const [remoteBindHost, setRemoteBindHost] = useState("127.0.0.1");
+    const [serverHost, setServerHost] = useState("");
+    const [serverPort, setServerPort] = useState("7000");
+    const [remotePort, setRemotePort] = useState("");
+
+    const rows = useMemo(() => parseAccessEndpoints(query.data), [query.data]);
+    const runningCount = rows.filter((r) => r.state === "running").length;
+    const errorCount = rows.filter((r) => r.state === "error").length;
+    const disabledCount = rows.filter((r) => !r.enabled || r.state === "disabled").length;
+
+    const filtered = useMemo(() => {
+        const needle = search.trim().toLowerCase();
+        return rows.filter((r) => {
+            if (stateFilter === "running" && r.state !== "running") return false;
+            if (stateFilter === "error" && r.state !== "error") return false;
+            if (stateFilter === "disabled" && r.enabled && r.state !== "disabled") return false;
+            if (!needle) return true;
+            return (
+                r.id.toLowerCase().includes(needle) ||
+                r.provider.toLowerCase().includes(needle) ||
+                r.target.toLowerCase().includes(needle) ||
+                r.state.toLowerCase().includes(needle) ||
+                (r.origin ?? "").toLowerCase().includes(needle) ||
+                (r.publicUrl ?? "").toLowerCase().includes(needle) ||
+                (r.error ?? "").toLowerCase().includes(needle)
+            );
+        });
+    }, [rows, search, stateFilter]);
+
+    const configPath =
+        ctx.root && findExplorerNode(ctx.root, "/config/extensions/access")
+            ? "/config/extensions/access"
+            : "/config/extensions";
+
+    const runEndpointOp = (
+        key: string,
+        method: "disable" | "enable" | "reload" | "remove",
+        payload: JsonValue | undefined,
+        notice: string,
+    ) =>
+        action.run(
+            key,
+            async () => {
+                await ctx.invoke(ACCESS_EXTENSION_PATH, method, payload);
+                await query.reload();
+                await ctx.refresh();
+            },
+            notice,
+        );
+
+    const handleUpsert = () => {
+        const id = endpointId.trim();
+        if (!id) return;
+        const trimmedPublicUrl = publicUrl.trim();
+        let payload: Record<string, JsonValue>;
+        if (provider === "cloudflared") {
+            payload = {
+                enabled,
+                id,
+                provider: "cloudflared",
+                target,
+                token: token.trim(),
+                ...(trimmedPublicUrl ? { publicUrl: trimmedPublicUrl } : {}),
+            };
+        } else if (provider === "ssh") {
+            const parsedPort = Number(sshPort);
+            const parsedRemotePort = Number(remotePort);
+            payload = {
+                enabled,
+                host: host.trim(),
+                id,
+                ...(Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535
+                    ? { port: parsedPort }
+                    : {}),
+                provider: "ssh",
+                ...(trimmedPublicUrl ? { publicUrl: trimmedPublicUrl } : {}),
+                ...(remoteBindHost.trim() ? { remoteBindHost: remoteBindHost.trim() } : {}),
+                remotePort: parsedRemotePort,
+                target,
+                ...(user.trim() ? { user: user.trim() } : {}),
+            };
+        } else {
+            payload = {
+                enabled,
+                id,
+                provider: "frp",
+                ...(trimmedPublicUrl ? { publicUrl: trimmedPublicUrl } : {}),
+                remotePort: Number(remotePort),
+                serverHost: serverHost.trim(),
+                serverPort: Number(serverPort),
+                target,
+                ...(token.trim() ? { token: token.trim() } : {}),
+            };
+        }
+        void action.run(
+            "upsert",
+            async () => {
+                await ctx.invoke(ACCESS_EXTENSION_PATH, "set", payload);
+                setEndpointId("");
+                setToken("");
+                setPublicUrl("");
+                setShowAdd(false);
+                await query.reload();
+                await ctx.refresh();
+            },
+            `Saved access endpoint "${id}".`,
+        );
+    };
+
+    const canSubmitAdd =
+        endpointId.trim().length > 0 &&
+        (provider === "cloudflared"
+            ? token.trim().length > 0
+            : provider === "ssh"
+              ? host.trim().length > 0 && Number(remotePort) >= 1 && Number(remotePort) <= 65535
+              : serverHost.trim().length > 0 &&
+                Number(serverPort) >= 1 &&
+                Number(serverPort) <= 65535 &&
+                Number(remotePort) >= 1 &&
+                Number(remotePort) <= 65535);
+
+    return (
+        <div className="explorer-overview-stack">
+            <div className="explorer-section-bar">
+                <SummaryStrip
+                    items={[
+                        { label: "Endpoints", value: rows.length },
+                        { label: "Running", value: runningCount },
+                        { label: "Errors", value: errorCount },
+                        { label: "Disabled", value: disabledCount },
+                    ]}
+                />
+                <div className="explorer-inline-form">
+                    <button
+                        className={`explorer-tonal-btn sm${showAdd ? " active" : ""}`}
+                        disabled={ctx.disabled || action.busyKey !== undefined}
+                        onClick={() => setShowAdd((v) => !v)}
+                        type="button"
+                    >
+                        {showAdd ? "Close Form" : "+ Add Endpoint"}
+                    </button>
+                    <button
+                        className="explorer-tonal-btn sm"
+                        disabled={ctx.disabled || action.busyKey !== undefined}
+                        onClick={() =>
+                            void runEndpointOp(
+                                "reload",
+                                "reload",
+                                undefined,
+                                "Reloaded access endpoints.",
+                            )
+                        }
+                        type="button"
+                    >
+                        {action.busyKey === "reload" ? "Reloading…" : "Reload"}
+                    </button>
+                    <button
+                        className="explorer-tonal-btn sm"
+                        disabled={query.loading || action.busyKey !== undefined}
+                        onClick={() => void query.reload()}
+                        type="button"
+                    >
+                        {query.loading ? "Refreshing…" : "Refresh"}
+                    </button>
+                    <button
+                        className="explorer-link-btn"
+                        onClick={() => ctx.navigate(configPath)}
+                        type="button"
+                    >
+                        Edit Config →
+                    </button>
+                </div>
+            </div>
+
+            {action.error ? (
+                <div className="explorer-banner deny" role="alert">
+                    {action.error}
+                </div>
+            ) : null}
+            {action.notice ? (
+                <div className="explorer-banner allow" role="status">
+                    {action.notice}
+                </div>
+            ) : null}
+            {query.error ? (
+                <div className="explorer-banner deny" role="alert">
+                    {query.error}
+                </div>
+            ) : null}
+
+            {showAdd ? (
+                <section className="explorer-section">
+                    <div className="explorer-section-head">
+                        <h3>Configure Remote Access Endpoint</h3>
+                    </div>
+                    <div className="explorer-access-upsert-grid">
+                        <label className="explorer-config-field">
+                            <span>Endpoint ID</span>
+                            <input
+                                onChange={(e) => setEndpointId(e.target.value)}
+                                placeholder="cloudflare-mcp"
+                                type="text"
+                                value={endpointId}
+                            />
+                        </label>
+                        <label className="explorer-config-field">
+                            <span>Provider</span>
+                            <select
+                                onChange={(e) =>
+                                    setProvider(e.target.value as "cloudflared" | "frp" | "ssh")
+                                }
+                                value={provider}
+                            >
+                                <option value="cloudflared">cloudflared</option>
+                                <option value="ssh">ssh</option>
+                                <option value="frp">frp</option>
+                            </select>
+                        </label>
+                        <label className="explorer-config-field">
+                            <span>Target</span>
+                            <select
+                                onChange={(e) => setTarget(e.target.value as "mcp" | "web")}
+                                value={target}
+                            >
+                                <option value="mcp">mcp</option>
+                                <option value="web">web</option>
+                            </select>
+                        </label>
+
+                        {provider === "cloudflared" ? (
+                            <label className="explorer-config-field">
+                                <span>Tunnel Token</span>
+                                <input
+                                    autoComplete="off"
+                                    onChange={(e) => setToken(e.target.value)}
+                                    placeholder="Cloudflare tunnel token"
+                                    type="password"
+                                    value={token}
+                                />
+                            </label>
+                        ) : null}
+
+                        {provider === "ssh" ? (
+                            <>
+                                <label className="explorer-config-field">
+                                    <span>SSH Host</span>
+                                    <input
+                                        onChange={(e) => setHost(e.target.value)}
+                                        placeholder="gateway.example.com"
+                                        type="text"
+                                        value={host}
+                                    />
+                                </label>
+                                <label className="explorer-config-field">
+                                    <span>SSH User</span>
+                                    <input
+                                        onChange={(e) => setUser(e.target.value)}
+                                        placeholder="optional"
+                                        type="text"
+                                        value={user}
+                                    />
+                                </label>
+                                <label className="explorer-config-field">
+                                    <span>SSH Port</span>
+                                    <input
+                                        onChange={(e) => setSshPort(e.target.value)}
+                                        type="number"
+                                        value={sshPort}
+                                    />
+                                </label>
+                                <label className="explorer-config-field">
+                                    <span>Remote Bind Host</span>
+                                    <input
+                                        onChange={(e) => setRemoteBindHost(e.target.value)}
+                                        type="text"
+                                        value={remoteBindHost}
+                                    />
+                                </label>
+                                <label className="explorer-config-field">
+                                    <span>Remote Port</span>
+                                    <input
+                                        onChange={(e) => setRemotePort(e.target.value)}
+                                        placeholder="8443"
+                                        type="number"
+                                        value={remotePort}
+                                    />
+                                </label>
+                            </>
+                        ) : null}
+
+                        {provider === "frp" ? (
+                            <>
+                                <label className="explorer-config-field">
+                                    <span>Server Host</span>
+                                    <input
+                                        onChange={(e) => setServerHost(e.target.value)}
+                                        placeholder="frp.example.com"
+                                        type="text"
+                                        value={serverHost}
+                                    />
+                                </label>
+                                <label className="explorer-config-field">
+                                    <span>Server Port</span>
+                                    <input
+                                        onChange={(e) => setServerPort(e.target.value)}
+                                        type="number"
+                                        value={serverPort}
+                                    />
+                                </label>
+                                <label className="explorer-config-field">
+                                    <span>Remote Port</span>
+                                    <input
+                                        onChange={(e) => setRemotePort(e.target.value)}
+                                        placeholder="8443"
+                                        type="number"
+                                        value={remotePort}
+                                    />
+                                </label>
+                                <label className="explorer-config-field">
+                                    <span>Auth Token (optional)</span>
+                                    <input
+                                        autoComplete="off"
+                                        onChange={(e) => setToken(e.target.value)}
+                                        type="password"
+                                        value={token}
+                                    />
+                                </label>
+                            </>
+                        ) : null}
+
+                        <label className="explorer-config-field">
+                            <span>Public URL (optional)</span>
+                            <input
+                                onChange={(e) => setPublicUrl(e.target.value)}
+                                placeholder="https://mcp.example.com"
+                                type="url"
+                                value={publicUrl}
+                            />
+                        </label>
+                    </div>
+                    <div className="explorer-action-row">
+                        <label className="explorer-config-switch-row">
+                            <input
+                                checked={enabled}
+                                onChange={(e) => setEnabled(e.target.checked)}
+                                type="checkbox"
+                            />
+                            <span>Enable immediately</span>
+                        </label>
+                        <button
+                            className="explorer-exec-btn sm"
+                            disabled={ctx.disabled || !canSubmitAdd || action.busyKey === "upsert"}
+                            onClick={handleUpsert}
+                            type="button"
+                        >
+                            {action.busyKey === "upsert" ? "Saving…" : "Save Endpoint"}
+                        </button>
+                    </div>
+                </section>
+            ) : null}
+
+            {rows.length > 0 ? (
+                <FilterBar
+                    activeFilter={stateFilter}
+                    ariaLabel="Filter access endpoints"
+                    filters={[
+                        ["all", `All (${rows.length})`],
+                        ...(runningCount > 0
+                            ? ([["running", `Running (${runningCount})`]] as const)
+                            : []),
+                        ...(errorCount > 0 ? ([["error", `Errors (${errorCount})`]] as const) : []),
+                        ...(disabledCount > 0
+                            ? ([["disabled", `Disabled (${disabledCount})`]] as const)
+                            : []),
+                    ]}
+                    onFilterChange={setStateFilter}
+                    onQueryChange={setSearch}
+                    placeholder="Filter endpoints, provider, URL…"
+                    query={search}
+                />
+            ) : null}
+
+            <section className="explorer-flat-section">
+                <h3 className="explorer-section-heading">
+                    Remote Access Endpoints ({filtered.length})
+                </h3>
+                {query.loading && rows.length === 0 ? (
+                    <p className="explorer-empty-hint">Loading access endpoints…</p>
+                ) : rows.length === 0 ? (
+                    <p className="explorer-empty-hint">
+                        No remote access endpoints configured. Use <strong>+ Add Endpoint</strong>{" "}
+                        above or run <code>devshell access cloudflare</code> /{" "}
+                        <code>devshell access ssh</code>.
+                    </p>
+                ) : filtered.length === 0 ? (
+                    <p className="explorer-empty-hint">No endpoints match this filter.</p>
+                ) : (
+                    <table className="explorer-table">
+                        <thead>
+                            <tr>
+                                <th>Endpoint</th>
+                                <th>Provider</th>
+                                <th>Target</th>
+                                <th>State</th>
+                                <th>Service URL</th>
+                                <th>Public URL</th>
+                                <th>Error</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {filtered.map((row) => {
+                                const busy =
+                                    action.busyKey === `toggle:${row.id}` ||
+                                    action.busyKey === `remove:${row.id}`;
+                                return (
+                                    <tr data-access-endpoint={row.id} key={row.id}>
+                                        <td className="explorer-mono">{row.id}</td>
+                                        <td>
+                                            <span className="explorer-tag neutral">
+                                                {row.provider}
+                                            </span>
+                                        </td>
+                                        <td className="explorer-mono">{row.target}</td>
+                                        <td>
+                                            <StatusTag status={row.state} />
+                                        </td>
+                                        <td className="explorer-mono explorer-muted">
+                                            {row.origin ?? "—"}
+                                        </td>
+                                        <td>
+                                            {row.publicUrl ? (
+                                                <div className="explorer-inline-form">
+                                                    <a
+                                                        className="explorer-link-btn explorer-mono"
+                                                        href={row.publicUrl}
+                                                        rel="noreferrer"
+                                                        target="_blank"
+                                                    >
+                                                        {row.publicUrl}
+                                                    </a>
+                                                    <CopyButton
+                                                        label="Copy"
+                                                        value={row.publicUrl}
+                                                    />
+                                                </div>
+                                            ) : (
+                                                <span className="explorer-muted">—</span>
+                                            )}
+                                        </td>
+                                        <td>
+                                            {row.error ? (
+                                                <span className="explorer-error-inline">
+                                                    {row.error}
+                                                </span>
+                                            ) : (
+                                                <span className="explorer-muted">—</span>
+                                            )}
+                                        </td>
+                                        <td>
+                                            <div className="explorer-inline-form">
+                                                {row.enabled ? (
+                                                    <button
+                                                        className="explorer-tonal-btn sm"
+                                                        disabled={ctx.disabled || busy}
+                                                        onClick={() =>
+                                                            void runEndpointOp(
+                                                                `toggle:${row.id}`,
+                                                                "disable",
+                                                                { id: row.id },
+                                                                `Disabled endpoint "${row.id}".`,
+                                                            )
+                                                        }
+                                                        type="button"
+                                                    >
+                                                        {action.busyKey === `toggle:${row.id}`
+                                                            ? "Disabling…"
+                                                            : "Disable"}
+                                                    </button>
+                                                ) : (
+                                                    <button
+                                                        className="explorer-exec-btn sm"
+                                                        disabled={ctx.disabled || busy}
+                                                        onClick={() =>
+                                                            void runEndpointOp(
+                                                                `toggle:${row.id}`,
+                                                                "enable",
+                                                                { id: row.id },
+                                                                `Enabled endpoint "${row.id}".`,
+                                                            )
+                                                        }
+                                                        type="button"
+                                                    >
+                                                        {action.busyKey === `toggle:${row.id}`
+                                                            ? "Enabling…"
+                                                            : "Enable"}
+                                                    </button>
+                                                )}
+                                                <InlineConfirmButton
+                                                    busyLabel="Removing…"
+                                                    confirmLabel="Confirm Remove"
+                                                    disabled={ctx.disabled || busy}
+                                                    isBusy={action.busyKey === `remove:${row.id}`}
+                                                    label="Remove"
+                                                    onConfirm={() =>
+                                                        void runEndpointOp(
+                                                            `remove:${row.id}`,
+                                                            "remove",
+                                                            { id: row.id },
+                                                            `Removed endpoint "${row.id}".`,
+                                                        )
+                                                    }
+                                                />
+                                            </div>
+                                        </td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                )}
+            </section>
+        </div>
+    );
 }
 
 export function ExtensionDetailView({ ctx }: { ctx: ExplorerNodeContext }) {

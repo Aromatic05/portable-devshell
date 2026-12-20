@@ -611,24 +611,3 @@ test("Access CLI configures SSH reverse interactively", async () => {
     assert.match(result.text, /SSH reverse access configured\./u);
     assert.match(result.text, /https:\/\/mcp\.example\.test\//u);
 });
-
-test("Access Web endpoint serves status behind the host Web application gateway", async () => {
-    const directory = await createTestTempDirectory("access-web");
-    const config = new MemoryConfig();
-    const runtime = new AccessRuntime(context(directory, config), {
-        providers: [new FakeSshProvider()],
-        reconcileDelayMs: 60_000,
-    });
-    try {
-        const upstream = await runtime.webUpstream();
-        const response = await fetch(new URL("api/status", upstream));
-        assert.equal(response.status, 200);
-        assert.deepEqual(await response.json(), []);
-        const html = await fetch(upstream);
-        assert.equal(html.status, 200);
-        assert.match(await html.text(), /Managed remote access endpoints/u);
-    } finally {
-        await runtime.dispose();
-        await rm(directory, { force: true, recursive: true });
-    }
-});

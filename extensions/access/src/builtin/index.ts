@@ -5,12 +5,6 @@ import {
     type TuiPageBinding,
     type TuiPageItem,
 } from "@portable-devshell/extension/tui";
-import {
-    applications,
-    pages as webPages,
-    type WebPageBinding,
-    type WebPageRow,
-} from "@portable-devshell/extension/web";
 
 import { createAccessCapabilityBinding } from "./AccessCapability.js";
 import { AccessRuntime } from "./AccessRuntime.js";
@@ -23,17 +17,6 @@ export async function activate(context: ExtensionContext): Promise<void> {
     const runtime = new AccessRuntime(context);
     activeRuntime = runtime;
     context.register(capabilityObjects, "access", createAccessCapabilityBinding(runtime));
-    context.register(
-        applications,
-        "access",
-        Object.freeze({
-            source: Object.freeze({
-                kind: "endpoint" as const,
-                resolve: async () => await runtime.webUpstream(),
-            }),
-        }),
-    );
-    context.register(webPages, "access", createAccessWebPage(runtime));
     context.register(tuiPages, "access", createAccessTuiPage(runtime));
 }
 
@@ -84,72 +67,6 @@ function accessTuiItem(record: ReturnType<AccessRuntime["list"]>[number]): TuiPa
                       : "disabled",
         summary: [{ text: `${record.provider} -> ${record.target}` }],
         title: record.id,
-    };
-}
-
-function createAccessWebPage(runtime: AccessRuntime): WebPageBinding {
-    return async (request, invocation) => {
-        invocation.signal.throwIfAborted();
-        if (request.kind === "action") {
-            if (request.rowId === undefined)
-                throw new TypeError("Access Web action requires an endpoint id.");
-            await applyAccessAction(runtime, request.actionId, request.rowId);
-        }
-        return {
-            tables: [
-                {
-                    columns: [
-                        { id: "endpoint", label: "Endpoint" },
-                        { id: "provider", label: "Provider" },
-                        { id: "target", label: "Target" },
-                        { id: "state", label: "State" },
-                        { id: "origin", label: "Service URL" },
-                        { id: "public", label: "Public URL" },
-                        { id: "error", label: "Error" },
-                    ],
-                    id: "endpoints",
-                    rows: runtime.list().map(accessWebRow),
-                    title: "Endpoints",
-                },
-            ],
-        };
-    };
-}
-
-function accessWebRow(record: ReturnType<AccessRuntime["list"]>[number]): WebPageRow {
-    return {
-        actions: [
-            record.enabled
-                ? { id: "disable", label: "Disable" }
-                : { id: "enable", label: "Enable" },
-            { id: "remove", label: "Remove", tone: "danger" },
-        ],
-        cells: {
-            endpoint: { text: record.id },
-            provider: { text: record.provider },
-            target: { text: record.target },
-            state: {
-                text: record.state,
-                tone:
-                    record.state === "running"
-                        ? "success"
-                        : record.state === "error"
-                          ? "danger"
-                          : record.state === "waiting"
-                            ? "warning"
-                            : "normal",
-            },
-            origin: { text: record.origin ?? "—" },
-            public:
-                record.publicUrl === undefined
-                    ? { text: "—" }
-                    : { href: record.publicUrl, text: record.publicUrl },
-            error: {
-                text: record.error ?? "—",
-                ...(record.error === undefined ? {} : { tone: "danger" as const }),
-            },
-        },
-        id: record.id,
     };
 }
 
