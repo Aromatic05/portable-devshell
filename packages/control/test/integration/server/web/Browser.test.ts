@@ -449,7 +449,7 @@ function createRouteHosts(calls: {
                                             },
                                         };
                                         break;
-                                    case "/instances:snapshotInstances":
+                                    case "/instances:snapshot":
                                         value = { instances: [], revision: 0 };
                                         break;
                                     case "/contexts:snapshot":

@@ -120,7 +120,7 @@ test("ControlSocketServer routes canonical control and instance operations over 
         "control.clientIdentityInvalid",
     );
 
-    const listed = (await request(harness.socketPath, "@control", "instance.listInstances"))
+    const listed = (await request(harness.socketPath, "@control", "instance.list"))
         .payload as Array<{
         name: string;
     }>;

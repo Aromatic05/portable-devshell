@@ -28,8 +28,8 @@ test("config instance route exposes list and revisioned snapshot", async (t) => 
     };
     const ctx = { signal: new AbortController().signal };
 
-    assert.deepEqual(await spec.handler(handle, "listInstances", null, ctx), []);
-    assert.deepEqual(await spec.handler(handle, "snapshotInstances", null, ctx), {
+    assert.deepEqual(await spec.handler(handle, "list", null, ctx), []);
+    assert.deepEqual(await spec.handler(handle, "snapshot", null, ctx), {
         instances: [],
         revision: 1,
     });
@@ -59,7 +59,7 @@ test("config instance route reports the live Worker state and home", async (t) =
     });
     const entries = (await spec.handler(
         { definitionId: spec.definition.id, objectId: spec.objectId, path: "/instances" },
-        "listInstances",
+        "list",
         null,
         { signal: new AbortController().signal },
     )) as unknown as InstanceListEntry[];
@@ -161,7 +161,7 @@ test("instance admin routes enforce Owner parity across channels and reject non-
             {
                 id: `c-${kind}`,
                 name: "invoke",
-                payload: { input: {}, method: "createInstance", path: "/instances" },
+                payload: { input: {}, method: "create", path: "/instances" },
             },
             { subject: { id: `sub-${kind}`, kind } } as never,
         );
@@ -169,7 +169,7 @@ test("instance admin routes enforce Owner parity across channels and reject non-
             {
                 id: `d-${kind}`,
                 name: "invoke",
-                payload: { input: {}, method: "deleteInstance", path: "/instances" },
+                payload: { input: {}, method: "delete", path: "/instances" },
             },
             { subject: { id: `sub-${kind}`, kind } } as never,
         );
@@ -187,7 +187,7 @@ test("instance admin routes enforce Owner parity across channels and reject non-
                     {
                         id: "deny",
                         name: "invoke",
-                        payload: { input: {}, method: "createInstance", path: "/instances" },
+                        payload: { input: {}, method: "create", path: "/instances" },
                     },
                     { subject } as never,
                 ),

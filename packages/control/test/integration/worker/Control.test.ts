@@ -102,7 +102,7 @@ if (process.env.PORTABLE_DEVSHELL_REAL_WORKER_CHILD !== "1") {
             assert.equal(started.instanceCount, 1);
 
             const listed = await request(runtimePaths.socketFile, "object.invoke", "@control", {
-                method: "listInstances",
+                method: "list",
                 path: "/instances",
             });
             assert.equal(Array.isArray(listed), true);

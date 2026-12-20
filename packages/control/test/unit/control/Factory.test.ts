@@ -188,10 +188,10 @@ test("instance authorization operations are not advertised as RPC handlers", asy
     const { dispatcher } = await createFactory(t);
     const methods = dispatcher.describeObject(OWNER, "/instances")!.methods.map((m) => m.name);
     assert.equal(dispatcher.explain(OWNER, "/instances", "list").allowed, true);
-    assert.equal(methods.includes("list"), false);
-    assert.ok(methods.includes("listInstances"));
+    assert.equal(methods.includes("list"), true);
+    assert.equal(methods.includes("listInstances"), false);
     assert.partialDeepStrictEqual(
-        await dispatcher.invoke(OWNER, "/instances", "listInstances", {}),
+        await dispatcher.invoke(OWNER, "/instances", "list", {}),
         [{ name: "dev-local" }],
     );
 });
@@ -203,7 +203,7 @@ test("instance objects update configuration and retain owner maintenance after d
     await dispatcher.invoke(OWNER, configPath, "update", { description: "updated" });
     const instance = instances.registry.get("dev-local")!;
     const stop = t.mock.method(instance, "stopWorkerForDisable", async () => {});
-    await dispatcher.invoke(OWNER, path, "disable", {});
+    await dispatcher.invoke(OWNER, "/instances", "disable", { instanceName: "dev-local" });
     assert.equal(stop.mock.callCount(), 1);
     assert.equal(instances.registry.get("dev-local"), undefined);
     assert.partialDeepStrictEqual(await dispatcher.invoke(OWNER, path, "get", {}), {
@@ -214,7 +214,7 @@ test("instance objects update configuration and retain owner maintenance after d
         enabled: false,
     });
     assert.equal(dispatcher.explain(OWNER, path, "disable").allowed, false);
-    await dispatcher.invoke(OWNER, path, "enable", {});
+    await dispatcher.invoke(OWNER, "/instances", "enable", { instanceName: "dev-local" });
     assert.ok(instances.registry.get("dev-local"));
 });
 
