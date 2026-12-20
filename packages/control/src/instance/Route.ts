@@ -94,21 +94,21 @@ export function createInstanceConfigControlObject(
             },
         ],
         methods: {
-            createInstance: ControlObject.ownerWrite(
+            create: ControlObject.ownerWrite(
                 async (input) => (await create().createInstance(input)) as never,
             ),
-            createInstanceSchema: ControlObject.ownerRead(() => create().getSchema() as never),
-            deleteInstance: ControlObject.ownerWrite(
+            createSchema: ControlObject.ownerRead(() => create().getSchema() as never),
+            delete: ControlObject.ownerWrite(
                 async (input) => await editor().deleteInstance(input),
             ),
             deleteWorkspaceEnv: ControlObject.ownerWrite(
                 async (input) =>
                     (await envStore().delete(readWorkspaceEnvLookupPayload(input))) as never,
             ),
-            disableInstance: ControlObject.ownerWrite(
+            disable: ControlObject.ownerWrite(
                 async (input) => await editor().disableInstance(input),
             ),
-            enableInstance: ControlObject.ownerWrite(
+            enable: ControlObject.ownerWrite(
                 async (input) => await editor().enableInstance(input),
             ),
             getWorkspaceEnv: ControlObject.ownerRead(async (input) => {
@@ -119,7 +119,7 @@ export function createInstanceConfigControlObject(
             listCleanupDebts: ControlObject.ownerRead(
                 async () => (await editor().listCleanupDebts()) as never,
             ),
-            listInstances: ControlObject.ownerRead(() => readInstances(options) as never),
+            list: ControlObject.ownerRead(() => readInstances(options) as never),
             listWorkspaceEnvs: ControlObject.ownerRead(
                 async () => (await envStore().list()) as never,
             ),
@@ -149,7 +149,7 @@ export function createInstanceConfigControlObject(
             setWorkspaceEnv: ControlObject.ownerWrite(
                 async (input) => (await envStore().set(readWorkspaceEnvSetPayload(input))) as never,
             ),
-            snapshotInstances: ControlObject.ownerRead(
+            snapshot: ControlObject.ownerRead(
                 () =>
                     ({
                         instances: readInstances(options),
@@ -169,10 +169,10 @@ export function createInstanceConfigControlObject(
                     ),
                 })) as never;
             }),
-            updateInstance: ControlObject.ownerWrite(
+            update: ControlObject.ownerWrite(
                 async (input) => await editor().updateInstanceConfig(input),
             ),
-            validateInstanceCreate: ControlObject.ownerRead(
+            validateCreate: ControlObject.ownerRead(
                 (input) => create().validateDraft(input) as never,
             ),
             validateWorkspaceEnv: ControlObject.ownerRead(
