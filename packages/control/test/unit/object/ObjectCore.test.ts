@@ -98,6 +98,9 @@ test("context maskedInstanceIds hides target instance and rejects with mask laye
 
 test("Owner parity across channels and /control /contexts isolation from Context space", () =>
     withCore(async (core) => {
+        const internal = core.registry.ensureStatelessContext(UUID_A);
+        assert.equal(core.dispatcher.headers(ownerRoot()).some((h) => h.uuid === internal.uuid), false);
+        assert.throws(() => core.dispatcher.resolve(ownerRoot(), `/contexts/${internal.ctxId}`), NOT_FOUND);
         for (const owner of [
             ownerRoot("local-socket"),
             ownerRoot("oauth2"),

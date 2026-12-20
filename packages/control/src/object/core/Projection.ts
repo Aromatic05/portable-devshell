@@ -90,7 +90,7 @@ export class SpaceProjection {
         const ctxMaint = hasMaintenanceMethod(this.#registry.getDefinition("context"));
         const contexts = new Map<string, ProjectedContextMount>();
         for (const ctx of this.#registry.listContexts()) {
-            if (ctx.status === "removed" || ctx.status === "stopped") continue;
+            if (ctx.stateless || ctx.status === "removed" || ctx.status === "stopped") continue;
             const disabled = ctx.status === "disabled";
             if (!disabled || ctxMaint)
                 contexts.set(ctx.ctxId, {
