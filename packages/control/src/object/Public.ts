@@ -49,6 +49,14 @@ export { createCodeRouteModule } from "./route/CodeRoute.js";
 export { installCodeTools } from "./sandbox/Tool.js";
 export { buildCapabilityObjectDefinition, parseWorkerMethod } from "./route/Providers.js";
 
+export const extensionCapabilityObjectPath = (
+    extensionId: string,
+    capabilityId: string,
+): string =>
+    capabilityId === extensionId
+        ? `/extensions/${extensionId}`
+        : `/extensions/${extensionId}/${capabilityId}`;
+
 const m = (
     name: string,
     visibility: import("./Types.js").ObjectMethodDescriptor["visibility"],

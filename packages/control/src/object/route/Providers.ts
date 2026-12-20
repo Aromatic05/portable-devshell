@@ -1060,9 +1060,12 @@ export function createObjectCoreCapabilityProvider(
             if (!def || !isCapDef(def)) {
                 throw new TypeError(`Unknown capability namespace: devshell.${objectId}`);
             }
+            const extId = def.extensionId ?? objectId;
             const path =
                 def.scope === "control"
-                    ? `/extensions/${def.extensionId ?? objectId}/${objectId}`
+                    ? objectId === extId
+                        ? `/extensions/${extId}`
+                        : `/extensions/${extId}/${objectId}`
                     : `/instances/${context.instance ?? context.entryInstance ?? ""}/${objectId}`;
             const principal = buildObjectCorePrincipal(objectCore, context, true)!;
             return await objectCore.dispatcher.invoke(principal, path, method, input, {

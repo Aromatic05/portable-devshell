@@ -9,7 +9,12 @@ import type {
     CodeObjectDeclaration,
     CodeObjectInvocationContext,
 } from "@portable-devshell/extension/code";
-import { controlErrorCodes, createRemoteError, type JsonValue } from "@portable-devshell/shared";
+import {
+    Input,
+    controlErrorCodes,
+    createRemoteError,
+    type JsonValue,
+} from "@portable-devshell/shared";
 import { evaluateCapabilityMethodAccess, isOwnerPrincipal } from "../../../../object/Public.js";
 import type { ObjectDispatcher, ObjectMethodHandler } from "../../../../object/Api.js";
 import type { SecretServiceApi } from "../../../../secret/Api.js";
@@ -261,6 +266,7 @@ export function syncCapabilityObjectHandlers(options: {
     const buildInvocationContext = (
         handle: Parameters<ObjectMethodHandler>[0],
         method: string,
+        input: JsonValue,
         context: Parameters<ObjectMethodHandler>[3],
         signal: AbortSignal = context.signal,
     ): CodeObjectInvocationContext => {
@@ -269,10 +275,18 @@ export function syncCapabilityObjectHandlers(options: {
             context.principal.effectiveSpace.kind === "context"
                 ? context.principal.effectiveSpace.ctxId
                 : handle.ctxId;
+        const inputInstance =
+            handle.instanceName === undefined &&
+            Input.isRecord(input) &&
+            typeof input.instance === "string" &&
+            input.instance.trim().length > 0
+                ? input.instance.trim()
+                : undefined;
+        const instance = handle.instanceName ?? inputInstance;
         return Object.freeze({
             audience: isOwner ? "native" : "model",
             ...(ctxId === undefined ? {} : { ctxId }),
-            ...(handle.instanceName === undefined ? {} : { instance: handle.instanceName }),
+            ...(instance === undefined ? {} : { instance }),
             ...(handle.instanceId === undefined ? {} : { instanceId: handle.instanceId }),
             localOwner: isOwner,
             parentCallId: `object:${handle.path}:${method}`,
@@ -307,7 +321,7 @@ export function syncCapabilityObjectHandlers(options: {
         const handler: ObjectMethodHandler = async (handle, method, input, context) => {
             const result = await acquireAndInvokeCapability({
                 ...services,
-                context: buildInvocationContext(handle, method, context),
+                context: buildInvocationContext(handle, method, input, context),
                 decl,
                 extensionId,
                 input: (input ?? {}) as ExtensionJsonValue,
@@ -431,6 +445,7 @@ export function syncCapabilityObjectHandlers(options: {
                                     buildInvocationContext(
                                         handle,
                                         "subscribe",
+                                        input,
                                         context,
                                         controller.signal,
                                     ),

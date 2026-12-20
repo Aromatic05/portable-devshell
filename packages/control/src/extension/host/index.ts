@@ -625,15 +625,19 @@ export class ExtensionHost {
         let stream = this.#eventStreams.get(id);
         if (!stream) {
             const eventsPath = `/extensions/${id}/events`;
+            const expectedUuid = deriveCapabilityUuid(
+                "00000000-0000-5000-8000-000000000001",
+                eventsPath,
+            );
             const existing = registry.getControlObject(eventsPath);
+            if (existing && existing.uuid !== expectedUuid) return undefined;
             stream = existing
                 ? registry.getStream(existing.uuid)
-                : registry.stream(
-                      eventsPath,
-                      "stream",
-                      deriveCapabilityUuid("00000000-0000-5000-8000-000000000001", eventsPath),
-                      { maxAgeMs: 30 * 86_400_000, maxBytes: 16 * 1024 * 1024, maxEntries: 1000 },
-                  );
+                : registry.stream(eventsPath, "stream", expectedUuid, {
+                      maxAgeMs: 30 * 86_400_000,
+                      maxBytes: 16 * 1024 * 1024,
+                      maxEntries: 1000,
+                  });
             if (stream) this.#eventStreams.set(id, stream);
         }
         return stream;
@@ -649,8 +653,14 @@ export class ExtensionHost {
             const entry = extensions[id];
             const nodePath = `/extensions/${id}`;
             if (entry === undefined) {
-                registry.removeControlObject(nodePath);
-                registry.removeControlObject(`${nodePath}/events`);
+                const eventsPath = `${nodePath}/events`;
+                const expectedUuid = deriveCapabilityUuid(
+                    "00000000-0000-5000-8000-000000000001",
+                    eventsPath,
+                );
+                if (registry.getControlObject(eventsPath)?.uuid === expectedUuid) {
+                    registry.removeControlObject(eventsPath);
+                }
                 this.#eventStreams.delete(id);
                 continue;
             }

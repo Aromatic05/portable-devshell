@@ -62,6 +62,7 @@ import {
     buildCapabilityObjectDefinition,
     createCodeRuntime,
     createObjectCore,
+    extensionCapabilityObjectPath,
     parseWorkerMethod,
     registerEventStreams,
     resolveConfiguredInstanceObjectId,
@@ -749,6 +750,22 @@ export class ControlFactory {
                     const curDef = objectCore.registry.getDefinition(def.id);
                     if (!curDef || JSON.stringify(curDef) !== JSON.stringify(def))
                         objectCore.registry.registerDefinition(def);
+                    const objectId = extensionCapabilityObjectPath(
+                        registration.extensionId,
+                        decl.id,
+                    );
+                    if (
+                        mountedCtrlCaps.has(objectId) ||
+                        objectCore.registry.getControlObject(objectId) === undefined
+                    ) {
+                        nextCtrl.set(objectId, def.id);
+                        objectCore.registry.upsertControlObject(
+                            objectId,
+                            def.id,
+                            "active",
+                            "capability",
+                        );
+                    }
                     if (decl.scopeLevel === "instance") {
                         for (const inst of configured) {
                             const instanceId = resolveConfiguredInstanceObjectId(inst);
@@ -767,10 +784,6 @@ export class ControlFactory {
                                 status,
                             });
                         }
-                    } else if (decl.scopeLevel === "control") {
-                        const objectId = `/extensions/${registration.extensionId}/${decl.id}`;
-                        nextCtrl.set(objectId, def.id);
-                        objectCore.registry.upsertControlObject(objectId, def.id, "active");
                     }
                 }
                 for (const inst of configured) {
