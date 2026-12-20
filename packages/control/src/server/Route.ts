@@ -168,7 +168,7 @@ function createServerControlObject(options: {
     });
 }
 
-function createExtensionPageRouteModule(options: {
+export function createExtensionPageRouteModule(options: {
     tuiPages?: TuiPagePort;
     webApplications?: WebApplicationCatalogPort;
     webPages?: WebPagePort;
