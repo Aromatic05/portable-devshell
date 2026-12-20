@@ -127,7 +127,7 @@ fn start_reuses_identical_content_from_different_sha_directories() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn start_preserves_same_version_daemon_with_different_content_sha() {
+fn start_replaces_same_version_daemon_with_different_content_sha() {
     let env = TestEnv::new();
     let instance = "aromatic-same-version";
     let source = assert_cmd::cargo::cargo_bin("devshell-worker");
@@ -137,19 +137,26 @@ fn start_preserves_same_version_daemon_with_different_content_sha() {
     fs::copy(&source, &other).unwrap();
     fs::write(&other, bytes).unwrap();
     let started = env.json_command(&["start", "--instance", instance]);
-    let rejected = env
+    let replaced = env
         .std_command_for(&other)
         .args(["start", "--instance", instance])
         .output()
         .unwrap();
-    assert!(!rejected.status.success());
     assert!(
-        String::from_utf8_lossy(&rejected.stderr).contains("same version but a different build")
+        replaced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replaced.stderr)
     );
+    let replaced_json: Value = serde_json::from_slice(&replaced.stdout).unwrap();
+    assert_eq!(replaced_json["started"], true);
+    assert_ne!(replaced_json["pid"], started["pid"]);
     let status = env.json_command(&["status", "--instance", instance]);
-    assert_eq!(status["pid"], started["pid"]);
-    assert_eq!(status["workerSha256"], worker_binary_sha256());
-    env.json_command(&["stop", "--instance", instance]);
+    assert_eq!(status["pid"], replaced_json["pid"]);
+    assert_ne!(status["workerSha256"], worker_binary_sha256());
+    env.std_command_for(&other)
+        .args(["stop", "--instance", instance])
+        .status()
+        .unwrap();
 }
 
 #[cfg(target_os = "linux")]

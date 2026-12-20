@@ -174,7 +174,11 @@ fn running_daemon_matches_current_worker(socket_paths: &EndpointPaths) -> Result
             return Ok(true);
         }
         if running_version == Some(env!("CARGO_PKG_VERSION")) {
-            return Err("running Worker has the same version but a different build; daemon preserved; use an explicit upgrade to replace it".to_string());
+            eprintln!(
+                "Running Worker has the same version {} with a different build; restarting with current binary.",
+                env!("CARGO_PKG_VERSION")
+            );
+            return Ok(false);
         }
     }
     if let Some(running_version) = running_version {

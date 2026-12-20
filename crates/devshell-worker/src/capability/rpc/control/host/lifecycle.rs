@@ -4,7 +4,7 @@ pub mod handshake {
     use serde_json::json;
 
     use crate::capability::process::shell::ShellRuntime;
-    use crate::capability::rpc::codec::PROTOCOL_VERSION;
+    use crate::capability::rpc::codec::{PROTOCOL_MIN_VERSION, PROTOCOL_VERSION};
     use crate::capability::rpc::error::RpcError;
     use crate::capability::rpc::path::protocol_path;
     use crate::capability::rpc::router::{ControlHandler, control_handler};
@@ -27,11 +27,18 @@ pub mod handshake {
                 .get("max")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| RpcError::new("rpc.invalidParams", "missing protocolRange.max"))?;
-            let current = parse_protocol_version(PROTOCOL_VERSION)?;
+            let worker_min = parse_protocol_version(PROTOCOL_MIN_VERSION)?;
+            let worker_max = parse_protocol_version(PROTOCOL_VERSION)?;
             let min_version = parse_protocol_version(min)?;
             let max_version = parse_protocol_version(max)?;
-            let negotiated_protocol_version = if min_version <= current && current <= max_version {
-                json!(PROTOCOL_VERSION)
+            let lower = worker_min.max(min_version);
+            let upper = worker_max.min(max_version);
+            let negotiated_protocol_version = if min_version <= max_version
+                && lower <= upper
+                && lower.0 == worker_max.0
+                && upper.0 == worker_max.0
+            {
+                json!(format!("{}.{}.{}", upper.0, upper.1, upper.2))
             } else {
                 serde_json::Value::Null
             };
@@ -43,6 +50,10 @@ pub mod handshake {
                 )
                 .with_details(json!({
                     "workerProtocolVersion": PROTOCOL_VERSION,
+                    "workerProtocolRange": {
+                        "min": PROTOCOL_MIN_VERSION,
+                        "max": PROTOCOL_VERSION
+                    },
                     "protocolRange": protocol_range
                 })));
             }
