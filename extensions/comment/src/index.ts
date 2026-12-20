@@ -24,23 +24,22 @@ import {
     type ToolCallRewriteBinding,
     type ToolCallRewriteInvocation,
 } from "@portable-devshell/extension/toolcall";
-import {
-    runtimeErrorCodes,
-    type ContextMessageListInput,
-    type ContextMessageQueueInput,
-    type ContextMessageReadResult,
-    type ContextMessageRecord,
-    type JsonValue,
-    type MessageEntry,
-    type MessageListInput,
-    type MessagePreferencesPatch,
-    type MessagePreferencesSnapshot,
-    parseMessagePreferencesPatch,
-    type MessageEventType,
+import type {
+    ContextMessageListInput,
+    ContextMessageQueueInput,
+    ContextMessageReadResult,
+    ContextMessageRecord,
+    JsonValue,
+    MessageEntry,
+    MessageListInput,
+    MessagePreferencesPatch,
+    MessagePreferencesSnapshot,
+    MessageEventType,
 } from "@portable-devshell/shared";
 
 import { CommentService } from "./comment/CommentService.js";
 import { MessageService } from "./message/MessageService.js";
+import { parseMessagePreferencesPatch } from "./message/preference/Model.js";
 import { MessagePreferenceStore } from "./message/preference/Store.js";
 import { MessageStore } from "./message/store/MessageStore.js";
 import { migrateMessageDatabase } from "./message/migration/index.js";
@@ -600,11 +599,13 @@ export function createCommentRetention(
     };
 }
 
+const TOOL_CALL_CANCELLED_CODE = "core.toolCallCancelled";
+
 function isCancelledToolCall(value: ToolCallRewriteInvocation["value"]): boolean {
     if (value.kind !== "error") return false;
     const body = commentOutput(value.payload)?.error;
     if (body === null || typeof body !== "object" || Array.isArray(body)) return false;
-    return body.code === runtimeErrorCodes.toolCallCancelled || body.code === "tool.cancelled";
+    return body.code === TOOL_CALL_CANCELLED_CODE || body.code === "tool.cancelled";
 }
 
 function commentOutput(
