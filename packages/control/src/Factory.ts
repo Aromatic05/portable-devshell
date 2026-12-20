@@ -40,6 +40,7 @@ import {
 import { ExtensionContextObserveCapabilityControl } from "./extension/api/cap/context/index.js";
 import { ExtensionSecretCapabilityControl } from "./extension/api/cap/secret/index.js";
 import { PersistentSecretStore } from "./secret/Public.js";
+import { migrateLegacyControlState } from "./migration/LegacyState.js";
 import {
     readBuiltinExtensionSources,
     type BuiltinExtensionSource,
@@ -158,6 +159,7 @@ export class ControlFactory {
                 }
             },
         });
+        await migrateLegacyControlState(controlPaths.controlHomeDir, objectCore.registry);
         const openStream = registerEventStreams(objectCore);
         auditRef.stream = openStream("/debug/audit");
         const eventsStream = openStream("/debug/events");

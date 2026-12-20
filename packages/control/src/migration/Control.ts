@@ -116,6 +116,7 @@ export async function preflightControlUpdate(
         .controlHomeDir;
     const dbPath = join(controlHome, "control.sqlite3");
     let registry = emptyExtensionRegistry();
+    let loadedFromDb = false;
     if (
         await access(dbPath).then(
             () => true,
@@ -127,11 +128,24 @@ export async function preflightControlUpdate(
             const row = db
                 .prepare("SELECT value_json FROM state_nodes WHERE path = '/extensions/registry'")
                 .get() as { value_json?: string } | undefined;
-            if (row?.value_json !== undefined)
+            if (row?.value_json !== undefined) {
                 registry = parseExtensionRegistry(JSON.parse(row.value_json));
+                loadedFromDb = true;
+            }
         } finally {
             db.close();
         }
+    }
+    if (
+        !loadedFromDb &&
+        (await access(paths.registryFile).then(
+            () => true,
+            () => false,
+        ))
+    ) {
+        registry = parseExtensionRegistry(
+            JSON.parse(await readFile(paths.registryFile, "utf8")) as unknown,
+        );
     }
     const resolver = new ExtensionHostModuleResolver(import.meta.url);
     let checkedGenerations = 0;
