@@ -807,22 +807,12 @@ function parseObjectPath(rawPath: string): ParsedObjectPath | undefined {
     if (segments.length === 0 || segments.some((s) => s.length === 0 || s === "." || s === ".."))
         return undefined;
     const [head, second, third] = segments;
-    if (head === "control" && segments.length === 2)
-        return { kind: "control", objectId: `/control/${second!}` };
     if (head === "contexts" && segments.length <= 2)
         return second ? { ctxId: second, kind: "contexts" } : { kind: "contexts" };
     if (head === "context" && segments.length === 1) return { kind: "context" };
-    if (
-        (head === "instances" ||
-            head === "config" ||
-            head === "extensions" ||
-            head === "artifacts") &&
-        segments.length === 1
-    )
-        return { kind: "control", objectId: `/${head}` };
     if (head === "instances" && (segments.length === 2 || segments.length === 3))
         return third
             ? { capabilityId: third, instanceKey: second!, kind: "instance" }
             : { instanceKey: second!, kind: "instance" };
-    return undefined;
+    return { kind: "control", objectId: `/${segments.join("/")}` };
 }
