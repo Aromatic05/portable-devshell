@@ -141,6 +141,29 @@ async function createFactory(t: test.TestContext, names = ["dev-local"]) {
     return { config, homeDirectory, instances, state, ...state.objectCore! };
 }
 
+test("Web and MCP section updates persist the flat fields advertised by their schemas", async (t) => {
+    const { dispatcher, homeDirectory } = await createFactory(t);
+    for (const [domain, listenPort, kind] of [
+        ["web", 17892, "web.updated"],
+        ["mcp", 17891, "mcp.endpoint.updated"],
+    ] as const) {
+        const path = `/config/${domain}`;
+        assert.partialDeepStrictEqual(await dispatcher.invoke(OWNER, path, "schema", {}), {
+            schema: { properties: { listenPort: { type: "integer" } } },
+        });
+        assert.partialDeepStrictEqual(await dispatcher.invoke(OWNER, path, "update", { listenPort }), {
+            appliedChanges: [{ kind, target: domain }],
+        });
+        await assert.rejects(
+            dispatcher.invoke(OWNER, path, "update", { patch: { listenPort: 17893 } }),
+            /patch/u,
+        );
+    }
+    const saved = await new ControlConfig().load(homeDirectory);
+    assert.equal(saved.web.listenPort, 17892);
+    assert.equal(saved.mcp.listenPort, 17891);
+});
+
 test("network updates normalize the first patch and reject invalid modes before persistence", async (t) => {
     const { config, dispatcher, homeDirectory } = await createFactory(t);
     const update = (input: Record<string, string | boolean>) =>
