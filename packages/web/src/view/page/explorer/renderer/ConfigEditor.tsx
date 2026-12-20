@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Errors, Input, type JsonValue } from "@portable-devshell/shared";
 
+import { useWebDomains } from "../../../../app/domain/Context.js";
 import { useUnsavedChangesGuard } from "../../../../app/UnsavedChanges.js";
 import type { ExplorerNodeContext } from "./Registry.js";
 import { ChevronIcon, SummaryStrip } from "../shell/Primitives.js";
@@ -288,6 +289,9 @@ export function ConfigEditorView({
     ctx: ExplorerNodeContext;
     targetPath?: string;
 }) {
+    const domains = useWebDomains();
+    const ctxRef = useRef(ctx);
+    ctxRef.current = ctx;
     const configPath = targetPath ?? ctx.node.path;
     const embedded = targetPath !== undefined && targetPath !== ctx.node.path;
     const [embeddedSnapshot, setEmbeddedSnapshot] = useState<JsonValue | undefined>(undefined);
@@ -303,6 +307,10 @@ export function ConfigEditorView({
     const [saveError, setSaveError] = useState<string | undefined>(undefined);
     const [saveNotice, setSaveNotice] = useState<string | undefined>(undefined);
     const [openedSections, setOpenedSections] = useState<ReadonlySet<string>>(() => new Set());
+    const syncedPathRef = useRef(configPath);
+    const baseRef = useRef<Record<string, JsonValue>>(cloneRecord(effectiveSnapshot));
+    const draftRef = useRef(draft);
+    draftRef.current = draft;
 
     const hasMethod = (name: string) =>
         embedded || Boolean(ctx.detail?.methods.some((m) => m.name === name && m.allowed));
@@ -317,11 +325,11 @@ export function ConfigEditorView({
         if (!embedded) return;
         setEmbeddedError(undefined);
         try {
-            setEmbeddedSnapshot(await ctx.invoke(configPath, "get", {}));
+            setEmbeddedSnapshot(await ctxRef.current.invoke(configPath, "get", {}));
         } catch (err) {
             setEmbeddedError(Errors.message(err));
         }
-    }, [configPath, ctx, embedded]);
+    }, [configPath, embedded]);
 
     useEffect(() => {
         if (!embedded) return;
@@ -330,17 +338,28 @@ export function ConfigEditorView({
     }, [embedded, loadEmbeddedSnapshot]);
 
     useEffect(() => {
-        setDraft(cloneRecord(effectiveSnapshot));
-        setJsonErrors({});
-        setSaveError(undefined);
-        setSaveNotice(undefined);
+        const nextBase = cloneRecord(effectiveSnapshot);
+        if (syncedPathRef.current !== configPath) {
+            syncedPathRef.current = configPath;
+            baseRef.current = nextBase;
+            setDraft(nextBase);
+            setJsonErrors({});
+            setSaveError(undefined);
+            setSaveNotice(undefined);
+            return;
+        }
+        const isClean = countDiffKeys(computePatch(baseRef.current, draftRef.current)) === 0;
+        baseRef.current = nextBase;
+        if (isClean) {
+            setDraft(nextBase);
+        }
     }, [configPath, effectiveSnapshot]);
 
     useEffect(() => {
         let active = true;
         setSchemaProps({});
         if (!hasSchemaMethod) return;
-        void ctx
+        void ctxRef.current
             .invoke(configPath, "schema", {})
             .then((res) => {
                 if (active) setSchemaProps(extractSchemaProps(res));
@@ -358,15 +377,24 @@ export function ConfigEditorView({
     useUnsavedChangesGuard(dirtyCount > 0, "Discard unsaved configuration changes?");
 
     const handleSave = useCallback(async () => {
-        if (!hasUpdateMethod || dirtyCount === 0 || hasJsonErrors || saving || ctx.disabled) return;
+        if (
+            !hasUpdateMethod ||
+            dirtyCount === 0 ||
+            hasJsonErrors ||
+            saving ||
+            ctxRef.current.disabled
+        )
+            return;
         setSaving(true);
         setSaveError(undefined);
         setSaveNotice(undefined);
         try {
-            await ctx.invoke(configPath, "update", patch);
+            await ctxRef.current.invoke(configPath, "update", patch);
+            baseRef.current = cloneRecord(draftRef.current);
             setSaveNotice(`Saved ${dirtyCount} changed field${dirtyCount === 1 ? "" : "s"}.`);
             if (embedded) await loadEmbeddedSnapshot();
-            await ctx.refresh();
+            void domains.config.refresh();
+            await ctxRef.current.refresh();
         } catch (err) {
             setSaveError(Errors.message(err));
         } finally {
@@ -374,8 +402,8 @@ export function ConfigEditorView({
         }
     }, [
         configPath,
-        ctx,
         dirtyCount,
+        domains.config,
         embedded,
         hasJsonErrors,
         hasUpdateMethod,

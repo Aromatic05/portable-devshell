@@ -728,6 +728,37 @@ describe("application chrome", () => {
         });
         expect(within(explorerBtn).queryByText(/\d/u)).not.toBeInTheDocument();
     });
+
+    it("hides stale direct transport link label when the Control server goes offline", async () => {
+        window.location.hash = "#/overview";
+        const domains = new WebTestDomains();
+        setServerStatus(domains, "offline");
+        Object.assign(domains.domains, {
+            transportLink: { candidateType: "host", mode: "webrtc", rttMs: 0 },
+        });
+        render(
+            <App createDomains={() => domains.domains} session={fakeSession({ check: true })} />,
+        );
+        await screen.findByRole("heading", { name: "Overview" });
+        expect(screen.getByText("Offline")).toBeInTheDocument();
+        expect(screen.queryByText(/Direct · 0ms/u)).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Diagnostics" })).toBeInTheDocument();
+    });
+
+    it("reports server unreachability when reconnect fails with a network TypeError", async () => {
+        window.location.hash = "#/overview";
+        const domains = new WebTestDomains();
+        setServerStatus(domains, "offline");
+        const session = fakeSession({ check: true });
+        render(<App createDomains={() => domains.domains} session={session} />);
+        await screen.findByRole("heading", { name: "Overview" });
+
+        session.check.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+        fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+            "Unable to reach the Control server.",
+        );
+    });
 });
 
 describe("application notice feedback", () => {

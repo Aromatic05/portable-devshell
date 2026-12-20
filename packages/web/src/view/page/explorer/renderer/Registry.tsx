@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
     Format,
     Input,
@@ -535,7 +535,7 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const mcpRunning = status?.running === true || status?.appReady === true;
     const mcpAuthMode = typeof status?.authMode === "string" ? status.authMode : undefined;
     const oauthReady = status?.oauthReady === true;
-    const availablePaths = collectExplorerPaths(ctx.root);
+    const availablePaths = useMemo(() => collectExplorerPaths(ctx.root), [ctx.root]);
 
     const decide = (approvalId: string, decision: "approve" | "deny") =>
         action.run(

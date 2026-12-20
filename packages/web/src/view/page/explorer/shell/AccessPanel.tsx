@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AuthExplainResult, ObjectMethodSummary } from "@portable-devshell/shared";
 
 import type { ExplorerSpaceOption } from "../model/Tree.js";
@@ -41,20 +41,35 @@ export function AccessPanel({
     path: string;
     spaces: readonly ExplorerSpaceOption[];
 }) {
-    const [targetPath, setTargetPath] = useState(path);
+    const [targetPath, setTargetPath] = useState(
+        allowPathEdit ? (availablePaths?.[0] ?? path) : path,
+    );
     const [method, setMethod] = useState(defaultMethod ?? methods[0]?.name ?? "get");
     const [asSpace, setAsSpace] = useState(activeSpace.as ?? "");
     const [loading, setLoading] = useState(false);
     const [result, setResult] = useState<AuthExplainResult | undefined>(undefined);
     const [error, setError] = useState<string | undefined>(undefined);
+    const methodsRef = useRef(methods);
+    methodsRef.current = methods;
+    const availablePathsRef = useRef(availablePaths);
+    availablePathsRef.current = availablePaths;
 
     useEffect(() => {
-        setTargetPath(allowPathEdit ? (availablePaths?.[0] ?? path) : path);
-        setMethod(defaultMethod ?? (allowPathEdit ? "get" : (methods[0]?.name ?? "get")));
+        setTargetPath(allowPathEdit ? (availablePathsRef.current?.[0] ?? path) : path);
+        setMethod(
+            defaultMethod ?? (allowPathEdit ? "get" : (methodsRef.current[0]?.name ?? "get")),
+        );
         setAsSpace(activeSpace.as ?? "");
         setResult(undefined);
         setError(undefined);
-    }, [activeSpace.as, allowPathEdit, availablePaths, defaultMethod, methods, path]);
+    }, [activeSpace.as, allowPathEdit, defaultMethod, path]);
+
+    useEffect(() => {
+        if (!allowPathEdit) return;
+        const first = availablePaths?.[0];
+        if (!first) return;
+        setTargetPath((prev) => (prev.trim().length === 0 ? first : prev));
+    }, [allowPathEdit, availablePaths]);
 
     const run = async () => {
         const effectivePath = allowPathEdit ? targetPath.trim() : path;

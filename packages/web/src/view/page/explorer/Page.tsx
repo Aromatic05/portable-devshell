@@ -219,13 +219,17 @@ export function ExplorerPage({
         state.stateSnapshot === undefined,
     );
 
+    const selectedPath = selectedNode?.path;
+    const headerPath = header?.path;
+    const headerKind = header?.kind;
+
     useEffect(() => {
         setRawOpen(false);
-        if (!header && !virtualFolder) {
+        if (!headerPath && !virtualFolder) {
             setTab("overview");
             return;
         }
-        if (header?.kind === "stream" || isLogsNode) {
+        if (headerKind === "stream" || isLogsNode) {
             setTab("overview");
             return;
         }
@@ -240,12 +244,13 @@ export function ExplorerPage({
         setTab(isMethodFirstCapability ? "methods" : "overview");
     }, [
         explainMethod,
-        header,
+        headerKind,
+        headerPath,
         instanceView,
         isInstanceNode,
         isLogsNode,
         isMethodFirstCapability,
-        selectedNode?.path,
+        selectedPath,
         virtualFolder,
     ]);
 

@@ -193,19 +193,23 @@ function ApplicationBody({
                             <div className="connection-link-wrap">
                                 <button
                                     aria-expanded={diagnosticsOpen}
-                                    className={`connection-link ${transportLink?.mode ?? "relay"}`}
+                                    className={`connection-link ${
+                                        server.status === "online"
+                                            ? (transportLink?.mode ?? "relay")
+                                            : "relay"
+                                    }`}
                                     onClick={() => {
                                         setDiagnosticsOpen((open) => !open);
                                         setCopiedDiagnostics(false);
                                     }}
                                     title={
-                                        transportLink !== undefined
+                                        server.status === "online" && transportLink !== undefined
                                             ? transportLinkTitle(transportLink)
                                             : `Browser → Control (${server.status})`
                                     }
                                     type="button"
                                 >
-                                    {transportLink !== undefined ? (
+                                    {server.status === "online" && transportLink !== undefined ? (
                                         <>
                                             <span className="connection-link-prefix">
                                                 Browser:{" "}
@@ -240,18 +244,21 @@ function ApplicationBody({
                                             <div>
                                                 <dt>Transport</dt>
                                                 <dd>
-                                                    {transportLink !== undefined
+                                                    {server.status === "online" &&
+                                                    transportLink !== undefined
                                                         ? transportLinkTitle(transportLink)
                                                         : "Not connected"}
                                                 </dd>
                                             </div>
-                                            {transportLink?.candidateType !== undefined ? (
+                                            {server.status === "online" &&
+                                            transportLink?.candidateType !== undefined ? (
                                                 <div>
                                                     <dt>Candidate</dt>
                                                     <dd>{transportLink.candidateType}</dd>
                                                 </div>
                                             ) : null}
-                                            {transportLink?.rttMs !== undefined ? (
+                                            {server.status === "online" &&
+                                            transportLink?.rttMs !== undefined ? (
                                                 <div>
                                                     <dt>RTT</dt>
                                                     <dd>{transportLink.rttMs} ms</dd>

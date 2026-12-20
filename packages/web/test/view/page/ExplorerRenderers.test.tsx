@@ -10,11 +10,13 @@ import {
     ROOT_EXPLORER_SPACE,
 } from "../../../src/view/page/explorer/model/Tree.js";
 import { ExplorerViewModel } from "../../../src/view/page/explorer/model/ViewModel.js";
+import { ConfigEditorView } from "../../../src/view/page/explorer/renderer/ConfigEditor.js";
 import {
     hasCustomOverviewRenderer,
     resolveExplorerOverviewRenderer,
     type ExplorerNodeContext,
 } from "../../../src/view/page/explorer/renderer/Registry.js";
+import { AccessPanel } from "../../../src/view/page/explorer/shell/AccessPanel.js";
 import { MethodsPanel } from "../../../src/view/page/explorer/shell/MethodsPanel.js";
 import { WebTestDomains } from "../../support/DomainHarness.js";
 
@@ -608,5 +610,135 @@ describe("Explorer renderers aligned with unified object tree", () => {
         const ctrlSecret = findExplorerNode(root, "/control/secret")!;
         expect(hasCustomOverviewRenderer(instSecret)).toBe(false);
         expect(hasCustomOverviewRenderer(ctrlSecret)).toBe(true);
+    });
+
+    it("ConfigEditorView preserves unsaved drafts across parent re-renders and background refreshes", async () => {
+        const domains = new WebTestDomains();
+        const invoke = vi.fn(async (_path: string, method: string) => {
+            if (method === "get") {
+                return { description: "initial note", enabled: true };
+            }
+            if (method === "schema") {
+                return {
+                    properties: {
+                        description: { type: "string" },
+                        enabled: { type: "boolean" },
+                    },
+                    type: "object",
+                };
+            }
+            return { ok: true };
+        });
+
+        const headers = [
+            {
+                definitionId: "instance-bundle",
+                kind: "state" as const,
+                path: "/instances/demo",
+                revision: 1,
+                status: "active" as const,
+                uuid: "inst-demo",
+            },
+        ];
+        const ctx1 = makeContext(domains, headers, "/instances/demo", invoke);
+        const { rerender } = render(
+            <WebDomainProvider domains={domains.domains}>
+                <ConfigEditorView ctx={ctx1} targetPath="/config/instances/demo" />
+            </WebDomainProvider>,
+        );
+
+        const descInput = (await screen.findByDisplayValue("initial note")) as HTMLInputElement;
+        fireEvent.change(descInput, { target: { value: "unsaved local edit" } });
+        expect(descInput).toHaveValue("unsaved local edit");
+        const getCallsBefore = invoke.mock.calls.filter(([, m]) => m === "get").length;
+
+        // Re-rendering with a fresh ctx object reference must NOT refetch or clear the draft.
+        const ctx2 = makeContext(domains, headers, "/instances/demo", invoke);
+        rerender(
+            <WebDomainProvider domains={domains.domains}>
+                <ConfigEditorView ctx={ctx2} targetPath="/config/instances/demo" />
+            </WebDomainProvider>,
+        );
+        expect(descInput).toHaveValue("unsaved local edit");
+        expect(invoke.mock.calls.filter(([, m]) => m === "get").length).toBe(getCallsBefore);
+
+        // Standalone /config/* mode also preserves dirty drafts when stateSnapshot refreshes.
+        const cfgHeaders = [
+            {
+                definitionId: "control.config.control",
+                kind: "state" as const,
+                path: "/config/control",
+                revision: 1,
+                status: "active" as const,
+                uuid: "cfg-ctrl",
+            },
+        ];
+        const standalone1: ExplorerNodeContext = {
+            ...makeContext(domains, cfgHeaders, "/config/control", invoke),
+            stateSnapshot: { logLevel: "info" },
+        };
+        const standalone = render(
+            <WebDomainProvider domains={domains.domains}>
+                <ConfigEditorView ctx={standalone1} />
+            </WebDomainProvider>,
+        );
+        const logInput = (await standalone.findByDisplayValue("info")) as HTMLInputElement;
+        fireEvent.change(logInput, { target: { value: "debug" } });
+        expect(logInput).toHaveValue("debug");
+
+        const standalone2: ExplorerNodeContext = {
+            ...makeContext(domains, cfgHeaders, "/config/control", invoke),
+            stateSnapshot: { logLevel: "warn" },
+        };
+        standalone.rerender(
+            <WebDomainProvider domains={domains.domains}>
+                <ConfigEditorView ctx={standalone2} />
+            </WebDomainProvider>,
+        );
+        expect(logInput).toHaveValue("debug");
+    });
+
+    it("AccessPanel preserves user input and Explain output across parent re-renders", async () => {
+        const onExplain = vi.fn(async () => ({
+            actor: { kind: "owner" as const },
+            allowed: true,
+            effectiveSpace: { kind: "root" as const },
+            layer: "owner",
+            reason: "Owner access allowed.",
+            rules: [],
+            trace: ["owner: pass"],
+        }));
+
+        const { rerender } = render(
+            <AccessPanel
+                activeSpace={ROOT_EXPLORER_SPACE}
+                allowPathEdit
+                availablePaths={["/instances/demo", "/control/auth"]}
+                methods={[{ allowed: true, name: "get" }]}
+                onExplain={onExplain}
+                path="/control/auth"
+                spaces={[ROOT_EXPLORER_SPACE]}
+            />,
+        );
+
+        const targetInput = screen.getByLabelText("Target Path") as HTMLInputElement;
+        fireEvent.change(targetInput, { target: { value: "/instances/demo/bash" } });
+        fireEvent.click(screen.getByRole("button", { name: "Explain" }));
+        expect(await screen.findByText("ALLOWED")).toBeInTheDocument();
+
+        // Fresh array references on parent re-render must NOT wipe targetPath or result.
+        rerender(
+            <AccessPanel
+                activeSpace={ROOT_EXPLORER_SPACE}
+                allowPathEdit
+                availablePaths={["/instances/demo", "/control/auth", "/debug/audit"]}
+                methods={[{ allowed: true, name: "get" }]}
+                onExplain={onExplain}
+                path="/control/auth"
+                spaces={[ROOT_EXPLORER_SPACE]}
+            />,
+        );
+        expect(targetInput).toHaveValue("/instances/demo/bash");
+        expect(screen.getByText("ALLOWED")).toBeInTheDocument();
     });
 });
