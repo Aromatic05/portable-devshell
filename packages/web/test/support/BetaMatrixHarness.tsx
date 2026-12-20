@@ -1,6 +1,5 @@
 import { render } from "@testing-library/react";
 import { asInstanceName, type ToolCallRecord } from "@portable-devshell/shared";
-import { Config } from "../../src/view/page/Config.js";
 import { Audit } from "../../src/view/page/activity/audit/Page.js";
 import { WebStore } from "../../src/state/Store.js";
 import { WebTestDomains, withWebDomains } from "./DomainHarness.js";
@@ -29,22 +28,6 @@ export function configView() {
             workspace: { enabled: true },
         })),
     };
-}
-
-export function setupConfig() {
-    const domains = new WebTestDomains();
-    domains.setConfig(configView());
-    domains.setInstances(
-        ["alpha", "beta"].map((name) => ({
-            name,
-            mcpEnabled: true,
-            snapshot: { name: asInstanceName(name), daemonState: "running", ready: true },
-        })),
-    );
-    const store = new WebStore(domains.domains);
-    const view = (instance: string) =>
-        withWebDomains(domains, <Config disabled={false} instance={instance} store={store} />);
-    return { domains, store, view, ...render(view("alpha")) };
 }
 
 export const auditCall = {

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Input, type JsonValue } from "@portable-devshell/shared";
 
 import type { ExplorerStreamEntry } from "../model/ViewModel.js";
-import { formatLocalTime, PaginatedTable } from "./Primitives.js";
+import { CopyButton, formatLocalTime, PaginatedTable } from "./Primitives.js";
 
 const LEVELS = ["all", "error", "warn", "info", "debug"] as const;
 const PAGE_SIZE = 25;
@@ -195,8 +195,14 @@ export function StreamPanel({
                                                     {JSON.stringify(entry.data, null, 2)}
                                                 </pre>
                                             )}
-                                            {auditTarget && onExplainAudit ? (
-                                                <div className="explorer-action-row">
+                                            <div className="explorer-action-row">
+                                                <CopyButton
+                                                    className="explorer-tonal-btn sm"
+                                                    copiedLabel="Copied JSON"
+                                                    label="Copy JSON"
+                                                    value={JSON.stringify(entry.data, null, 2)}
+                                                />
+                                                {auditTarget && onExplainAudit ? (
                                                     <button
                                                         className="explorer-tonal-btn sm"
                                                         onClick={() =>
@@ -209,8 +215,8 @@ export function StreamPanel({
                                                     >
                                                         Explain in Access →
                                                     </button>
-                                                </div>
-                                            ) : null}
+                                                ) : null}
+                                            </div>
                                         </div>
                                     ) : null}
                                 </div>

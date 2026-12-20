@@ -8,14 +8,16 @@ import {
 } from "@portable-devshell/shared";
 
 import { useDomainSnapshot, useWebDomains } from "../../../../app/domain/Context.js";
-import { webRouteHref } from "../../../../app/Route.js";
+import { webRouteHref, type WebRoute } from "../../../../app/Route.js";
 import type { WebStore } from "../../../../state/Store.js";
+import { useNow } from "../../../Clock.js";
 import { configInstances } from "../../ConfigDraft.js";
 import { MobilePairCard } from "../../../component/MobilePairCard.js";
 import {
     ReverseDirectProbeDetails,
     ReverseLinkBadge,
 } from "../../../component/ReverseLinkBadge.js";
+import { WorkerDiagnostics } from "../../../component/WorkerDiagnostics.js";
 import { overviewAlerts, overviewToolCalls } from "../../../ReadModel.js";
 import {
     collectExplorerPaths,
@@ -86,6 +88,7 @@ export interface ExplorerNodeContext {
     explain(path: string, method: string, as?: string): Promise<AuthExplainResult>;
     invoke(path: string, method: string, input?: JsonValue, workspace?: string): Promise<JsonValue>;
     navigate(path: string, options?: { explainMethod?: string }): void;
+    navigateRoute?(route: WebRoute): void;
     refresh(): Promise<void>;
 }
 
@@ -138,6 +141,7 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const configState = useDomainSnapshot(domains.config);
     const instActions = useInstanceActions(ctx);
     const shareActions = useArtifactActions(ctx);
+    const now = useNow(30_000);
 
     const instName = ctx.node.name;
     const overview = overviewState.overview;
@@ -145,6 +149,7 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const listEntry = instancesState.instances.find((item) => item.name === instName);
     const snapshot = overviewInst?.snapshot ?? listEntry?.snapshot;
     const worker = overviewInst?.worker;
+    const pendingCount = overviewInst?.pendingApprovals ?? 0;
     const alerts = overview
         ? overviewAlerts(overview).filter(
               (a) => a.title.includes(instName) || a.detail.includes(instName),
@@ -156,9 +161,14 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
               .slice(0, 5)
         : [];
     const shares = artifactState.shares.filter((s) => s.source.instance === instName);
-    const cfgEnabled = configInstances(configState.view).find(
-        (item) => item.name === instName,
-    )?.enabled;
+    const cfgRecord = configInstances(configState.view).find((item) => item.name === instName);
+    const cfgEnabled = cfgRecord?.enabled;
+    const workspaceRoot =
+        cfgRecord &&
+        Input.isRecord(cfgRecord.workspace) &&
+        typeof cfgRecord.workspace.root === "string"
+            ? cfgRecord.workspace.root
+            : undefined;
     const enabled =
         typeof cfgEnabled === "boolean"
             ? cfgEnabled
@@ -193,8 +203,6 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
 
     return (
         <div className="explorer-overview-stack">
-            <h3 className="explorer-instance-title">{instName}</h3>
-
             <SummaryStrip
                 items={[
                     {
@@ -224,9 +232,42 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                               : "idle",
                         value: worker ? `${worker.platform.os}/${worker.platform.arch}` : "—",
                     },
-                    { label: "Capabilities", sub: "mounted", value: capabilities.length },
+                    ...(pendingCount > 0
+                        ? [
+                              {
+                                  label: "Pending",
+                                  sub: "approvals",
+                                  value: (
+                                      <a
+                                          className="explorer-link-btn"
+                                          href={webRouteHref({
+                                              page: "audit",
+                                              scope: { instance: instName, kind: "instance" },
+                                              view: "timeline",
+                                          })}
+                                      >
+                                          {pendingCount}
+                                      </a>
+                                  ),
+                              },
+                          ]
+                        : [{ label: "Capabilities", sub: "mounted", value: capabilities.length }]),
                 ]}
             />
+            {workspaceRoot ? (
+                <div className="explorer-instance-workspace">
+                    <span className="explorer-metric-label">Workspace</span>
+                    <code className="explorer-mono" title={workspaceRoot}>
+                        {workspaceRoot}
+                    </code>
+                    <CopyButton
+                        className="explorer-meta-copy"
+                        copiedLabel="Copied"
+                        label="Copy"
+                        value={workspaceRoot}
+                    />
+                </div>
+            ) : null}
 
             {isDisabled ? (
                 <div className="explorer-banner warn" role="status">
@@ -368,7 +409,15 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                     })}
                                     key={call.callId}
                                 >
-                                    <span className="explorer-mono">{call.toolName}</span>
+                                    <span className="explorer-call-row-main">
+                                        <span className="explorer-muted">
+                                            {Format.relativeTime(
+                                                call.completedAt ?? call.startedAt,
+                                                now,
+                                            )}
+                                        </span>{" "}
+                                        <span className="explorer-mono">{call.toolName}</span>
+                                    </span>
                                     <span
                                         className={`explorer-tag ${call.status === "failed" || call.status === "denied" ? "deny" : "neutral"}`}
                                     >
@@ -439,6 +488,7 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                     )}
                 </section>
             </div>
+            {worker !== undefined ? <WorkerDiagnostics worker={worker} /> : null}
         </div>
     );
 }

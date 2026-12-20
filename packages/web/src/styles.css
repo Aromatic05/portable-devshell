@@ -379,6 +379,10 @@ main {
     min-width: 0;
 }
 
+.page-navigation {
+    flex: 1 1 auto;
+}
+
 .desktop-page-nav,
 .desktop-extension-trigger {
     display: none;
@@ -499,7 +503,7 @@ main {
 /* Header Right Cluster: Connection Status Chip + Theme Switcher + Logout */
 .header-trailing {
     display: flex;
-    flex: 0 1 auto;
+    flex: 0 0 auto;
     align-items: center;
     gap: 0.45rem;
     margin-left: auto;
@@ -4462,14 +4466,28 @@ main.page-terminal > .global-feedback:empty {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    gap: 0.5rem;
+    align-content: start;
+    gap: 0.35rem 0.65rem;
 }
 
 .collapsible-card > h3 {
+    grid-column: 1;
+    grid-row: 1;
+    margin: 0;
+    min-width: 0;
+}
+
+.collapsible-card > .hint {
+    grid-column: 1 / -1;
+    grid-row: 2;
     margin: 0;
 }
 
 .card-collapse-toggle {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    white-space: nowrap;
     min-height: 30px;
     padding: 0.2rem 0.7rem;
     font-size: 0.76rem;
@@ -4479,6 +4497,7 @@ main.page-terminal > .global-feedback:empty {
 
 .card-collapsible-body {
     grid-column: 1 / -1;
+    grid-row: 3;
     display: grid;
     grid-template-rows: 1fr;
     transition: grid-template-rows var(--md-sys-motion-duration-medium)
@@ -4677,6 +4696,13 @@ main.page-terminal > .global-feedback:empty {
         display: flex;
         align-items: center;
         gap: 0.2rem;
+        min-width: 0;
+        overflow-x: auto;
+        scrollbar-width: none;
+    }
+
+    .desktop-page-nav::-webkit-scrollbar {
+        display: none;
     }
 
     .nav-icon-pill {
@@ -4687,6 +4713,8 @@ main.page-terminal > .global-feedback:empty {
 
     .desktop-page-nav button {
         display: inline-flex;
+        flex-shrink: 0;
+        white-space: nowrap;
         min-height: 36px;
         align-items: center;
         gap: 0.4rem;

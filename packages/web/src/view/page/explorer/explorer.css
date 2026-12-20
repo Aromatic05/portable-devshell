@@ -1,9 +1,12 @@
 /* ============================================================================
  * Object & Space Explorer
  * ============================================================================ */
-main.page-explorer {
+main.page-explorer,
+main.page-overview,
+main.page-instances,
+main.page-extensions {
     max-width: none;
-    padding: 0.85rem 1.25rem 1.25rem;
+    padding: 0.75rem 1.15rem 1.1rem;
     height: calc(100dvh - 56px);
     display: flex;
     flex-direction: column;
@@ -572,7 +575,14 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
 .explorer-inspector-head {
     display: flex;
     flex-direction: column;
-    gap: 0.45rem;
+    gap: 0.35rem;
+}
+.explorer-head-top-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem 0.75rem;
 }
 .explorer-breadcrumbs {
     display: flex;
@@ -1124,6 +1134,10 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     background: var(--md-sys-color-surface-container-low);
     border: 1px solid var(--md-sys-color-outline-variant);
 }
+.explorer-section-bar > .explorer-summary-strip {
+    flex: 1 1 320px;
+    min-width: 0;
+}
 .explorer-metric {
     display: flex;
     flex-direction: column;
@@ -1389,16 +1403,73 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     flex-wrap: wrap;
 }
 
-.explorer-dashboard-actions,
+.explorer-dashboard-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
 .explorer-dashboard-grid {
     display: grid;
-    gap: 0.75rem;
-}
-.explorer-dashboard-actions {
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-}
-.explorer-dashboard-grid {
     grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    align-items: start;
+    gap: 0.85rem;
+}
+.explorer-dashboard-grid > .explorer-flat-section {
+    min-width: 0;
+}
+.explorer-instance-workspace {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem 0.65rem;
+    padding: 0.45rem 0.75rem;
+    border-radius: var(--md-sys-shape-corner-md);
+    background: var(--md-sys-color-surface-container-low);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    font-size: var(--md-sys-typescale-body-small-size);
+}
+.explorer-instance-workspace code {
+    flex: 1 1 200px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--md-sys-color-on-surface);
+}
+.explorer-call-row-main {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.45rem;
+    min-width: 0;
+}
+.explorer-table-chevron {
+    color: var(--md-sys-color-on-surface-variant);
+    opacity: 0.65;
+    text-align: right;
+    width: 1.5rem;
+}
+.explorer-table-clickable:hover .explorer-table-chevron {
+    opacity: 1;
+    color: var(--md-sys-color-primary);
+}
+.explorer-table-clickable .explorer-table-path {
+    color: var(--md-sys-color-primary);
+    font-weight: 550;
+}
+.explorer-inspector-body .control-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr));
+    align-items: start;
+}
+.explorer-inspector-body .connection-status-card dd {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem 0.5rem;
+    word-break: break-all;
+}
+.explorer-inspector-body .extensions-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
 }
 .explorer-enrollment-notice pre {
     margin: 0.5rem 0 0;
@@ -1747,7 +1818,10 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
 
 /* Mobile Drill-Down */
 @media (max-width: 760px) {
-    main.page-explorer {
+    main.page-explorer,
+    main.page-overview,
+    main.page-instances,
+    main.page-extensions {
         padding: 0.7rem 0.7rem 1.25rem;
         height: auto;
         overflow: visible;

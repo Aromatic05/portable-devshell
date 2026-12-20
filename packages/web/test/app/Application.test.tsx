@@ -106,7 +106,7 @@ describe("authenticated application shell", () => {
 
         fireEvent.click(
             await screen.findByRole("button", {
-                name: "Switch page, current Overview",
+                name: "Switch page, current Explorer",
             }),
         );
         fireEvent.click(await screen.findByRole("button", { name: "Access" }));
@@ -138,14 +138,14 @@ describe("authenticated application shell", () => {
 
         fireEvent.click(
             await screen.findByRole("button", {
-                name: "Switch page, current Overview",
+                name: "Switch page, current Explorer",
             }),
         );
         const link = await screen.findByRole("link", { name: "Agent" });
         expect(link).toHaveAttribute("href", "./extensions/agent/");
         expect(readWebPage).not.toHaveBeenCalled();
         const trigger = screen.getByRole("button", {
-            name: "Switch page, current Overview",
+            name: "Switch page, current Explorer",
         });
         fireEvent.keyDown(document, { key: "Escape" });
         await waitFor(() => expect(trigger).toHaveFocus());
@@ -459,17 +459,8 @@ describe("authenticated application shell", () => {
                 }),
         );
         render(<App createDomains={() => domains.domains} session={session} />);
-        fireEvent.click(
-            await screen.findByRole("button", {
-                name: "Switch page, current Overview",
-            }),
-        );
-        fireEvent.click(
-            within(screen.getByLabelText("Pages")).getByRole("button", {
-                name: /Instances/,
-            }),
-        );
-        fireEvent.click(await screen.findByText("demo"));
+        await screen.findByRole("heading", { name: "Overview" });
+        fireEvent.click(screen.getByRole("button", { name: /demo/u }));
         const stop = await screen.findByRole("button", { name: "Stop" });
         expect(stop).toBeEnabled();
 
@@ -546,6 +537,7 @@ describe("authenticated application shell", () => {
             <App createDomains={() => domains.domains} session={fakeSession({ check: true })} />,
         );
         await screen.findByRole("heading", { name: "Overview" });
+        expect(document.querySelector("main.page-explorer")).not.toBeNull();
 
         expect(document.querySelector(".app > aside")).toBeNull();
         const primary = screen.getByRole("navigation", {
@@ -558,35 +550,41 @@ describe("authenticated application shell", () => {
         expect(
             within(primary).queryByRole("button", { name: "Approvals" }),
         ).not.toBeInTheDocument();
-        fireEvent.click(within(primary).getByRole("button", { name: "Instances" }));
-        expect(window.location.hash).toBe("#/instances");
+        expect(
+            within(primary).queryByRole("button", { name: "Instances" }),
+        ).not.toBeInTheDocument();
+        expect(
+            within(primary).queryByRole("button", { name: "Extensions" }),
+        ).not.toBeInTheDocument();
+        expect(within(primary).getByRole("button", { name: "Explorer" })).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole("button", { name: "Manage instances" }));
         expect(await screen.findByRole("heading", { name: "Instances" })).toBeInTheDocument();
 
-        fireEvent.click(await screen.findByText("demo"));
-        const instanceSections = screen.getByRole("navigation", {
+        fireEvent.click(await screen.findByRole("button", { name: "demo" }));
+        const instanceSections = screen.getByRole("tablist", {
             name: "Instance sections",
         });
-        expect(within(instanceSections).getByRole("link", { name: "Config" })).toHaveAttribute(
-            "href",
-            "#/instances/demo?view=config",
-        );
-        expect(within(instanceSections).getByRole("link", { name: "Connections" })).toHaveAttribute(
-            "href",
-            "#/instances/demo?view=connections",
-        );
+        expect(within(instanceSections).getByRole("tab", { name: "Config" })).toBeInTheDocument();
+        expect(
+            within(instanceSections).getByRole("tab", { name: "Connections" }),
+        ).toBeInTheDocument();
+
+        window.location.hash = "#/extensions";
+        fireEvent(window, new HashChangeEvent("hashchange"));
+        expect(document.querySelector("main.page-explorer")).not.toBeNull();
 
         window.location.hash = "#/overview";
+        fireEvent(window, new HashChangeEvent("hashchange"));
         await screen.findByRole("heading", { name: "Overview" });
         fireEvent.click(
             screen.getByRole("button", {
-                name: "Switch page, current Overview",
+                name: "Switch page, current Explorer",
             }),
         );
         const menu = screen.getByLabelText("Pages");
-        fireEvent.click(within(menu).getByRole("button", { name: /Instances/ }));
-        expect(window.location.hash).toBe("#/instances");
-        fireEvent.click(await screen.findByText("demo"));
-        expect(await screen.findByRole("heading", { name: "demo", level: 3 })).toBeInTheDocument();
+        fireEvent.click(within(menu).getByRole("button", { name: "Audit" }));
+        expect(window.location.hash).toBe("#/audit");
     });
 
     it("uses Overview summary links as bookmarkable navigation", async () => {
@@ -669,7 +667,7 @@ describe("application chrome", () => {
 
         window.location.hash = "#/instances/demo";
         fireEvent(window, new HashChangeEvent("hashchange"));
-        await screen.findByRole("heading", { name: "demo", level: 3 });
+        await screen.findByRole("heading", { name: "demo", level: 2 });
         expect(document.title).toBe("Instances · demo — portable-devshell");
 
         window.location.hash = "#/messages";
@@ -683,7 +681,7 @@ describe("application chrome", () => {
         expect(document.title).toBe("Messages · demo — portable-devshell");
     });
 
-    it("badges Instances with the count needing attention", async () => {
+    it("badges Explorer with the count needing attention", async () => {
         const domains = new WebTestDomains();
         domains.setOverview(
             operationalOverview({
@@ -708,13 +706,13 @@ describe("application chrome", () => {
             name: "Primary navigation",
         });
         await waitFor(() =>
-            expect(within(primary).getByRole("button", { name: /Instances/ })).toHaveTextContent(
+            expect(within(primary).getByRole("button", { name: /Explorer/ })).toHaveTextContent(
                 "3",
             ),
         );
     });
 
-    it("hides the Instances badge when nothing needs attention", async () => {
+    it("hides the Explorer badge when nothing needs attention", async () => {
         window.location.hash = "#/overview";
         const domains = new WebTestDomains();
         render(
@@ -725,10 +723,10 @@ describe("application chrome", () => {
         const primary = screen.getByRole("navigation", {
             name: "Primary navigation",
         });
-        const instances = within(primary).getByRole("button", {
-            name: "Instances",
+        const explorerBtn = within(primary).getByRole("button", {
+            name: "Explorer",
         });
-        expect(within(instances).queryByText(/\d/u)).not.toBeInTheDocument();
+        expect(within(explorerBtn).queryByText(/\d/u)).not.toBeInTheDocument();
     });
 });
 

@@ -71,12 +71,14 @@ function NodeIcon({ isFolder, kind }: { isFolder: boolean; kind?: TreeNodeKind }
 export function ExplorerTree({
     foldSubsidiaryStreams = true,
     forceExpand,
+    nodeStatuses,
     onSelect,
     root,
     selectedPath,
 }: {
     foldSubsidiaryStreams?: boolean;
     forceExpand: boolean;
+    nodeStatuses?: ReadonlyMap<string, string>;
     onSelect(path: string): void;
     root: ExplorerTreeNode;
     selectedPath?: string;
@@ -117,6 +119,14 @@ export function ExplorerTree({
         });
     }, [selectedPath]);
 
+    useEffect(() => {
+        if (!selectedPath || !listRef.current) return;
+        const selected = listRef.current.querySelector<HTMLElement>(".explorer-tree-row.selected");
+        if (selected && typeof selected.scrollIntoView === "function") {
+            selected.scrollIntoView({ block: "nearest" });
+        }
+    }, [selectedPath, expanded]);
+
     const toggle = (path: string) => {
         setExpanded((prev) => {
             const next = new Set(prev);
@@ -153,6 +163,7 @@ export function ExplorerTree({
                 forceExpand={forceExpand}
                 isRoot
                 node={root}
+                nodeStatuses={nodeStatuses}
                 onMoveFocus={moveFocus}
                 onSelect={onSelect}
                 onToggle={toggle}
@@ -168,6 +179,7 @@ function TreeBranch({
     forceExpand,
     isRoot = false,
     node,
+    nodeStatuses,
     onMoveFocus,
     onSelect,
     onToggle,
@@ -178,6 +190,7 @@ function TreeBranch({
     forceExpand: boolean;
     isRoot?: boolean;
     node: ExplorerTreeNode;
+    nodeStatuses?: ReadonlyMap<string, string>;
     onMoveFocus(current: HTMLElement, delta: "end" | "home" | -1 | 1): void;
     onSelect(path: string): void;
     onToggle(path: string): void;
@@ -189,7 +202,19 @@ function TreeBranch({
     const hasChildren = visibleChildren.length > 0;
     const isOpen = forceExpand || expanded.has(node.path);
     const isSelected = selectedPath === node.path;
-    const status = node.header?.status;
+    const liveStatus = nodeStatuses?.get(node.path);
+    const status = liveStatus ?? node.header?.status;
+    const dotClass =
+        liveStatus === "ready"
+            ? "active"
+            : liveStatus === "starting" || liveStatus === "degraded"
+              ? "degraded"
+              : liveStatus === "failed" || liveStatus === "error"
+                ? "error"
+                : liveStatus === "stopped" || liveStatus === "disabled"
+                  ? "disabled"
+                  : status;
+    const showDot = liveStatus !== undefined || (status !== undefined && status !== "active");
     const level = node.path === "/" ? 1 : node.path.split("/").filter(Boolean).length + 1;
 
     return (
@@ -248,8 +273,8 @@ function TreeBranch({
                     <span className="explorer-tree-chevron placeholder" />
                 )}
                 <NodeIcon isFolder={hasChildren || isRoot} kind={node.header?.kind} />
-                {status && status !== "active" ? (
-                    <span className={`explorer-dot ${status}`} />
+                {showDot && dotClass ? (
+                    <span className={`explorer-dot ${dotClass}`} title={status} />
                 ) : null}
                 <span className="explorer-row-label">{node.name}</span>
                 <span className="explorer-row-badges">
@@ -275,6 +300,7 @@ function TreeBranch({
                             forceExpand={forceExpand}
                             key={child.path}
                             node={child}
+                            nodeStatuses={nodeStatuses}
                             onMoveFocus={onMoveFocus}
                             onSelect={onSelect}
                             onToggle={onToggle}

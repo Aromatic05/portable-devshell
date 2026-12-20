@@ -1,17 +1,24 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+    Errors,
+    findOfficialExtensionById,
     Format,
     Input,
     isBuiltinExtensionId,
+    OFFICIAL_EXTENSION_CATALOG,
     runInstanceProcess,
     type ExtensionPublicRuntimeRecord,
     type InstanceLogEntry,
     type JsonValue,
+    type OfficialExtensionCatalogEntry,
+    type OfficialExtensionId,
 } from "@portable-devshell/shared";
 
 import { useDomainSnapshot, useWebDomains } from "../../../../app/domain/Context.js";
 import { webRouteHref } from "../../../../app/Route.js";
 import { overviewAlerts } from "../../../ReadModel.js";
+import { ConfirmationDialog } from "../../../component/Confirm.js";
+import { extensionApplicationHref } from "../../../component/Navigation.js";
 import { ReverseLinkBadge } from "../../../component/ReverseLinkBadge.js";
 import { configInstances } from "../../ConfigDraft.js";
 import { findMountedExtensionCapabilities } from "../model/Tree.js";
@@ -179,6 +186,7 @@ export function InstanceConfigActions({
             {enabled === true ? (
                 <InlineConfirmButton
                     busyLabel="Disabling…"
+                    className="explorer-tonal-btn sm"
                     confirmLabel="Confirm Disable"
                     disabled={busy}
                     isBusy={actions.busyKey === `${name}:disable`}
@@ -197,6 +205,7 @@ export function InstanceConfigActions({
             ) : null}
             <InlineConfirmButton
                 busyLabel="Deleting…"
+                className="explorer-tonal-btn sm danger"
                 confirmLabel="Confirm Delete"
                 disabled={busy}
                 isBusy={actions.busyKey === `${name}:delete`}
@@ -749,6 +758,7 @@ export function InstanceLogsView({
     const [sourceFilter, setSourceFilter] = useState("all");
     const [search, setSearch] = useState(defaultQuery ?? "");
     const [page, setPage] = useState(0);
+    const [live, setLive] = useState(false);
     const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
 
     const query = useRpcQuery(async () => {
@@ -761,6 +771,14 @@ export function InstanceLogsView({
                 typeof item.message === "string",
         ) as unknown as InstanceLogEntry[];
     }, [logsPath, ctx.activeSpace.id]);
+
+    useEffect(() => {
+        if (!live) return;
+        const timer = window.setInterval(() => {
+            void query.reload();
+        }, 3_000);
+        return () => window.clearInterval(timer);
+    }, [live, query.reload]);
 
     const entries = query.data ?? [];
     const sources = useMemo(
@@ -847,6 +865,15 @@ export function InstanceLogsView({
                 />
                 <div className="explorer-stream-actions">
                     <span className="explorer-muted">{filtered.length} entries</span>
+                    <button
+                        aria-pressed={live}
+                        className={`explorer-toggle-chip${live ? " active" : ""}`}
+                        onClick={() => setLive((v) => !v)}
+                        title="Auto-refresh logs every 3 seconds"
+                        type="button"
+                    >
+                        {live ? "Live" : "Auto-refresh"}
+                    </button>
                     <button
                         className="explorer-tonal-btn"
                         disabled={query.loading}
@@ -959,10 +986,71 @@ export function InstanceLogsView({
     );
 }
 
+interface PendingExtensionRemoval {
+    extensionId: string;
+    name: string;
+    purge: boolean;
+}
+
+function extensionStatusPresentation(record: {
+    enabled?: boolean;
+    failure?: unknown;
+    state?: string;
+    status?: unknown;
+}): {
+    label: string;
+    tone: "active" | "disabled" | "failed" | "ready";
+} {
+    const state = typeof record.state === "string" ? record.state : undefined;
+    if (record.failure !== undefined || state === "failed" || record.status === "error") {
+        return { label: "Failed", tone: "failed" };
+    }
+    if (record.enabled === false) {
+        return { label: "Disabled", tone: "disabled" };
+    }
+    if (state === "installed") {
+        return { label: "Ready (lazy)", tone: "ready" };
+    }
+    return { label: "Active", tone: "active" };
+}
+
+function matchesInstalledExtensionQuery(
+    record: {
+        failure?: { message?: string };
+        id: string;
+        name?: string;
+        state?: string;
+    },
+    query: string,
+): boolean {
+    if (!query) return true;
+    const catalog = findOfficialExtensionById(record.id);
+    return [
+        record.id,
+        record.name ?? "",
+        catalog?.name ?? "",
+        catalog?.description ?? "",
+        record.state ?? "",
+        record.failure?.message ?? "",
+    ]
+        .join(" ")
+        .toLowerCase()
+        .includes(query);
+}
+
+function matchesOfficialCatalogQuery(entry: OfficialExtensionCatalogEntry, query: string): boolean {
+    if (!query) return true;
+    return [entry.id, entry.name, entry.category, entry.description]
+        .join(" ")
+        .toLowerCase()
+        .includes(query);
+}
+
 export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
     const domains = useWebDomains();
     const extDomain = useDomainSnapshot(domains.extension);
-    const useDomain = ctx.activeSpace.kind === "root" && extDomain.extensions.length > 0;
+    const isRootSpace = ctx.activeSpace.kind === "root";
+    const useDomain = isRootSpace;
     const rpcQuery = useRpcQuery(
         async () => {
             const res = await ctx.invoke("/extensions", "list", {});
@@ -976,217 +1064,630 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
         [ctx.activeSpace.id],
         !useDomain,
     );
-    const action = useAsyncAction();
     const [query, setQuery] = useState("");
     const [filter, setFilter] = useState<"all" | "disabled" | "enabled" | "failed">("all");
+    const [busyId, setBusyId] = useState<string>();
+    const [refreshing, setRefreshing] = useState(false);
+    const [feedback, setFeedback] = useState<{ kind: "error" | "notice"; text: string }>();
+    const [pendingRemoval, setPendingRemoval] = useState<PendingExtensionRemoval>();
+    const [showBuiltin, setShowBuiltin] = useState(false);
 
     const items: readonly (ExtensionPublicRuntimeRecord | Record<string, JsonValue>)[] = useDomain
         ? extDomain.extensions
         : (rpcQuery.data ?? []);
 
-    const act = (id: string, method: "disable" | "enable" | "reload") => {
-        const verb =
-            method === "enable" ? "Enabled" : method === "disable" ? "Disabled" : "Reloaded";
-        return action.run(
-            `${id}:${method}`,
-            async () => {
-                await ctx.invoke("/extensions", method, { extensionId: id });
-                await ctx.refresh();
-                if (!useDomain) await rpcQuery.reload();
-            },
-            `${verb} ${id}.`,
-        );
-    };
-
     const readStatus = (ext: ExtensionPublicRuntimeRecord | Record<string, JsonValue>) =>
         "status" in ext ? ext.status : undefined;
+    const readFailure = (ext: ExtensionPublicRuntimeRecord | Record<string, JsonValue>) =>
+        Input.isRecord(ext.failure) && typeof ext.failure.message === "string"
+            ? { message: ext.failure.message }
+            : undefined;
     const isFailed = (ext: ExtensionPublicRuntimeRecord | Record<string, JsonValue>) =>
         ext.state === "failed" || ext.failure !== undefined || readStatus(ext) === "error";
 
     const enabledCount = items.filter((e) => e.enabled !== false).length;
     const disabledCount = items.length - enabledCount;
-    const failedCount = items.filter(isFailed).length;
+    const failedExtensions = items.filter(isFailed);
+    const failedCount = failedExtensions.length;
+    const normalizedQuery = query.trim().toLowerCase();
+
+    const installedIds = useMemo(() => new Set(items.map((e) => str(e.id, ""))), [items]);
 
     const filtered = useMemo(() => {
-        const q = query.trim().toLowerCase();
         return items.filter((ext) => {
-            const id = str(ext.id, "").toLowerCase();
-            const name = str(ext.name, "").toLowerCase();
+            const id = str(ext.id, "");
             const enabled = ext.enabled !== false;
             const failed = isFailed(ext);
             if (filter === "enabled" && !enabled) return false;
             if (filter === "disabled" && enabled) return false;
             if (filter === "failed" && !failed) return false;
-            if (q && !id.includes(q) && !name.includes(q)) return false;
-            return true;
+            return matchesInstalledExtensionQuery(
+                {
+                    failure: readFailure(ext),
+                    id,
+                    name: typeof ext.name === "string" ? ext.name : undefined,
+                    state: typeof ext.state === "string" ? ext.state : undefined,
+                },
+                normalizedQuery,
+            );
         });
-    }, [filter, items, query]);
+    }, [filter, items, normalizedQuery]);
 
-    const optionalItems = filtered.filter((e) => !isBuiltinExtensionId(str(e.id, "")));
-    const builtinItems = filtered.filter((e) => isBuiltinExtensionId(str(e.id, "")));
-    const hasBuiltinFailure = builtinItems.some(isFailed);
-
-    const renderExtTable = (
-        rows: readonly (ExtensionPublicRuntimeRecord | Record<string, JsonValue>)[],
-        builtin: boolean,
-    ) => (
-        <table className="explorer-table">
-            <thead>
-                <tr>
-                    <th>Extension</th>
-                    <th>State</th>
-                    <th>Version</th>
-                    <th>Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                {rows.map((ext) => {
-                    const id = str(ext.id);
-                    const name = typeof ext.name === "string" && ext.name !== id ? ext.name : "";
-                    const enabled = ext.enabled !== false;
-                    const state = str(
-                        ext.state ?? readStatus(ext),
-                        enabled ? "active" : "disabled",
-                    );
-                    return (
-                        <tr key={id}>
-                            <td>
-                                <div className="explorer-cell-stack">
-                                    <button
-                                        className="explorer-link-btn explorer-mono"
-                                        onClick={() => ctx.navigate(`/extensions/${id}`)}
-                                        type="button"
-                                    >
-                                        {id}
-                                    </button>
-                                    {name ? <span className="explorer-muted">{name}</span> : null}
-                                </div>
-                            </td>
-                            <td>
-                                <StatusTag status={state} />
-                            </td>
-                            <td className="explorer-mono explorer-muted">{str(ext.version)}</td>
-                            <td>
-                                <div className="explorer-inline-form">
-                                    {!builtin || !enabled ? (
-                                        <button
-                                            className="explorer-tonal-btn sm"
-                                            disabled={action.busyKey !== undefined || ctx.disabled}
-                                            onClick={() =>
-                                                void act(id, enabled ? "disable" : "enable")
-                                            }
-                                            type="button"
-                                        >
-                                            {action.busyKey ===
-                                            `${id}:${enabled ? "disable" : "enable"}`
-                                                ? enabled
-                                                    ? "Disabling…"
-                                                    : "Enabling…"
-                                                : enabled
-                                                  ? "Disable"
-                                                  : "Enable"}
-                                        </button>
-                                    ) : null}
-                                    <button
-                                        className="explorer-tonal-btn sm"
-                                        disabled={action.busyKey !== undefined || ctx.disabled}
-                                        onClick={() => void act(id, "reload")}
-                                        type="button"
-                                    >
-                                        {action.busyKey === `${id}:reload`
-                                            ? "Reloading…"
-                                            : "Reload"}
-                                    </button>
-                                </div>
-                            </td>
-                        </tr>
-                    );
-                })}
-            </tbody>
-        </table>
+    const optionalItems = useMemo(
+        () =>
+            filtered
+                .filter((e) => !isBuiltinExtensionId(str(e.id, "")))
+                .sort((left, right) => str(left.id, "").localeCompare(str(right.id, ""))),
+        [filtered],
     );
+    const builtinItems = useMemo(
+        () =>
+            filtered
+                .filter((e) => isBuiltinExtensionId(str(e.id, "")))
+                .sort((left, right) => str(left.id, "").localeCompare(str(right.id, ""))),
+        [filtered],
+    );
+    const availableOfficial = useMemo(
+        () =>
+            isRootSpace && (filter === "all" || filter === "enabled")
+                ? OFFICIAL_EXTENSION_CATALOG.filter((entry) => !installedIds.has(entry.id)).filter(
+                      (entry) => matchesOfficialCatalogQuery(entry, normalizedQuery),
+                  )
+                : [],
+        [filter, installedIds, isRootSpace, normalizedQuery],
+    );
+    const hasBuiltinFailure = builtinItems.some(isFailed);
+    const builtinExpanded = showBuiltin || normalizedQuery.length > 0 || hasBuiltinFailure;
+
+    async function handleRefresh(): Promise<void> {
+        if (ctx.disabled || refreshing) return;
+        setRefreshing(true);
+        setFeedback(undefined);
+        try {
+            if (useDomain) {
+                await domains.extension.refreshCatalogs();
+            } else {
+                await rpcQuery.reload();
+            }
+            await ctx.refresh();
+        } catch (error) {
+            setFeedback({ kind: "error", text: Errors.message(error) });
+        } finally {
+            setRefreshing(false);
+        }
+    }
+
+    async function runMutation<T>(
+        key: string,
+        actionFn: () => Promise<T>,
+        formatResult: string | ((result: T) => { kind: "error" | "notice"; text: string }),
+    ): Promise<void> {
+        if (ctx.disabled || busyId !== undefined) return;
+        setBusyId(key);
+        setFeedback(undefined);
+        try {
+            const result = await actionFn();
+            const message =
+                typeof formatResult === "string"
+                    ? { kind: "notice" as const, text: formatResult }
+                    : formatResult(result);
+            setFeedback(message);
+            setPendingRemoval(undefined);
+            await ctx.refresh();
+            if (!useDomain) await rpcQuery.reload();
+        } catch (error) {
+            setFeedback({ kind: "error", text: Errors.message(error) });
+        } finally {
+            setBusyId(undefined);
+        }
+    }
+
+    const openExtensionPage = (pageId: string) => {
+        if (ctx.navigateRoute) {
+            ctx.navigateRoute({ id: pageId, page: "extension" });
+        } else {
+            window.location.hash = webRouteHref({ id: pageId, page: "extension" });
+        }
+    };
+
+    const renderExtCard = (
+        ext: ExtensionPublicRuntimeRecord | Record<string, JsonValue>,
+        builtin: boolean,
+    ) => {
+        const id = str(ext.id, "");
+        const catalog = findOfficialExtensionById(id);
+        const name = typeof ext.name === "string" ? ext.name : (catalog?.name ?? id);
+        const enabled = ext.enabled !== false;
+        const failure = readFailure(ext);
+        const status = extensionStatusPresentation({
+            enabled,
+            failure,
+            state: typeof ext.state === "string" ? ext.state : undefined,
+            status: readStatus(ext),
+        });
+        const version = typeof ext.version === "string" ? ext.version : undefined;
+        const selectedGeneration =
+            typeof ext.selectedGeneration === "string" ? ext.selectedGeneration : undefined;
+        const webPages = extDomain.webPages.filter((page) => page.extensionId === id);
+        const webApps = extDomain.webApplications.filter((app) => app.extensionId === id);
+        const isBusy = busyId !== undefined;
+
+        return (
+            <article
+                className="extension-card"
+                data-extension-id={id}
+                data-extension-kind={builtin ? "builtin" : "optional"}
+                key={id}
+            >
+                <div className="extension-card-head">
+                    <div>
+                        <h3>
+                            <button
+                                className="explorer-link-btn"
+                                onClick={() => ctx.navigate(`/extensions/${id}`)}
+                                type="button"
+                            >
+                                {name}
+                            </button>
+                        </h3>
+                        <span className="extension-card-id">
+                            {id}
+                            {version ? ` · v${version}` : ""}
+                        </span>
+                    </div>
+                    <span className={`extension-pill ${status.tone}`}>{status.label}</span>
+                </div>
+
+                {catalog?.description === undefined ? null : (
+                    <p className="extension-card-desc">{catalog.description}</p>
+                )}
+
+                <div className="extension-card-meta">
+                    <span>Type: {builtin ? "built-in" : "optional"}</span>
+                    {selectedGeneration === undefined ? null : (
+                        <span>Gen: {selectedGeneration.slice(0, 12)}</span>
+                    )}
+                    {catalog?.runtime.kind === "on-demand" ? (
+                        <span>
+                            Runtime: <code>{catalog.runtime.prepareCommand}</code>
+                        </span>
+                    ) : null}
+                </div>
+
+                {failure === undefined ? null : (
+                    <p className="error" role="alert">
+                        {failure.message}
+                    </p>
+                )}
+
+                <div className="extension-card-actions">
+                    {webPages.map((page) => (
+                        <button
+                            className="explorer-tonal-btn sm"
+                            disabled={ctx.disabled}
+                            key={`page:${page.id}`}
+                            onClick={() => openExtensionPage(page.id)}
+                            type="button"
+                        >
+                            Open {page.title}
+                        </button>
+                    ))}
+                    {webApps.map((app) => (
+                        <a
+                            className="explorer-tonal-btn sm"
+                            href={extensionApplicationHref(app.id)}
+                            key={`app:${app.id}`}
+                            rel="noreferrer"
+                            target="_blank"
+                        >
+                            Open {app.title} Web UI
+                        </a>
+                    ))}
+
+                    {enabled ? (
+                        <>
+                            <button
+                                className="explorer-tonal-btn sm"
+                                disabled={ctx.disabled || isBusy}
+                                onClick={() =>
+                                    void runMutation(
+                                        `reload:${id}`,
+                                        async () => {
+                                            if (useDomain) {
+                                                await domains.extension.reload(id);
+                                            } else {
+                                                await ctx.invoke("/extensions", "reload", {
+                                                    extensionId: id,
+                                                });
+                                            }
+                                        },
+                                        `Reloaded extension "${id}".`,
+                                    )
+                                }
+                                type="button"
+                            >
+                                {busyId === `reload:${id}` ? "Reloading…" : "Reload"}
+                            </button>
+                            {id === "comment" ? null : (
+                                <button
+                                    className="explorer-tonal-btn sm"
+                                    disabled={ctx.disabled || isBusy}
+                                    onClick={() =>
+                                        void runMutation(
+                                            `disable:${id}`,
+                                            async () => {
+                                                if (useDomain) {
+                                                    await domains.extension.disable(id);
+                                                } else {
+                                                    await ctx.invoke("/extensions", "disable", {
+                                                        extensionId: id,
+                                                    });
+                                                }
+                                            },
+                                            `Disabled extension "${id}".`,
+                                        )
+                                    }
+                                    type="button"
+                                >
+                                    {busyId === `disable:${id}` ? "Disabling…" : "Disable"}
+                                </button>
+                            )}
+                        </>
+                    ) : (
+                        <button
+                            className="explorer-exec-btn sm"
+                            disabled={ctx.disabled || isBusy}
+                            onClick={() =>
+                                void runMutation(
+                                    `enable:${id}`,
+                                    async () => {
+                                        if (useDomain) {
+                                            await domains.extension.enable(id);
+                                        } else {
+                                            await ctx.invoke("/extensions", "enable", {
+                                                extensionId: id,
+                                            });
+                                        }
+                                    },
+                                    `Enabled extension "${id}".`,
+                                )
+                            }
+                            type="button"
+                        >
+                            {busyId === `enable:${id}` ? "Enabling…" : "Enable"}
+                        </button>
+                    )}
+
+                    {builtin ? null : (
+                        <>
+                            <button
+                                className="explorer-tonal-btn sm danger"
+                                disabled={ctx.disabled || isBusy}
+                                onClick={() =>
+                                    setPendingRemoval({
+                                        extensionId: id,
+                                        name,
+                                        purge: false,
+                                    })
+                                }
+                                type="button"
+                            >
+                                Remove
+                            </button>
+                            <button
+                                className="explorer-tonal-btn sm danger"
+                                disabled={ctx.disabled || isBusy}
+                                onClick={() =>
+                                    setPendingRemoval({
+                                        extensionId: id,
+                                        name,
+                                        purge: true,
+                                    })
+                                }
+                                type="button"
+                            >
+                                Purge
+                            </button>
+                        </>
+                    )}
+                </div>
+            </article>
+        );
+    };
 
     return (
-        <div className="explorer-overview-stack">
+        <div className="explorer-overview-stack extensions-manager">
             <div className="explorer-section-bar">
                 <SummaryStrip
                     items={[
                         { label: "Installed", value: items.length },
                         { label: "Enabled", value: enabledCount },
+                        { label: "Available", value: availableOfficial.length },
                         { label: "Failed", value: failedCount },
                     ]}
                 />
-                <a className="explorer-tonal-btn" href={webRouteHref({ page: "extensions" })}>
-                    Extension Catalog →
-                </a>
+                <button
+                    className="explorer-tonal-btn"
+                    disabled={ctx.disabled || refreshing || busyId !== undefined}
+                    onClick={() => void handleRefresh()}
+                    type="button"
+                >
+                    {refreshing ? "Refreshing…" : "Refresh"}
+                </button>
             </div>
-            {items.length > 0 ? (
-                <FilterBar
-                    activeFilter={filter}
-                    ariaLabel="Filter extensions"
-                    filters={[
-                        ["all", `All (${items.length})`],
-                        ["enabled", `Enabled (${enabledCount})`],
-                        ...(disabledCount > 0
-                            ? ([["disabled", `Disabled (${disabledCount})`]] as const)
-                            : []),
-                        ...(failedCount > 0
-                            ? ([["failed", `Failed (${failedCount})`]] as const)
-                            : []),
-                    ]}
-                    onFilterChange={(next) => setFilter(next)}
-                    onQueryChange={setQuery}
-                    placeholder="Search extensions by id or name…"
-                    query={query}
-                />
-            ) : null}
-            {rpcQuery.error || action.error ? (
+
+            <FilterBar
+                activeFilter={filter}
+                ariaLabel="Filter extensions"
+                filters={[
+                    ["all", `All (${items.length})`],
+                    ["enabled", `Enabled (${enabledCount})`],
+                    ...(disabledCount > 0
+                        ? ([["disabled", `Disabled (${disabledCount})`]] as const)
+                        : []),
+                    ...(failedCount > 0 ? ([["failed", `Failed (${failedCount})`]] as const) : []),
+                ]}
+                onFilterChange={(next) => setFilter(next)}
+                onQueryChange={setQuery}
+                placeholder="Filter extensions…"
+                query={query}
+            />
+
+            {feedback === undefined ? null : (
+                <div
+                    className={`explorer-banner ${feedback.kind === "error" ? "deny" : "allow"}`}
+                    role={feedback.kind === "error" ? "alert" : "status"}
+                >
+                    {feedback.text}
+                </div>
+            )}
+            {extDomain.extensionsFailure === undefined ? null : (
                 <div className="explorer-banner deny" role="alert">
-                    {action.error ?? rpcQuery.error}
+                    {extDomain.extensionsFailure.message}
+                </div>
+            )}
+            {rpcQuery.error ? (
+                <div className="explorer-banner deny" role="alert">
+                    {rpcQuery.error}
                 </div>
             ) : null}
-            {action.notice ? (
-                <div className="explorer-banner allow" role="status">
-                    {action.notice}
+
+            {failedExtensions.length === 0 ? null : (
+                <div className="extensions-banner-failed" role="alert">
+                    <strong>
+                        {failedExtensions.length}{" "}
+                        {failedExtensions.length === 1
+                            ? "extension needs attention"
+                            : "extensions need attention"}
+                    </strong>
+                    <ul>
+                        {failedExtensions.map((record) => {
+                            const id = str(record.id, "");
+                            const failure = readFailure(record);
+                            return (
+                                <li key={id}>
+                                    <span>
+                                        <code>{id}</code>: {failure?.message ?? "Runtime faulted."}
+                                    </span>
+                                    <button
+                                        className="explorer-tonal-btn sm"
+                                        disabled={ctx.disabled || busyId !== undefined}
+                                        onClick={() =>
+                                            void runMutation(
+                                                `reload:${id}`,
+                                                async () => {
+                                                    if (useDomain) {
+                                                        await domains.extension.reload(id);
+                                                    } else {
+                                                        await ctx.invoke("/extensions", "reload", {
+                                                            extensionId: id,
+                                                        });
+                                                    }
+                                                },
+                                                `Reloaded extension "${id}".`,
+                                            )
+                                        }
+                                        type="button"
+                                    >
+                                        {busyId === `reload:${id}` ? "Reloading…" : "Reload"}
+                                    </button>
+                                </li>
+                            );
+                        })}
+                    </ul>
                 </div>
-            ) : null}
+            )}
+
             {!useDomain && rpcQuery.loading && items.length === 0 ? (
                 <p className="explorer-empty-hint">Loading extensions…</p>
-            ) : items.length === 0 ? (
-                <p className="explorer-empty-hint">No extensions installed.</p>
-            ) : filtered.length === 0 ? (
-                <p className="explorer-empty-hint">No extensions match the current filter.</p>
             ) : (
                 <>
-                    {optionalItems.length > 0 ? (
+                    <section className="explorer-flat-section">
+                        <h3 className="explorer-section-heading">
+                            Installed Extensions ({optionalItems.length})
+                        </h3>
+                        {optionalItems.length === 0 ? (
+                            <p className="explorer-empty-hint">
+                                {normalizedQuery.length > 0
+                                    ? "No installed extensions match this filter."
+                                    : "No optional extensions installed yet. Install one from Official Extensions below."}
+                            </p>
+                        ) : (
+                            <div className="extensions-grid">
+                                {optionalItems.map((record) => renderExtCard(record, false))}
+                            </div>
+                        )}
+                    </section>
+
+                    {isRootSpace ? (
                         <section className="explorer-flat-section">
                             <h3 className="explorer-section-heading">
-                                Installed Extensions ({optionalItems.length})
+                                Official Extensions ({availableOfficial.length})
                             </h3>
-                            {renderExtTable(optionalItems, false)}
+                            {availableOfficial.length === 0 ? (
+                                <p className="explorer-empty-hint">
+                                    {normalizedQuery.length > 0
+                                        ? "No available official extensions match this filter."
+                                        : "All official extensions are already installed."}
+                                </p>
+                            ) : (
+                                <div className="extensions-grid">
+                                    {availableOfficial.map((entry) => (
+                                        <article
+                                            className="extension-card"
+                                            data-extension-catalog={entry.id}
+                                            key={entry.id}
+                                        >
+                                            <div className="extension-card-head">
+                                                <div>
+                                                    <h3>{entry.name}</h3>
+                                                    <span className="extension-card-id">
+                                                        {entry.id}
+                                                    </span>
+                                                </div>
+                                                <span className="extension-pill available">
+                                                    Available
+                                                </span>
+                                            </div>
+                                            <p className="extension-card-desc">
+                                                {entry.description}
+                                            </p>
+                                            <div className="extension-card-meta">
+                                                <span>Category: {entry.category}</span>
+                                                <span>Surfaces: {entry.surfaces.join(", ")}</span>
+                                                <span>
+                                                    Runtime:{" "}
+                                                    {entry.runtime.kind === "release-tarball"
+                                                        ? "auto (release tarball)"
+                                                        : entry.runtime.kind === "on-demand"
+                                                          ? "on-demand"
+                                                          : "none"}
+                                                </span>
+                                            </div>
+                                            {entry.runtime.kind === "on-demand" ? (
+                                                <p className="hint">
+                                                    After install, run{" "}
+                                                    <code>{entry.runtime.prepareCommand}</code> to
+                                                    pull Chromium on demand.
+                                                </p>
+                                            ) : null}
+                                            <div className="extension-card-actions">
+                                                <button
+                                                    className="explorer-exec-btn sm"
+                                                    disabled={ctx.disabled || busyId !== undefined}
+                                                    onClick={() =>
+                                                        void runMutation(
+                                                            `install:${entry.id}`,
+                                                            () =>
+                                                                domains.extension.installFromCatalog(
+                                                                    entry.id as OfficialExtensionId,
+                                                                ),
+                                                            (result) => {
+                                                                const runtime =
+                                                                    result.runtimeInstall;
+                                                                if (runtime?.status === "skipped") {
+                                                                    return {
+                                                                        kind: "error",
+                                                                        text: `Installed "${entry.id}", but runtime install was skipped (${runtime.reason ?? "unknown error"}). ${runtime.hint ?? ""}`.trim(),
+                                                                    };
+                                                                }
+                                                                if (
+                                                                    runtime?.status === "on-demand"
+                                                                ) {
+                                                                    return {
+                                                                        kind: "notice",
+                                                                        text: `Installed official extension "${entry.id}". ${runtime.hint ?? ""}`.trim(),
+                                                                    };
+                                                                }
+                                                                if (
+                                                                    runtime?.status === "installed"
+                                                                ) {
+                                                                    return {
+                                                                        kind: "notice",
+                                                                        text: `Installed official extension "${entry.id}" and its runtime.`,
+                                                                    };
+                                                                }
+                                                                return {
+                                                                    kind: "notice",
+                                                                    text: `Installed official extension "${entry.id}".`,
+                                                                };
+                                                            },
+                                                        )
+                                                    }
+                                                    type="button"
+                                                >
+                                                    {busyId === `install:${entry.id}`
+                                                        ? "Installing…"
+                                                        : "Install"}
+                                                </button>
+                                            </div>
+                                        </article>
+                                    ))}
+                                </div>
+                            )}
                         </section>
                     ) : null}
-                    {builtinItems.length > 0 ? (
-                        <details
-                            className="explorer-collapsible-section"
-                            open={
-                                optionalItems.length === 0 ||
-                                query.trim().length > 0 ||
-                                hasBuiltinFailure
-                            }
-                        >
-                            <summary className="explorer-collapsible-summary">
-                                <span>Built-in Extensions ({builtinItems.length})</span>
-                                <span className="explorer-muted">
-                                    Core capabilities bundled with portable-devshell
-                                </span>
-                            </summary>
-                            <div className="explorer-collapsible-body">
-                                {renderExtTable(builtinItems, true)}
+
+                    <section className="explorer-flat-section">
+                        <div className="explorer-section-bar">
+                            <h3 className="explorer-section-heading">
+                                Built-in Extensions ({builtinItems.length})
+                            </h3>
+                            <button
+                                aria-expanded={builtinExpanded}
+                                className="explorer-tonal-btn sm"
+                                onClick={() => setShowBuiltin((value) => !value)}
+                                type="button"
+                            >
+                                {builtinExpanded ? "Hide built-ins" : "Show built-ins"}
+                            </button>
+                        </div>
+                        {!builtinExpanded ? null : builtinItems.length === 0 ? (
+                            <p className="explorer-empty-hint">No built-in extensions match.</p>
+                        ) : (
+                            <div className="extensions-grid">
+                                {builtinItems.map((record) => renderExtCard(record, true))}
                             </div>
-                        </details>
-                    ) : null}
+                        )}
+                    </section>
                 </>
+            )}
+
+            {pendingRemoval === undefined ? null : (
+                <ConfirmationDialog
+                    actionLabel={pendingRemoval.purge ? "Remove & Purge" : "Remove"}
+                    busy={busyId === `remove:${pendingRemoval.extensionId}`}
+                    busyLabel={pendingRemoval.purge ? "Purging…" : "Removing…"}
+                    description={
+                        pendingRemoval.purge
+                            ? `Remove "${pendingRemoval.name}" (${pendingRemoval.extensionId}) and permanently delete its databases, cached runtimes, and extension:${pendingRemoval.extensionId} secrets?`
+                            : `Remove "${pendingRemoval.name}" (${pendingRemoval.extensionId})? Stored extension data and secrets will be preserved.`
+                    }
+                    onCancel={() => setPendingRemoval(undefined)}
+                    onConfirm={() => {
+                        const target = pendingRemoval;
+                        void runMutation(
+                            `remove:${target.extensionId}`,
+                            async () => {
+                                if (useDomain) {
+                                    await domains.extension.remove(
+                                        target.extensionId,
+                                        target.purge,
+                                    );
+                                } else {
+                                    await ctx.invoke("/extensions", "remove", {
+                                        extensionId: target.extensionId,
+                                        ...(target.purge ? { purge: true } : {}),
+                                    });
+                                }
+                            },
+                            target.purge
+                                ? `Removed "${target.extensionId}" and purged stored data.`
+                                : `Removed "${target.extensionId}".`,
+                        );
+                    }}
+                    variant="destructive"
+                />
             )}
         </div>
     );
@@ -1271,6 +1772,7 @@ export function ExtensionDetailView({ ctx }: { ctx: ExplorerNodeContext }) {
         : [];
 
     const builtin = isBuiltinExtensionId(extId);
+    const catalog = findOfficialExtensionById(extId);
 
     return (
         <div className="explorer-overview-stack">
@@ -1285,6 +1787,17 @@ export function ExtensionDetailView({ ctx }: { ctx: ExplorerNodeContext }) {
                     { label: "Capabilities", value: mountedCaps.length },
                 ]}
             />
+            {catalog?.description ? (
+                <p className="explorer-muted">
+                    {catalog.description}
+                    {catalog.runtime.kind === "on-demand" ? (
+                        <>
+                            {" "}
+                            Runtime: <code>{catalog.runtime.prepareCommand}</code>
+                        </>
+                    ) : null}
+                </p>
+            ) : null}
             {failure ? (
                 <div className="explorer-banner deny" role="alert">
                     <strong>Runtime failure</strong> — {str(failure.message)}
@@ -1292,24 +1805,27 @@ export function ExtensionDetailView({ ctx }: { ctx: ExplorerNodeContext }) {
             ) : null}
             <div className="explorer-action-row">
                 {enabled ? (
-                    <InlineConfirmButton
-                        armedContent={
-                            <label className="explorer-config-switch-row">
-                                <input
-                                    checked={cascadeDisable}
-                                    onChange={(e) => setCascadeDisable(e.target.checked)}
-                                    type="checkbox"
-                                />
-                                <span className="explorer-muted">Cascade dependents</span>
-                            </label>
-                        }
-                        busyLabel="Disabling…"
-                        confirmLabel="Confirm Disable"
-                        disabled={action.busyKey !== undefined || ctx.disabled}
-                        isBusy={action.busyKey === "disable"}
-                        label="Disable"
-                        onConfirm={() => void act("disable")}
-                    />
+                    extId === "comment" ? null : (
+                        <InlineConfirmButton
+                            armedContent={
+                                <label className="explorer-config-switch-row">
+                                    <input
+                                        checked={cascadeDisable}
+                                        onChange={(e) => setCascadeDisable(e.target.checked)}
+                                        type="checkbox"
+                                    />
+                                    <span className="explorer-muted">Cascade dependents</span>
+                                </label>
+                            }
+                            busyLabel="Disabling…"
+                            className="explorer-tonal-btn sm"
+                            confirmLabel="Confirm Disable"
+                            disabled={action.busyKey !== undefined || ctx.disabled}
+                            isBusy={action.busyKey === "disable"}
+                            label="Disable"
+                            onConfirm={() => void act("disable")}
+                        />
+                    )
                 ) : (
                     <button
                         className="explorer-tonal-btn sm active"

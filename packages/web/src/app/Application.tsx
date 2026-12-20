@@ -15,7 +15,6 @@ import { Audit } from "../view/page/activity/audit/Page.js";
 import { Messages } from "../view/page/activity/messages/Page.js";
 import { Goals } from "../view/page/Goals.js";
 import { ExtensionPage } from "../view/page/Extension.js";
-import { ExtensionsManagerPage } from "../view/page/Extensions.js";
 import { ExplorerPage } from "../view/page/explorer/Page.js";
 import { TerminalPage } from "../view/page/terminal/Page.js";
 import { DevicePage } from "../view/page/Device.js";
@@ -151,17 +150,19 @@ function ApplicationBody({
             ? route
             : route.page === "overview"
               ? ({ page: "explorer" } as const)
-              : route.page === "instances"
-                ? ({
-                      page: "explorer",
-                      path:
-                          route.instance === undefined
-                              ? "/instances"
-                              : route.view === "config"
-                                ? `/config/instances/${route.instance}`
-                                : `/instances/${route.instance}`,
-                  } as const)
-                : undefined;
+              : route.page === "extensions"
+                ? ({ page: "explorer", path: "/extensions" } as const)
+                : route.page === "instances"
+                  ? ({
+                        page: "explorer",
+                        path:
+                            route.instance === undefined
+                                ? "/instances"
+                                : route.view === "config"
+                                  ? `/config/instances/${route.instance}`
+                                  : `/instances/${route.instance}`,
+                    } as const)
+                  : undefined;
 
     return (
         <div className="app" data-android-host={androidHost ? "true" : undefined}>
@@ -375,7 +376,9 @@ function ApplicationBody({
                     )}
                 </div>
             </header>
-            <main className={`page page-${route.page}`}>
+            <main
+                className={`page page-${route.page}${explorerRoute !== undefined ? " page-explorer" : ""}`}
+            >
                 <PartialFailures failures={failures} />
                 <div aria-live="polite" className="global-feedback">
                     {state.notice === undefined ? null : (
@@ -408,9 +411,6 @@ function ApplicationBody({
                         </p>
                     )}
                 </div>
-                {route.page === "extensions" ? (
-                    <ExtensionsManagerPage disabled={interactionDisabled} navigate={navigate} />
-                ) : null}
                 {route.page === "extension" ? (
                     <ExtensionPage
                         descriptor={extension.webPages.find((page) => page.id === route.id)}
@@ -441,11 +441,6 @@ function ApplicationBody({
                         disabled={interactionDisabled}
                         navigate={navigate}
                         instanceView={route.page === "instances" ? route.view : undefined}
-                        mode={
-                            route.page === "overview" || route.page === "instances"
-                                ? route.page
-                                : undefined
-                        }
                         route={explorerRoute}
                         store={store}
                     />
