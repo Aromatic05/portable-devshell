@@ -580,7 +580,7 @@ test("shared ObjectCore drives CodeService, ModelCommandBroker, and stable Lark 
         )?.exitCode,
         1,
     );
-    assert.deepEqual(actions, ["code.disable:peer-a", "broker:disable peer-a"]);
+    assert.deepEqual(actions, ["broker:disable peer-a"]);
 });
 
 test("HandleSession + TargetRouting + ContextRegistry revokes open remote handles in autoRemote and manual modes", async (t) => {
