@@ -13,7 +13,8 @@ import {
     createObjectRouteModule,
     registerControlObjects,
 } from "../../../../src/object/Public.ts";
-import { normalizeConfigDraft } from "@portable-devshell/shared";
+import { normalizeConfigDraft, type JsonValue } from "@portable-devshell/shared";
+import { createEditorHarness } from "./EditorHarness.ts";
 
 test("config route keeps legacy get while snapshot carries revision", async () => {
     const view = { restartControlRequired: false };
@@ -34,6 +35,50 @@ test("config route keeps legacy get while snapshot carries revision", async () =
 
     assert.deepEqual(await spec.handler(handle, "get", null, ctx), view);
     assert.deepEqual(await spec.handler(handle, "snapshot", null, ctx), { revision: 1, view });
+});
+
+test("MCP and Web section updates share the root batch editor and strict validation", async (t) => {
+    const h = createEditorHarness({ noopPreflight: true });
+    const core = createObjectCore();
+    t.after(() => core.dispose());
+    const root = createConfigControlObject(h.editor, { revision: 0, subscribe: () => undefined });
+    assert.deepEqual(
+        root.definition.methods.filter((m) => m.mutating).map((m) => m.name),
+        ["update"],
+    );
+    const registered = registerControlObjects(core, [
+        root,
+        ...createConfigSectionControlObjects(h.editor),
+    ]);
+    t.after(registered.dispose);
+    const port = createObjectRouteModule({ objectCore: core });
+    const invoke = port.operations.find((op) => op.name === "invoke")!;
+    const update = async (path: string, input: JsonValue) =>
+        invoke.handle(
+            { id: path, name: "invoke", payload: { input, method: "update", path } },
+            { subject: { id: "owner", kind: "local-owner" } } as never,
+        );
+
+    await assert.rejects(update("/config", { patch: { enabled: true } }), {
+        code: "control.configInvalid",
+        details: { fieldPath: "patch", issueCode: "config.field.unknown", phase: "parse" },
+    });
+    await assert.rejects(update("/config/mcp", { patch: { enabled: false } }), {
+        code: "control.configInvalid",
+        details: { fieldPath: "mcp.patch", issueCode: "config.field.unknown", phase: "parse" },
+    });
+    await assert.rejects(update("/config", { mcp: { enabled: false }, web: { listenPort: "bad" } }), {
+        code: "control.configInvalid",
+        details: { fieldPath: "web.listenPort", issueCode: "config.type.integer", phase: "parse" },
+    });
+    assert.equal(h.writes.length, 0);
+    assert.equal(h.config.mcp.enabled, true);
+
+    await update("/config/mcp", { enabled: false });
+    await update("/config/web", { enabled: true, listenPort: 17892 });
+    assert.equal(h.writes.length, 2);
+    assert.equal(h.config.mcp.enabled, false);
+    assert.equal(h.config.web.listenPort, 17892);
 });
 
 test("network config changes mark restartControlRequired and do not hot-apply", async () => {
@@ -91,8 +136,6 @@ test("config mutation routes require Owner authority across all Owner channels",
                 updates.push("update");
                 return {};
             },
-            updateMcpConfig: async () => ({}),
-            updateWebConfig: async () => ({}),
             validateConfigDraft: () => ({}),
         } as never,
         {
@@ -166,8 +209,6 @@ test("config sections support /config/network.update and /config/extensions/<id>
             updateCorePaths: async (patch) => {
                 patches.push(patch);
             },
-            updateMcpConfig: async () => ({}),
-            updateWebConfig: async () => ({}),
             validateConfigDraft: () => ({}),
         },
         registry,

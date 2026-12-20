@@ -15,8 +15,6 @@ import {
     type ConfigMcpAuthDraft,
     type ConfigMcpPatch,
     type ConfigUpdateInstanceRequest,
-    type ConfigUpdateMcpRequest,
-    type ConfigUpdateWebRequest,
     type ConfigWebPatch,
     type ControlInstanceAdminOperation,
     type ControlSecurityControlInstancesInput,
@@ -32,8 +30,6 @@ import {
     ConfigMcpAuthDraftSchema,
     ConfigMcpPatchSchema,
     ConfigUpdateInstanceRequestSchema,
-    ConfigUpdateMcpRequestSchema,
-    ConfigUpdateWebRequestSchema,
     ConfigWebPatchSchema,
 } from "./Schema.js";
 
@@ -132,10 +128,6 @@ export const parseConfigControlPatch = (v: unknown, path: Path = []): ConfigCont
     runSchema(ConfigControlPatchSchema, v, path);
 export const parseConfigUpdateInstanceRequest = (v: unknown): ConfigUpdateInstanceRequest =>
     runSchema(ConfigUpdateInstanceRequestSchema, v);
-export const parseConfigUpdateMcpRequest = (v: unknown): ConfigUpdateMcpRequest =>
-    runSchema(ConfigUpdateMcpRequestSchema, v);
-export const parseConfigUpdateWebRequest = (v: unknown): ConfigUpdateWebRequest =>
-    runSchema(ConfigUpdateWebRequestSchema, v);
 export const parseConfigBatchUpdateRequest = (v: unknown): ConfigBatchUpdateRequest =>
     runSchema(ConfigBatchUpdateRequestSchema, v);
 export const parseConfigInstanceTargetRequest = (v: unknown): ConfigInstanceTargetRequest =>

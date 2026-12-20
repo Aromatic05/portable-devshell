@@ -41,8 +41,6 @@ export interface ConfigEditorPort {
     reload?(): Promise<JsonValue>;
     updateConfig(params?: JsonValue): Promise<JsonValue>;
     updateCorePaths?(patch: Readonly<Record<string, JsonValue>>): Promise<void>;
-    updateMcpConfig(params?: JsonValue): Promise<JsonValue>;
-    updateWebConfig(params?: JsonValue): Promise<JsonValue>;
     validateConfigDraft(params?: JsonValue): JsonValue;
 }
 
@@ -124,12 +122,6 @@ export function createConfigControlObject(
                     }) as unknown as JsonValue,
             ),
             update: ControlObject.ownerWrite(async (input) => await config().updateConfig(input)),
-            updateMcpEndpoint: ControlObject.ownerWrite(
-                async (input) => await config().updateMcpConfig(input),
-            ),
-            updateWeb: ControlObject.ownerWrite(
-                async (input) => await config().updateWebConfig(input),
-            ),
             validate: ControlObject.ownerRead((input) => config().validateConfigDraft(input)),
         },
         subscribe: (stream, request) => {

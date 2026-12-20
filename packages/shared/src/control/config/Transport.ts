@@ -5,8 +5,6 @@ import type { JsonValue } from "../../types/Json.js";
 import type {
     ConfigBatchUpdateRequest,
     ConfigDraft,
-    ConfigUpdateMcpRequest,
-    ConfigUpdateWebRequest,
     ConfigView,
 } from "./Model.js";
 
@@ -25,8 +23,6 @@ export interface ConfigTransport {
     snapshot(): Promise<ConfigSnapshot>;
     subscribe(fromRevision: number): Promise<EventStreamPort<ConfigChangeEvent>>;
     update(request: ConfigBatchUpdateRequest, signal?: AbortSignal): Promise<ConfigView>;
-    updateMcpEndpoint(request: ConfigUpdateMcpRequest, signal?: AbortSignal): Promise<ConfigView>;
-    updateWeb(request: ConfigUpdateWebRequest, signal?: AbortSignal): Promise<ConfigView>;
     validate(draft: ConfigDraft): Promise<ConfigView>;
 }
 
@@ -38,8 +34,6 @@ export const createConfigTransport = (endpoint: Endpoint): ConfigTransport =>
             get: "none",
             schema: "domain",
             update: "passthrough",
-            updateMcpEndpoint: "passthrough",
-            updateWeb: "passthrough",
             validate: "passthrough",
         },
         (obj) => ({

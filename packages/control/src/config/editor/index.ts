@@ -5,8 +5,6 @@ import {
     parseConfigBatchUpdateRequest,
     parseConfigDraft,
     parseConfigGlobalDraft,
-    parseConfigUpdateMcpRequest,
-    parseConfigUpdateWebRequest,
     toConfigView,
     type ConfigDraft,
     type ControlConfig,
@@ -48,16 +46,6 @@ export class ConfigEditorCoordinator {
     async updateConfig(params: JsonValue | undefined): Promise<JsonValue> {
         const request = this.#engine.readInput(() => parseConfigBatchUpdateRequest(params));
         return this.#batch.updateConfig(request);
-    }
-
-    async updateMcpConfig(params: JsonValue | undefined): Promise<JsonValue> {
-        const { patch } = this.#engine.readInput(() => parseConfigUpdateMcpRequest(params));
-        return this.#batch.updateConfig({ mcp: patch });
-    }
-
-    async updateWebConfig(params: JsonValue | undefined): Promise<JsonValue> {
-        const { patch } = this.#engine.readInput(() => parseConfigUpdateWebRequest(params));
-        return this.#batch.updateConfig({ web: patch });
     }
 
     async updateCorePaths(patch: Readonly<Record<string, JsonValue>>): Promise<void> {
