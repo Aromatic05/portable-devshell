@@ -168,7 +168,9 @@ export function createInstanceConfigControlObject(
                 stream,
                 options.objectRegistry,
                 fromRevision,
-                (change) => change.kind === "instance",
+                (change) =>
+                    change.kind === "instance" &&
+                    (change.detail === "registry" || change.detail === "config"),
                 (change) => ({
                     kind: change.detail === "config" ? "config" : "registry",
                     revision: change.revision,

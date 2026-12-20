@@ -136,6 +136,18 @@ test("all four Control subscriptions end remote streams after send failure", asy
     }
 });
 
+test("ObjectRegistry delivers nested changes in replay order", (t) => {
+    const registry = createTestObjectRegistry(t);
+    registry.onChange((change) => {
+        if (change.kind === "config") registry.notify("instance", "config");
+    });
+    const live: number[] = [];
+    registry.onChange((change) => live.push(change.revision));
+    registry.notify("config", { paths: ["instances"] });
+    assert.deepEqual(live, [1, 2]);
+    assert.deepEqual(live, registry.readChangesSince(1).changes.map((change) => change.revision));
+});
+
 test("ObjectRegistry gap-recovers future cursors after process restart", () => {
     const registry = new ObjectRegistry();
     registry.notify("config", { paths: ["control.test"] }, "/config");

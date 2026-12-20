@@ -73,6 +73,7 @@ export class ObjectRegistry {
     readonly #contextsById = new Map<string, ContextObjectRecord>();
     readonly #listeners = new Set<(event: ObjectRegistryChangeEvent) => void>();
     readonly #history: ObjectRegistryChangeEvent[] = [];
+    readonly #pendingChanges: ObjectRegistryChangeEvent[] = [];
     readonly #historyLimit: number;
     readonly #locks = new KeyedMutex();
     readonly #retired = new Set<string>();
@@ -751,12 +752,18 @@ export class ObjectRegistry {
         });
         this.#history.push(payload);
         if (this.#history.length > this.#historyLimit) this.#history.shift();
-        for (const listener of [...this.#listeners])
-            try {
-                listener(payload);
-            } catch {
-                /* isolate listener failures */
-            }
+        // Nested writes append to the active drain instead of overtaking its listeners.
+        this.#pendingChanges.push(payload);
+        if (this.#pendingChanges.length > 1) return;
+        for (const change of this.#pendingChanges) {
+            for (const listener of [...this.#listeners])
+                try {
+                    listener(change);
+                } catch {
+                    /* isolate listener failures */
+                }
+        }
+        this.#pendingChanges.length = 0;
     }
 }
 
