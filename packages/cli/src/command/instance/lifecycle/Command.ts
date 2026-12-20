@@ -21,7 +21,7 @@ export async function executeInstanceLifecycle(
 ): Promise<boolean> {
     switch (command.kind) {
         case "instance.list": {
-            const instances = await context.clients.instance.listInstances();
+            const instances = await context.clients.instance.list();
             context.writeRecords(instances, renderInstanceList(instances));
             return true;
         }
@@ -94,13 +94,13 @@ export async function executeInstanceLifecycle(
             return true;
         }
         case "instance.delete":
-            context.writeJson(await context.clients.instance.deleteInstance(command.instance));
+            context.writeJson(await context.clients.instance.delete(command.instance));
             return true;
         case "instance.enable":
-            context.writeJson(await context.clients.instance.enableInstance(command.instance));
+            context.writeJson(await context.clients.instance.enable(command.instance));
             return true;
         case "instance.disable":
-            context.writeJson(await context.clients.instance.disableInstance(command.instance));
+            context.writeJson(await context.clients.instance.disable(command.instance));
             return true;
         case "instance.deviceCode": {
             const result = await context.clients.reverse.createCode(command.instance);
@@ -186,7 +186,7 @@ async function resolveEnvLookup(
     if (explicitInstance !== undefined) {
         return { instance: explicitInstance, workspace };
     }
-    const instances = await context.clients.instance.listInstances();
+    const instances = await context.clients.instance.list();
     const enabled = instances.filter((item) => item.enabled);
     if (enabled.length === 1) {
         return { instance: enabled[0]!.name, workspace };

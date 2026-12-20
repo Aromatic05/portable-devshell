@@ -130,7 +130,7 @@ export async function executeInit(
                 sandboxNote = sandboxResolution.note;
             }
         }
-        await context.clients.instance.createInstance(draft);
+        await context.clients.instance.create(draft);
         instanceCreated = true;
         localInstanceName = defaultInitialInstanceName;
         config = await readConfig(context);

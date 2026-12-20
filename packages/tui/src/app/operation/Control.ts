@@ -179,7 +179,7 @@ export class TuiRuntimeControlOperations {
 
     async createInstance(draft: InstanceCreateDraft): Promise<string | undefined> {
         const result = await this.#request(
-            this.options.clients.instance.createInstance(draft),
+            this.options.clients.instance.create(draft),
             `instance.create:${draft.name}`,
         );
         let status: string | undefined;
@@ -216,7 +216,7 @@ export class TuiRuntimeControlOperations {
 
     async getInstanceCreateSchema(): Promise<InstanceCreateSchema> {
         return await this.#request(
-            this.options.clients.instance.createInstanceSchema(),
+            this.options.clients.instance.createSchema(),
             "instance.createSchema",
         );
     }
@@ -242,7 +242,7 @@ export class TuiRuntimeControlOperations {
 
     async updateInstanceConfig(instanceName: string, patch: ConfigInstancePatch): Promise<void> {
         const result = await this.#request(
-            this.options.clients.instance.updateInstance({
+            this.options.clients.instance.update({
                 instanceName,
                 patch,
             }),
@@ -257,7 +257,7 @@ export class TuiRuntimeControlOperations {
 
     async deleteInstance(instance: string): Promise<void> {
         const result = await this.#request(
-            this.options.clients.instance.deleteInstance(instance),
+            this.options.clients.instance.delete(instance),
             `instance.delete:${instance}`,
         );
         if (result?.cleanupPending === true) {
@@ -278,7 +278,7 @@ export class TuiRuntimeControlOperations {
 
     async setInstanceEnabled(instance: string, enabled: boolean): Promise<void> {
         const result = await this.#request(
-            this.options.clients.instance.updateInstance({
+            this.options.clients.instance.update({
                 instanceName: instance,
                 patch: { enabled },
             }),
@@ -310,7 +310,7 @@ export class TuiRuntimeControlOperations {
 
     async validateInstanceCreateDraft(draft: InstanceCreateDraft): Promise<InstanceCreateSummary> {
         return await this.#request(
-            this.options.clients.instance.validateInstanceCreate(draft),
+            this.options.clients.instance.validateCreate(draft),
             `instance.validateCreate:${draft.name}`,
         );
     }

@@ -20,15 +20,15 @@ export class CliCommandInstanceCreate {
         reverseClient: CliClientReverse,
         wizard: CliWizardInstanceCreate,
     ): Promise<CliInstanceCreateResult | undefined> {
-        const schema = await instanceClient.createInstanceSchema();
+        const schema = await instanceClient.createSchema();
         const prepared = await wizard.run(
             schema,
-            async (draft) => await instanceClient.validateInstanceCreate(draft),
+            async (draft) => await instanceClient.validateCreate(draft),
         );
         if (prepared === undefined) {
             return undefined;
         }
-        const result = await instanceClient.createInstance(prepared.draft);
+        const result = await instanceClient.create(prepared.draft);
         if (prepared.draft.provider !== "reverse") {
             return result;
         }

@@ -37,7 +37,6 @@ export interface ControlObjectMethodSpec {
 }
 
 export interface ControlObjectDefinitionSpec {
-    readonly authorizationMethods?: readonly ControlObjectMethodDescriptor[];
     readonly id: string;
     readonly kind: "context" | "control" | "instance-bundle";
     readonly methods: readonly ControlObjectMethodDescriptor[];
@@ -80,7 +79,6 @@ export const ControlObject = Object.freeze({
     define(spec: {
         readonly definitionId?: string;
         readonly extraDefinitions?: readonly ControlObjectExtraDefinition[];
-        readonly extraMethods?: readonly ControlObjectMethodDescriptor[];
         readonly methods: Readonly<Record<string, ControlObjectMethodSpec>>;
         readonly nodeKind?: TreeNodeKind;
         readonly objectId: string;
@@ -103,7 +101,6 @@ export const ControlObject = Object.freeze({
         );
         return {
             definition: Object.freeze({
-                ...(spec.extraMethods ? { authorizationMethods: spec.extraMethods } : {}),
                 id: definitionId,
                 kind: "control",
                 methods: Object.freeze(descriptors),

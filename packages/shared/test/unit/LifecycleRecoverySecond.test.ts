@@ -396,7 +396,7 @@ test("Auth and Overview time out their hanging RPC and cancel it before the next
 test("cancelling an Audit catalog read clears the Instance refreshing indicator without publishing an error", async () => {
     let reads = 0;
     const vm = new InstanceConfigViewModel({
-        async snapshotInstances(signal?: AbortSignal) {
+        async snapshot(signal?: AbortSignal) {
             if (++reads === 1) return { revision: 1, instances: [] };
             return await new Promise<never>((_resolve, reject) => {
                 signal?.addEventListener("abort", () => reject(new Error("request aborted")), {
@@ -404,7 +404,7 @@ test("cancelling an Audit catalog read clears the Instance refreshing indicator 
                 });
             });
         },
-        async subscribeInstances() {
+        async subscribe() {
             return { next: async () => await new Promise<never>(() => {}), close() {} };
         },
     } as never);

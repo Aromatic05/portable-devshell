@@ -16,7 +16,7 @@ import {
     Input,
     type ControlObjectSpec,
 } from "@portable-devshell/shared";
-import { attachObjectChangeStream, CONTROL_INSTANCES_CALLER_METHODS } from "../object/Public.js";
+import { attachObjectChangeStream } from "../object/Public.js";
 
 import type { InstanceConfigControlObjectOptions } from "./Api.js";
 
@@ -40,7 +40,6 @@ export function createInstanceConfigControlObject(
     return ControlObject.define({
         objectId: "/instances",
         subscribePath: "/instances",
-        extraMethods: CONTROL_INSTANCES_CALLER_METHODS,
         extraDefinitions: [
             {
                 definition: {

@@ -90,7 +90,7 @@ export async function openControlWorkerSession(
     let closed = false;
     try {
         const [instances, configView] = await Promise.all([
-            createInstanceTransport(endpoint).listInstances(),
+            createInstanceTransport(endpoint).list(),
             createConfigTransport(endpoint)
                 .get()
                 .catch(() => undefined),

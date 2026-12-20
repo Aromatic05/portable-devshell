@@ -159,7 +159,7 @@ async function resolveDefaultWorkspace(
     instance: string,
     context: CliDispatchContext,
 ): Promise<string> {
-    const entries = await context.clients.instance.listInstances();
+    const entries = await context.clients.instance.list();
     const home = entries.find((entry) => entry.name === instance)?.homeDirectory;
     if (home !== undefined && home.length > 0) return home;
     throw CliRenderError.usage(
@@ -270,7 +270,7 @@ function formatTargetLabel(session: TerminalSessionDescriptor): string {
 }
 
 async function resolveDefaultTerminalInstance(context: CliDispatchContext): Promise<string> {
-    const listed = await context.clients.instance.listInstances();
+    const listed = await context.clients.instance.list();
     const candidates = listed.filter((entry) => entry.enabled);
     const ready = candidates.filter((entry) => entry.snapshot.ready);
     const pool = ready.length > 0 ? ready : candidates;
