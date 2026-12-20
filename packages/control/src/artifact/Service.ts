@@ -26,6 +26,9 @@ import { ArtifactTransferService } from "./Transfer.js";
 import { requireArtifactEndpoint } from "./Source.js";
 import type { ArtifactApi, ArtifactOwnershipOptions } from "./Api.js";
 
+const ARTIFACT_EVENT_PATH = "/extensions/artifact/events";
+const ARTIFACT_EVENT_STORAGE_PATH = "/artifacts/events";
+
 export class ArtifactService implements ArtifactApi {
     readonly #eventHistoryLimit: number;
     readonly #imageService: ArtifactImageService;
@@ -100,11 +103,11 @@ export class ArtifactService implements ArtifactApi {
         if (this.#cleanupPending) await this.stop();
         this.#cleanupPending = true;
         this.#streamAbort = new AbortController();
-        this.#objectRegistry.removeControlObject("/artifacts/events");
+        this.#objectRegistry.removeControlObject(ARTIFACT_EVENT_PATH);
         this.#eventStream = this.#objectRegistry.stream(
-            "/artifacts/events",
+            ARTIFACT_EVENT_PATH,
             "stream",
-            deriveCapabilityUuid(CONTROL_ROOT_UUID, "/artifacts/events"),
+            deriveCapabilityUuid(CONTROL_ROOT_UUID, ARTIFACT_EVENT_STORAGE_PATH),
             {
                 maxAgeMs: 30 * 86_400_000,
                 maxBytes: 16 * 1024 * 1024,
@@ -122,7 +125,7 @@ export class ArtifactService implements ArtifactApi {
             this.#initialized = false;
             this.#streamAbort?.abort();
             this.#streamAbort = undefined;
-            this.#objectRegistry.removeControlObject("/artifacts/events");
+            this.#objectRegistry.removeControlObject(ARTIFACT_EVENT_PATH);
             this.#eventStream = undefined;
             await this.#shareService.stop();
             try {
@@ -147,7 +150,7 @@ export class ArtifactService implements ArtifactApi {
         this.#cleanupPending = true;
         this.#streamAbort?.abort();
         this.#streamAbort = undefined;
-        this.#objectRegistry.removeControlObject("/artifacts/events");
+        this.#objectRegistry.removeControlObject(ARTIFACT_EVENT_PATH);
         this.#eventStream = undefined;
         await this.#shareService.stop();
         await this.#transferService.stop();

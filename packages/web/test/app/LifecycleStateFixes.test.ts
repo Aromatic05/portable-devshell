@@ -252,11 +252,11 @@ it("offline bootstrap then repeated reconnect establishes one Context and Artifa
         ({ method, path }) =>
             path === "/contexts" && method === "snapshot"
                 ? { revision, contexts: [] }
-                : path === "/artifacts" && method === "snapshot"
+                : path === "/extensions/artifact" && method === "snapshot"
                   ? { lastSeq: seq, shares: [], transfers: [] }
                   : {},
         (stream, payload) => {
-            if (payload?.path === "/artifacts") artifactStreams.push(stream);
+            if (payload?.path === "/extensions/artifact/events") artifactStreams.push(stream);
             else if (payload?.path === "/contexts") contextStreams.push(stream);
         },
     );
@@ -303,11 +303,11 @@ it("Artifact mutation completing across Session.close never reopens the real End
     const objectService = new Rpc(server.bind("object", "@control"), {
         invoke: (raw: unknown) => {
             const payload = raw as { method?: string; path?: string } | undefined;
-            if (payload?.path === "/artifacts" && payload?.method === "snapshot") {
+            if (payload?.path === "/extensions/artifact" && payload?.method === "snapshot") {
                 reads++;
                 return { lastSeq: 7, shares: [], transfers: [] };
             }
-            if (payload?.path === "/artifacts" && payload?.method === "revokeShare") {
+            if (payload?.path === "/extensions/artifact" && payload?.method === "revoke") {
                 return { revoked: true, shareId: "share" };
             }
             return { instanceCount: 1, ok: true };
