@@ -13,11 +13,7 @@ import {
 } from "@portable-devshell/shared";
 import type { ContextApi } from "../../context/Api.js";
 import type { ExtensionControlPort } from "../../extension/Api.js";
-import type {
-    InstanceCreatePort,
-    InstanceEditorPort,
-    InstanceRegistry,
-} from "../../instance/Api.js";
+import type { InstanceRegistry } from "../../instance/Api.js";
 import {
     compileCapabilityToCodeObject,
     compileCapabilityToObjectDefinition,
@@ -136,10 +132,6 @@ const remoteErr = (code: string, message: string, details: Record<string, JsonVa
         message,
         retryable: false,
     });
-const requirePort = <T>(value: T | undefined, label: string): T => {
-    if (value !== undefined) return value;
-    throw remoteErr(controlErrorCodes.invalidTarget, `${label} is unavailable.`, { port: label });
-};
 const metaFields = (item: { description?: string; tags?: readonly string[] }) => ({
     ...(item.description === undefined ? {} : { description: item.description }),
     ...(item.tags?.length ? { tags: [...item.tags] } : {}),
@@ -148,7 +140,6 @@ const metaFields = (item: { description?: string; tags?: readonly string[] }) =>
 function buildObjectCorePrincipal(
     objectCore: ObjectCoreRuntime,
     ctx: CtxLike,
-    fallbackOwner = false,
 ): Principal | undefined {
     const reqId = ctx.requestId ?? "code";
     const owner = (): Principal => ({
@@ -165,7 +156,7 @@ function buildObjectCorePrincipal(
             ? objectCore.registry.getContext(ctx.ctxId)
             : objectCore.registry.ensureStatelessContext(entry.id)
         : undefined;
-    if (!entry || !ctxRecord) return fallbackOwner ? owner() : undefined;
+    if (!entry || !ctxRecord) return undefined;
     return {
         actor: {
             entryInstanceId: entry.id,
@@ -205,8 +196,6 @@ export function createControlCodeObjectProvider(options: {
     readonly contexts?: ContextApi;
     readonly endpoint: Endpoint;
     readonly extensionControl?: ExtensionControlPort;
-    readonly instanceCreate?: InstanceCreatePort;
-    readonly instanceEditor?: InstanceEditorPort;
     readonly instances: InstanceRegistry;
     readonly objectCore?: ObjectCoreRuntime;
     readonly targets?: CodeTargetRouting;
@@ -244,6 +233,31 @@ export function createControlCodeObjectProvider(options: {
                 options.objectCore.dispatcher.explain(principal, "/instances", op).allowed,
             policy,
         };
+    };
+
+    const invokeInstanceAdmin = async (
+        ctx: CodeMethodInvocationContext,
+        method: ControlInstanceAdminOperation,
+        input: JsonValue,
+    ): Promise<JsonValue | undefined> => {
+        if (!options.objectCore) {
+            throw remoteErr(
+                controlErrorCodes.ownerAccessDenied,
+                `devshell.instance.${method} is unavailable without the Control object runtime.`,
+                { operation: `instance.${method}` },
+            );
+        }
+        const principal = buildObjectCorePrincipal(options.objectCore, ctx);
+        if (!principal) {
+            throw remoteErr(
+                controlErrorCodes.ownerAccessDenied,
+                `devshell.instance.${method} requires a mounted Context.`,
+                { operation: `instance.${method}` },
+            );
+        }
+        return await options.objectCore.dispatcher.invoke(principal, "/instances", method, input, {
+            signal: ctx.signal,
+        });
     };
 
     const assertAdminOp = (ctx: CodeMethodInvocationContext, op: ControlInstanceAdminOperation) => {
@@ -329,7 +343,6 @@ export function createControlCodeObjectProvider(options: {
     const adminTargetMethod = (
         op: Exclude<ControlInstanceAdminOperation, "create">,
         summary: string,
-        editorMethod: "deleteInstance" | "disableInstance" | "enableInstance",
     ): NsMethod => ({
         audiences: ["native", "model"],
         describe: (p) => (isManualModel(p) ? { inputSchema: MANUAL_HANDLE_SCHEMA } : undefined),
@@ -349,9 +362,7 @@ export function createControlCodeObjectProvider(options: {
                 targetName = (await targets.resolveObservedInstance({ [key]: rawTarget }, ctx))
                     .name;
             }
-            return await requirePort(options.instanceEditor, "Instance editing")[editorMethod]({
-                instanceName: targetName,
-            });
+            return await invokeInstanceAdmin(ctx, op, { instanceName: targetName });
         },
         inputSchema: NAME_SCHEMA,
         name: op,
@@ -546,9 +557,9 @@ export function createControlCodeObjectProvider(options: {
                         )) as unknown as JsonValue,
                     { limit: { type: "integer" } },
                 ),
-                adminTargetMethod("enable", "Enable a disabled instance.", "enableInstance"),
-                adminTargetMethod("disable", "Disable an enabled instance.", "disableInstance"),
-                adminTargetMethod("delete", "Delete an instance configuration.", "deleteInstance"),
+                adminTargetMethod("enable", "Enable a disabled instance."),
+                adminTargetMethod("disable", "Disable an enabled instance."),
+                adminTargetMethod("delete", "Delete an instance configuration."),
                 {
                     audiences: ["native", "model"],
                     handler: async (input, ctx) => {
@@ -569,10 +580,7 @@ export function createControlCodeObjectProvider(options: {
                                 );
                             }
                         }
-                        return (await requirePort(
-                            options.instanceCreate,
-                            "Instance creation",
-                        ).createInstance(input)) as unknown as JsonValue;
+                        return await invokeInstanceAdmin(ctx, "create", input);
                     },
                     inputSchema: { additionalProperties: true, type: "object" },
                     name: "create",
@@ -988,57 +996,100 @@ const isCapDef = (def: ObjectDefinition): boolean =>
 export function createObjectCoreCapabilityProvider(
     objectCore: ObjectCoreRuntime,
 ): CodeObjectProvider {
-    const filterMethods = (
-        methods: readonly ObjectMethodDescriptor[],
-        audience: CodeAudience,
-        enabled: boolean,
-        isOwner: boolean,
-    ) =>
-        methods.filter(
-            (m) =>
-                (m.audiences ?? ["native", "model"]).includes(audience) &&
-                evaluateCapabilityMethodAccess({ enabled, isOwner, method: m }).allowed,
-        );
     const describe = (
         principal: CodeExecutionPrincipal,
         targetInstance?: string,
     ): readonly CodeObjectDescriptor[] => {
+        const corePrincipal = buildObjectCorePrincipal(objectCore, principal);
+        if (!corePrincipal) return [];
+        const view = objectCore.projection.project(corePrincipal.effectiveSpace);
+        if (!view.contextActive) return [];
         const instanceName = targetInstance ?? principal.instance;
-        const inst = instanceName ? objectCore.registry.getInstanceByName(instanceName) : undefined;
         const isOwner = principal.audience === "native" && principal.localOwner === true;
+        const allowedExt = principal.audience === "model" ? principal.allowedExtensions : undefined;
         const out: CodeObjectDescriptor[] = [];
-        for (const def of objectCore.registry.listDefinitions()) {
-            if (!isCapDef(def)) continue;
-            if (
-                principal.audience === "model" &&
-                principal.allowedExtensions &&
-                def.extensionId &&
-                !principal.allowedExtensions.includes(def.extensionId)
-            ) {
-                continue;
-            }
-            const cap =
-                def.scope === "instance" && inst
-                    ? objectCore.registry.getCapability(inst.id, def.id)
-                    : undefined;
-            const enabled = cap === undefined || cap.status === "active";
-            if (!enabled && !isOwner) continue;
-            const methods = filterMethods(def.methods, principal.audience, enabled, isOwner);
+        const seen = new Set<string>();
+        const collect = (path: string, defId: string, disabled: boolean) => {
+            const def = objectCore.registry.getDefinition(defId);
+            if (!def || !isCapDef(def) || seen.has(def.id)) return;
+            if (allowedExt && def.extensionId && !allowedExt.includes(def.extensionId)) return;
+            const visible = objectCore.dispatcher.describeObject(corePrincipal, path);
+            if (!visible) return;
+            const enabled = !disabled;
+            const methods = visible.methods;
             const handleMethods =
                 enabled && def.handleMethods
-                    ? filterMethods(def.handleMethods, principal.audience, true, isOwner)
+                    ? def.handleMethods.filter(
+                          (m) =>
+                              (m.audiences ?? ["native", "model"]).includes(principal.audience) &&
+                              evaluateCapabilityMethodAccess({ enabled: true, isOwner, method: m })
+                                  .allowed,
+                      )
                     : undefined;
             const callable = enabled ? def.callable : undefined;
             if (methods.length > 0 || callable === true) {
+                seen.add(def.id);
                 out.push(toCodeDescriptorFromObjectDef(def, methods, handleMethods, callable));
             }
+        };
+        if (instanceName) {
+            const instMount = view.instancesByName.get(instanceName);
+            for (const capMount of instMount?.capabilities.values() ?? []) {
+                collect(
+                    capMount.path,
+                    capMount.capability.definitionId,
+                    capMount.disabledMaintenanceFacet,
+                );
+            }
+        }
+        for (const ctrlMount of view.controlObjects.values()) {
+            const def = objectCore.registry.getDefinition(ctrlMount.object.definitionId);
+            if (!def || def.scope === "instance") continue;
+            collect(
+                ctrlMount.object.objectId,
+                ctrlMount.object.definitionId,
+                ctrlMount.object.status !== "active",
+            );
         }
         return out;
     };
-    const requireHandleOps = (objectId: string, label: string) => {
-        const ops = objectCore.dispatcher.getHandleOps(objectId);
-        if (!ops) throw new TypeError(`devshell.${objectId} does not support ${label}.`);
-        return ops;
+    const resolveCapabilityTarget = (
+        objectId: string,
+        operation: string,
+        context: CodeMethodInvocationContext,
+    ) => {
+        const def = objectCore.registry.getDefinition(objectId);
+        if (!def || !isCapDef(def)) {
+            throw new TypeError(`Unknown capability namespace: devshell.${objectId}`);
+        }
+        if (
+            context.audience === "model" &&
+            context.allowedExtensions &&
+            def.extensionId &&
+            !context.allowedExtensions.includes(def.extensionId)
+        ) {
+            throw remoteErr(
+                controlErrorCodes.invalidTarget,
+                `Capability namespace devshell.${objectId} is unavailable in this execution scope.`,
+                { objectId },
+            );
+        }
+        const principal = buildObjectCorePrincipal(objectCore, context);
+        if (!principal) {
+            throw remoteErr(
+                controlErrorCodes.ownerAccessDenied,
+                `devshell.${operation} requires an active mounted Context or Owner authority.`,
+                { operation },
+            );
+        }
+        const extId = def.extensionId ?? objectId;
+        const path =
+            def.scope === "control"
+                ? objectId === extId
+                    ? `/extensions/${extId}`
+                    : `/extensions/${extId}/${objectId}`
+                : `/instances/${context.instance ?? context.entryInstance ?? ""}/${objectId}`;
+        return { def, path, principal };
     };
     return {
         describe,
@@ -1048,25 +1099,49 @@ export function createObjectCoreCapabilityProvider(
                 .filter((def) => isCapDef(def) && (def.methods.length > 0 || def.callable === true))
                 .map((def) => toCodeDescriptorFromObjectDef(def)),
         invoke: async (objectId, method, input, context) => {
-            const def = objectCore.registry.getDefinition(objectId);
-            if (!def || !isCapDef(def)) {
-                throw new TypeError(`Unknown capability namespace: devshell.${objectId}`);
-            }
-            const path =
-                def.scope === "control"
-                    ? `/extensions/${def.extensionId ?? objectId}/capabilities/${objectId}`
-                    : `/instances/${context.instance ?? context.entryInstance ?? ""}/${objectId}`;
-            const principal = buildObjectCorePrincipal(objectCore, context, true)!;
+            const { path, principal } = resolveCapabilityTarget(
+                objectId,
+                `${objectId}.${method}`,
+                context,
+            );
             return await objectCore.dispatcher.invoke(principal, path, method, input, {
+                invocation: Input.compact({
+                    allowedExtensions: context.allowedExtensions,
+                    autoRemote: context.autoRemote,
+                    remoteAccess: context.remoteAccess,
+                    resolveInstanceTarget: context.resolveInstanceTarget,
+                    workingDirectory: context.workingDirectory,
+                }),
+                resolvedWorkspace: context.workspace,
                 signal: context.signal,
             });
         },
-        openHandle: (objectId, target, context) =>
-            requireHandleOps(objectId, "opening handles").open(target, context),
-        invokeHandle: (objectId, handleId, method, input, context) =>
-            requireHandleOps(objectId, "handle methods").invoke(handleId, method, input, context),
-        closeHandle: async (objectId, handleId) => {
-            await objectCore.dispatcher.getHandleOps(objectId)?.close?.(handleId);
+        openHandle: async (objectId, target, context) => {
+            const open = objectCore.dispatcher.getHandleOpener(objectId);
+            if (!open)
+                throw new TypeError(`devshell.${objectId} does not support opening handles.`);
+            const { def, path, principal } = resolveCapabilityTarget(
+                objectId,
+                `${objectId}()`,
+                context,
+            );
+            const handle = objectCore.dispatcher.resolve(principal, path);
+            if (def.callable !== true || handle.disabledMaintenanceFacet) {
+                throw remoteErr(
+                    controlErrorCodes.invalidTarget,
+                    `devshell.${objectId} is not callable in this space.`,
+                    { objectId, path },
+                );
+            }
+            objectCore.dispatcher.recordAudit(principal, path, "openHandle", {
+                allowed: true,
+                layer: "allowed",
+                method: "openHandle",
+                path,
+                reason: "Authorized.",
+                targetUuid: handle.uuid,
+            });
+            return open(target, context);
         },
     };
 }

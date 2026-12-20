@@ -1,6 +1,7 @@
 use super::super::protocol::*;
 use super::Host;
 use super::registry::lock_error;
+use crate::capability::rpc::lease::lookup_owned_binding;
 use crate::capability::rpc::{codec, error::RpcError, request::RpcRequest, response::RpcResponse};
 use crate::capability::terminal::{
     TerminalAttachInput, TerminalCommandInput, TerminalResizeInput, TerminalWriteInput,
@@ -15,7 +16,12 @@ impl Host {
     fn dispatch(&self, request: &RpcRequest) -> Result<Value, RpcError> {
         match request.method.as_str() {
             "process.handshake" => serialize(&self.handshake),
-            "process.v1.spawn" => self.spawn(parse(request)?).map(|(value, _)| value),
+            "process.v1.spawn" => self.spawn(parse(request)?, None).map(|(value, _)| value),
+            "process.v1.spawnLeasedTerminal" => {
+                let input: LeasedTerminalSpawn = parse(request)?;
+                self.spawn(input.spawn, Some(input.lease))
+                    .map(|(value, _)| value)
+            }
             "process.v1.pinWait" => {
                 let input: WaitPinInput = parse(request)?;
                 self.pin_wait(input.owner, input.id)
@@ -98,8 +104,38 @@ impl Host {
                 )
             }
             "process.v1.terminalKill" => {
-                let input = parse::<TerminalRequest<TerminalCommandInput>>(request)?.terminal;
-                serialize(self.require(&input.terminal_id)?.terminal_kill(input)?)
+                let TerminalRequest { terminal, owner } =
+                    parse::<TerminalRequest<TerminalCommandInput>>(request)?;
+                let binding = lookup_owned_binding(
+                    &self.terminal_leases,
+                    &terminal.terminal_id,
+                    owner.as_ref(),
+                )?;
+                let descriptor = self
+                    .require(&terminal.terminal_id)?
+                    .terminal_kill(terminal)?;
+                if let Some(binding) = binding {
+                    self.leases.unbind_resource(
+                        &self.terminal_leases,
+                        &descriptor.terminal_id,
+                        &binding,
+                    );
+                }
+                serialize(descriptor)
+            }
+            "process.v1.terminalLeaseUpdate" => {
+                let LeaseUpdate { lease, extend } = parse(request)?;
+                let remaining_ms = self.leases.update_terminal_lease(
+                    &lease.lease_id,
+                    lease.ttl_ms,
+                    lease.owner.as_ref(),
+                    extend,
+                )?;
+                Ok(json!({ "remainingMs": remaining_ms }))
+            }
+            "process.v1.terminalLeaseRevoke" => {
+                let input: RevokeLease = parse(request)?;
+                serialize(self.leases.revoke(&input.lease_id, input.owner.as_ref())?)
             }
             "process.v1.inspect" => {
                 let input: Target = parse(request)?;
@@ -145,6 +181,7 @@ impl Host {
             "process.v1.kill" => {
                 let input: Target = parse(request)?;
                 self.require(&input.id)?.kill()?;
+                self.unbind_terminal_lease(&input.id);
                 Ok(json!({ "accepted": true }))
             }
             "process.v1.retire" => {
@@ -190,7 +227,7 @@ impl Host {
                 == Some(true);
             if retained {
                 let acquired = match request.method.as_str() {
-                    "process.v1.spawn" => parse(&request).and_then(|input| self.spawn(input)),
+                    "process.v1.spawn" => parse(&request).and_then(|input| self.spawn(input, None)),
                     "process.v1.describe" => parse::<Target>(&request).and_then(|input| {
                         let process = self.require(&input.id)?;
                         Ok((serialize(process.descriptor())?, process))

@@ -3,6 +3,7 @@ import {
     isSecurePacket,
     Rpc,
     controlErrorCodes,
+    createProcessTransport,
     createRemoteError,
     type ControlConfig,
     type ControlInstanceLoadFailure,
@@ -278,6 +279,7 @@ export class ControlServer {
                 oauthApprovals: () => options.mcp.oauthApprovals,
             }),
             peer: this.#peer,
+            process: (name) => createProcessTransport(state.internalEndpoint, name),
             resolveContextEntryInstance: (ctxId) =>
                 state.contexts.api.registry.getEntryInstance?.(ctxId),
             restart: options.restart,

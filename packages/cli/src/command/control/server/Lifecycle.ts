@@ -144,7 +144,7 @@ async function collectRestartRestoreNames(
             throw error;
         throw new CliRenderError(error.code, `${error.message}\n${RESTART_MISMATCH_GUIDANCE}`);
     }
-    const enabled = (await clients.instance.listInstances()).filter((entry) => entry.enabled);
+    const enabled = (await clients.instance.list()).filter((entry) => entry.enabled);
     const snapshots = await Promise.all(
         enabled.map(async (entry) => ({
             name: entry.name,
@@ -200,9 +200,7 @@ async function runPostStartBatch(
     } else {
         try {
             await reconnectAndNegotiate();
-            const enabled = (await clients.instance.listInstances()).filter(
-                (entry) => entry.enabled,
-            );
+            const enabled = (await clients.instance.list()).filter((entry) => entry.enabled);
             if (enabled.some((entry) => entry.provider === undefined))
                 throw new Error(
                     "Control instance list did not report instance provider metadata; upgrade Control or pass --no-instances.",

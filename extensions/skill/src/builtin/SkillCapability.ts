@@ -87,8 +87,10 @@ export const skillCapability = defineCapabilityObject({
             audiences: ["native"],
             cli: {
                 optionalInstance: true,
-                positionals: ["name", "instance"],
+                positionals: ["name", "instances"],
                 shortFlags: { t: "tag", w: "workspace" },
+                skipFirstPositionalWhen: "all",
+                variadicPositional: true,
             },
             example: 'await devshell.skill.push({ instance: "remote-one", name: "review" })',
             input: obj({
@@ -459,7 +461,7 @@ async function handlePush(
     const tag = optStrVal(args.tag)?.trim();
     if (args.tag !== undefined && !tag)
         throw new TypeError("skill.push --tag requires a non-empty tag.");
-    let name = optStrVal(args.name);
+    const name = optStrVal(args.name);
     const explicitInstance = optStrVal(args.instance);
     const explicitInstances = Array.isArray(args.instances)
         ? args.instances.filter((v): v is string => typeof v === "string" && v.length > 0)
@@ -471,10 +473,7 @@ async function handlePush(
         ...(explicitInstance !== undefined ? [explicitInstance] : []),
         ...explicitInstances,
     ];
-    if (all && name !== undefined && explicit.length === 0 && tag === undefined) {
-        explicit.push(name);
-        name = undefined;
-    } else if (all && name !== undefined)
+    if (all && name !== undefined)
         throw new TypeError('skill.push cannot combine "all" with a skill "name".');
     else if (!all && name === undefined)
         throw new TypeError('skill.push requires a skill "name" or "all: true".');

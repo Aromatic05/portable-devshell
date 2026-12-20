@@ -407,16 +407,16 @@ test(
                 targetPath: `./${artifactTargetName}`,
                 targetWorkspace: workspace,
             },
-            method: "startTransfer",
-            path: "/artifacts",
+            method: "transfer",
+            path: "/extensions/artifact",
         });
         const transferId = transfer.transfer.transferId as string;
         await waitUntil(
             async () => {
                 const status = await request(server.socketPath, "object.invoke", "@control", {
                     input: { transferId },
-                    method: "getTransfer",
-                    path: "/artifacts",
+                    method: "transferStatus",
+                    path: "/extensions/artifact",
                 });
                 if (status.status === "failed") {
                     throw new Error(

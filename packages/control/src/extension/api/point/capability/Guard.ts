@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import {
     compileCapabilityToCodeObject,
@@ -16,21 +15,7 @@ import type { ObjectDispatcher, ObjectMethodHandler } from "../../../../object/A
 import type { SecretServiceApi } from "../../../../secret/Api.js";
 import { dispatchSecretStoreRequest } from "../../../../secret/Public.js";
 import type { ExtensionHost } from "../../../host/index.js";
-import type { ExtensionGenerationLease } from "../../../registration/Generation.js";
-
-type CapabilityHostInterface = "secret.store";
-type CapabilityHostInterfaceGrants = Readonly<Record<string, readonly CapabilityHostInterface[]>>;
-const DEFAULT_CAPABILITY_HOST_INTERFACE_GRANTS: CapabilityHostInterfaceGrants = Object.freeze({
-    secret: Object.freeze(["secret.store"] as const),
-});
-
-export function hasCapabilityHostInterface(
-    extensionId: string | undefined,
-    hostInterface: CapabilityHostInterface,
-    grants: CapabilityHostInterfaceGrants = DEFAULT_CAPABILITY_HOST_INTERFACE_GRANTS,
-): boolean {
-    return extensionId !== undefined && (grants[extensionId]?.includes(hostInterface) ?? false);
-}
+import { hasCapabilityHostInterface, type CapabilityHostInterfaceGrants } from "./index.js";
 
 export type InstanceExtensionEnableCheck = (instance: string, extensionId: string) => boolean;
 export type InstanceIdResolver = (instanceName: string) => string | undefined;
@@ -206,7 +191,7 @@ export async function acquireAndInvokeCapability(
         const secretService = hasCapabilityHostInterface(
             declaredExtensionId,
             "secret.store",
-            options.hostInterfaceGrants ?? DEFAULT_CAPABILITY_HOST_INTERFACE_GRANTS,
+            options.hostInterfaceGrants,
         )
             ? options.secretService?.()
             : undefined;
@@ -264,25 +249,15 @@ export function createLazyCapabilityBinding(
 /** Registers lazy ObjectDispatcher handlers for all declared `capability.objects` extensions and keeps them synced. */
 export function syncCapabilityObjectHandlers(options: {
     readonly dispatcher: Pick<ObjectDispatcher, "registerHandler" | "registerStreamHandler"> &
-        Partial<Pick<ObjectDispatcher, "registerHandleOps">>;
+        Partial<Pick<ObjectDispatcher, "registerHandleOpener">>;
     readonly extensions: Pick<ExtensionHost, "acquireRegistration" | "listDeclarations">;
     readonly hostInterfaceGrants?: CapabilityHostInterfaceGrants | undefined;
     readonly isExtensionEnabled?: InstanceExtensionEnableCheck | undefined;
     readonly resolveInstanceId?: InstanceIdResolver | undefined;
     readonly secretService?: (() => SecretServiceApi | undefined) | undefined;
 }): () => void {
-    const cleanups = new Map<string, () => void>();
-    const current = new Map<
-        string,
-        { readonly descriptor: CanonicalCapabilityObjectDescriptor; readonly extensionId: string }
-    >();
-    for (const registration of options.extensions.listDeclarations(capabilityObjects.id)) {
-        if (!isCanonicalCapabilityRegistration(registration)) continue;
-        current.set(registration.declaration.id, {
-            descriptor: registration.declaration,
-            extensionId: registration.extensionId,
-        });
-    }
+    const { dispatcher, ...services } = options;
+    const cleanups: (() => void)[] = [];
     const buildInvocationContext = (
         handle: Parameters<ObjectMethodHandler>[0],
         method: string,
@@ -290,13 +265,18 @@ export function syncCapabilityObjectHandlers(options: {
         signal: AbortSignal = context.signal,
     ): CodeObjectInvocationContext => {
         const isOwner = isOwnerPrincipal(context.principal);
-        const ctxId =
-            context.principal.effectiveSpace.kind === "context"
-                ? context.principal.effectiveSpace.ctxId
-                : handle.ctxId;
+        const space = context.principal.effectiveSpace;
+        const ctxId = space.kind === "context" ? space.ctxId : handle.ctxId;
+        const entryInstance = space.kind === "context" ? space.entryInstanceName : undefined;
+        const meta = context.invocation;
         return Object.freeze({
+            ...(meta?.allowedExtensions === undefined
+                ? {}
+                : { allowedExtensions: meta.allowedExtensions }),
             audience: isOwner ? "native" : "model",
+            ...(meta?.autoRemote === undefined ? {} : { autoRemote: meta.autoRemote }),
             ...(ctxId === undefined ? {} : { ctxId }),
+            ...(entryInstance === undefined ? {} : { entryInstance }),
             ...(handle.instanceName === undefined ? {} : { instance: handle.instanceName }),
             ...(handle.instanceId === undefined ? {} : { instanceId: handle.instanceId }),
             localOwner: isOwner,
@@ -304,11 +284,22 @@ export function syncCapabilityObjectHandlers(options: {
             ...(context.portContext?.peer === undefined
                 ? {}
                 : { peer: context.portContext.peer as CodeObjectInvocationContext["peer"] }),
+            ...(meta?.remoteAccess === undefined ? {} : { remoteAccess: meta.remoteAccess }),
             requestId: `object:${handle.path}:${method}`,
+            ...(meta?.resolveInstanceTarget === undefined
+                ? {}
+                : { resolveInstanceTarget: meta.resolveInstanceTarget }),
             signal,
+            ...(meta?.workingDirectory === undefined
+                ? {}
+                : { workingDirectory: meta.workingDirectory }),
+            ...(handle.workspace === undefined ? {} : { workspace: handle.workspace }),
         });
     };
-    for (const [objectId, entry] of current) {
+    for (const registration of services.extensions.listDeclarations(capabilityObjects.id)) {
+        if (!isCanonicalCapabilityRegistration(registration)) continue;
+        const { declaration: decl, extensionId } = registration;
+        const objectId = decl.id;
         const checkAccess = (
             audience: "model" | "native",
             localOwner: boolean,
@@ -317,185 +308,156 @@ export function syncCapabilityObjectHandlers(options: {
         ) =>
             assertCapabilityAccess({
                 audience,
-                decl: entry.descriptor,
-                extensionId: entry.extensionId,
+                decl,
+                extensionId,
                 instance,
-                isExtensionEnabled: options.isExtensionEnabled,
+                isExtensionEnabled: services.isExtensionEnabled,
                 localOwner,
-                ...(methodName === undefined ? {} : { methodName }),
-                subjectId: objectId,
+                methodName,
                 surfaceLabel: "Namespace",
             });
         const handler: ObjectMethodHandler = async (handle, method, input, context) => {
             const result = await acquireAndInvokeCapability({
+                ...services,
                 context: buildInvocationContext(handle, method, context),
-                decl: entry.descriptor,
-                extensionId: entry.extensionId,
-                extensions: options.extensions,
-                hostInterfaceGrants: options.hostInterfaceGrants,
+                decl,
+                extensionId,
                 input: (input ?? {}) as ExtensionJsonValue,
-                isExtensionEnabled: options.isExtensionEnabled,
                 method,
                 objectId,
-                resolveInstanceId: options.resolveInstanceId,
-                secretService: options.secretService,
                 surfaceLabel: "Namespace",
             });
-            return result as unknown as import("@portable-devshell/shared").JsonValue;
+            return result as unknown as JsonValue;
         };
-        cleanups.set(objectId, options.dispatcher.registerHandler(objectId, handler));
-        if (entry.descriptor.callable === true && options.dispatcher.registerHandleOps) {
-            const handles = new Map<
-                string,
-                {
-                    readonly binding: CodeObjectBinding;
-                    readonly extensionHandleId: string;
-                    readonly instance?: string;
-                    readonly lease: ExtensionGenerationLease;
-                }
-            >();
-            cleanups.set(
-                `${objectId}:handles`,
-                options.dispatcher.registerHandleOps(objectId, {
-                    open: async (target, ctx) => {
-                        checkAccess(ctx.audience, ctx.localOwner, ctx.instance);
-                        const { lease, registration } =
-                            await options.extensions.acquireRegistration(
-                                capabilityObjects.id,
-                                objectId,
-                            );
-                        const binding = registration.binding as CodeObjectBinding;
-                        if (typeof binding.openHandle !== "function") {
-                            lease.release();
-                            throw new TypeError(
-                                `Code object ${objectId} does not support handles.`,
-                            );
-                        }
-                        try {
-                            ctx.signal.throwIfAborted();
-                            checkAccess(ctx.audience, ctx.localOwner, ctx.instance);
-                            const extensionHandleId = await binding.openHandle(
-                                target as ExtensionJsonValue,
-                                withResolvedInstanceId(ctx, options.resolveInstanceId),
-                            );
-                            const handleId = randomUUID();
-                            handles.set(handleId, {
-                                binding,
-                                extensionHandleId,
-                                ...(ctx.instance === undefined ? {} : { instance: ctx.instance }),
-                                lease,
-                            });
-                            return handleId;
-                        } catch (error) {
-                            lease.release();
-                            throw error;
-                        }
-                    },
-                    invoke: async (handleId, method, input, ctx) => {
-                        const h = handles.get(handleId);
-                        if (h === undefined || typeof h.binding.invokeHandle !== "function")
-                            throw new Error(
-                                `Code object handle ${objectId}/${handleId} is not open.`,
-                            );
-                        checkAccess(ctx.audience, ctx.localOwner, ctx.instance ?? h.instance);
-                        return (await h.binding.invokeHandle(
-                            h.extensionHandleId,
-                            method,
-                            input as ExtensionJsonValue,
-                            withResolvedInstanceId(ctx, options.resolveInstanceId, h.instance),
-                        )) as JsonValue | undefined;
-                    },
-                    close: async (handleId) => {
-                        const h = handles.get(handleId);
-                        if (h === undefined) return;
-                        handles.delete(handleId);
-                        try {
-                            await h.binding.closeHandle?.(h.extensionHandleId);
-                        } finally {
-                            h.lease.release();
-                        }
-                    },
-                }),
-            );
-        }
-        const hasSubscribeMethod = entry.descriptor.methods.some((m) => m.name === "subscribe");
-        if (
-            (entry.descriptor as { readonly supportsSubscribe?: boolean }).supportsSubscribe !==
-                true &&
-            !hasSubscribeMethod
-        )
-            continue;
-        cleanups.set(
-            `${objectId}:stream`,
-            options.dispatcher.registerStreamHandler(
-                objectId,
-                async (handle, stream, input, context) => {
-                    const isOwner = isOwnerPrincipal(context.principal);
-                    checkAccess(
-                        isOwner ? "native" : "model",
-                        isOwner,
-                        handle.instanceName,
-                        hasSubscribeMethod ? "subscribe" : undefined,
-                    );
-                    const acquired = await options.extensions.acquireRegistration(
+        cleanups.push(dispatcher.registerHandler(objectId, handler));
+        if (decl.callable === true && dispatcher.registerHandleOpener) {
+            cleanups.push(
+                dispatcher.registerHandleOpener(objectId, async (target, ctx) => {
+                    const { instance } = ctx;
+                    checkAccess(ctx.audience, ctx.localOwner, instance);
+                    const { lease, registration } = await services.extensions.acquireRegistration(
                         capabilityObjects.id,
                         objectId,
                     );
+                    const binding = registration.binding as CodeObjectBinding;
                     try {
-                        const binding = acquired.registration.binding as CodeObjectBinding;
-                        if (typeof binding.subscribe !== "function")
-                            throw new Error(
-                                `Capability object "${objectId}" does not support subscriptions.`,
+                        ctx.signal.throwIfAborted();
+                        checkAccess(ctx.audience, ctx.localOwner, instance);
+                        if (!binding.openHandle)
+                            throw new TypeError(
+                                `Code object ${objectId} does not support handles.`,
                             );
-                        const controller = new AbortController();
-                        const abort = () => controller.abort();
-                        const offCancel = stream.onCancel(abort);
-                        const offClose = stream.onClose(abort);
-                        context.signal.addEventListener("abort", abort, { once: true });
-                        try {
-                            await binding.subscribe(
-                                {
-                                    close: async (payload) => {
-                                        await stream.close(
-                                            payload as
-                                                | import("@portable-devshell/shared").JsonValue
-                                                | undefined,
-                                        );
-                                    },
-                                    send: async (message) => {
-                                        await stream.send(
-                                            message as unknown as import("@portable-devshell/shared").ControlStreamMessage,
-                                        );
-                                    },
-                                    write: async (bytes) => {
-                                        await stream.write(bytes);
-                                    },
-                                },
-                                (input ?? {}) as ExtensionJsonValue,
-                                withResolvedInstanceId(
-                                    buildInvocationContext(
-                                        handle,
-                                        "subscribe",
+                        const id = await binding.openHandle(
+                            target as ExtensionJsonValue,
+                            withResolvedInstanceId(ctx, services.resolveInstanceId),
+                        );
+                        return {
+                            invoke: async (method, input, context) => {
+                                checkAccess(
+                                    context.audience,
+                                    context.localOwner,
+                                    context.instance ?? instance,
+                                );
+                                if (!binding.invokeHandle)
+                                    throw new TypeError(
+                                        `Code object ${objectId} does not support handle methods.`,
+                                    );
+                                return (await binding.invokeHandle(
+                                    id,
+                                    method,
+                                    input as ExtensionJsonValue,
+                                    withResolvedInstanceId(
                                         context,
-                                        controller.signal,
+                                        services.resolveInstanceId,
+                                        instance,
                                     ),
-                                    options.resolveInstanceId,
-                                ),
-                            );
-                        } finally {
-                            offCancel();
-                            offClose();
-                            context.signal.removeEventListener("abort", abort);
-                        }
-                    } finally {
-                        acquired.lease.release();
+                                )) as JsonValue | undefined;
+                            },
+                            close: async () => {
+                                try {
+                                    await binding.closeHandle?.(id);
+                                } finally {
+                                    lease.release();
+                                }
+                            },
+                        };
+                    } catch (error) {
+                        lease.release();
+                        throw error;
                     }
-                },
-            ),
+                }),
+            );
+        }
+        const hasSubscribeMethod = decl.methods.some((m) => m.name === "subscribe");
+        if (
+            (decl as { readonly supportsSubscribe?: boolean }).supportsSubscribe !== true &&
+            !hasSubscribeMethod
+        )
+            continue;
+        cleanups.push(
+            dispatcher.registerStreamHandler(objectId, async (handle, stream, input, context) => {
+                const isOwner = isOwnerPrincipal(context.principal);
+                const controller = new AbortController();
+                const invocationCtx = buildInvocationContext(
+                    handle,
+                    "subscribe",
+                    context,
+                    controller.signal,
+                );
+                checkAccess(
+                    isOwner ? "native" : "model",
+                    isOwner,
+                    invocationCtx.instance,
+                    hasSubscribeMethod ? "subscribe" : undefined,
+                );
+                const acquired = await services.extensions.acquireRegistration(
+                    capabilityObjects.id,
+                    objectId,
+                );
+                try {
+                    const binding = acquired.registration.binding as CodeObjectBinding;
+                    if (typeof binding.subscribe !== "function")
+                        throw new Error(
+                            `Capability object "${objectId}" does not support subscriptions.`,
+                        );
+                    const abort = () => controller.abort();
+                    const offCancel = stream.onCancel(abort);
+                    const offClose = stream.onClose(abort);
+                    context.signal.addEventListener("abort", abort, { once: true });
+                    try {
+                        await binding.subscribe(
+                            {
+                                close: async (payload) => {
+                                    await stream.close(
+                                        payload as
+                                            | import("@portable-devshell/shared").JsonValue
+                                            | undefined,
+                                    );
+                                },
+                                send: async (message) => {
+                                    await stream.send(
+                                        message as unknown as import("@portable-devshell/shared").ControlStreamMessage,
+                                    );
+                                },
+                                write: async (bytes) => {
+                                    await stream.write(bytes);
+                                },
+                            },
+                            (input ?? {}) as ExtensionJsonValue,
+                            withResolvedInstanceId(invocationCtx, services.resolveInstanceId),
+                        );
+                    } finally {
+                        offCancel();
+                        offClose();
+                        context.signal.removeEventListener("abort", abort);
+                    }
+                } finally {
+                    acquired.lease.release();
+                }
+            }),
         );
     }
     return () => {
-        for (const dispose of cleanups.values()) dispose();
-        cleanups.clear();
+        for (const dispose of cleanups.splice(0)) dispose();
     };
 }

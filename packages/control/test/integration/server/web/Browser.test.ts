@@ -449,7 +449,7 @@ function createRouteHosts(calls: {
                                             },
                                         };
                                         break;
-                                    case "/instances:snapshotInstances":
+                                    case "/instances:snapshot":
                                         value = { instances: [], revision: 0 };
                                         break;
                                     case "/contexts:snapshot":
@@ -472,14 +472,14 @@ function createRouteHosts(calls: {
                                             webSupported: true,
                                         };
                                         break;
-                                    case "/artifacts:snapshot":
+                                    case "/extensions/artifact:snapshot":
                                         value = {
                                             lastSeq: 0,
                                             shares: [],
                                             transfers: [],
                                         };
                                         break;
-                                    case "/extensions/comment/capabilities/message:preferences":
+                                    case "/extensions/comment/message:preferences":
                                         calls.preferences += 1;
                                         value = {
                                             hiddenContexts: {},
@@ -489,7 +489,7 @@ function createRouteHosts(calls: {
                                             workspaceOrder: [],
                                         };
                                         break;
-                                    case "/extensions/comment/capabilities/message:updatePreferences":
+                                    case "/extensions/comment/message:updatePreferences":
                                         value = {
                                             hiddenContexts: {},
                                             orderByWorkspace: {},

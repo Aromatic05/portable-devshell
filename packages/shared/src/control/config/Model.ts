@@ -18,8 +18,6 @@ import {
     type ConfigMcpPatchSchema,
     type ConfigOAuth2DraftSchema,
     type ConfigUpdateInstanceRequestSchema,
-    type ConfigUpdateMcpRequestSchema,
-    type ConfigUpdateWebRequestSchema,
     type ConfigWebPatchSchema,
     type ControlExecutionSchema,
     type ControlInstanceAlertsSchema,
@@ -381,8 +379,6 @@ export type ConfigUpdateInstanceRequest = Omit<
     z.infer<typeof ConfigUpdateInstanceRequestSchema>,
     "patch"
 > & { patch: ConfigInstancePatch };
-export type ConfigUpdateMcpRequest = z.infer<typeof ConfigUpdateMcpRequestSchema>;
-export type ConfigUpdateWebRequest = z.infer<typeof ConfigUpdateWebRequestSchema>;
 export type ConfigBatchUpdateRequest = Omit<
     z.infer<typeof ConfigBatchUpdateRequestSchema>,
     "instance"

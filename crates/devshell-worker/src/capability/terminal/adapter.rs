@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 
 use crate::capability::process::client::ProcessHostClient;
 use crate::capability::process::{validate_terminal_dimensions, validate_terminal_name};
+use crate::capability::rpc::lease::{OperationLeaseRegistry, resolve_lease_params};
+use crate::capability::rpc::request::{RpcOwner, RpcRequestContext};
 use crate::capability::rpc::{error::RpcError, notification::WorkerNotificationQueue};
 use crate::instance::{InstanceName, sandbox::SecurityPolicy, storage::InstancePaths};
 use crate::transport::endpoint::channel::EndpointPaths;
@@ -121,7 +123,24 @@ impl TerminalManager {
         json!({ "closed": closed })
     }
 
-    pub fn open(&self, input: TerminalOpenInput) -> Result<TerminalDescriptor, RpcError> {
+    pub(crate) fn lease_rpc<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<Option<T>, RpcError> {
+        let Some(client) = self.connect()? else {
+            return Ok(None);
+        };
+        decode(client.call_rpc(method, params, TIMEOUT)?)
+    }
+
+    pub fn open(
+        &self,
+        input: TerminalOpenInput,
+        leases: &OperationLeaseRegistry,
+        context: Option<&RpcRequestContext>,
+        owner: Option<&RpcOwner>,
+    ) -> Result<TerminalDescriptor, RpcError> {
         validate_dimensions(input.cols, input.rows)?;
         resolve_cwd(
             Path::new(&input.workspace),
@@ -145,7 +164,20 @@ impl TerminalManager {
                 .map_err(|message| RpcError::new("target.invalid", message))?;
             spawn_params["name"] = json!(name);
         }
-        let created = client.call_rpc("process.v1.spawn", spawn_params, TIMEOUT)?;
+        let (id, ttl) = resolve_lease_params(input.operation_lease_id, input.lease_ttl_ms, context);
+        let created = match id {
+            Some(id) => leases.spawn_terminal(&id, ttl, owner, |ttl_ms| {
+                client.call_rpc(
+                    "process.v1.spawnLeasedTerminal",
+                    json!({
+                        "spawn": spawn_params,
+                        "lease": { "leaseId": id, "ttlMs": ttl_ms, "owner": owner },
+                    }),
+                    TIMEOUT,
+                )
+            })?,
+            None => client.call_rpc("process.v1.spawn", spawn_params, TIMEOUT)?,
+        };
         let descriptor: TerminalDescriptor = decode(created["terminal"].clone())?;
         self.bridge.subscribe(&client, &descriptor, 0)?;
         Ok(descriptor)
@@ -255,26 +287,16 @@ impl TerminalManager {
         )
     }
 
-    pub fn kill(&self, input: TerminalCommandInput) -> Result<TerminalDescriptor, RpcError> {
+    pub fn kill(
+        &self,
+        input: TerminalCommandInput,
+        owner: Option<&RpcOwner>,
+    ) -> Result<TerminalDescriptor, RpcError> {
         decode(self.require()?.call_rpc(
             "process.v1.terminalKill",
-            json!({"terminal": input}),
+            json!({"terminal": input, "owner": owner}),
             TIMEOUT,
         )?)
-    }
-
-    /// Authoritatively terminate a terminal on lease expiry or rollback,
-    /// bypassing controller ownership and version checks.
-    pub fn force_kill(&self, terminal_id: &str) -> Result<(), RpcError> {
-        self.direct_invalidate(terminal_id);
-        let Some(client) = self.connect()? else {
-            return Ok(());
-        };
-        match client.call_rpc("process.v1.kill", json!({"id": terminal_id}), TIMEOUT) {
-            Ok(_) => Ok(()),
-            Err(error) if error.code == "process.notFound" => Ok(()),
-            Err(error) => Err(error),
-        }
     }
 
     pub fn list(&self) -> Result<Vec<TerminalDescriptor>, RpcError> {

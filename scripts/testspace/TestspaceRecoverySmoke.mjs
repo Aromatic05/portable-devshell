@@ -118,26 +118,26 @@ export async function runTestspaceRecoverySmoke({ endpoint, runtimeDirectory, wo
             );
         });
     try {
-        const baseline = (await instances((transport) => transport.listInstances()))
+        const baseline = (await instances((transport) => transport.list()))
             .map((entry) => entry.name)
             .sort();
-        await instances((transport) => transport.createInstance(draft));
+        await instances((transport) => transport.create(draft));
         created = true;
         log("real IPC stream cancellation, replay, overflow and snapshot recovery");
         const streamResult = await control(async (shared, connection) => {
             const transport = shared.createInstanceTransport(connection);
-            const snapshot = await transport.snapshotInstances();
+            const snapshot = await transport.snapshot();
             const from = snapshot.revision + 1;
-            const cancelled = await transport.subscribeInstances(from);
+            const cancelled = await transport.subscribe(from);
             const pending = cancelled.next();
             cancelled.close();
             assert.equal(
                 (await recoveryDeadline(pending, "cancel pending stream read")).kind,
                 "closed",
             );
-            const stream = await transport.subscribeInstances(from);
+            const stream = await transport.subscribe(from);
             try {
-                await transport.updateInstance({
+                await transport.update({
                     instanceName: name,
                     patch: { env: { RECOVERY_REVISION: "0" } },
                 });
@@ -155,14 +155,14 @@ export async function runTestspaceRecoverySmoke({ endpoint, runtimeDirectory, wo
         const firstRevision = streamResult.from;
         for (let index = 1; index <= 3; index += 1)
             await instances((transport) =>
-                transport.updateInstance({
+                transport.update({
                     instanceName: name,
                     patch: { env: { RECOVERY_REVISION: String(index) } },
                 }),
             );
         await control(async (shared, connection) => {
             const transport = shared.createInstanceTransport(connection);
-            const replay = await transport.subscribeInstances(firstRevision + 1);
+            const replay = await transport.subscribe(firstRevision + 1);
             try {
                 for (let offset = 1; offset <= 3; offset += 1)
                     assertRecoveryEvent(
@@ -175,11 +175,11 @@ export async function runTestspaceRecoverySmoke({ endpoint, runtimeDirectory, wo
             // ObjectRegistry retains 256 revisions. Real persisted Config
             // commits exceed that boundary without a fake producer or sleeps.
             for (let index = 4; index <= 260; index += 1)
-                await transport.updateInstance({
+                await transport.update({
                     instanceName: name,
                     patch: { env: { RECOVERY_REVISION: String(index) } },
                 });
-            const gapStream = await transport.subscribeInstances(firstRevision);
+            const gapStream = await transport.subscribe(firstRevision);
             try {
                 const gap = await recoveryDeadline(gapStream.next(), "bounded history gap");
                 assert.equal(gap.kind, "gap");
@@ -189,12 +189,12 @@ export async function runTestspaceRecoverySmoke({ endpoint, runtimeDirectory, wo
             } finally {
                 gapStream.close();
             }
-            const refreshed = await transport.snapshotInstances();
+            const refreshed = await transport.snapshot();
             assert.equal(refreshed.revision, firstRevision + 260);
             assert.equal(refreshed.instances.find((entry) => entry.name === name)?.enabled, false);
-            const resumed = await transport.subscribeInstances(refreshed.revision + 1);
+            const resumed = await transport.subscribe(refreshed.revision + 1);
             try {
-                await transport.updateInstance({
+                await transport.update({
                     instanceName: name,
                     patch: { env: { RECOVERY_REVISION: "recovered" } },
                 });
@@ -207,7 +207,7 @@ export async function runTestspaceRecoverySmoke({ endpoint, runtimeDirectory, wo
             }
         });
         log("enable dedicated Worker; record real MCP shell results and durable Goal");
-        await instances((transport) => transport.enableInstance(name));
+        await instances((transport) => transport.enable(name));
         await startWorker();
         await connectMcp();
         const environment = await call("environ_info", { workspace });
@@ -317,8 +317,8 @@ export async function runTestspaceRecoverySmoke({ endpoint, runtimeDirectory, wo
         log("restart Control over guarded IPC; observe stream fault before reconnect");
         await control(async (shared, connection) => {
             const transport = shared.createInstanceTransport(connection);
-            const snapshot = await transport.snapshotInstances();
-            const stream = await transport.subscribeInstances(snapshot.revision + 1);
+            const snapshot = await transport.snapshot();
+            const stream = await transport.subscribe(snapshot.revision + 1);
             try {
                 const closed = stream.next();
                 assert.equal(
@@ -358,7 +358,7 @@ export async function runTestspaceRecoverySmoke({ endpoint, runtimeDirectory, wo
         await client.close();
         client = undefined;
         log("delete, verify cleanup debt and config removal, then reuse the same name");
-        const deletion = await instances((transport) => transport.deleteInstance(name));
+        const deletion = await instances((transport) => transport.delete(name));
         log("committed delete outcome: " + JSON.stringify(deletion));
         if (deletion.cleanupPending) {
             const debts = await instances((transport) => transport.listCleanupDebts());
@@ -381,17 +381,15 @@ export async function runTestspaceRecoverySmoke({ endpoint, runtimeDirectory, wo
             );
         }
         await assert.rejects(readFile(configPath), { code: "ENOENT" });
-        await instances((transport) => transport.createInstance(draft));
+        await instances((transport) => transport.create(draft));
         assert.equal(
-            (await instances((transport) => transport.deleteInstance(name))).cleanupPending,
+            (await instances((transport) => transport.delete(name))).cleanupPending,
             false,
         );
         created = false;
         await assert.rejects(readFile(configPath), { code: "ENOENT" });
         assert.deepEqual(
-            (await instances((transport) => transport.listInstances()))
-                .map((entry) => entry.name)
-                .sort(),
+            (await instances((transport) => transport.list())).map((entry) => entry.name).sort(),
             baseline,
         );
         assert.equal(
@@ -420,9 +418,9 @@ export async function runTestspaceRecoverySmoke({ endpoint, runtimeDirectory, wo
         } finally {
             if (created)
                 await instances(async (transport) => {
-                    const existing = await transport.listInstances();
+                    const existing = await transport.list();
                     if (existing.some((entry) => entry.name === name))
-                        assert.equal((await transport.deleteInstance(name)).cleanupPending, false);
+                        assert.equal((await transport.delete(name)).cleanupPending, false);
                 });
         }
     }

@@ -34,8 +34,8 @@ test("module CLI clients perform control rpc over unix socket", async (t) => {
             new Rpc(endpoint.bind("object", "@control"), {
                 invoke: (payload) => {
                     const { method, path } = payload as { method: string; path: string };
-                    if (path === "/instances" && method === "listInstances") {
-                        methods.push("instance.listInstances");
+                    if (path === "/instances" && method === "list") {
+                        methods.push("instance.list");
                         return [
                             {
                                 mcpEnabled: true,
@@ -89,13 +89,13 @@ test("module CLI clients perform control rpc over unix socket", async (t) => {
         await rm(runtimeRoot, { force: true, recursive: true });
     });
     await negotiateCliControl(clients);
-    const instances = await clients.instance.listInstances();
+    const instances = await clients.instance.list();
     const logs = await clients.runtime("demo-local").readLogs({ limit: 1 });
 
     assert.equal(instances[0]?.name, "demo-local");
     assert.equal(instances[0]?.snapshot.status, "stopped");
     assert.equal(logs[0]?.message, "ready\n");
-    assert.deepEqual(methods, ["server.hello", "instance.listInstances", "process.readLogs"]);
+    assert.deepEqual(methods, ["server.hello", "instance.list", "process.readLogs"]);
 });
 
 test("CliMain negotiates Control before a control-plane business request", async (t) => {

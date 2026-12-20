@@ -192,8 +192,6 @@ export {
     parseConfigInstanceTargetRequest,
     parseConfigMcpPatch,
     parseConfigUpdateInstanceRequest,
-    parseConfigUpdateMcpRequest,
-    parseConfigUpdateWebRequest,
     parseConfigWebPatch,
     parseDelegatedInstanceSecurity,
     parseMcpAuthDraft,

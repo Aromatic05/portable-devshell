@@ -86,6 +86,15 @@ export interface CodeMethodInvocationContext extends CodeExecutionPrincipal {
     readonly signal: AbortSignal;
 }
 
+export interface OpenedObjectHandle {
+    close(): Promise<void>;
+    invoke(
+        method: string,
+        input: JsonValue,
+        context: CodeMethodInvocationContext,
+    ): Promise<JsonValue | undefined>;
+}
+
 export interface CodeObjectProvider {
     describe(principal: CodeExecutionPrincipal, instance?: string): readonly CodeObjectDescriptor[];
     describeGlobal(): readonly CodeObjectDescriptor[];
@@ -99,15 +108,7 @@ export interface CodeObjectProvider {
         objectId: string,
         target: JsonValue,
         context: CodeMethodInvocationContext,
-    ): Promise<string>;
-    invokeHandle?(
-        objectId: string,
-        handleId: string,
-        method: string,
-        input: JsonValue,
-        context: CodeMethodInvocationContext,
-    ): Promise<JsonValue | undefined>;
-    closeHandle?(objectId: string, handleId: string): Promise<void>;
+    ): Promise<OpenedObjectHandle>;
 }
 
 export interface CodePort {

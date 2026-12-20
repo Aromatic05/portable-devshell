@@ -638,29 +638,22 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                     },
                     createMockObjectPort(
                         {
-                            "/extensions/comment/capabilities/message:preferences": () =>
-                                preferences.read(),
-                            "/extensions/comment/capabilities/message:updatePreferences": (input) =>
+                            "/extensions/comment/message:preferences": () => preferences.read(),
+                            "/extensions/comment/message:updatePreferences": (input) =>
                                 preferences.update((input ?? {}) as never),
-                            "/extensions/comment/capabilities/message:listMessageEntries": async (
-                                input,
-                            ) => ({
+                            "/extensions/comment/message:listMessageEntries": async (input) => ({
                                 entries: await messageStore.list((input ?? {}) as never),
                                 lastSeq: 1,
                             }),
-                            "/extensions/comment/capabilities/message:listContextMessages": async (
-                                input,
-                            ) => ({
+                            "/extensions/comment/message:listContextMessages": async (input) => ({
                                 messages: await messages.list((input as { ctxId?: string }).ctxId),
                                 lastSeq: 1,
                             }),
-                            "/extensions/comment/capabilities/message:queueContextMessage": (
-                                input,
-                            ) => {
+                            "/extensions/comment/message:queueContextMessage": (input) => {
                                 routeCalls.contextQueue += 1;
                                 return messages.queue(input as { ctxId: string; text: string });
                             },
-                            "/artifacts:snapshot": () => ({
+                            "/extensions/artifact:snapshot": () => ({
                                 lastSeq: 1,
                                 shares: [],
                                 transfers: [],
@@ -668,7 +661,7 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                             "/control/server:ping": () => ({ pong: true }),
                             "/control/server:status": () => ({ instanceCount: 1, ok: true }),
                             "/config:snapshot": () => ({ revision: 1, view: configView }),
-                            "/instances:snapshotInstances": () => ({
+                            "/instances:snapshot": () => ({
                                 instances: [
                                     {
                                         enabled: true,
@@ -701,8 +694,6 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                             "/control/auth:status": () => ({ running: false }),
                             "/control/auth:listApprovals": () => [],
                             "/control/overview:get": () => overview(),
-                            "/extensions:tuiPages": () => [],
-                            "/extensions:tuiPage": () => ({}),
                         },
                         { subscribe: emptySubscription },
                     ),

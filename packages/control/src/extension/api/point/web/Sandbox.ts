@@ -1,5 +1,5 @@
 import { lstat } from "node:fs/promises";
-import { Fs, Input } from "@portable-devshell/shared";
+import { Fs, Input } from "@portable-devshell/shared/util";
 import type { ExtensionJsonValue, ExtensionPointDeclaration } from "@portable-devshell/extension";
 import {
     applications,

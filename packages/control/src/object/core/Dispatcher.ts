@@ -13,11 +13,13 @@ import type {
     ProjectedSpaceView,
     SpaceProjection,
 } from "./Projection.js";
-import type { CodeMethodInvocationContext } from "../Api.js";
+import type { CodeMethodInvocationContext, OpenedObjectHandle } from "../Api.js";
 import type { ObjectRegistry } from "./Registry.js";
 import {
     ObjectError,
     freezeCompact,
+    isOwnerPrincipal,
+    isValidSegment,
     type Actor,
     type AuthDecision,
     type AuthDecisionLayer,
@@ -26,6 +28,7 @@ import {
     type ObjectAuthAuditEvent,
     type ObjectErrorCode,
     type ObjectHandle,
+    type ObjectInvocationMetadata,
     type ObjectMethodDescriptor,
     type ObjectMethodHandler,
     type ObjectStreamHandler,
@@ -34,7 +37,10 @@ import {
 } from "../Types.js";
 
 interface ObjectInvokeOptions {
+    readonly invocation?: ObjectInvocationMetadata;
     readonly portContext?: ControlPortContext;
+    /** Code Mode target already resolved by routing, not an RPC workspace override. */
+    readonly resolvedWorkspace?: string;
     readonly signal?: AbortSignal;
     readonly workspace?: string;
 }
@@ -101,16 +107,10 @@ const notFound = (
     code: ObjectErrorCode = "object.notFound",
 ): AuthDecision => Input.compact<AuthDecision>({ allowed: false, code, layer, reason, ...extra });
 
-interface ObjectHandleOps {
-    close?(handleId: string): Promise<void>;
-    invoke(
-        handleId: string,
-        method: string,
-        input: JsonValue,
-        context: CodeMethodInvocationContext,
-    ): Promise<JsonValue | undefined>;
-    open(target: JsonValue, context: CodeMethodInvocationContext): Promise<string>;
-}
+type ObjectHandleOpener = (
+    target: JsonValue,
+    context: CodeMethodInvocationContext,
+) => Promise<OpenedObjectHandle>;
 
 export class ObjectDispatcher {
     readonly #registry: ObjectRegistry;
@@ -118,7 +118,7 @@ export class ObjectDispatcher {
     readonly #onAuthAudit?: (event: ObjectAuthAuditEvent) => void;
     readonly #handlers = new Map<string, ObjectMethodHandler>();
     readonly #streamHandlers = new Map<string, ObjectStreamHandler>();
-    readonly #handleOps = new Map<string, ObjectHandleOps>();
+    readonly #handleOpeners = new Map<string, ObjectHandleOpener>();
 
     constructor(options: {
         readonly onAuthAudit?: (event: ObjectAuthAuditEvent) => void;
@@ -130,11 +130,11 @@ export class ObjectDispatcher {
         this.#onAuthAudit = options.onAuthAudit;
     }
 
-    registerHandleOps(definitionId: string, ops: ObjectHandleOps): () => void {
-        return registerIn(this.#handleOps, definitionId, ops);
+    registerHandleOpener(definitionId: string, open: ObjectHandleOpener): () => void {
+        return registerIn(this.#handleOpeners, definitionId, open);
     }
-    getHandleOps(definitionId: string): ObjectHandleOps | undefined {
-        return this.#handleOps.get(definitionId);
+    getHandleOpener(definitionId: string): ObjectHandleOpener | undefined {
+        return this.#handleOpeners.get(definitionId);
     }
     registerHandler(definitionId: string, handler: ObjectMethodHandler): () => void {
         return registerIn(this.#handlers, definitionId, handler);
@@ -159,7 +159,17 @@ export class ObjectDispatcher {
         const methods = definition.methods.filter(
             (m) => this.#evaluateMethod(principal, handle, m.name).allowed,
         );
-        if (principal.audience === "model" && methods.length === 0) return undefined;
+        const isRootOwner =
+            principal.actor.kind === "owner" && principal.effectiveSpace.kind === "root";
+        const callableVisible =
+            definition.callable === true &&
+            !handle.disabledMaintenanceFacet &&
+            (!definition.handleMethods ||
+                definition.handleMethods.some(
+                    (m) => !m.audiences || m.audiences.includes(isRootOwner ? "native" : "model"),
+                ));
+        if (principal.audience === "model" && methods.length === 0 && !callableVisible)
+            return undefined;
         return Input.compact<VisibleObjectEntry>({
             definition,
             disabledMaintenanceFacet: handle.disabledMaintenanceFacet || undefined,
@@ -171,10 +181,7 @@ export class ObjectDispatcher {
         const resolved = this.#resolveTarget(principal, path);
         if (!resolved.ok) return { ...resolved.decision, method };
         trace?.push("space", "path");
-        const operation = this.#registry
-            .getDefinition(resolved.handle.definitionId)
-            ?.authorizationMethods?.find((m) => m.name === method);
-        return this.#evaluateMethod(principal, resolved.handle, method, trace, operation);
+        return this.#evaluateMethod(principal, resolved.handle, method, trace);
     }
     recordAudit(principal: Principal, path: string, method: string, decision: AuthDecision): void {
         this.#audit(principal, decision, path, method, decision.targetUuid);
@@ -194,12 +201,10 @@ export class ObjectDispatcher {
             this.#handlers,
             "handler",
         );
-        const targetHandle =
-            principal.actor.kind === "owner" &&
-            principal.effectiveSpace.kind === "root" &&
-            options.workspace
-                ? Object.freeze({ ...handle, workspace: options.workspace })
-                : handle;
+        const workspace =
+            options.resolvedWorkspace ??
+            (isOwnerPrincipal(principal) ? options.workspace : undefined);
+        const targetHandle = workspace ? Object.freeze({ ...handle, workspace }) : handle;
         return await handler(
             targetHandle,
             method,
@@ -330,10 +335,7 @@ export class ObjectDispatcher {
     }
 
     #resolveTarget(principal: Principal, target: string): ResolveResult {
-        const parsed =
-            this.#registry.getControlObject(target)?.path === target
-                ? { kind: "control" as const, objectId: target }
-                : parseObjectPath(target);
+        const parsed = parseObjectPath(target);
         if (parsed === undefined)
             return fail(
                 notFound(
@@ -356,6 +358,10 @@ export class ObjectDispatcher {
                 ),
             );
         }
+        const normalized = target.length > 1 && target.endsWith("/") ? target.slice(0, -1) : target;
+        const mountedControl = view.controlObjects.get(normalized);
+        if (mountedControl !== undefined)
+            return ok(mkControlHandle(mountedControl, mountedControl.object.objectId, target));
         return this.#resolveInView(principal, view, parsed, target);
     }
 
@@ -791,6 +797,7 @@ const dispatchContext = (
     options: ObjectInvokeOptions,
 ) => ({
     decision,
+    ...(options.invocation === undefined ? {} : { invocation: options.invocation }),
     ...(options.portContext === undefined ? {} : { portContext: options.portContext }),
     principal,
     signal: options.signal ?? options.portContext?.signal ?? new AbortController().signal,
@@ -813,25 +820,20 @@ function parseObjectPath(rawPath: string): ParsedObjectPath | undefined {
     const segments = (rawPath.length > 1 && rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath)
         .slice(1)
         .split("/");
-    if (segments.length === 0 || segments.some((s) => s.length === 0 || s === "." || s === ".."))
-        return undefined;
+    if (segments.length === 0 || segments.some((s) => !isValidSegment(s))) return undefined;
     const [head, second, third] = segments;
-    if (head === "control" && segments.length === 2)
-        return { kind: "control", objectId: `/control/${second!}` };
-    if (head === "contexts" && segments.length <= 2)
-        return second ? { ctxId: second, kind: "contexts" } : { kind: "contexts" };
-    if (head === "context" && segments.length === 1) return { kind: "context" };
-    if (
-        (head === "instances" ||
-            head === "config" ||
-            head === "extensions" ||
-            head === "artifacts") &&
-        segments.length === 1
-    )
-        return { kind: "control", objectId: `/${head}` };
-    if (head === "instances" && (segments.length === 2 || segments.length === 3))
-        return third
-            ? { capabilityId: third, instanceKey: second!, kind: "instance" }
-            : { instanceKey: second!, kind: "instance" };
-    return undefined;
+    if (head === "contexts")
+        return segments.length <= 2
+            ? second
+                ? { ctxId: second, kind: "contexts" }
+                : { kind: "contexts" }
+            : undefined;
+    if (head === "context") return segments.length === 1 ? { kind: "context" } : undefined;
+    if (head === "instances" && segments.length > 1)
+        return segments.length <= 3
+            ? third
+                ? { capabilityId: third, instanceKey: second!, kind: "instance" }
+                : { instanceKey: second!, kind: "instance" }
+            : undefined;
+    return { kind: "control", objectId: `/${segments.join("/")}` };
 }

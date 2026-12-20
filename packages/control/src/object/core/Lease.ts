@@ -5,6 +5,7 @@ import type {
     CodeMethodInvocationContext,
     CodeObjectDescriptor,
     CodeObjectProvider,
+    OpenedObjectHandle,
 } from "../Api.js";
 import { validateMethodCallInput } from "./Projection.js";
 import type { ObjectRegistry, ObjectRegistryChangeEvent } from "./Registry.js";
@@ -307,7 +308,7 @@ export class HandleSession {
         readonly instance?: string;
         readonly objectId: string;
         readonly pending: Set<Promise<JsonValue | undefined>>;
-        readonly provider: CodeObjectProvider;
+        readonly handle: OpenedObjectHandle;
         readonly workspace?: string;
     }> = [];
     #closed = false;
@@ -378,13 +379,14 @@ export class HandleSession {
             throw new TypeError(`devshell.${o.objectId} does not support opening handles.`);
         }
         o.signal.throwIfAborted();
-        const handleId = await o.provider.openHandle(
+        const handleId = randomUUID();
+        const handle = await o.provider.openHandle(
             o.objectId,
             o.target,
             this.buildInvocationContext(o),
         );
         if (this.#closed) {
-            await o.provider.closeHandle?.(o.objectId, handleId);
+            await handle.close();
             throw new Error("Code handle session is closed.");
         }
         this.#handles.push({
@@ -393,7 +395,7 @@ export class HandleSession {
             ...Input.compact({ instance: o.instance, workspace: o.workspace }),
             objectId: o.objectId,
             pending: new Set(),
-            provider: o.provider,
+            handle,
         });
         return handleId;
     }
@@ -416,8 +418,8 @@ export class HandleSession {
                   objectId: entry.objectId,
               })
             : entry.descriptor;
-        if (!entry.provider.invokeHandle) {
-            throw new TypeError(`devshell.${o.objectId} does not support handle methods.`);
+        if (live.callable !== true || live.extensionId !== entry.descriptor.extensionId) {
+            throw new TypeError(`Handle ${o.handleId} on devshell.${o.objectId} is not active.`);
         }
         const handleMethods = live.handleMethods ?? entry.descriptor.handleMethods;
         if (handleMethods) {
@@ -436,9 +438,8 @@ export class HandleSession {
             });
         }
         o.signal.throwIfAborted();
-        const pending = entry.provider.invokeHandle(
-            o.objectId,
-            o.handleId,
+        if (this.#closed) throw new Error("Code handle session is closed.");
+        const pending = entry.handle.invoke(
             o.method,
             o.input,
             this.buildInvocationContext({
@@ -459,7 +460,7 @@ export class HandleSession {
         await Promise.allSettled(
             this.#handles.splice(0).map(async (entry) => {
                 await Promise.allSettled(entry.pending);
-                await entry.provider.closeHandle?.(entry.objectId, entry.handleId);
+                await entry.handle.close();
             }),
         );
     }

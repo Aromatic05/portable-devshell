@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import { readFile, rm, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import {
+    createArtifactTransport,
+    createObjectClient,
+    Endpoint,
+    Rpc,
+} from "@portable-devshell/shared";
 import type {
     ArtifactPayloadDescriptor,
     ArtifactTransferRecord,
@@ -10,6 +16,7 @@ import type {
     WorkerArtifactApi,
 } from "@portable-devshell/shared";
 import { ArtifactImageStore } from "../../../../src/artifact/Image.ts";
+import { createArtifactControlObject } from "../../../../src/artifact/Public.ts";
 import { ArtifactService } from "../../../../src/artifact/Service.ts";
 import { ArtifactRecordStore } from "../../../../src/artifact/RecordStore.ts";
 import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
@@ -332,6 +339,70 @@ async function readArtifactEvents(
         (e): e is { type?: string } => typeof e === "object" && e !== null && !Array.isArray(e),
     );
 }
+
+test("owner artifact transport uses the extension methods and reveals only a requested live share", async (t) => {
+    const { service } = await setupSvc(
+        t,
+        "artifact-owner",
+        { "source-a": new MemoryEndpoint(png), "target-b": new MemoryEndpoint(Buffer.alloc(0)) },
+        { schedule: () => {} },
+    );
+    const spec = createArtifactControlObject(service);
+    const path = "/extensions/artifact";
+    assert.equal(spec.objectId, path);
+    assert.equal(spec.subscribePath, "/extensions/artifact/events");
+    assert.deepEqual(spec.definition.methods.map((method) => method.name).sort(), [
+        "cancelTransfer",
+        "readImage",
+        "revoke",
+        "share",
+        "shareUrl",
+        "shares",
+        "snapshot",
+        "transfer",
+        "transferStatus",
+        "transfers",
+        "viewImage",
+    ]);
+    assert.ok(spec.definition.methods.every((method) => method.visibility === "owner"));
+    const endpoint = new Endpoint({ host: "owner" });
+    endpoint.connect = async (host, port) => endpoint.bind(`client-${port}`).connect(host, port);
+    const rpc = new Rpc(endpoint.bind("object", "@control"), {
+        invoke: (raw, context) => {
+            const request = raw as { path: string; method: string; input: JsonValue };
+            assert.equal(request.path, path);
+            return spec.handler(
+                { definitionId: spec.definition.id, objectId: path, path },
+                request.method,
+                request.input,
+                context,
+            );
+        },
+    });
+    t.after(() => {
+        rpc.close();
+        endpoint.close();
+    });
+    const transport = createArtifactTransport(endpoint);
+    const objects = createObjectClient(endpoint);
+    const share = await transport.createShare("source-a", { handle: "preview", maxDownloads: 1 });
+    const { shareId, url } = share;
+    assert.deepEqual(await objects.invoke(path, "shares"), [{ ...share, url: "[redacted]" }]);
+    assert.deepEqual(await objects.invoke(path, "shareUrl", { shareId }), { shareId, url });
+    assert.deepEqual((await transport.snapshot()).shares, [share]);
+    await transport.revokeShare(shareId);
+    await assert.rejects(objects.invoke(path, "shareUrl", { shareId }), {
+        code: "artifact.shareNotFound",
+    });
+
+    const { transfer } = await transport.startTransfer("source-a", xferReq());
+    assert.deepEqual(await objects.invoke(path, "transfers"), [transfer]);
+    assert.deepEqual(await transport.getTransfer(transfer.transferId), transfer);
+    assert.equal(
+        (await transport.cancelTransfer(transfer.transferId)).transfer.status,
+        "cancelled",
+    );
+});
 
 test("artifact transfer queues immediately, completes asynchronously, and records event sequence", async (t) => {
     const gate = deferred(),

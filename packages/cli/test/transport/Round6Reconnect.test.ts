@@ -34,7 +34,7 @@ test("round6 CLI: reconnect replaces shared endpoint and reloads current instanc
             const instanceRpc = new Rpc(endpoint.bind("object", "@control"), {
                 invoke: (payload) => {
                     const { method, path } = payload as { method: string; path: string };
-                    if (path === "/instances" && method === "listInstances") {
+                    if (path === "/instances" && method === "list") {
                         listCalls += 1;
                         return [
                             {
@@ -63,7 +63,7 @@ test("round6 CLI: reconnect replaces shared endpoint and reloads current instanc
     try {
         await negotiateCliControl(clients);
         await clients.reconnect();
-        const snapshot = await clients.instance.listInstances();
+        const snapshot = await clients.instance.list();
         assert.equal(connections, 2);
         assert.equal(listCalls, 1);
         assert.equal(snapshot[0]?.snapshot.lastSeq, 9);

@@ -158,8 +158,8 @@ test("config editor returns each patch apply summary to the initiating request",
         "workspace",
     );
 
-    const mcpResult = (await h.editor.updateMcpConfig({
-        patch: {
+    const mcpResult = (await h.editor.updateConfig({
+        mcp: {
             enabled: true,
             listenHost: "127.0.0.1",
             listenPort: 17891,
@@ -169,8 +169,8 @@ test("config editor returns each patch apply summary to the initiating request",
         appliedChanges: Array<{ kind: string; target: string }>;
         restartControlRequired: boolean;
     };
-    const webResult = (await h.editor.updateWebConfig({
-        patch: {
+    const webResult = (await h.editor.updateConfig({
+        web: {
             enabled: true,
             listenHost: "127.0.0.1",
             listenPort: 17892,
@@ -316,15 +316,15 @@ test("config view and validation mask all tokens while updates preserve masked s
     });
     assert.deepEqual(h.config.instances[0]!.mcp.auth, { mode: "token", token: instanceToken });
 
-    await h.editor.updateWebConfig({ patch: { auth: "token", token: MASKED_CONFIG_TOKEN } });
+    await h.editor.updateConfig({ web: { auth: "token", token: MASKED_CONFIG_TOKEN } });
     assert.deepEqual(h.config.web.auth, { mode: "token", token: strongToken });
 
-    await h.editor.updateMcpConfig({
-        patch: { oauth2: { approval: "token", token: MASKED_CONFIG_TOKEN } },
+    await h.editor.updateConfig({
+        mcp: { oauth2: { approval: "token", token: MASKED_CONFIG_TOKEN } },
     });
     assert.deepEqual(h.config.mcp.oauth2, { approval: "token", token: oauthApprovalToken });
 
-    await h.editor.updateWebConfig({ patch: { auth: "token", token: "b".repeat(48) } });
+    await h.editor.updateConfig({ web: { auth: "token", token: "b".repeat(48) } });
     assert.deepEqual(h.config.web.auth, { mode: "token", token: "b".repeat(48) });
 });
 
@@ -332,8 +332,8 @@ test("listener preflight rejects an occupied Web bind without persisting configu
     await withOccupiedPort(async (port) => {
         const h = createEditorHarness();
         await assert.rejects(
-            h.editor.updateWebConfig({
-                patch: { enabled: true, listenHost: "127.0.0.1", listenPort: port },
+            h.editor.updateConfig({
+                web: { enabled: true, listenHost: "127.0.0.1", listenPort: port },
             }),
             /Cannot bind HTTP listener 127\.0\.0\.1:/u,
         );
@@ -353,7 +353,7 @@ test("listener preflight does not treat a disabled MCP endpoint as active", asyn
             },
         });
         await assert.rejects(
-            h.editor.updateWebConfig({ patch: { enabled: true } }),
+            h.editor.updateConfig({ web: { enabled: true } }),
             /Cannot bind HTTP listener 127\.0\.0\.1:/u,
         );
         assert.equal(h.config.web.enabled, false);
@@ -370,7 +370,7 @@ test("endpoint runtime failure restores the prior persisted configuration", asyn
         },
     });
     await assert.rejects(
-        h.editor.updateWebConfig({ patch: { enabled: true, listenPort: 17891 } }),
+        h.editor.updateConfig({ web: { enabled: true, listenPort: 17891 } }),
         /new listener did not become healthy/u,
     );
     assert.equal(h.writes.length, 2);
@@ -1795,8 +1795,8 @@ test("MCP OAuth2 approval changes also invalidate an active Web OAuth2 runtime",
             },
         },
     });
-    await h.editor.updateMcpConfig({
-        patch: { oauth2: { approval: "token", token: "o".repeat(48) } },
+    await h.editor.updateConfig({
+        mcp: { oauth2: { approval: "token", token: "o".repeat(48) } },
     });
     assert.deepEqual(changes, [{ mcp: true, web: true }]);
 });

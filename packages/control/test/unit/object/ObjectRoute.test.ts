@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import {
     controlErrorCodes,
     type ControlPortContext,
@@ -7,12 +8,13 @@ import {
     type JsonValue,
 } from "@portable-devshell/shared";
 import {
+    attachStreamNode,
     createObjectCore,
     createObjectRouteModule,
     registerControlObjects,
     registerEventStreams,
 } from "../../../src/object/Public.js";
-import { OWNER } from "./ObjectTestHarness.js";
+import { OWNER, deferred } from "./ObjectTestHarness.js";
 import type { ConfigDomainSchemaProvider } from "../../../src/config/Api.js";
 import {
     createConfigControlObject,
@@ -104,8 +106,6 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
             getConfigView: () =>
                 ({ control: { logLevel: "info" }, instances: [] }) as unknown as JsonValue,
             updateConfig: async (p) => ({ updated: p ?? null }) as JsonValue,
-            updateMcpConfig: async (p) => ({ mcp: p ?? null }) as JsonValue,
-            updateWebConfig: async (p) => ({ web: p ?? null }) as JsonValue,
             validateConfigDraft: (p) => ({ valid: true, draft: p ?? null }) as JsonValue,
         },
         {
@@ -292,11 +292,46 @@ test("stream replay detects eviction, rejects replaced UUID, and closes on revoc
     await assert.rejects(async () => await open(), /matching UUID/);
 });
 
+test("artifact stream drains an append made while the first live send is blocked", async (t) => {
+    const core = createObjectCore();
+    t.after(() => core.dispose());
+    const source = registerEventStreams(core)("/extensions/artifact/events");
+    const gate = deferred();
+    const frames: (number | string)[] = [];
+    const ctrl = new AbortController();
+    const done = attachStreamNode(
+        {
+            async close() {},
+            onCancel() {},
+            onClose() {},
+            async send({ name, seq }: { name: string; seq?: number }) {
+                frames.push(seq ?? name);
+                if (seq === 1) await gate.promise;
+            },
+        } as never,
+        source,
+        { fromSeq: 1, perEventAfterSeed: true, signal: ctrl.signal },
+    );
+    await setImmediate();
+    source.append("change", "info", 1);
+    source.append("change", "info", 2);
+    assert.deepEqual(frames, ["seed", 1]);
+    gate.resolve();
+    await setImmediate();
+    ctrl.abort();
+    await done;
+    assert.deepEqual(frames, ["seed", 1, 2]);
+});
+
 test("stream pagination requires the seed UUID and returns the preceding page in order", async (t) => {
     const core = createObjectCore();
     t.after(() => core.dispose());
     const path = "/debug/events";
     const stream = registerEventStreams(core)(path);
+    assert.deepEqual(
+        core.dispatcher.describeObject(OWNER, path)!.methods.map((m) => m.name),
+        ["read"],
+    );
     for (const type of ["first", "second", "third"]) stream.append(type, "info", null);
     const { uuid, events } = stream.read({ limit: 1 });
     const cursor = { beforeSeq: events[0]!.seq, limit: 2 };
@@ -304,4 +339,34 @@ test("stream pagination requires the seed UUID and returns the preceding page in
     await assert.rejects(read(cursor), /Stream identity changed/u);
     await assert.rejects(read({ limit: 0 }), { code: controlErrorCodes.invalidTarget });
     assert.deepEqual(await read({ ...cursor, uuid }), stream.read({ fromSeq: 1, limit: 2 }));
+});
+
+test("owner custom subscription takes precedence over StreamNode when uuid is omitted and invalid paths reject", async (t) => {
+    const core = createObjectCore();
+    t.after(() => core.dispose());
+    const path = "/extensions/artifact/events";
+    registerEventStreams(core)(path);
+    const seen: JsonValue[] = [];
+    const port = createObjectRouteModule({
+        objectCore: core,
+        subscriptions: {
+            [path]: async (_stream, request) => {
+                seen.push(request.payload ?? null);
+            },
+        },
+    });
+    const subscribe = port.streams?.find((entry) => entry.name === "subscribe");
+    assert.ok(subscribe);
+    await subscribe.handle(
+        { async close() {}, onCancel() {}, onClose() {}, async send() {} } as never,
+        { id: "sub-1", name: "subscribe", payload: { fromSeq: 0, path: `${path}/` } },
+        {
+            signal: new AbortController().signal,
+            subject: { id: "uid:1000", kind: "local-owner" },
+        } as ControlPortContext,
+    );
+    assert.deepEqual(seen, [{ fromSeq: 0 }]);
+    for (const bad of ["/context/extra", "/contexts/a/b", "/instances/a/b/c", "/instances/ a "]) {
+        assert.equal(core.dispatcher.explain(OWNER, bad, "get").code, "object.invalidPath");
+    }
 });

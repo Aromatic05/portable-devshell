@@ -3,7 +3,7 @@ import {
     applyConfigMcpPatch,
     applyConfigWebPatch,
     normalizeConfigGlobalDraft,
-    parseConfigBatchUpdateRequest,
+    type ConfigBatchUpdateRequest,
     type ConfigUpdateInstanceRequest,
     type ControlConfig,
     type JsonValue,
@@ -46,20 +46,17 @@ export class ConfigBatchEditor {
         this.#instances = instances;
     }
 
-    async updateConfig(params: JsonValue | undefined): Promise<JsonValue> {
-        const committed = await this.#engine.runExclusive(
-            async () => await this.#updateConfig(params),
-        );
+    async updateConfig(request: ConfigBatchUpdateRequest): Promise<JsonValue> {
+        const committed = await this.#engine.runExclusive(() => this.#updateConfig(request));
         if (committed.cleanup === undefined) return committed.result;
         const cleanup = await committed.cleanup();
         return { ...(committed.result as Record<string, JsonValue>), ...cleanup };
     }
 
-    async #updateConfig(params: JsonValue | undefined): Promise<{
+    async #updateConfig(request: ConfigBatchUpdateRequest): Promise<{
         result: JsonValue;
         cleanup?: () => Promise<ConfigBatchCleanupStatus>;
     }> {
-        const request = this.#engine.readInput(() => parseConfigBatchUpdateRequest(params));
         if (request.control !== undefined) this.#engine.requireDomain("control");
         if (request.mcp !== undefined) this.#engine.requireDomain("mcp");
         if (request.web !== undefined) this.#engine.requireDomain("web");

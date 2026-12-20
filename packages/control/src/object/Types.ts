@@ -73,7 +73,6 @@ export interface ObjectMethodDescriptor {
     readonly visibility: "caller" | "context" | "owner" | "public";
 }
 export interface ObjectDefinition {
-    readonly authorizationMethods?: readonly ObjectMethodDescriptor[];
     readonly callable?: boolean;
     readonly callableExample?: string;
     readonly callableInterface?: string;
@@ -174,8 +173,20 @@ export class ObjectError extends Error {
     }
 }
 
+export interface ObjectInvocationMetadata {
+    readonly allowedExtensions?: readonly string[];
+    readonly autoRemote?: boolean;
+    readonly remoteAccess?: boolean;
+    readonly resolveInstanceTarget?: (
+        target: string,
+        options?: { autoAttach?: boolean },
+    ) => Promise<{ readonly instance: string; readonly workspace?: string } | undefined>;
+    readonly workingDirectory?: string;
+}
+
 interface ObjectInvocationContext {
     readonly decision: AuthDecision;
+    readonly invocation?: ObjectInvocationMetadata;
     readonly portContext?: ControlPortContext;
     readonly principal: Principal;
     readonly signal: AbortSignal;

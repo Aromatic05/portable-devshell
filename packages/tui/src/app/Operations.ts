@@ -48,8 +48,6 @@ export class TuiRuntimeOperations {
     readonly setInstanceEnabled: TuiRuntimeControlOperations["setInstanceEnabled"];
     readonly updateConfig: TuiRuntimeControlOperations["updateConfig"];
     readonly updateInstanceConfig: TuiRuntimeControlOperations["updateInstanceConfig"];
-    readonly updateMcpEndpoint: TuiRuntimeControlOperations["updateMcpEndpoint"];
-    readonly updateWeb: TuiRuntimeControlOperations["updateWeb"];
     readonly validateConfigDraft: TuiRuntimeControlOperations["validateConfigDraft"];
     readonly validateInstanceCreateDraft: TuiRuntimeControlOperations["validateInstanceCreateDraft"];
 
@@ -96,8 +94,6 @@ export class TuiRuntimeOperations {
         this.setInstanceEnabled = control.setInstanceEnabled.bind(control);
         this.updateConfig = control.updateConfig.bind(control);
         this.updateInstanceConfig = control.updateInstanceConfig.bind(control);
-        this.updateMcpEndpoint = control.updateMcpEndpoint.bind(control);
-        this.updateWeb = control.updateWeb.bind(control);
         this.validateConfigDraft = control.validateConfigDraft.bind(control);
         this.validateInstanceCreateDraft = control.validateInstanceCreateDraft.bind(control);
     }

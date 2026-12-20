@@ -29,8 +29,8 @@ export async function runTestspaceUpdateSmoke(runtimeDirectory = process.env.XDG
         let errorMessage;
         let activeRevision;
         try {
-            await config.updateWeb({
-                patch: {
+            await config.update({
+                web: {
                     listenPort: replacementPort,
                     publicBaseUrl: `http://127.0.0.1:${replacementPort}`,
                 },
@@ -44,8 +44,8 @@ export async function runTestspaceUpdateSmoke(runtimeDirectory = process.env.XDG
             const conflict = await reservePort();
             try {
                 await assert.rejects(
-                    config.updateWeb({
-                        patch: {
+                    config.update({
+                        web: {
                             listenPort: conflict.port,
                             publicBaseUrl: `http://127.0.0.1:${conflict.port}`,
                         },
@@ -77,8 +77,8 @@ export async function runTestspaceUpdateSmoke(runtimeDirectory = process.env.XDG
                 current.listenPort !== original.listenPort ||
                 current.publicBaseUrl !== original.publicBaseUrl
             ) {
-                await config.updateWeb({
-                    patch: {
+                await config.update({
+                    web: {
                         listenPort: original.listenPort,
                         publicBaseUrl: original.publicBaseUrl,
                     },

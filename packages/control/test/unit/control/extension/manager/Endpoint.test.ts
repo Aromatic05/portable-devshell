@@ -326,10 +326,20 @@ test("Extension routes expose management reads without command or generic RPC su
     const events: string[] = [];
     const module = createExtensionControlObject(port(events));
 
-    assert.equal(
-        module.definition.methods.some((candidate) => candidate.name === "command"),
-        false,
-    );
+    for (const removed of [
+        "command",
+        "tuiPage",
+        "tuiPages",
+        "webApplications",
+        "webPage",
+        "webPages",
+    ]) {
+        assert.equal(
+            module.definition.methods.some((candidate) => candidate.name === removed),
+            false,
+            `/extensions should not expose ${removed}`,
+        );
+    }
     assert.deepEqual(
         await operation(module, "list").handle(
             { id: "1", name: "list" },

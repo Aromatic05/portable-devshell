@@ -3,8 +3,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde_json::json;
+
 use crate::capability::rpc::error::RpcError;
 use crate::capability::rpc::request::{RpcOwner, RpcRequestContext};
+use crate::capability::terminal::TerminalManager;
 
 pub const DEFAULT_OPERATION_LEASE_TTL_MS: u64 = 30_000;
 const MAX_LEASE_TTL_MS: u64 = 24 * 60 * 60 * 1000;
@@ -74,6 +77,19 @@ struct LeaseState {
 }
 
 impl LeaseState {
+    fn expire_lease(&mut self, lease_id: &str) -> Vec<CleanupFn> {
+        let cbs = self
+            .active
+            .remove(lease_id)
+            .map(|mut e| {
+                e.revoked = true;
+                e.on_expire.into_iter().map(|(_, cb)| cb).collect()
+            })
+            .unwrap_or_default();
+        self.revoked_or_expired.insert(lease_id.to_string());
+        cbs
+    }
+
     fn drain_expired(&mut self, now: Instant) -> Vec<CleanupFn> {
         let ids: Vec<String> = self
             .active
@@ -82,11 +98,7 @@ impl LeaseState {
             .collect();
         let mut cbs = Vec::new();
         for id in ids {
-            if let Some(mut e) = self.active.remove(&id) {
-                e.revoked = true;
-                cbs.extend(e.on_expire.into_iter().map(|(_, cb)| cb));
-                self.revoked_or_expired.insert(id);
-            }
+            cbs.extend(self.expire_lease(&id));
         }
         cbs
     }
@@ -99,10 +111,18 @@ struct LeaseInner {
 }
 pub struct OperationLeaseRegistry {
     inner: Arc<LeaseInner>,
+    terminals: Option<TerminalManager>,
 }
 
 impl OperationLeaseRegistry {
     pub fn new(shutdown: Arc<AtomicBool>) -> Arc<Self> {
+        Self::start(shutdown, None)
+    }
+
+    pub(crate) fn start(
+        shutdown: Arc<AtomicBool>,
+        terminals: Option<TerminalManager>,
+    ) -> Arc<Self> {
         let inner = Arc::new(LeaseInner {
             state: Mutex::new(LeaseState::default()),
             wake: Condvar::new(),
@@ -110,7 +130,7 @@ impl OperationLeaseRegistry {
         });
         let bg = Arc::clone(&inner);
         std::thread::spawn(move || reaper_loop(bg));
-        Arc::new(Self { inner })
+        Arc::new(Self { inner, terminals })
     }
     pub fn shutdown(&self) {
         let _guard = self.inner.state.lock();
@@ -119,6 +139,18 @@ impl OperationLeaseRegistry {
     }
     fn lock(&self) -> Result<MutexGuard<'_, LeaseState>, RpcError> {
         self.inner.state.lock().map_err(|_| poison_error())
+    }
+
+    fn expire_local(&self, lease_id: &str) {
+        let cbs = match self.inner.state.lock() {
+            Ok(mut s) => {
+                let cbs = s.expire_lease(lease_id);
+                self.inner.wake.notify_one();
+                cbs
+            }
+            Err(_) => return,
+        };
+        run_callbacks(cbs);
     }
 
     fn with_live<T>(
@@ -146,12 +178,8 @@ impl OperationLeaseRegistry {
                 .get(lease_id)
                 .is_some_and(|e| e.revoked || now >= e.expires_at)
             {
-                let cbs = s
-                    .active
-                    .remove(lease_id)
-                    .map(|e| e.on_expire.into_iter().map(|(_, cb)| cb).collect())
-                    .unwrap_or_default();
-                s.revoked_or_expired.insert(lease_id.to_string());
+                let cbs = s.expire_lease(lease_id);
+                self.inner.wake.notify_one();
                 cbs
             } else if s
                 .active
@@ -165,6 +193,116 @@ impl OperationLeaseRegistry {
         };
         run_callbacks(expired);
         Err(expired_error())
+    }
+
+    // A lease can span both registries. Prepare state under lock, run Host IPC
+    // without holding the mutex, then commit or roll back under a fresh lock.
+    pub fn spawn_terminal<T>(
+        &self,
+        id: &str,
+        ttl_ms: u64,
+        owner: Option<&RpcOwner>,
+        spawn: impl FnOnce(u64) -> Result<T, RpcError>,
+    ) -> Result<T, RpcError> {
+        let effective_ttl = self.with_live(id, ttl_ms, owner, |s, now, ttl_ms| {
+            Ok(s.active.get(id).map_or(ttl_ms, |entry| {
+                ttl_ms.max(entry.expires_at.duration_since(now).as_millis() as u64)
+            }))
+        })?;
+        let result = match spawn(effective_ttl) {
+            Ok(result) => result,
+            Err(err) => {
+                if err.code == "worker.leaseExpired" {
+                    self.expire_local(id);
+                }
+                return Err(err);
+            }
+        };
+        match self.with_live(id, effective_ttl, owner, |s, now, effective_ttl| {
+            if let Some(entry) = s.active.get_mut(id) {
+                let deadline = now + Duration::from_millis(effective_ttl);
+                if deadline > entry.expires_at {
+                    entry.expires_at = deadline;
+                    self.inner.wake.notify_one();
+                }
+            }
+            Ok(())
+        }) {
+            Ok(()) => Ok(result),
+            Err(err) => {
+                if err.code == "worker.leaseExpired"
+                    && let Some(manager) = self.terminals.clone()
+                {
+                    let _ = Self::revoke_terminals(&manager, id, owner);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    pub fn update_terminal_lease(
+        &self,
+        id: &str,
+        ttl_ms: u64,
+        owner: Option<&RpcOwner>,
+        extend: bool,
+    ) -> Result<Option<u64>, RpcError> {
+        self.with_live(id, ttl_ms, owner, |s, now, ttl_ms| {
+            let Some(entry) = s.active.get_mut(id) else {
+                return Ok(None);
+            };
+            let deadline = now + Duration::from_millis(ttl_ms);
+            entry.expires_at = if extend {
+                entry.expires_at.max(deadline)
+            } else {
+                deadline
+            };
+            self.inner.wake.notify_one();
+            Ok(Some(entry.expires_at.duration_since(now).as_millis() as u64))
+        })
+    }
+
+    fn sync_terminals(
+        &self,
+        manager: &TerminalManager,
+        id: &str,
+        ttl_ms: u64,
+        owner: Option<&RpcOwner>,
+        extend: bool,
+    ) -> Result<Option<u64>, RpcError> {
+        let result = manager
+            .lease_rpc::<serde_json::Value>(
+                "process.v1.terminalLeaseUpdate",
+                json!({
+                    "lease": { "leaseId": id, "ttlMs": ttl_ms, "owner": owner },
+                    "extend": extend,
+                }),
+            )
+            .map(|value| {
+                value.and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.get("remainingMs").and_then(serde_json::Value::as_u64))
+                })
+            });
+        if let Err(ref err) = result
+            && err.code == "worker.leaseExpired"
+        {
+            self.expire_local(id);
+        }
+        result
+    }
+
+    fn revoke_terminals(
+        manager: &TerminalManager,
+        lease_id: &str,
+        owner: Option<&RpcOwner>,
+    ) -> Result<bool, RpcError> {
+        Ok(manager
+            .lease_rpc(
+                "process.v1.terminalLeaseRevoke",
+                json!({ "leaseId": lease_id, "owner": owner }),
+            )?
+            .unwrap_or(false))
     }
 
     pub fn ensure_registerable(
@@ -183,10 +321,16 @@ impl OperationLeaseRegistry {
         owner: Option<&RpcOwner>,
         on_expire: impl FnOnce() + Send + 'static,
     ) -> Result<u64, RpcError> {
-        self.with_live(lease_id, ttl_ms, owner, |s, now, ttl_ms| {
+        let shared = if let Some(manager) = self.terminals.clone() {
+            let ttl_ms = self.with_live(lease_id, ttl_ms, owner, |_, _, ttl_ms| Ok(ttl_ms))?;
+            self.sync_terminals(&manager, lease_id, ttl_ms, owner, true)?
+        } else {
+            None
+        };
+        let result = self.with_live(lease_id, ttl_ms, owner, |s, now, ttl_ms| {
             s.next_registration_id = s.next_registration_id.wrapping_add(1).max(1);
             let reg_id = s.next_registration_id;
-            let candidate = now + Duration::from_millis(ttl_ms);
+            let candidate = now + Duration::from_millis(shared.unwrap_or(ttl_ms));
             if let Some(entry) = s.active.get_mut(lease_id) {
                 entry.on_expire.push((reg_id, Box::new(on_expire)));
                 if candidate > entry.expires_at {
@@ -206,7 +350,15 @@ impl OperationLeaseRegistry {
                 self.inner.wake.notify_one();
             }
             Ok(reg_id)
-        })
+        });
+        if let Err(ref err) = result
+            && err.code == "worker.leaseExpired"
+            && shared.is_some()
+            && let Some(manager) = self.terminals.clone()
+        {
+            let _ = Self::revoke_terminals(&manager, lease_id, owner);
+        }
+        result
     }
 
     pub fn renew(
@@ -215,32 +367,70 @@ impl OperationLeaseRegistry {
         ttl_ms: u64,
         owner: Option<&RpcOwner>,
     ) -> Result<u64, RpcError> {
-        self.with_live(lease_id, ttl_ms, owner, |s, now, ttl_ms| {
-            let entry = s.active.get_mut(lease_id).ok_or_else(expired_error)?;
-            entry.expires_at = now + Duration::from_millis(ttl_ms);
-            self.inner.wake.notify_one();
+        let hosted = if let Some(manager) = self.terminals.clone() {
+            let ttl_ms = self.with_live(lease_id, ttl_ms, owner, |_, _, ttl_ms| Ok(ttl_ms))?;
+            self.sync_terminals(&manager, lease_id, ttl_ms, owner, false)?
+        } else {
+            None
+        };
+        let result = self.with_live(lease_id, ttl_ms, owner, |s, now, ttl_ms| {
+            if let Some(entry) = s.active.get_mut(lease_id) {
+                entry.expires_at = now + Duration::from_millis(ttl_ms);
+                self.inner.wake.notify_one();
+            } else if hosted.is_none() {
+                return Err(expired_error());
+            }
             Ok(now_ms().saturating_add(ttl_ms))
-        })
+        });
+        if let Err(ref err) = result
+            && err.code == "worker.leaseExpired"
+            && hosted.is_some()
+            && let Some(manager) = self.terminals.clone()
+        {
+            let _ = Self::revoke_terminals(&manager, lease_id, owner);
+        }
+        result
     }
 
     pub fn revoke(&self, lease_id: &str, owner: Option<&RpcOwner>) -> Result<bool, RpcError> {
         validate_lease_id(lease_id)?;
-        let cbs = {
+        let (local_revoked, cbs) = {
             let mut s = self.lock()?;
-            let Some(entry) = s.active.get(lease_id) else {
-                return Ok(false);
-            };
-            if entry.owner.as_ref() != owner {
+            if s.active
+                .get(lease_id)
+                .is_some_and(|e| e.owner.as_ref() != owner)
+            {
                 return Err(permission_denied_error());
             }
-            let mut entry = s.active.remove(lease_id).expect("checked active lease");
-            entry.revoked = true;
-            s.revoked_or_expired.insert(lease_id.to_string());
-            self.inner.wake.notify_one();
-            entry.on_expire.into_iter().map(|(_, cb)| cb).collect()
+            if let Some(mut entry) = s.active.remove(lease_id) {
+                entry.revoked = true;
+                s.revoked_or_expired.insert(lease_id.to_string());
+                self.inner.wake.notify_one();
+                (
+                    true,
+                    entry.on_expire.into_iter().map(|(_, cb)| cb).collect(),
+                )
+            } else {
+                (false, Vec::new())
+            }
         };
         run_callbacks(cbs);
-        Ok(true)
+        let hosted = match self.terminals.clone() {
+            Some(manager) => match Self::revoke_terminals(&manager, lease_id, owner) {
+                Ok(hosted) => hosted,
+                Err(err) => {
+                    if err.code != "permission_denied" {
+                        self.expire_local(lease_id);
+                    }
+                    return Err(err);
+                }
+            },
+            None => false,
+        };
+        if hosted {
+            self.expire_local(lease_id);
+        }
+        Ok(local_revoked || hosted)
     }
 
     pub fn is_valid(&self, lease_id: &str, owner: Option<&RpcOwner>) -> bool {

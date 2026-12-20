@@ -1,4 +1,8 @@
-import { createObjectTransport, openObjectEventStream } from "../../client/Object.js";
+import {
+    bindObjectPath,
+    createObjectTransport,
+    openObjectEventStream,
+} from "../../client/Object.js";
 import type { EventStreamPort } from "../../client/Stream.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import type { JsonValue } from "../../types/Json.js";
@@ -43,20 +47,25 @@ export interface ArtifactTransport {
 export const createArtifactTransport = (endpoint: Endpoint): ArtifactTransport =>
     createObjectTransport<ArtifactTransport>(
         endpoint,
-        "/artifacts",
+        "/extensions/artifact",
         {
             cancelTransfer: "transferId",
-            getTransfer: "transferId",
             readImage: "imageRef",
-            revokeShare: "shareId",
             snapshot: "none",
         },
         (obj) => ({
             createShare: (defaultInstance, input, signal) =>
-                obj.invoke("createShare", { ...input, defaultInstance }, { signal }),
+                obj.invoke("share", { ...input, defaultInstance }, { signal }),
+            getTransfer: (transferId) => obj.invoke("transferStatus", { transferId }),
+            revokeShare: (shareId, signal) => obj.invoke("revoke", { shareId }, { signal }),
             startTransfer: (defaultInstance, input, signal) =>
-                obj.invoke("startTransfer", { ...input, defaultInstance }, { signal }),
-            subscribe: (fromSeq) => openObjectEventStream(obj, { fromSeq }, readArtifactEvent),
+                obj.invoke("transfer", { ...input, defaultInstance }, { signal }),
+            subscribe: (fromSeq) =>
+                openObjectEventStream(
+                    bindObjectPath(endpoint, "/extensions/artifact/events"),
+                    { fromSeq },
+                    readArtifactEvent,
+                ),
             viewImage: (defaultInstance, input) =>
                 obj.invoke("viewImage", { ...input, defaultInstance }),
         }),

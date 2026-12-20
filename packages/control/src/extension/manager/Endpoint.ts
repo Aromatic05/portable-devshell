@@ -14,13 +14,7 @@ import {
 } from "@portable-devshell/shared";
 
 import { installOfficialExtensionInControl, requireRecord } from "./CatalogInstall.js";
-import type {
-    CliCommandPort,
-    ExtensionControlPort,
-    TuiPagePort,
-    WebApplicationCatalogPort,
-    WebPagePort,
-} from "../Api.js";
+import type { CliCommandPort, ExtensionControlPort } from "../Api.js";
 import type { InstanceRegistry } from "../../instance/Api.js";
 import type { ObjectRegistry } from "../../object/Api.js";
 import { attachObjectChangeStream } from "../../object/Public.js";
@@ -35,9 +29,6 @@ export function createExtensionControlObject(
         instances?: InstanceRegistry;
         objectRegistry?: ObjectRegistry;
         snapshot?: (context: ControlPortContext) => Promise<ExtensionSnapshot>;
-        tuiPages?: TuiPagePort;
-        webApplications?: WebApplicationCatalogPort;
-        webPages?: WebPagePort;
     },
 ): ControlObjectSpec {
     const revisioned = () => {
@@ -50,39 +41,6 @@ export function createExtensionControlObject(
             "Extension change stream is not configured.",
         );
         return { objectRegistry, snapshot };
-    };
-    const requirePeer = (context: ControlObjectInvocationContext, peer: "tui" | "web"): void => {
-        if (context.portContext?.peer === peer) return;
-        throw createRemoteError({
-            code: controlErrorCodes.extensionAccessDenied,
-            message: `${peer.toUpperCase()} page access is available only to ${peer.toUpperCase()} clients.`,
-            retryable: false,
-        });
-    };
-    const readPageCall = (
-        payload: JsonValue | undefined,
-        idKey: "itemId" | "rowId",
-        label: string,
-    ) => {
-        const rec = readRecord(payload, label);
-        const pageId = Input.string(rec.pageId, `${label} pageId`, undefined, invalid);
-        if (rec.kind === "read") return { pageId, request: { kind: "read" as const } };
-        if (rec.kind === "action") {
-            const actionId = Input.string(rec.actionId, `${label} actionId`, undefined, invalid);
-            const targetId =
-                rec[idKey] === undefined
-                    ? undefined
-                    : Input.string(rec[idKey], `${label} ${idKey}`, undefined, invalid);
-            return {
-                pageId,
-                request: {
-                    actionId,
-                    kind: "action" as const,
-                    ...(targetId === undefined ? {} : { [idKey]: targetId }),
-                },
-            };
-        }
-        throw invalid(`${label} kind must be read or action.`);
     };
     return ControlObject.define({
         objectId: "/extensions",
@@ -162,53 +120,6 @@ export function createExtensionControlObject(
                         context.portContext ?? ({ signal: context.signal } as ControlPortContext),
                     )) as unknown as JsonValue,
             ),
-            tuiPage: ControlObject.ownerWrite(async (input, context) => {
-                requirePeer(context, "tui");
-                const tuiPages = requirePort(control?.tuiPages, "TUI pages are not available.");
-                const call = readPageCall(input, "itemId", "tui.page");
-                return (await tuiPages.invoke(
-                    call.pageId,
-                    call.request as Parameters<TuiPagePort["invoke"]>[1],
-                    {
-                        localOwner: isOwnerControlSubject(context.portContext?.subject),
-                        requestId: context.portContext?.requestId ?? "object-internal",
-                        signal: context.signal,
-                    },
-                )) as unknown as JsonValue;
-            }),
-            tuiPages: ControlObject.ownerRead((_input, context) => {
-                requirePeer(context, "tui");
-                return [
-                    ...requirePort(control?.tuiPages, "TUI pages are not available.").list(),
-                ] as unknown as JsonValue;
-            }),
-            webApplications: ControlObject.ownerRead((_input, context) => {
-                requirePeer(context, "web");
-                return [
-                    ...requirePort(
-                        control?.webApplications,
-                        "Web applications are not available.",
-                    ).list(),
-                ] as unknown as JsonValue;
-            }),
-            webPage: ControlObject.ownerWrite(async (input, context) => {
-                requirePeer(context, "web");
-                const webPages = requirePort(control?.webPages, "Web pages are not available.");
-                const call = readPageCall(input, "rowId", "web.page");
-                return (await webPages.invoke(
-                    call.pageId,
-                    call.request as Parameters<WebPagePort["invoke"]>[1],
-                    {
-                        localOwner: isOwnerControlSubject(context.portContext?.subject),
-                        requestId: context.portContext?.requestId ?? "object-internal",
-                        signal: context.signal,
-                    },
-                )) as unknown as JsonValue;
-            }),
-            webPages: ControlObject.ownerRead((_input, context) => {
-                requirePeer(context, "web");
-                return [...(control?.webPages?.list() ?? [])] as unknown as JsonValue;
-            }),
         },
         subscribe: (stream, request) => {
             const value = readRecord(request.payload, "extension.subscribe");
@@ -233,56 +144,6 @@ export function createExtensionControlObject(
                 }),
             );
         },
-        extraDefinitions: [
-            {
-                definition: {
-                    id: "extension.node",
-                    kind: "control",
-                    methods: [
-                        { maintenanceWhenDisabled: true, name: "get", visibility: "owner" },
-                        {
-                            maintenanceWhenDisabled: true,
-                            mutating: true,
-                            name: "enable",
-                            visibility: "owner",
-                        },
-                        { mutating: true, name: "disable", visibility: "owner" },
-                        { mutating: true, name: "reload", visibility: "owner" },
-                        {
-                            maintenanceWhenDisabled: true,
-                            mutating: true,
-                            name: "remove",
-                            visibility: "owner",
-                        },
-                    ],
-                    scope: "control",
-                },
-                handler: async (handle, method, input, context) => {
-                    const id = handle.path.slice("/extensions/".length);
-                    if (method === "get")
-                        return (await requireRecord(port, id)) as unknown as JsonValue;
-                    requireLifecycleManagement(context);
-                    if (method === "enable") {
-                        await port.enable(id);
-                        return (await requireRecord(port, id)) as unknown as JsonValue;
-                    }
-                    if (method === "disable") {
-                        const cascade = Input.isRecord(input) && input.cascade === true;
-                        await port.disable(id, cascade ? { cascade: true } : undefined);
-                        return (await requireRecord(port, id)) as unknown as JsonValue;
-                    }
-                    if (method === "reload") {
-                        await port.reload(id);
-                        return (await requireRecord(port, id)) as unknown as JsonValue;
-                    }
-                    if (method === "remove") {
-                        const purge = Input.isRecord(input) && input.purge === true;
-                        return (await port.remove(id, purge)) as unknown as JsonValue;
-                    }
-                    throw invalid(`Unsupported extension node method: ${method}`);
-                },
-            },
-        ],
     });
 }
 

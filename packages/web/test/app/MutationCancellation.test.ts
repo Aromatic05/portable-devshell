@@ -55,7 +55,7 @@ function recordWrites(server: Endpoint, writes: string[]) {
             const { path, method } = payload as { path: string; method: string };
             if (path === "/control/server" && method === "status")
                 return { instanceCount: 1, ok: true };
-            if (path === "/extensions/comment/capabilities/message" && method === "preferences")
+            if (path === "/extensions/comment/message" && method === "preferences")
                 return createEmptyMessagePreferences();
             writes.push(`${path}:${method}`);
             return {};
@@ -164,7 +164,7 @@ it("an already accepted queue timeout remains unknown and never replays", async 
             if ((payload as { method: string }).method === "status")
                 return { instanceCount: 1, ok: true };
             expect(payload).toMatchObject({
-                path: "/extensions/comment/capabilities/message",
+                path: "/extensions/comment/message",
                 method: "queueContextMessage",
             });
             writes++;
@@ -199,8 +199,8 @@ for (const replacement of [false, true]) {
             reply = deferred<unknown>();
         const catalog = new Rpc(server.bind("object", "@control"), {
             invoke: async (payload) => {
-                const { method } = payload as { method: string };
-                if (method === "snapshotInstances") {
+                const { method, path } = payload as { method: string; path: string };
+                if (path === "/instances" && method === "snapshot") {
                     return {
                         revision,
                         instances: [
@@ -209,7 +209,7 @@ for (const replacement of [false, true]) {
                         ],
                     };
                 }
-                if (method === "deleteInstance") {
+                if (path === "/instances" && method === "delete") {
                     entered.resolve();
                     return (await reply.promise) as never;
                 }
@@ -289,8 +289,8 @@ it("normal delete releases all old projections through the catalog and leaves be
     let deleted = false;
     const rpc = new Rpc(server.bind("object", "@control"), {
         invoke: (payload) => {
-            const { method } = payload as { method: string };
-            if (method === "snapshotInstances") {
+            const { method, path } = payload as { method: string; path: string };
+            if (path === "/instances" && method === "snapshot") {
                 return {
                     revision: deleted ? 2 : 1,
                     instances: [
@@ -299,7 +299,7 @@ it("normal delete releases all old projections through the catalog and leaves be
                     ],
                 };
             }
-            if (method === "deleteInstance") {
+            if (path === "/instances" && method === "delete") {
                 deleted = true;
                 return {};
             }

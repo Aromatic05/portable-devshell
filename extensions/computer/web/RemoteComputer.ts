@@ -35,7 +35,7 @@ export class RemoteComputer {
             ),
     });
     private readonly port = createPortClient(this.server.endpoint, "@control", "object");
-    private readonly viewerPath = "/extensions/computer/capabilities/computer-viewer";
+    private readonly viewerPath = "/extensions/computer/computer-viewer";
     private subscription?: AbortController;
     private peerConnection?: RTCPeerConnection;
     private webrtcViewer?: { instance: string; viewerId: string };

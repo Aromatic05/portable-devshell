@@ -49,6 +49,7 @@ function createCapCodeProvider(
     opts: {
         instances?: readonly { readonly id: string; readonly name: string }[];
         isExtensionEnabled?: (instance: string, extensionId: string) => boolean;
+        remoteAcl?: readonly string[];
     } = {},
 ): { provider: CodeObjectProvider; sync: () => void } {
     const core = createObjectCore();
@@ -62,7 +63,7 @@ function createCapCodeProvider(
             id: inst.id,
             name: inst.name,
             provider: "local",
-            remoteAcl: [],
+            remoteAcl: opts.remoteAcl ?? [],
             status: "active",
         });
     }
@@ -92,7 +93,7 @@ function createCapCodeProvider(
                 }
             } else {
                 core.registry.upsertControlObject(
-                    `/extensions/${reg.extensionId}/capabilities/${decl.id}`,
+                    `/extensions/${reg.extensionId}/${decl.id}`,
                     def.id,
                     "active",
                 );
@@ -424,7 +425,10 @@ test("CodeExtensionObjectService.owns respects targetInstance, ToolCallRegistry 
     const isExtensionEnabled = (inst: string, extId: string) =>
         extId === "demo-ext" ? (enabledByInstance.get(inst) ?? true) : true;
 
-    const codeService = createCapCodeProvider(host, { isExtensionEnabled }).provider;
+    const codeService = createCapCodeProvider(host, {
+        isExtensionEnabled,
+        remoteAcl: ["box-b"],
+    }).provider;
     const principal = {
         audience: "model" as const,
         instance: "box-a",
@@ -525,9 +529,9 @@ test("Code Mode requiresWorkspace overrides (direct + instance handle), async ho
             },
             {
                 binding: {
-                    invoke: () => {
+                    invoke: (_method: string, _input: unknown, ctx: { workspace?: string }) => {
                         bindingCalls.push("wshandle.status");
-                        return { ok: true };
+                        return ctx.workspace ?? null;
                     },
                     invokeHandle: (
                         _h: string,
@@ -577,7 +581,10 @@ test("Code Mode requiresWorkspace overrides (direct + instance handle), async ho
         invoke: async () => ({}),
     };
     const isExtensionEnabled = () => enabled;
-    const codeService = createCapCodeProvider(host, { isExtensionEnabled }).provider;
+    const codeService = createCapCodeProvider(host, {
+        isExtensionEnabled,
+        remoteAcl: ["box-b"],
+    }).provider;
     const code = new CodeService({ providers: [codeService, instProvider] });
     const noWs = {
         audience: "native" as const,
@@ -640,6 +647,26 @@ test("Code Mode requiresWorkspace overrides (direct + instance handle), async ho
                 tc.expect,
             );
     }
+
+    for (const principal of [
+        withWs,
+        { ...withWs, audience: "model" as const, localOwner: false },
+    ]) {
+        const result = await code.eval(
+            {
+                source: "return [await devshell.wshandle.status(), (await devshell.wshandle({}).wsOp()).workspace];",
+            },
+            { principal },
+        );
+        assert.deepEqual(result.value, ["/ws", "/ws"]);
+    }
+    const selected = await code.eval(
+        {
+            source: 'return await devshell.instance({ name: "box-b", workspace: "/selected" }).wshandle.status();',
+        },
+        { principal: withWs },
+    );
+    assert.equal(selected.value, "/selected");
 
     bindingCalls.length = 0;
     pauseAcquire = true;
@@ -792,7 +819,7 @@ test("overlapping capability generations keep their own handle IDs, help descrip
         };
     };
     let active = makeGen("old", "Read from old generation.");
-    const { provider } = createCapCodeProvider({
+    const { provider, sync } = createCapCodeProvider({
         acquireRegistration: async () => ({
             extensionId: "sessions",
             lease: active.lease,
@@ -810,6 +837,7 @@ test("overlapping capability generations keep their own handle IDs, help descrip
     );
     await paused.promise;
     active = makeGen("new", "Read from new generation.");
+    sync();
     assert.deepEqual(
         (
             await code.eval(
@@ -835,6 +863,52 @@ test("overlapping capability generations keep their own handle IDs, help descrip
         "close old:1",
         "release old",
     ]);
+});
+
+test("losing callability during open revokes invocation but still closes the original handle", async () => {
+    const events: string[] = [];
+    const base = {
+        id: "session",
+        methods: [{ name: "status", summary: "Status." }],
+        scopeLevel: "control" as const,
+        summary: "Sessions.",
+    };
+    let declaration = defineCapabilityObject({
+        ...base,
+        callable: true,
+        handleMethods: [{ name: "read", summary: "Read." }],
+    }).descriptor;
+    const binding = {
+        closeHandle: (id: string) => events.push(`close ${id}`),
+        invokeHandle: () => events.push("invoke"),
+        openHandle: () => {
+            declaration = defineCapabilityObject(base).descriptor;
+            sync();
+            return "1";
+        },
+    };
+    const host = createMockHost(
+        () => [
+            {
+                binding,
+                declaration,
+                extensionId: "sessions",
+                id: base.id,
+                pointId: capabilityObjects.id,
+            },
+        ],
+        { onLeaseRelease: () => events.push("release") },
+    );
+    const { provider, sync } = createCapCodeProvider(host);
+    const code = new CodeService({ providers: [provider] });
+    await assert.rejects(
+        code.eval(
+            { source: "return await devshell.session().read();" },
+            { principal: { audience: "native", localOwner: true, requestId: "test" } },
+        ),
+        /is not active/u,
+    );
+    assert.deepEqual(events, ["close 1", "release"]);
 });
 
 test("capabilityObjectsSandboxCodec bridges invocation.io stdin/stdout/stderr/requestInput and omits io when absent", async () => {
@@ -992,17 +1066,17 @@ test("ExtensionObjectCapabilityControl enforces extId, method, visibility, enabl
     });
     assert.deepEqual(
         [
-            await ctrl.has("/extensions/wrong/capabilities/sec", "read"),
-            await ctrl.has("/extensions/prov/capabilities/sec", "read"),
+            await ctrl.has("/extensions/wrong/sec", "read"),
+            await ctrl.has("/extensions/prov/sec", "read"),
         ],
         [false, true],
     );
     await assert.rejects(
-        () => ctrl.invoke({ method: "read", path: "/extensions/wrong/capabilities/sec" }),
+        () => ctrl.invoke({ method: "read", path: "/extensions/wrong/sec" }),
         /unavailable/iu,
     );
     await assert.rejects(
-        () => ctrl.invoke({ method: "missing", path: "/extensions/prov/capabilities/sec" }),
+        () => ctrl.invoke({ method: "missing", path: "/extensions/prov/sec" }),
         hasCode(controlErrorCodes.invalidTarget),
     );
     await assert.rejects(

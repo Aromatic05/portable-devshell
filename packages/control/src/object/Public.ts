@@ -26,7 +26,7 @@ import {
 } from "./route/Providers.js";
 import { CodeService } from "./sandbox/Eval.js";
 import { createCodeTargetRouting } from "./sandbox/TargetRouting.js";
-import type { ObjectAuthAuditEvent, ObjectDefinition, ObjectMethodDescriptor } from "./Types.js";
+import type { ObjectAuthAuditEvent, ObjectDefinition } from "./Types.js";
 
 export {
     CONTROL_ROOT_UUID,
@@ -49,28 +49,17 @@ export { createCodeRouteModule } from "./route/CodeRoute.js";
 export { installCodeTools } from "./sandbox/Tool.js";
 export { buildCapabilityObjectDefinition, parseWorkerMethod } from "./route/Providers.js";
 
+export const extensionCapabilityObjectPath = (extensionId: string, capabilityId: string): string =>
+    capabilityId === extensionId
+        ? `/extensions/${extensionId}`
+        : `/extensions/${extensionId}/${capabilityId}`;
+
 const m = (
     name: string,
-    visibility: ObjectMethodDescriptor["visibility"],
+    visibility: import("./Types.js").ObjectMethodDescriptor["visibility"],
     mutating?: boolean,
-): ObjectMethodDescriptor =>
+): import("./Types.js").ObjectMethodDescriptor =>
     Object.freeze(mutating ? { mutating, name, visibility } : { name, visibility });
-
-export const CONTROL_INSTANCES_CALLER_METHODS: readonly ObjectMethodDescriptor[] = Object.freeze(
-    (
-        [
-            ["create", true],
-            ["delete", true],
-            ["disable", true],
-            ["enable", true],
-            ["list", false],
-            ["logs", false],
-            ["rename", true],
-            ["status", false],
-            ["update", true],
-        ] as const
-    ).map(([name, mut]) => m(name, "caller", mut)),
-);
 
 export const BUILTIN_CONTEXT_DEFINITION: ObjectDefinition = Object.freeze({
     id: "context",
@@ -161,8 +150,6 @@ export function createCodeRuntime(options: {
             contexts: options.contexts,
             endpoint: options.endpoint,
             extensionControl: options.extensionControl,
-            instanceCreate: options.instanceCreate,
-            instanceEditor: options.instanceEditor,
             instances: options.instances,
             ...(options.objectCore === undefined ? {} : { objectCore: options.objectCore }),
             targets,

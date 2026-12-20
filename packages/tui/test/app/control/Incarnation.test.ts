@@ -16,6 +16,7 @@ import { TuiAppStore } from "../../../src/state/store/App.ts";
 import { TuiRuntimeExecutionOperations } from "../../../src/app/operation/Execution.ts";
 import { TuiDomainSession } from "../../../src/app/control/Client.ts";
 import { TuiDomainReader } from "../../../src/app/control/Reader.ts";
+import { TuiRouteDataLoader } from "../../../src/app/control/Route.ts";
 import { refreshTuiAudit } from "../../../src/app/control/Refresh.ts";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -41,8 +42,7 @@ function harness() {
                 if (path === "/control/server" && method === "status") {
                     return { instanceCount: 2, ok: true };
                 }
-                if (path !== "/extensions/comment/capabilities/message")
-                    throw new Error(`Unexpected ${path}`);
+                if (path !== "/extensions/comment/message") throw new Error(`Unexpected ${path}`);
                 const { instance } = (payload as { input: { instance: string } }).input;
                 const key = `${instance}:message:${method}`;
                 started.add(key);
@@ -89,7 +89,7 @@ function harness() {
             return client;
         },
     });
-    domains.instanceTransport.snapshotInstances = async () => {
+    domains.instanceTransport.snapshot = async () => {
         await catalogGate?.promise;
         if (catalogError !== undefined) throw catalogError;
         const envelope: InstanceListEnvelope = {
@@ -111,7 +111,7 @@ function harness() {
         };
         return envelope;
     };
-    domains.instanceTransport.subscribeInstances = async () => ({
+    domains.instanceTransport.subscribe = async () => ({
         next: async () => await new Promise<never>(() => {}),
         close() {},
     });
@@ -452,6 +452,32 @@ for (const method of ["load", "reconnect"] as const) {
         assert.equal(connect.mock.callCount(), 0);
     });
 }
+test("global Audit keeps disabled instances in the catalog without opening their RPCs", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    const domains = h.domains;
+    const snapshot = domains.instanceTransport.snapshot;
+    domains.instanceTransport.snapshot = async () => {
+        const catalog = await snapshot();
+        const beta = catalog.instances.find(({ name }) => name === "beta")!;
+        beta.enabled = false;
+        delete beta.incarnation;
+        return catalog;
+    };
+    t.mock.method(domains.context, "refresh", async () => {});
+    const loader = new TuiRouteDataLoader({ domains, store: new TuiAppStore() });
+    await loader.enter({ route: { page: "audit", view: "contexts" }, signal: t.signal });
+    assert.deepEqual(
+        domains.instances.state.instances.map(({ name }) => name),
+        ["alpha", "beta"],
+    );
+    assert.equal(h.started.has("alpha:process:readLogs"), true);
+    assert.deepEqual(
+        [...h.started].filter((key) => key.startsWith("beta:")),
+        [],
+    );
+});
+
 test("Audit load released by catalog replacement cannot revive old logs", async (t) => {
     const h = harness();
     t.after(() => h.close());

@@ -13,6 +13,7 @@ import {
     createDefaultControlConfig,
     createExtensionRuntimeTransport,
     createServerTransport,
+    createTuiPageTransport,
 } from "@portable-devshell/shared";
 import { Control } from "../../../src/Control.ts";
 import { ControlFactory } from "../../../src/Factory.ts";
@@ -65,7 +66,17 @@ test(
             endpoints.push(endpoint);
             const server = createServerTransport(endpoint, { clientKind: "cli" });
             await server.hello();
-            return { remote: createExtensionRuntimeTransport(endpoint), server };
+            const pageEndpoint = new Endpoint({
+                connectChannel: (signal) => LocalChannel.connect(control.socketPath, { signal }),
+            });
+            endpoints.push(pageEndpoint);
+            const tuiServer = createServerTransport(pageEndpoint, { clientKind: "tui" });
+            await tuiServer.hello();
+            return {
+                remote: createExtensionRuntimeTransport(endpoint),
+                server,
+                tui: createTuiPageTransport(pageEndpoint),
+            };
         }
         async function source(
             version: string,
@@ -106,7 +117,7 @@ test(
             return directory;
         }
         await control.start();
-        const { remote, server } = await connect();
+        const { remote, server, tui } = await connect();
         const status = await server.status();
         assert.equal("ready" in status && status.ready, true);
         const empty = await remote.snapshot();
@@ -115,7 +126,7 @@ test(
         assert.equal(first.state, "active");
         const before = await remote.snapshot();
         assert.equal(before.extensions[0]?.activeGeneration, first.activeGeneration);
-        assert.deepEqual(before.tuiPages, [
+        assert.deepEqual(await tui.pages(), [
             { extensionId: "manager-probe", id: "manager-page", title: "1.0.0" },
         ]);
         assert.ok(before.revision > empty.revision);
@@ -127,7 +138,7 @@ test(
         const updated = await remote.snapshot();
         assert.notEqual(second.activeGeneration, first.activeGeneration);
         assert.equal(updated.extensions[0]?.activeGeneration, second.activeGeneration);
-        assert.equal(updated.tuiPages[0]?.title, "2.0.0");
+        assert.equal((await tui.pages())[0]?.title, "2.0.0");
         assert.deepEqual(await next, {
             kind: "event",
             event: { extensionIds: ["manager-probe"], revision: updated.revision },
@@ -136,7 +147,7 @@ test(
         await remote.disable("manager-probe");
         const disabled = await remote.snapshot();
         assert.equal(disabled.extensions[0]?.enabled, false);
-        assert.deepEqual(disabled.tuiPages, []);
+        assert.deepEqual(await tui.pages(), []);
         assert.deepEqual(await stream.next(), {
             kind: "event",
             event: { extensionIds: ["manager-probe"], revision: disabled.revision },

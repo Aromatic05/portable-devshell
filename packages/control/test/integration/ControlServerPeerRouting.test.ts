@@ -82,7 +82,7 @@ test(
         await server.start();
         await createServerTransport(ownerClient, { clientKind: "tui" }).hello();
         const instances = createInstanceTransport(ownerClient);
-        await instances.createInstance({
+        await instances.create({
             name: "alpha-local",
             provider: "local",
             mcp: { enabled: false },
@@ -205,7 +205,7 @@ test(
 
         // 5. P0-2 + P1-1 (Offline Worker): Disable instance so Worker goes offline;
         //    Gateway RPC must fail immediately with route_not_found instead of looping or timing out.
-        await instances.disableInstance("alpha-local");
+        await instances.disable("alpha-local");
         await waitUntil(
             async () => {
                 const info = (await peerPort.invoke("discover", {

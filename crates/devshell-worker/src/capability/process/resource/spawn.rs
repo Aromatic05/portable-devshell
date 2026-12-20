@@ -166,6 +166,7 @@ impl ManagedProcess {
                 controller: None,
                 control_seq: 0,
                 completion: None,
+                on_exit: None,
             }),
             changed: Condvar::new(),
         });
@@ -231,13 +232,9 @@ impl ManagedProcess {
                         rapid_exits = 0;
                     }
                     if rapid_exits >= MAX_RAPID_RESPAWN_EXITS {
-                        let mut state = observed.state.lock().expect("process state lock poisoned");
-                        state.input.take();
-                        state.completion = Some(Err(ProcessFailure::task(
+                        observed.complete(Err(ProcessFailure::task(
                             "persistent terminal shell exited repeatedly",
                         )));
-                        state.version += 1;
-                        observed.changed.notify_all();
                         return;
                     }
                     if rapid_exits > 0 {
@@ -307,14 +304,10 @@ impl ManagedProcess {
                                     let _ = new_control.wait();
                                     drop(terminal.writer);
                                     drop(terminal.reader);
-                                    let mut state =
-                                        observed.state.lock().expect("process state lock poisoned");
-                                    state.completion = Some(match failure {
+                                    observed.complete(match failure {
                                         Some(error) => Err(ProcessFailure::io(error)),
                                         None => exit,
                                     });
-                                    state.version += 1;
-                                    observed.changed.notify_all();
                                     return;
                                 }
                                 let (generation, input_rx) =
@@ -331,26 +324,17 @@ impl ManagedProcess {
                                 continue;
                             }
                             Err(error) => {
-                                let mut state =
-                                    observed.state.lock().expect("process state lock poisoned");
-                                state.input.take();
-                                state.completion = Some(Err(ProcessFailure::io(error.message)));
-                                state.version += 1;
-                                observed.changed.notify_all();
+                                observed.complete(Err(ProcessFailure::io(error.message)));
                                 return;
                             }
                         }
                     }
                 }
 
-                let mut state = observed.state.lock().expect("process state lock poisoned");
-                state.input.take();
-                state.completion = Some(match failure {
+                observed.complete(match failure {
                     Some(error) => Err(ProcessFailure::io(error)),
                     None => exit,
                 });
-                state.version += 1;
-                observed.changed.notify_all();
                 return;
             }
         });
@@ -369,6 +353,23 @@ impl ManagedProcess {
             });
         }
         Ok(process)
+    }
+
+    fn complete(&self, completion: Result<Exit, ProcessFailure>) {
+        if let Some(callback) = self.state.lock().ok().and_then(|mut s| s.on_exit.take()) {
+            callback();
+        }
+        let post_exit = {
+            let mut state = self.state.lock().expect("process state lock poisoned");
+            state.input.take();
+            state.completion = Some(completion);
+            state.version += 1;
+            self.changed.notify_all();
+            state.on_exit.take()
+        };
+        if let Some(callback) = post_exit {
+            callback();
+        }
     }
 }
 

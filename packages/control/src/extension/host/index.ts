@@ -622,18 +622,29 @@ export class ExtensionHost {
     #ensureEventStream(id: string): StreamNode | undefined {
         const registry = this.#objectRegistry;
         if (!registry) return undefined;
+        const eventsPath = `/extensions/${id}/events`;
+        const expectedUuid = deriveCapabilityUuid(
+            "00000000-0000-5000-8000-000000000001",
+            eventsPath,
+        );
+        const existing = registry.getControlObject(eventsPath);
+        if (existing && existing.uuid !== expectedUuid) {
+            this.#eventStreams.delete(id);
+            return undefined;
+        }
         let stream = this.#eventStreams.get(id);
+        if (stream && existing?.uuid !== stream.uuid) {
+            this.#eventStreams.delete(id);
+            stream = undefined;
+        }
         if (!stream) {
-            const eventsPath = `/extensions/${id}/events`;
-            const existing = registry.getControlObject(eventsPath);
             stream = existing
                 ? registry.getStream(existing.uuid)
-                : registry.stream(
-                      eventsPath,
-                      "stream",
-                      deriveCapabilityUuid("00000000-0000-5000-8000-000000000001", eventsPath),
-                      { maxAgeMs: 30 * 86_400_000, maxBytes: 16 * 1024 * 1024, maxEntries: 1000 },
-                  );
+                : registry.stream(eventsPath, "stream", expectedUuid, {
+                      maxAgeMs: 30 * 86_400_000,
+                      maxBytes: 16 * 1024 * 1024,
+                      maxEntries: 1000,
+                  });
             if (stream) this.#eventStreams.set(id, stream);
         }
         return stream;
@@ -649,18 +660,17 @@ export class ExtensionHost {
             const entry = extensions[id];
             const nodePath = `/extensions/${id}`;
             if (entry === undefined) {
-                registry.removeControlObject(nodePath);
-                registry.removeControlObject(`${nodePath}/events`);
+                const eventsPath = `${nodePath}/events`;
+                const expectedUuid = deriveCapabilityUuid(
+                    "00000000-0000-5000-8000-000000000001",
+                    eventsPath,
+                );
+                if (registry.getControlObject(eventsPath)?.uuid === expectedUuid) {
+                    registry.removeControlObject(eventsPath);
+                }
                 this.#eventStreams.delete(id);
                 continue;
             }
-            const status =
-                this.#runtimeFailures.has(id) || this.#active.get(id)?.state === "faulted"
-                    ? "error"
-                    : entry.enabled
-                      ? "active"
-                      : "disabled";
-            registry.upsertControlObject(nodePath, "extension.node", status, "state");
             this.#ensureEventStream(id);
         }
         registry.notify("extension", { extensionIds: changed }, "/extensions");

@@ -985,7 +985,7 @@ async function listInstances(socketPath: string) {
     });
     try {
         await createServerTransport(endpoint, { clientKind: "cli" }).hello();
-        return await createInstanceTransport(endpoint).listInstances();
+        return await createInstanceTransport(endpoint).list();
     } finally {
         endpoint.close();
     }

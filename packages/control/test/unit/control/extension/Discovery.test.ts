@@ -21,7 +21,7 @@ import {
 import { CliExtensionCommandService } from "../../../../src/extension/api/point/cli/command/index.ts";
 import { createCliRouteModule } from "../../../../src/extension/api/point/cli/Endpoint.ts";
 import { TuiExtensionPageService } from "../../../../src/extension/api/point/tui/index.ts";
-import { createExtensionControlObject } from "../../../../src/extension/manager/Endpoint.ts";
+import { createExtensionPageRouteModule } from "../../../../src/server/Route.ts";
 import type { ExtensionCatalogRegistration } from "../../../../src/extension/discovery/Catalog.ts";
 import { WebApplicationCatalog } from "../../../../src/server/web/extension/application/Gateway.ts";
 import { WebExtensionPageService } from "../../../../src/server/web/extension/page/Snapshot.ts";
@@ -297,21 +297,15 @@ test("Web and TUI Extension pages keep separate discovery, invocation, client-do
     };
     const webPages = new WebExtensionPageService(extensions as never);
     const tuiPages = new TuiExtensionPageService(extensions as never);
-    const extObj = createExtensionControlObject({} as never, {
+    const pagePort = createExtensionPageRouteModule({
         tuiPages,
         webApplications: { list: () => [] },
         webPages,
     });
     const callExt = (method: string, input: unknown, peer: "cli" | "tui" | "web", kind?: string) =>
-        extObj.handler(
-            {
-                definitionId: extObj.definition.id,
-                objectId: extObj.objectId,
-                path: "/extensions",
-            } as never,
-            method,
-            input as never,
-            { portContext: context(peer, kind), signal: new AbortController().signal } as never,
+        operation(pagePort, method).handle(
+            { id: "1", name: method, ...(input === undefined ? {} : { payload: input as never }) },
+            context(peer, kind),
         );
 
     assert.deepEqual(await callExt("webPages", undefined, "web"), [
@@ -540,19 +534,13 @@ test("CLI and Web discovery routes enforce their owning client domain", async ()
     const cli = createCliRouteModule(
         new CliExtensionCommandService(extensionHost([agentCap]), { surface: "native" }),
     );
-    const extObj = createExtensionControlObject({} as never, {
+    const pagePort = createExtensionPageRouteModule({
         webApplications: { list: () => [{ extensionId: "agent", id: "agent", title: "Agent" }] },
     });
     const callApps = (peer: "cli" | "web") =>
-        extObj.handler(
-            {
-                definitionId: extObj.definition.id,
-                objectId: extObj.objectId,
-                path: "/extensions",
-            } as never,
-            "webApplications",
-            null,
-            { portContext: context(peer), signal: new AbortController().signal } as never,
+        operation(pagePort, "webApplications").handle(
+            { id: "1", name: "webApplications" },
+            context(peer),
         );
 
     assert.deepEqual(

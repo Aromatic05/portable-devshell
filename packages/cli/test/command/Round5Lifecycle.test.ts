@@ -9,7 +9,7 @@ test("Round5 delete forwards the exact instance and returns provider result", as
     await executeInstanceLifecycle({ kind: "instance.delete", instance: "remote-one" }, {
         clients: {
             instance: {
-                async deleteInstance(name: string) {
+                async delete(name: string) {
                     calls.push(name);
                     return { deleted: true, cleanup: "complete" };
                 },
@@ -30,7 +30,7 @@ test("Round5 delete provider failure is propagated without false success output"
         executeInstanceLifecycle({ kind: "instance.delete", instance: "ssh-one" }, {
             clients: {
                 instance: {
-                    async deleteInstance() {
+                    async delete() {
                         throw failure;
                     },
                 },

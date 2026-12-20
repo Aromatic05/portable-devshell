@@ -58,10 +58,10 @@ export async function runTestspaceInstanceCreateSmoke({ endpoint, runtimeDirecto
         const noExtraCommand = await bash("devshell instance-create help");
         assert.equal(noExtraCommand.exitCode, 127, JSON.stringify(noExtraCommand));
 
-        const baseline = (await instances((transport) => transport.listInstances()))
+        const baseline = (await instances((transport) => transport.list()))
             .map((entry) => entry.name)
             .sort();
-        const schema = await instances((transport) => transport.createInstanceSchema());
+        const schema = await instances((transport) => transport.createSchema());
         const drafts = [
             { name: `qa-create-${nonce}-local`, provider: "local" },
             {
@@ -107,7 +107,7 @@ export async function runTestspaceInstanceCreateSmoke({ endpoint, runtimeDirecto
             const persisted = await readFile(configPath(draft.name), "utf8");
             assert.match(persisted, new RegExp(`name = "${draft.name}"`, "u"));
             assert.match(persisted, new RegExp(`provider = "${draft.provider}"`, "u"));
-            const entry = (await instances((transport) => transport.listInstances())).find(
+            const entry = (await instances((transport) => transport.list())).find(
                 (value) => value.name === draft.name,
             );
             assert.equal(entry?.enabled, draft.enabled, `missing ${draft.provider} instance`);
@@ -143,20 +143,20 @@ export async function runTestspaceInstanceCreateSmoke({ endpoint, runtimeDirecto
             const result = await bash(`devshell instance create ${shellWord(invalid)}`);
             assert.notEqual(result.exitCode, 0, `invalid input was accepted: ${invalid}`);
         }
-        const after = await instances((transport) => transport.listInstances());
+        const after = await instances((transport) => transport.list());
         assert.deepEqual(after.map((entry) => entry.name).sort(), [...baseline, ...names].sort());
         // Config removal alone is not a completed delete. A stale cleanup
         // debt can leave the name unusable despite a successful delete RPC.
         for (const draft of [...drafts].reverse()) {
             await instances(async (transport) => {
-                const deleted = await transport.deleteInstance(draft.name);
+                const deleted = await transport.delete(draft.name);
                 assert.equal(
                     deleted.cleanupPending,
                     false,
                     `${draft.provider}: initial delete left lifecycle debt`,
                 );
-                await transport.createInstance(draft);
-                const repeated = await transport.deleteInstance(draft.name);
+                await transport.create(draft);
+                const repeated = await transport.delete(draft.name);
                 assert.equal(
                     repeated.cleanupPending,
                     false,
@@ -177,11 +177,9 @@ export async function runTestspaceInstanceCreateSmoke({ endpoint, runtimeDirecto
     } finally {
         try {
             await instances(async (transport) => {
-                const existing = new Set(
-                    (await transport.listInstances()).map((entry) => entry.name),
-                );
+                const existing = new Set((await transport.list()).map((entry) => entry.name));
                 for (const name of [...names].reverse()) {
-                    if (existing.has(name)) await transport.deleteInstance(name);
+                    if (existing.has(name)) await transport.delete(name);
                 }
             });
             for (const name of names) {

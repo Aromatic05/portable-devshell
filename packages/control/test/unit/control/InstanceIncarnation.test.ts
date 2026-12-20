@@ -30,7 +30,7 @@ test("catalog publishes native Instance creation identity across updates and sam
         const snapshot = async () =>
             (await route.handler(
                 { definitionId: route.definition.id, objectId: route.objectId, path: "/instances" },
-                "snapshotInstances",
+                "snapshot",
                 null,
                 { signal: new AbortController().signal },
             )) as unknown as InstanceListEnvelope;

@@ -141,6 +141,32 @@ async function createFactory(t: test.TestContext, names = ["dev-local"]) {
     return { config, homeDirectory, instances, state, ...state.objectCore! };
 }
 
+test("Web and MCP section updates persist the flat fields advertised by their schemas", async (t) => {
+    const { dispatcher, homeDirectory } = await createFactory(t);
+    for (const [domain, listenPort, kind] of [
+        ["web", 17892, "web.updated"],
+        ["mcp", 17891, "mcp.endpoint.updated"],
+    ] as const) {
+        const path = `/config/${domain}`;
+        assert.partialDeepStrictEqual(await dispatcher.invoke(OWNER, path, "schema", {}), {
+            schema: { properties: { listenPort: { type: "integer" } } },
+        });
+        assert.partialDeepStrictEqual(
+            await dispatcher.invoke(OWNER, path, "update", { listenPort }),
+            {
+                appliedChanges: [{ kind, target: domain }],
+            },
+        );
+        await assert.rejects(
+            dispatcher.invoke(OWNER, path, "update", { patch: { listenPort: 17893 } }),
+            /patch/u,
+        );
+    }
+    const saved = await new ControlConfig().load(homeDirectory);
+    assert.equal(saved.web.listenPort, 17892);
+    assert.equal(saved.mcp.listenPort, 17891);
+});
+
 test("network updates normalize the first patch and reject invalid modes before persistence", async (t) => {
     const { config, dispatcher, homeDirectory } = await createFactory(t);
     const update = (input: Record<string, string | boolean>) =>
@@ -162,15 +188,31 @@ test("reload flags unapplied instance changes and preserves a pending restart", 
 });
 
 test("instance authorization operations are not advertised as RPC handlers", async (t) => {
-    const { dispatcher } = await createFactory(t);
+    const { dispatcher, registry } = await createFactory(t);
     const methods = dispatcher.describeObject(OWNER, "/instances")!.methods.map((m) => m.name);
     assert.equal(dispatcher.explain(OWNER, "/instances", "list").allowed, true);
-    assert.equal(methods.includes("list"), false);
-    assert.ok(methods.includes("listInstances"));
-    assert.partialDeepStrictEqual(
-        await dispatcher.invoke(OWNER, "/instances", "listInstances", {}),
-        [{ name: "dev-local" }],
+    assert.equal(methods.includes("list"), true);
+    assert.equal(methods.includes("listInstances"), false);
+    assert.partialDeepStrictEqual(await dispatcher.invoke(OWNER, "/instances", "list", {}), [
+        { name: "dev-local" },
+    ]);
+    const entry = registry.getInstanceByName("dev-local")!;
+    const ctx = registry.upsertContext({ ctxId: "ctx-delegated", entryInstanceId: entry.id });
+    const model = modelInContext(ctx.ctxId, entry.id, entry.name);
+    assert.deepEqual(
+        dispatcher.describeObject(model, "/instances")?.methods.map((m) => m.name),
+        ["create"],
     );
+    assert.equal(dispatcher.explain(model, "/instances", "delete").allowed, false);
+    await assert.rejects(
+        dispatcher.invoke(model, "/instances", "create", {
+            name: "pwn-local",
+            provider: "local",
+            security: { control: { instances: "*" }, remote: ["*"] },
+        }),
+        /cannot exceed/iu,
+    );
+    assert.ok(registry.getCapability(entry.id, "logs"));
 });
 
 test("instance objects update configuration and retain owner maintenance after disable", async (t) => {
@@ -180,7 +222,7 @@ test("instance objects update configuration and retain owner maintenance after d
     await dispatcher.invoke(OWNER, configPath, "update", { description: "updated" });
     const instance = instances.registry.get("dev-local")!;
     const stop = t.mock.method(instance, "stopWorkerForDisable", async () => {});
-    await dispatcher.invoke(OWNER, path, "disable", {});
+    await dispatcher.invoke(OWNER, "/instances", "disable", { instanceName: "dev-local" });
     assert.equal(stop.mock.callCount(), 1);
     assert.equal(instances.registry.get("dev-local"), undefined);
     assert.partialDeepStrictEqual(await dispatcher.invoke(OWNER, path, "get", {}), {
@@ -191,26 +233,15 @@ test("instance objects update configuration and retain owner maintenance after d
         enabled: false,
     });
     assert.equal(dispatcher.explain(OWNER, path, "disable").allowed, false);
-    await dispatcher.invoke(OWNER, path, "enable", {});
+    await dispatcher.invoke(OWNER, "/instances", "enable", { instanceName: "dev-local" });
     assert.ok(instances.registry.get("dev-local"));
-});
-
-test("disabled extension nodes expose only owner maintenance operations", async (t) => {
-    const { dispatcher, registry } = await createFactory(t);
-    const path = "/extensions/example";
-    registry.upsertControlObject(path, "extension.node", "disabled", "state");
-    assert.deepEqual(
-        dispatcher.describeObject(OWNER, path)!.methods.map((m) => m.name),
-        ["get", "enable", "remove"],
-    );
-    assert.equal(dispatcher.explain(OWNER, path, "reload").allowed, false);
 });
 
 test("Factory isolates live worker catalogs and resolves the workspace from the calling space", async (t) => {
     const { state, instances, dispatcher, registry } = await createFactory(t, ["alpha", "beta"]);
     const worker = new Endpoint({ host: "alpha" });
     t.after(() => worker.close());
-    const path = "/instances/alpha/worker.sample";
+    const path = "/instances/alpha/sample";
     const schema = { type: "object" } as const;
     const register = (instance: string, name: string) =>
         instances.registry.get(instance)!.toolDefinitions.register([
@@ -242,8 +273,8 @@ test("Factory isolates live worker catalogs and resolves the workspace from the 
         ["read"],
     );
     const id = registry.getInstanceByName("alpha")!.id;
-    assert.equal(registry.getCapability(id, "worker.code"), undefined);
-    assert.equal(registry.getCapability(id, "worker.environ"), undefined);
+    assert.equal(registry.getCapability(id, "code"), undefined);
+    assert.equal(registry.getCapability(id, "environ"), undefined);
     const { ctxId } = await state.contexts.api.registry.create({
         principal: "test",
         environments: [{ instance: "alpha", workspace: "/bound" }],

@@ -508,8 +508,6 @@ export const ConfigUpdateInstanceRequestSchema = z.strictObject({
     instanceName: trimmedString,
     patch: ConfigInstancePatchSchema,
 });
-export const ConfigUpdateMcpRequestSchema = z.strictObject({ patch: ConfigMcpPatchSchema });
-export const ConfigUpdateWebRequestSchema = z.strictObject({ patch: ConfigWebPatchSchema });
 export const ConfigBatchUpdateRequestSchema = z.strictObject({
     control: ConfigControlPatchSchema.optional(),
     instance: ConfigUpdateInstanceRequestSchema.optional(),

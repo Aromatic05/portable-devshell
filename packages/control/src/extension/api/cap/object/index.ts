@@ -47,8 +47,8 @@ function parseCapabilityTarget(
     if (trimmed.length === 0) return undefined;
     const inst = /^\/instances\/([^/]+)\/([^/]+)$/u.exec(trimmed);
     if (inst !== null) return { instance: inst[1]!, objectId: inst[2]! };
-    const ctrl = /^\/extensions\/([^/]+)\/capabilities\/([^/]+)$/u.exec(trimmed);
-    if (ctrl !== null) return { extensionId: ctrl[1]!, objectId: ctrl[2]! };
+    const ctrl = /^\/extensions\/([^/]+)(?:\/([^/]+))?$/u.exec(trimmed);
+    if (ctrl !== null) return { extensionId: ctrl[1]!, objectId: ctrl[2] ?? ctrl[1]! };
     const bare = /^\/?([a-z][a-z0-9._-]*)$/u.exec(trimmed);
     return bare === null ? undefined : { objectId: bare[1]! };
 }
@@ -125,6 +125,13 @@ export class ExtensionObjectCapabilityControl implements ExtensionObjectCapabili
         }
         const instance = input.context?.instance ?? target.instance;
         const isOwner = input.context?.localOwner === true;
+        if (decl.scopeLevel === "instance" && instance === undefined && !isOwner) {
+            throw createRemoteError({
+                code: controlErrorCodes.invalidTarget,
+                message: `Capability object "${target.objectId}" requires a bound instance.`,
+                retryable: false,
+            });
+        }
         assertCapabilityAccess({
             audience: isOwner ? "native" : "model",
             decl,

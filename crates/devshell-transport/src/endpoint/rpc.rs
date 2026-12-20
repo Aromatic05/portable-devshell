@@ -43,38 +43,45 @@ pub fn dispatch_rpc(
             let context_clone = context.clone();
             let events = events.clone();
             let port = dest.port.clone();
-            // Admission must follow the incoming Envelope order, not thread
-            // scheduling order. Otherwise an immediate tool.call.cancel can
-            // run before the preceding ToolCall has registered its permit.
-            let prepared_tool = if port == "tool" && !router.is_control_method(&method) {
-                let mut request = tool_request(id.clone(), method.clone(), message.clone());
-                request.owner = owner.clone();
-                Some(
-                    router
-                        .acquire_tool_permit(&request)
-                        .map(|permit| (request, permit)),
-                )
+            // Register cancellable requests in envelope order, before a following Cancel.
+            let control = router.is_control_method(&method);
+            let tool = port == "tool" && !control;
+            let mut request = if tool {
+                tool_request(id, method, message)
+            } else {
+                RpcRequest::request(id, method, message.unwrap_or(Value::Null))
+            };
+            request.owner = owner;
+            let permit = if tool {
+                Some(router.acquire_tool_permit(&request))
+            } else if control
+                && matches_control_port(&request.method, &port)
+                && router.is_cancellable_control_method(&request.method)
+            {
+                Some(router.acquire_control_permit(&request))
             } else {
                 None
             };
             thread::spawn(move || {
                 let reply_source = dest;
                 let reply_dest = source;
-                let response = if owner
+                let response = if request
+                    .owner
                     .as_ref()
                     .is_some_and(|o| !context_clone.peer_router.credential_active(&o.3))
                 {
                     RpcResponse::failure(
-                        id,
+                        request.id,
                         WorkerRpcError::new("permission_denied", "Peer authorization invalidated."),
                     )
                 } else {
-                    match prepared_tool {
-                        Some(Ok((request, permit))) => router.dispatch_tool(request, permit),
-                        Some(Err(error)) => RpcResponse::failure(id, error),
-                        None => {
-                            route_rpc(&context_clone, &router, &port, id, method, message, owner)
+                    match permit {
+                        Some(Ok(permit)) if control => {
+                            router.dispatch_cancellable_control(request, permit)
                         }
+                        Some(Ok(permit)) => router.dispatch_tool(request, permit),
+                        Some(Err(error)) => RpcResponse::failure(request.id, error),
+                        None => route_rpc(&context_clone, &port, request, control),
                     }
                 };
                 let packet = rpc_response(response);
@@ -102,62 +109,36 @@ pub fn dispatch_rpc(
 
 fn route_rpc(
     context: &EndpointContext,
-    router: &Arc<dyn devshell_worker_core::rpc::RpcDispatcher>,
     port: &str,
-    id: String,
-    method: String,
-    message: Option<Value>,
-    owner: Option<(String, String, String, String)>,
+    request: RpcRequest,
+    control: bool,
 ) -> RpcResponse {
+    let method = &request.method;
     if port == "transport" && method == "transport.peer.promote" {
-        return RpcResponse::success(id, serde_json::json!({ "promoted": true }));
+        return RpcResponse::success(request.id, serde_json::json!({ "promoted": true }));
     }
     if port == "transport" && method == "transport.peer.ping" {
         return RpcResponse::success(
-            id,
+            request.id,
             serde_json::json!({ "pong": true, "ts": super::peer::now_epoch_ms() }),
         );
     }
     if port == "peer" {
-        return route_peer_rpc(context, id, &method, message);
+        return route_peer_rpc(context, request.id, method, Some(request.params));
     }
-    if router.is_control_method(&method) {
-        if !matches_control_port(&method, port) {
+    if control {
+        if !matches_control_port(method, port) {
             return RpcResponse::failure(
-                id,
+                request.id,
                 WorkerRpcError::new("rpc.methodNotFound", "Control method not found."),
             );
         }
-        let mut request = RpcRequest::request(id.clone(), method, message.unwrap_or(Value::Null));
-        request.owner = owner;
-        if router.is_cancellable_control_method(&request.method) {
-            return match router.acquire_control_permit(&request) {
-                Ok(permit) => {
-                    if request
-                        .owner
-                        .as_ref()
-                        .is_some_and(|o| !context.peer_router.credential_active(&o.3))
-                    {
-                        RpcResponse::failure(
-                            id,
-                            WorkerRpcError::new(
-                                "permission_denied",
-                                "Peer authorization invalidated.",
-                            ),
-                        )
-                    } else {
-                        router.dispatch_cancellable_control(request, permit)
-                    }
-                }
-                Err(error) => RpcResponse::failure(id, error),
-            };
-        }
-        return router.dispatch_control(request);
+        return context.router.dispatch_control(request);
     }
 
     // Tool requests on the "tool" port are admitted synchronously in dispatch_rpc.
     RpcResponse::failure(
-        id,
+        request.id,
         WorkerRpcError::new("rpc.methodNotFound", "Tool method not found."),
     )
 }
@@ -530,3 +511,7 @@ fn route_peer_rpc(
         ),
     }
 }
+
+#[cfg(test)]
+#[path = "rpc_tests.rs"]
+mod tests;

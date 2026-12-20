@@ -29,8 +29,7 @@ function makeLifecycleContext(o: LifecycleOpts = {}) {
     const context = {
         clients: {
             instance: {
-                listInstances: async () =>
-                    o.listInstances ? o.listInstances() : (o.instances ?? []),
+                list: async () => (o.listInstances ? o.listInstances() : (o.instances ?? [])),
             },
             reconnect: async () => {
                 o.onReconnect?.();
@@ -400,8 +399,8 @@ test("devshell start and restart isolate local Control lifecycle from a configur
     const makeStub = (inst: string, onCall: (l: string) => void, ready: boolean) => ({
         close() {},
         instance: {
-            listInstances: async () => {
-                onCall("listInstances");
+            list: async () => {
+                onCall("list");
                 return [localInst(inst)];
             },
         },

@@ -1,4 +1,4 @@
-import { loadSessionMessages } from "@portable-devshell/shared";
+import { ObjectSession, loadSessionMessages } from "@portable-devshell/shared";
 import { type TuiAppStore } from "../../state/store/App.js";
 import { type TuiDomainSession } from "./Client.js";
 import { tuiRouteIdentity, type TuiRoute } from "../../state/route/Model.js";
@@ -62,7 +62,9 @@ export class TuiRouteDataLoader {
                     if (signal.aborted) return;
                     await refreshTuiAuditInstances(
                         domains,
-                        domains.instances.state.instances.map(({ name }) => name),
+                        domains.instances.state.instances
+                            .filter(ObjectSession.hasRuntime)
+                            .map(({ name }) => name),
                     );
                 }
                 return;

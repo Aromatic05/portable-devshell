@@ -1,4 +1,4 @@
-import { Input } from "@portable-devshell/shared";
+import { Input } from "@portable-devshell/shared/util";
 import { syncBuiltinESMExports } from "node:module";
 import { parentPort, workerData, type MessagePort } from "node:worker_threads";
 

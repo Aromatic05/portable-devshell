@@ -132,7 +132,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                         // leak a foreign route failure into its confirmation.
                         createMockObjectPort(
                             {
-                                "/artifacts:snapshot": () => ({
+                                "/extensions/artifact:snapshot": () => ({
                                     lastSeq: 0,
                                     shares: [],
                                     transfers: [],
@@ -144,7 +144,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                                 }),
                                 "/control/server:ping": () => ({ pong: true }),
                                 "/config:snapshot": () => ({ revision: 1, view: configView }),
-                                "/instances:snapshotInstances": () => ({
+                                "/instances:snapshot": () => ({
                                     instances: [
                                         {
                                             enabled: true,

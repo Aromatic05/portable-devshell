@@ -1,20 +1,16 @@
 import {
     MASKED_CONFIG_TOKEN,
-    applyConfigMcpPatch,
-    applyConfigWebPatch,
     normalizeConfigDraft,
     normalizeConfigGlobalDraft,
+    parseConfigBatchUpdateRequest,
     parseConfigDraft,
     parseConfigGlobalDraft,
-    parseConfigUpdateMcpRequest,
-    parseConfigUpdateWebRequest,
     toConfigView,
     type ConfigDraft,
     type ControlConfig,
     type JsonValue,
 } from "@portable-devshell/shared";
 import { diffConfigPaths, parseConfigPath, setConfigPathValue } from "../Path.js";
-import type { ConfigRuntimeChangeSet } from "../engine/Api.js";
 import type { ConfigApplyChange } from "../engine/Result.js";
 import { coupledRuntimeChanges, type ConfigEngine } from "../engine/index.js";
 import { ConfigBatchEditor, type ConfigBatchInstancePort } from "./Batch.js";
@@ -48,7 +44,8 @@ export class ConfigEditorCoordinator {
     }
 
     async updateConfig(params: JsonValue | undefined): Promise<JsonValue> {
-        return await this.#batch.updateConfig(params);
+        const request = this.#engine.readInput(() => parseConfigBatchUpdateRequest(params));
+        return this.#batch.updateConfig(request);
     }
 
     async updateCorePaths(patch: Readonly<Record<string, JsonValue>>): Promise<void> {
@@ -89,73 +86,19 @@ export class ConfigEditorCoordinator {
                     ? [{ kind: "network.updated" as const, target: "network" }]
                     : []),
             ];
-            await this.#commitGlobal(
+            await this.#engine.commit(
                 previous,
                 validated,
                 changes,
-                { instanceAuth: false, mcp: mcpChanged, network: networkChanged, web: webChanged },
+                coupledRuntimeChanges(previous, validated, {
+                    instanceAuth: false,
+                    mcp: mcpChanged,
+                    network: networkChanged,
+                    web: webChanged,
+                }),
                 mcpChanged || webChanged || networkChanged,
             );
         });
-    }
-
-    async updateMcpConfig(params: JsonValue | undefined): Promise<JsonValue> {
-        return await this.#engine.runExclusive(async () => {
-            this.#engine.requireDomain("mcp");
-            const request = this.#engine.readInput(() => parseConfigUpdateMcpRequest(params));
-            const current = this.#engine.current;
-            const global = this.#engine.readInput(() =>
-                normalizeConfigGlobalDraft({
-                    control: current.control,
-                    mcp: applyConfigMcpPatch(current.mcp, request.patch),
-                    ...(current.network === undefined ? {} : { network: current.network }),
-                }),
-            );
-            return await this.#commitGlobal(
-                current,
-                { ...current, mcp: global.mcp },
-                [{ kind: "mcp.endpoint.updated", target: "mcp" }],
-                { instanceAuth: false, mcp: true, web: false },
-            );
-        });
-    }
-
-    async updateWebConfig(params: JsonValue | undefined): Promise<JsonValue> {
-        return await this.#engine.runExclusive(async () => {
-            this.#engine.requireDomain("web");
-            const request = this.#engine.readInput(() => parseConfigUpdateWebRequest(params));
-            const current = this.#engine.current;
-            const global = this.#engine.readInput(() =>
-                normalizeConfigGlobalDraft({
-                    control: current.control,
-                    mcp: current.mcp,
-                    ...(current.network === undefined ? {} : { network: current.network }),
-                    web: applyConfigWebPatch(current.web, request.patch),
-                }),
-            );
-            return await this.#commitGlobal(
-                current,
-                { ...current, web: global.web },
-                [{ kind: "web.updated", target: "web" }],
-                { instanceAuth: false, mcp: false, web: true },
-            );
-        });
-    }
-
-    async #commitGlobal(
-        previous: ControlConfig,
-        next: ControlConfig,
-        changes: readonly ConfigApplyChange[],
-        runtimeChanges: ConfigRuntimeChangeSet,
-        preflight = true,
-    ): Promise<JsonValue> {
-        return await this.#engine.commit(
-            previous,
-            next,
-            changes,
-            coupledRuntimeChanges(previous, next, runtimeChanges),
-            preflight,
-        );
     }
 }
 

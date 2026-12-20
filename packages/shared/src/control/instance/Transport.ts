@@ -20,25 +20,25 @@ import type {
 } from "./Model.js";
 
 export interface InstanceTransport {
-    createInstance(draft: InstanceCreateDraft, signal?: AbortSignal): Promise<InstanceCreateResult>;
-    createInstanceSchema(): Promise<InstanceCreateSchema>;
-    deleteInstance(instanceName: string, signal?: AbortSignal): Promise<Record<string, JsonValue>>;
+    create(draft: InstanceCreateDraft, signal?: AbortSignal): Promise<InstanceCreateResult>;
+    createSchema(): Promise<InstanceCreateSchema>;
+    delete(instanceName: string, signal?: AbortSignal): Promise<Record<string, JsonValue>>;
     deleteWorkspaceEnv(input: WorkspaceEnvLookupInput): Promise<{ deleted: boolean; key: string }>;
-    disableInstance(instanceName: string, signal?: AbortSignal): Promise<Record<string, JsonValue>>;
-    enableInstance(instanceName: string, signal?: AbortSignal): Promise<Record<string, JsonValue>>;
+    disable(instanceName: string, signal?: AbortSignal): Promise<Record<string, JsonValue>>;
+    enable(instanceName: string, signal?: AbortSignal): Promise<Record<string, JsonValue>>;
     getWorkspaceEnv(input: WorkspaceEnvLookupInput): Promise<WorkspaceEnvRecord | null>;
-    listInstances(): Promise<InstanceListEnvelope["instances"]>;
+    list(): Promise<InstanceListEnvelope["instances"]>;
     listCleanupDebts(): Promise<Array<Record<string, string>>>;
     listWorkspaceEnvs(): Promise<WorkspaceEnvRecord[]>;
     retryCleanupDebt(instanceName: string): Promise<Array<Record<string, string>>>;
     setWorkspaceEnv(input: WorkspaceEnvSetInput): Promise<WorkspaceEnvRecord>;
-    snapshotInstances(signal?: AbortSignal): Promise<InstanceListEnvelope>;
-    subscribeInstances(fromRevision: number): Promise<EventStreamPort<InstanceChangeEvent>>;
+    snapshot(signal?: AbortSignal): Promise<InstanceListEnvelope>;
+    subscribe(fromRevision: number): Promise<EventStreamPort<InstanceChangeEvent>>;
     unsetWorkspaceEnv(
         input: WorkspaceEnvUnsetInput,
     ): Promise<{ deleted: boolean; record: WorkspaceEnvRecord | null }>;
-    updateInstance(request: ConfigUpdateInstanceRequest): Promise<ConfigView>;
-    validateInstanceCreate(draft: InstanceCreateDraft): Promise<InstanceCreateSummary>;
+    update(request: ConfigUpdateInstanceRequest): Promise<ConfigView>;
+    validateCreate(draft: InstanceCreateDraft): Promise<InstanceCreateSummary>;
     validateWorkspaceEnv(input: WorkspaceEnvLookupInput): Promise<WorkspaceEnvValidationResult>;
 }
 
@@ -47,26 +47,26 @@ export const createInstanceTransport = (endpoint: Endpoint): InstanceTransport =
         endpoint,
         "/instances",
         {
-            createInstance: "passthrough",
-            createInstanceSchema: "none",
-            deleteInstance: "instanceName",
+            create: "passthrough",
+            createSchema: "none",
+            delete: "instanceName",
             deleteWorkspaceEnv: "passthrough",
-            disableInstance: "instanceName",
-            enableInstance: "instanceName",
+            disable: "instanceName",
+            enable: "instanceName",
             getWorkspaceEnv: "passthrough",
             listCleanupDebts: "none",
-            listInstances: "none",
+            list: "none",
             listWorkspaceEnvs: "none",
             retryCleanupDebt: "instanceName",
             setWorkspaceEnv: "passthrough",
-            snapshotInstances: "none",
+            snapshot: "none",
             unsetWorkspaceEnv: "passthrough",
-            updateInstance: "passthrough",
-            validateInstanceCreate: "passthrough",
+            update: "passthrough",
+            validateCreate: "passthrough",
             validateWorkspaceEnv: "passthrough",
         },
         (obj) => ({
-            subscribeInstances: (fromRevision) =>
+            subscribe: (fromRevision) =>
                 openObjectEventStream(obj, { fromRevision }, (value) => {
                     if (
                         typeof value !== "object" ||

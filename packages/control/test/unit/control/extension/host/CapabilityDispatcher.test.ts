@@ -208,7 +208,7 @@ test("SandboxCapabilityDispatcher rejects unknown operations and malformed bound
         ["toolCallHistory.read", { instance: "local", query: [] }],
         ["objects.has", { path: "" }],
         ["objects.invoke", { method: "run", path: "" }],
-        ["objects.invoke", { method: "", path: "/extensions/provider/capabilities/echo" }],
+        ["objects.invoke", { method: "", path: "/extensions/provider/echo" }],
     ];
 
     for (const [op, input] of invalidCases) {
@@ -261,7 +261,7 @@ test("SandboxCapabilityDispatcher validates and forwards well-formed capability 
         await dispatcher.dispatch(
             "r7",
             "objects.has",
-            { path: "/extensions/provider/capabilities/echo" },
+            { path: "/extensions/provider/echo" },
             signal,
         ),
         true,
@@ -274,7 +274,7 @@ test("SandboxCapabilityDispatcher validates and forwards well-formed capability 
                 context: { instance: "local" },
                 input: { text: "hi" },
                 method: "echo",
-                path: "/extensions/provider/capabilities/echo",
+                path: "/extensions/provider/echo",
             },
             signal,
         ),
@@ -335,7 +335,7 @@ test("SandboxCapabilityDispatcher enforces scoped invocationToken on objects.inv
                 context: ctx,
                 input: { text: "hi" },
                 method: "echo",
-                path: "/extensions/provider/capabilities/echo",
+                path: "/extensions/provider/echo",
             },
             signal,
             tok,
@@ -348,7 +348,7 @@ test("SandboxCapabilityDispatcher enforces scoped invocationToken on objects.inv
         dispatcher.dispatch(
             "r-bad-tok",
             "objects.has",
-            { path: "/extensions/provider/capabilities/echo" },
+            { path: "/extensions/provider/echo" },
             signal,
             "tok-expired",
         ),
@@ -571,7 +571,7 @@ test("SandboxCapabilityDispatcher enforces scoped invocationToken on objects.inv
         dispatcher.dispatch(
             "r-aborted-svc",
             "objects.invoke",
-            { input: {}, method: "echo", path: "/extensions/provider/capabilities/echo" },
+            { input: {}, method: "echo", path: "/extensions/provider/echo" },
             signal,
             "tok-aborted",
         ),

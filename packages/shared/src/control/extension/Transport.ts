@@ -1,9 +1,5 @@
 import { CONTROL_HOST } from "../../client/Control.js";
-import {
-    bindObjectPath,
-    createObjectTransport,
-    openObjectEventStream,
-} from "../../client/Object.js";
+import { createObjectTransport, openObjectEventStream } from "../../client/Object.js";
 import type { EventStreamPort } from "../../client/Stream.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import { createPortClient } from "../../transport/endpoint/PortClient.js";
@@ -155,32 +151,32 @@ export function createCliCommandTransport(endpoint: Endpoint): CliCommandTranspo
 }
 
 export function createTuiPageTransport(endpoint: Endpoint): TuiPageTransport {
-    const obj = bindObjectPath(endpoint, "/extensions");
+    const port = createPortClient(endpoint, CONTROL_HOST, "extension");
     return {
         action: (pageId, actionId, itemId) =>
-            obj.invoke("tuiPage", {
+            port.request("tuiPage", {
                 actionId,
                 ...(itemId === undefined ? {} : { itemId }),
                 kind: "action",
                 pageId,
             }),
-        page: (pageId) => obj.invoke("tuiPage", { kind: "read", pageId }),
-        pages: () => obj.invoke("tuiPages"),
+        page: (pageId) => port.request("tuiPage", { kind: "read", pageId }),
+        pages: () => port.request("tuiPages"),
     };
 }
 
 export function createWebPageTransport(endpoint: Endpoint): WebPageTransport {
-    const obj = bindObjectPath(endpoint, "/extensions");
+    const port = createPortClient(endpoint, CONTROL_HOST, "extension");
     return {
         action: (pageId, actionId, rowId) =>
-            obj.invoke("webPage", {
+            port.request("webPage", {
                 actionId,
                 kind: "action",
                 pageId,
                 ...(rowId === undefined ? {} : { rowId }),
             }),
-        applications: () => obj.invoke("webApplications"),
-        page: (pageId) => obj.invoke("webPage", { kind: "read", pageId }),
-        pages: () => obj.invoke("webPages"),
+        applications: () => port.request("webApplications"),
+        page: (pageId) => port.request("webPage", { kind: "read", pageId }),
+        pages: () => port.request("webPages"),
     };
 }

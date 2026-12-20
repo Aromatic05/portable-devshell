@@ -13,7 +13,7 @@ import {
     type ToolCallRewriteInvocation,
     type ToolCallValue,
 } from "@portable-devshell/extension/toolcall";
-import { Input } from "@portable-devshell/shared";
+import { Input } from "@portable-devshell/shared/util";
 
 import type {
     ExtensionPointDefinition,

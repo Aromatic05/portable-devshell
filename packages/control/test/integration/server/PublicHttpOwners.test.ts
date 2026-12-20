@@ -72,25 +72,25 @@ test("Artifact and Reverse routes outlive MCP Host generations and migrate with 
     assert.match(await getArtifact("/old"), /Artifact share was not found/u);
     assert.equal((await postReverse("/old")).status, 400);
 
-    const updated = await remote.updateMcpEndpoint({ patch: { publicBaseUrl: `${origin}/new` } });
+    const updated = await remote.update({ mcp: { publicBaseUrl: `${origin}/new` } });
     assert.equal(updated.restartControlRequired, false);
     assert.equal(await (await fetch(artifact("/old"))).status, 404);
     assert.match(await getArtifact("/new"), /Artifact share was not found/u);
     assert.equal((await postReverse("/old")).status, 404);
     assert.equal((await postReverse("/new")).status, 400);
 
-    const changed = await remote.updateMcpEndpoint({
-        patch: { oauth2: { approval: "token", token: "t".repeat(48) } },
+    const changed = await remote.update({
+        mcp: { oauth2: { approval: "token", token: "t".repeat(48) } },
     });
     assert.equal(changed.restartControlRequired, false);
     assert.match(await getArtifact("/new"), /Artifact share was not found/u);
     assert.equal((await postReverse("/new")).status, 400);
 
-    const disabled = await remote.updateMcpEndpoint({ patch: { enabled: false } });
+    const disabled = await remote.update({ mcp: { enabled: false } });
     assert.equal(disabled.restartControlRequired, false);
     await assert.rejects(fetch(artifact("/new")));
 
-    const reenabled = await remote.updateMcpEndpoint({ patch: { enabled: true } });
+    const reenabled = await remote.update({ mcp: { enabled: true } });
     assert.equal(reenabled.restartControlRequired, false);
     assert.match(await getArtifact("/new"), /Artifact share was not found/u);
     assert.equal((await postReverse("/new")).status, 400);

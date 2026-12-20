@@ -10,10 +10,10 @@ test("reverse create preserves the registered instance when code issuance fails"
     const created: string[] = [];
     const draft = { name: "reverse-partial", provider: "reverse" as const };
     const instanceClient = {
-        async createInstanceSchema() {
+        async createSchema() {
             return {};
         },
-        async createInstance(request: typeof draft) {
+        async create(request: typeof draft) {
             created.push(request.name);
             return { enabled: true, name: request.name };
         },

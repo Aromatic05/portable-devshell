@@ -1,4 +1,6 @@
 import {
+    artifactErrorCodes,
+    createRemoteError,
     requirePort,
     type JsonValue,
     ControlObject,
@@ -25,7 +27,7 @@ export {
 export function createArtifactControlObject(service?: ArtifactRouteApi): ControlObjectSpec {
     const artifact = () => requirePort(service, "Artifact service is not available.");
     return ControlObject.define({
-        objectId: "/artifacts",
+        objectId: "/extensions/artifact",
         methods: {
             cancelTransfer: ControlObject.ownerWrite(
                 async (input) =>
@@ -33,20 +35,46 @@ export function createArtifactControlObject(service?: ArtifactRouteApi): Control
                         readTransferId(input),
                     )) as unknown as JsonValue,
             ),
-            createShare: ControlObject.ownerWrite(
+            share: ControlObject.ownerWrite(
                 async (input) =>
                     (await artifact().createShare(
                         readArtifactShareInput(input),
                         readDefaultInstance(input),
                     )) as unknown as JsonValue,
             ),
-            getTransfer: ControlObject.ownerRead(
+            shareUrl: ControlObject.ownerRead((input) => {
+                const shareId = readShareId(input);
+                const share = artifact()
+                    .listShares()
+                    .find((item) => item.shareId === shareId);
+                if (
+                    share === undefined ||
+                    share.state !== "active" ||
+                    share.expiresAtMs <= Date.now() ||
+                    (share.maxDownloads !== undefined &&
+                        (share.downloadCount ?? 0) >= share.maxDownloads) ||
+                    share.url.length === 0 ||
+                    share.url === "[redacted]"
+                ) {
+                    throw createRemoteError({
+                        code: artifactErrorCodes.shareNotFound,
+                        message: `Artifact share ${shareId} is unavailable or no longer valid.`,
+                        retryable: false,
+                        details: { shareId },
+                    });
+                }
+                return { shareId, url: share.url };
+            }),
+            shares: ControlObject.ownerRead(
+                () =>
+                    artifact()
+                        .listShares()
+                        .map((share) => ({ ...share, url: "[redacted]" })) as unknown as JsonValue,
+            ),
+            transferStatus: ControlObject.ownerRead(
                 (input) => artifact().getTransfer(readTransferId(input)) as unknown as JsonValue,
             ),
-            listShares: ControlObject.ownerRead(
-                () => artifact().listShares() as unknown as JsonValue,
-            ),
-            listTransfers: ControlObject.ownerRead(
+            transfers: ControlObject.ownerRead(
                 () => artifact().listTransfers() as unknown as JsonValue,
             ),
             readImage: ControlObject.ownerRead(
@@ -55,12 +83,12 @@ export function createArtifactControlObject(service?: ArtifactRouteApi): Control
                         readArtifactImageRef(input),
                     )) as unknown as JsonValue,
             ),
-            revokeShare: ControlObject.ownerWrite(
+            revoke: ControlObject.ownerWrite(
                 async (input) =>
                     (await artifact().revokeShare(readShareId(input))) as unknown as JsonValue,
             ),
             snapshot: ControlObject.ownerRead(() => artifact().snapshot() as unknown as JsonValue),
-            startTransfer: ControlObject.ownerWrite(
+            transfer: ControlObject.ownerWrite(
                 async (input) =>
                     (await artifact().startTransfer(
                         readArtifactTransferStartInput(input),
@@ -68,10 +96,11 @@ export function createArtifactControlObject(service?: ArtifactRouteApi): Control
                     )) as unknown as JsonValue,
             ),
             viewImage: ControlObject.ownerRead(
-                async (input) =>
+                async (input, context) =>
                     (await artifact().viewImage(
                         readArtifactViewImageInput(input),
                         readDefaultInstance(input),
+                        context.signal,
                     )) as unknown as JsonValue,
             ),
         },
@@ -82,5 +111,6 @@ export function createArtifactControlObject(service?: ArtifactRouteApi): Control
                 context.signal,
             );
         },
+        subscribePath: "/extensions/artifact/events",
     });
 }

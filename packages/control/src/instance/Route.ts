@@ -1,27 +1,36 @@
 import type {
+    ControlInstanceAdminOperation,
     InstanceListEntry,
     JsonValue,
+    ProcessTransport,
     WorkspaceEnvLookupInput,
     WorkspaceEnvSetInput,
     WorkspaceEnvTarget,
 } from "@portable-devshell/shared";
 import {
     asInstanceName,
+    controlErrorCodes,
     createRemoteError,
+    isRemoteInstanceAllowed,
     requirePort,
     resolveEffectiveInstanceId,
     ControlObject,
     Errors,
     Input,
+    type ControlObjectInvocationContext,
     type ControlObjectSpec,
 } from "@portable-devshell/shared";
-import { attachObjectChangeStream, CONTROL_INSTANCES_CALLER_METHODS } from "../object/Public.js";
+import { attachObjectChangeStream, isOwnerPrincipal } from "../object/Public.js";
+import type { Principal } from "../object/Api.js";
+import { validateDelegatedInstanceSecurity } from "./Access.js";
 
 import type { InstanceConfigControlObjectOptions } from "./Api.js";
 
 export function createInstanceConfigControlObject(
-    options: InstanceConfigControlObjectOptions,
+    options: InstanceConfigControlObjectOptions & { process?: (name: string) => ProcessTransport },
 ): ControlObjectSpec {
+    const processFor = (name: string) =>
+        requirePort(options.process, "Instance process is not available.")(name);
     const create = () => requirePort(options.create, "Instance creation is not available.");
     const editor = () => requirePort(options.editor, "Config editing is not available.");
     const envStore = () =>
@@ -34,10 +43,105 @@ export function createInstanceConfigControlObject(
         return names;
     };
 
+    const assertDelegatedAdmin = (
+        op: "create" | "delete" | "disable" | "enable" | "update",
+        input: JsonValue | undefined,
+        context: ControlObjectInvocationContext,
+    ): void => {
+        const principal = (context as { readonly principal?: Principal }).principal;
+        if (!principal || isOwnerPrincipal(principal)) return;
+        const space = principal.effectiveSpace;
+        if (space.kind !== "context") {
+            throw createRemoteError({
+                code: controlErrorCodes.ownerAccessDenied,
+                message: `/instances.${op} requires Owner or mounted Context authority.`,
+                retryable: false,
+            });
+        }
+        const entry = options.objectRegistry.getInstanceById(space.entryInstanceId);
+        if (!entry || !entry.enabled || entry.status !== "active") {
+            throw createRemoteError({
+                code: controlErrorCodes.ownerAccessDenied,
+                message: `Entry instance for /instances.${op} is inactive or unavailable.`,
+                retryable: false,
+            });
+        }
+        const policy = {
+            controlInstances: (entry.controlMounts?.instances ??
+                []) as readonly ControlInstanceAdminOperation[],
+            ...(entry.remoteAcl === undefined ? {} : { remoteAcl: entry.remoteAcl }),
+        };
+        const checkSecurity = (security: unknown): void => {
+            const violation = validateDelegatedInstanceSecurity(security, entry.name, policy);
+            if (!violation) return;
+            throw createRemoteError({
+                code:
+                    violation.code === "invalidTarget"
+                        ? controlErrorCodes.invalidTarget
+                        : controlErrorCodes.ownerAccessDenied,
+                details: { field: violation.field, operation: `instances.${op}` },
+                message: violation.message,
+                retryable: false,
+            });
+        };
+        if (op === "create") {
+            checkSecurity(Input.isRecord(input) ? input.security : undefined);
+            return;
+        }
+        const targetName =
+            Input.isRecord(input) && typeof input.instanceName === "string"
+                ? input.instanceName.trim()
+                : "";
+        if (!targetName) {
+            throw Errors.invalidTarget(`/instances.${op} requires a non-empty instanceName.`);
+        }
+        if (!isRemoteInstanceAllowed(entry.name, targetName, entry.remoteAcl)) {
+            throw createRemoteError({
+                code: controlErrorCodes.ownerAccessDenied,
+                details: { instance: targetName, operation: `instances.${op}` },
+                message: `Instance "${targetName}" is not permitted by ${entry.name}'s remote ACL.`,
+                retryable: false,
+            });
+        }
+        const ctx = options.objectRegistry.getContext(space.ctxId);
+        const target = options.objectRegistry.getInstanceByName(targetName);
+        if (target && ctx?.maskedInstanceIds?.includes(target.id)) {
+            throw createRemoteError({
+                code: controlErrorCodes.ownerAccessDenied,
+                details: { instance: targetName, operation: `instances.${op}` },
+                message: `Instance "${targetName}" is masked in context "${space.ctxId}".`,
+                retryable: false,
+            });
+        }
+        if (
+            op === "update" &&
+            Input.isRecord(input) &&
+            Input.isRecord(input.patch) &&
+            "security" in input.patch
+        ) {
+            checkSecurity(input.patch.security);
+        }
+    };
+
+    const callerWrite = (
+        op: "create" | "delete" | "disable" | "enable" | "update",
+        handle: Parameters<typeof ControlObject.ownerWrite>[0],
+    ) => ({
+        handle: (
+            input: JsonValue | undefined,
+            context: ControlObjectInvocationContext,
+            targetHandle: Parameters<Parameters<typeof ControlObject.ownerWrite>[0]>[2],
+        ) => {
+            assertDelegatedAdmin(op, input, context);
+            return handle(input, context, targetHandle);
+        },
+        mutating: true,
+        visibility: "caller" as const,
+    });
+
     return ControlObject.define({
         objectId: "/instances",
         subscribePath: "/instances",
-        extraMethods: CONTROL_INSTANCES_CALLER_METHODS,
         extraDefinitions: [
             {
                 definition: {
@@ -45,17 +149,13 @@ export function createInstanceConfigControlObject(
                     kind: "instance-bundle",
                     methods: [
                         { maintenanceWhenDisabled: true, name: "get", visibility: "owner" },
-                        {
-                            maintenanceWhenDisabled: true,
-                            mutating: true,
-                            name: "enable",
-                            visibility: "owner",
-                        },
-                        { mutating: true, name: "disable", visibility: "owner" },
+                        { mutating: true, name: "start", visibility: "owner" },
+                        { mutating: true, name: "stop", visibility: "owner" },
+                        { mutating: true, name: "refresh", visibility: "owner" },
                     ],
                     scope: "instance",
                 },
-                handler: async (handle, method) => {
+                handler: async (handle, method, _input, { signal }) => {
                     const instanceName = handle.objectId;
                     if (method === "get") {
                         const found = readInstances(options).find(
@@ -65,31 +165,51 @@ export function createInstanceConfigControlObject(
                             throw Errors.invalidTarget(`Instance not found: ${instanceName}`);
                         return found as unknown as JsonValue;
                     }
-                    if (method === "enable") return await editor().enableInstance({ instanceName });
-                    if (method === "disable")
-                        return await editor().disableInstance({ instanceName });
+                    const process = processFor(instanceName);
+                    if (method === "start") {
+                        const start = await process.start({ signal });
+                        return (await start.snapshot) as unknown as JsonValue;
+                    }
+                    if (method === "stop")
+                        return (await process.stop(signal)) as unknown as JsonValue;
+                    if (method === "refresh")
+                        return (await process.refresh(signal)).snapshot as unknown as JsonValue;
                     throw Errors.invalidTarget(`Unknown instance method: ${method}`);
+                },
+            },
+            {
+                definition: {
+                    id: "instance.logs",
+                    kind: "control",
+                    methods: [{ name: "read", visibility: "owner" }],
+                    scope: "instance",
+                },
+                handler: async (handle, method, input, { signal }) => {
+                    if (method !== "read")
+                        throw Errors.invalidTarget(`Unknown instance logs method: ${method}`);
+                    const match = /^\/instances\/([^/]+)\/logs$/u.exec(handle.path);
+                    if (!match)
+                        throw Errors.invalidTarget(`Invalid instance logs path: ${handle.path}`);
+                    const query = Input.isRecord(input)
+                        ? (input as Parameters<ProcessTransport["readLogs"]>[0])
+                        : undefined;
+                    return (await processFor(match[1]!).readLogs(query, signal)) as never;
                 },
             },
         ],
         methods: {
-            createInstance: ControlObject.ownerWrite(
+            create: callerWrite(
+                "create",
                 async (input) => (await create().createInstance(input)) as never,
             ),
-            createInstanceSchema: ControlObject.ownerRead(() => create().getSchema() as never),
-            deleteInstance: ControlObject.ownerWrite(
-                async (input) => await editor().deleteInstance(input),
-            ),
+            createSchema: ControlObject.ownerRead(() => create().getSchema() as never),
+            delete: callerWrite("delete", async (input) => await editor().deleteInstance(input)),
             deleteWorkspaceEnv: ControlObject.ownerWrite(
                 async (input) =>
                     (await envStore().delete(readWorkspaceEnvLookupPayload(input))) as never,
             ),
-            disableInstance: ControlObject.ownerWrite(
-                async (input) => await editor().disableInstance(input),
-            ),
-            enableInstance: ControlObject.ownerWrite(
-                async (input) => await editor().enableInstance(input),
-            ),
+            disable: callerWrite("disable", async (input) => await editor().disableInstance(input)),
+            enable: callerWrite("enable", async (input) => await editor().enableInstance(input)),
             getWorkspaceEnv: ControlObject.ownerRead(async (input) => {
                 const payload = readWorkspaceEnvLookupPayload(input);
                 return ((await envStore().resolve(payload.instance, payload.workspace)) ??
@@ -98,7 +218,7 @@ export function createInstanceConfigControlObject(
             listCleanupDebts: ControlObject.ownerRead(
                 async () => (await editor().listCleanupDebts()) as never,
             ),
-            listInstances: ControlObject.ownerRead(() => readInstances(options) as never),
+            list: ControlObject.ownerRead(() => readInstances(options) as never),
             listWorkspaceEnvs: ControlObject.ownerRead(
                 async () => (await envStore().list()) as never,
             ),
@@ -128,7 +248,7 @@ export function createInstanceConfigControlObject(
             setWorkspaceEnv: ControlObject.ownerWrite(
                 async (input) => (await envStore().set(readWorkspaceEnvSetPayload(input))) as never,
             ),
-            snapshotInstances: ControlObject.ownerRead(
+            snapshot: ControlObject.ownerRead(
                 () =>
                     ({
                         instances: readInstances(options),
@@ -148,10 +268,11 @@ export function createInstanceConfigControlObject(
                     ),
                 })) as never;
             }),
-            updateInstance: ControlObject.ownerWrite(
+            update: callerWrite(
+                "update",
                 async (input) => await editor().updateInstanceConfig(input),
             ),
-            validateInstanceCreate: ControlObject.ownerRead(
+            validateCreate: ControlObject.ownerRead(
                 (input) => create().validateDraft(input) as never,
             ),
             validateWorkspaceEnv: ControlObject.ownerRead(
@@ -163,12 +284,14 @@ export function createInstanceConfigControlObject(
             ),
         },
         subscribe: (stream, request) => {
-            const fromRevision = Input.revision(request.payload, "instance.subscribeInstances");
+            const fromRevision = Input.revision(request.payload, "instance.subscribe");
             attachObjectChangeStream(
                 stream,
                 options.objectRegistry,
                 fromRevision,
-                (change) => change.kind === "instance",
+                (change) =>
+                    change.kind === "instance" &&
+                    (change.detail === "registry" || change.detail === "config"),
                 (change) => ({
                     kind: change.detail === "config" ? "config" : "registry",
                     revision: change.revision,

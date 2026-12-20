@@ -69,7 +69,8 @@ impl RpcRouter {
         );
         terminals.spawn_control_watcher(Arc::clone(&shutdown_requested));
         let alerts = Arc::new(AlertService::new());
-        let leases = OperationLeaseRegistry::new(Arc::clone(&shutdown_requested));
+        let leases =
+            OperationLeaseRegistry::start(Arc::clone(&shutdown_requested), Some(terminals.clone()));
         let mut control_handlers = HashMap::new();
         register_control_handlers(
             &mut control_handlers,

@@ -52,8 +52,8 @@ export class InstanceConfigViewModel {
                 revision: 0,
                 supported: true,
             }),
-            (signal) => transport.snapshotInstances(signal),
-            (cursor) => transport.subscribeInstances(cursor),
+            (signal) => transport.snapshot(signal),
+            (cursor) => transport.subscribe(cursor),
             (snapshot) => ({
                 instances: [...snapshot.instances].sort((a, b) => a.name.localeCompare(b.name)),
             }),
@@ -106,7 +106,7 @@ export class InstanceConfigViewModel {
         signal?: AbortSignal,
     ): Promise<Record<string, JsonValue> | undefined> {
         return this.#projection.mutate(
-            () => this.#transport.enableInstance(instanceName, signal),
+            () => this.#transport.enable(instanceName, signal),
             () => undefined,
             signal,
         );
@@ -116,7 +116,7 @@ export class InstanceConfigViewModel {
         signal?: AbortSignal,
     ): Promise<Record<string, JsonValue> | undefined> {
         return this.#projection.mutate(
-            () => this.#transport.disableInstance(instanceName, signal),
+            () => this.#transport.disable(instanceName, signal),
             () => undefined,
             signal,
         );
@@ -126,19 +126,19 @@ export class InstanceConfigViewModel {
         signal?: AbortSignal,
     ): Promise<Record<string, JsonValue> | undefined> {
         return this.#projection.mutate(
-            () => this.#transport.deleteInstance(instanceName, signal),
+            () => this.#transport.delete(instanceName, signal),
             () => undefined,
             signal,
         );
     }
     create(draft: InstanceCreateDraft, signal?: AbortSignal): Promise<InstanceCreateResult> {
-        return this.#transport.createInstance(draft, signal);
+        return this.#transport.create(draft, signal);
     }
     createSchema(): Promise<InstanceCreateSchema> {
-        return this.#transport.createInstanceSchema();
+        return this.#transport.createSchema();
     }
     validateCreate(draft: InstanceCreateDraft): Promise<InstanceCreateSummary> {
-        return this.#transport.validateInstanceCreate(draft);
+        return this.#transport.validateCreate(draft);
     }
     close(): void {
         this.#projection.close();

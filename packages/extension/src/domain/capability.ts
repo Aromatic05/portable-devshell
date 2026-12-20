@@ -66,6 +66,7 @@ export type CapabilityMethodCliSpec = {
     passthroughArgs?: true;
     positionals?: string[];
     shortFlags?: Record<string, string>;
+    skipFirstPositionalWhen?: string;
     usage?: string;
     variadicPositional?: true;
 };
@@ -884,6 +885,12 @@ function normalizeMethodCli(
             !hasProps || Object.hasOwn(props, f),
             `${label} cli.positionals references unknown input property "${f}".`,
         );
+    const skipFirstPositionalWhen = asStr(cli.skipFirstPositionalWhen);
+    assert(
+        skipFirstPositionalWhen === undefined ||
+            (positionals?.length && readExpectedType(props[skipFirstPositionalWhen]) === "boolean"),
+        `${label} cli.skipFirstPositionalWhen requires a positional and a boolean flag.`,
+    );
     const variadicPositional = asTrue(cli.variadicPositional);
     assert(
         !variadicPositional || (positionals !== undefined && positionals.length > 0),
@@ -923,6 +930,7 @@ function normalizeMethodCli(
         passthroughArgs: asTrue(cli.passthroughArgs),
         positionals: positionals?.length ? positionals : undefined,
         shortFlags,
+        skipFirstPositionalWhen,
         usage: asStr(cli.usage),
         variadicPositional,
     });
@@ -977,8 +985,7 @@ function parseRawCapabilityCliArgs(
             ExtensionJsonValue
         >;
     }
-    const properties = readSchemaProperties(method.inputSchema),
-        positionals = method.cli?.positionals ?? [];
+    const properties = readSchemaProperties(method.inputSchema);
     const shortToField = new Map(Object.entries(method.cli?.shortFlags ?? {})),
         flagToField = new Map<string, string>();
     for (const field of Object.keys(properties)) {
@@ -1032,6 +1039,9 @@ function parseRawCapabilityCliArgs(
         }
         assignParsedCliField(out, targetKey, rawValue, propSchema);
     }
+    const skip = method.cli?.skipFirstPositionalWhen;
+    const fields = method.cli?.positionals ?? [];
+    const positionals = skip && out[skip] === true ? fields.slice(1) : fields;
     const variadic = method.cli?.variadicPositional === true && positionals.length > 0;
     assert(
         variadic || posVals.length <= positionals.length,
@@ -1047,14 +1057,19 @@ function parseRawCapabilityCliArgs(
             out[field] === undefined,
             `${label} received "${field}" both positionally and as a flag.`,
         );
-        assignParsedCliField(
-            out,
-            field,
-            variadic && i === positionals.length - 1 && posVals.length > positionals.length
-                ? posVals.slice(i).join(" ")
-                : posVals[i]!,
-            properties[field],
-        );
+        const schema = properties[field];
+        const rest = variadic && i === positionals.length - 1;
+        if (rest && readExpectedType(schema) === "array") {
+            const itemType = readArrayItemType(schema);
+            out[field] = posVals.slice(i).map((value) => coerceCliValue(value, itemType));
+        } else {
+            assignParsedCliField(
+                out,
+                field,
+                rest ? posVals.slice(i).join(" ") : posVals[i]!,
+                schema,
+            );
+        }
     }
     return out;
 }
@@ -1133,6 +1148,12 @@ function renderMethodHelp(
     return lines.join("\n");
 }
 
+function readArrayItemType(schema: ExtensionJsonValue | undefined): string | undefined {
+    return readExpectedType(
+        isPlainObject(schema) ? (schema.items as ExtensionJsonValue) : undefined,
+    );
+}
+
 function assignParsedCliField(
     out: Record<string, ExtensionJsonValue>,
     field: string,
@@ -1146,14 +1167,7 @@ function assignParsedCliField(
             out[field] = coerced;
             return;
         }
-        const item = coerceCliValue(
-            rawValue,
-            readExpectedType(
-                isPlainObject(propSchema)
-                    ? (propSchema.items as ExtensionJsonValue | undefined)
-                    : undefined,
-            ),
-        );
+        const item = coerceCliValue(rawValue, readArrayItemType(propSchema));
         out[field] = Array.isArray(out[field]) ? [...out[field], item] : [item];
     } else out[field] = coerceCliValue(rawValue, t);
 }

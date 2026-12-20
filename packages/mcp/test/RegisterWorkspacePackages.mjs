@@ -129,6 +129,10 @@ const workspacePackages = new Map([
     ],
     ["@portable-devshell/shared", new URL("../../shared/src/index.ts", import.meta.url).href],
     [
+        "@portable-devshell/shared/util",
+        new URL("../../shared/src/util/index.ts", import.meta.url).href,
+    ],
+    [
         "@portable-devshell/shared/testing",
         new URL("../../shared/src/testing.ts", import.meta.url).href,
     ],

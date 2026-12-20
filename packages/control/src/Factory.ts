@@ -62,6 +62,7 @@ import {
     buildCapabilityObjectDefinition,
     createCodeRuntime,
     createObjectCore,
+    extensionCapabilityObjectPath,
     parseWorkerMethod,
     registerEventStreams,
     resolveConfiguredInstanceObjectId,
@@ -83,9 +84,14 @@ import { ReverseIngress } from "./server/reverse/Ingress.js";
 import { ReverseDirectHost } from "./server/reverse/DirectHost.js";
 
 const QUIET_OWNER_ROOT_AUDIT_CALLS = new Set([
+    "/contexts#snapshot",
+    "/control/auth#listApprovals",
     "/control/auth#status",
     "/control/overview#get",
     "/control/server#status",
+    "/instances#list",
+    "/instances#snapshot",
+    "/network/reverse#getMigrationStatus",
 ]);
 
 export function shouldLogAuthAuditEvent(event: ObjectAuthAuditEvent): boolean {
@@ -163,7 +169,6 @@ export class ControlFactory {
             objectRegistry: objectCore.registry,
         });
         const objectCoreCleanups: Array<() => void> = [];
-        const mountedLogStreams = new Set<string>();
         let syncingInstances = false;
         const syncInstancesNow = () => {
             if (syncingInstances) return;
@@ -175,7 +180,6 @@ export class ControlFactory {
                     inst,
                 }));
                 const nextIds = new Set(resolved.map((entry) => entry.id));
-                const nextLogs = new Set<string>();
                 for (const existing of objectCore.registry.listInstances()) {
                     if (!nextIds.has(existing.id)) objectCore.registry.removeInstance(existing.id);
                 }
@@ -198,16 +202,13 @@ export class ControlFactory {
                         status,
                     });
                     objectCore.registry.ensureStatelessContext(id);
-                    const logPath = `/instances/${inst.name}/logs`;
-                    nextLogs.add(logPath);
-                    if (!objectCore.registry.getControlObject(logPath))
-                        openStream(logPath, id, "logs");
+                    objectCore.registry.upsertCapability({
+                        capabilityId: "logs",
+                        definitionId: "instance.logs",
+                        instanceId: id,
+                        status,
+                    });
                 }
-                for (const logPath of mountedLogStreams) {
-                    if (!nextLogs.has(logPath)) objectCore.registry.removeControlObject(logPath);
-                }
-                mountedLogStreams.clear();
-                for (const logPath of nextLogs) mountedLogStreams.add(logPath);
             } finally {
                 syncingInstances = false;
             }
@@ -776,9 +777,22 @@ export class ControlFactory {
                             });
                         }
                     } else if (decl.scopeLevel === "control") {
-                        const objectId = `/extensions/${registration.extensionId}/capabilities/${decl.id}`;
-                        nextCtrl.set(objectId, def.id);
-                        objectCore.registry.upsertControlObject(objectId, def.id, "active");
+                        const objectId = extensionCapabilityObjectPath(
+                            registration.extensionId,
+                            decl.id,
+                        );
+                        if (
+                            mountedCtrlCaps.has(objectId) ||
+                            objectCore.registry.getControlObject(objectId) === undefined
+                        ) {
+                            nextCtrl.set(objectId, def.id);
+                            objectCore.registry.upsertControlObject(
+                                objectId,
+                                def.id,
+                                "active",
+                                "capability",
+                            );
+                        }
                     }
                 }
                 for (const inst of configured) {
@@ -803,8 +817,8 @@ export class ControlFactory {
                     }
                     const tools = createToolTransport(internalEndpoint, inst.name);
                     for (const [ns, items] of grouped) {
-                        const capabilityId = `worker.${ns}`;
-                        const defId = `${capabilityId}.${instanceId}`;
+                        const capabilityId = ns;
+                        const defId = `worker.${ns}.${instanceId}`;
                         const def = {
                             id: defId,
                             kind: "capability" as const,
@@ -860,8 +874,13 @@ export class ControlFactory {
                         objectCore.registry.removeCapability(key.slice(0, i), key.slice(i + 1));
                     }
                 }
-                for (const id of mountedCtrlCaps.keys()) {
-                    if (!nextCtrl.has(id)) objectCore.registry.removeControlObject(id);
+                for (const [id, defId] of mountedCtrlCaps) {
+                    if (
+                        !nextCtrl.has(id) &&
+                        objectCore.registry.getControlObject(id)?.definitionId === defId
+                    ) {
+                        objectCore.registry.removeControlObject(id);
+                    }
                 }
                 const activeDefs = new Set([...nextInst.values(), ...nextCtrl.values()]);
                 for (const defId of new Set([
@@ -934,8 +953,6 @@ export class ControlFactory {
                     reload: reloadConfig,
                     updateConfig: (params) => configEditor.updateConfig(params),
                     updateCorePaths: (patch) => configEditor.updateCorePaths(patch),
-                    updateMcpConfig: (params) => configEditor.updateMcpConfig(params),
-                    updateWebConfig: (params) => configEditor.updateWebConfig(params),
                     validateConfigDraft: (params) => configEditor.validateConfigDraft(params),
                 },
                 configRegistry: options.config.registry,

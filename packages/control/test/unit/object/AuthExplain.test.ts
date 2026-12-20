@@ -122,7 +122,19 @@ test("downgradeOwnerPrincipal enforces Owner root boundary and ObjectDispatcher 
     core.dispatcher.explain(downgraded, "/instances/box-a/file", "read");
     assert.equal(events.length, 0);
     assert.ok(await core.dispatcher.invoke(root, "/instances/box-a/secret", "set", {}));
-    assert.ok(await core.dispatcher.invoke(downgraded, "/instances/box-a/file", "read", {}));
+    core.dispatcher.registerHandler("file", (handle) => handle.workspace ?? null);
+    assert.equal(
+        await core.dispatcher.invoke(
+            downgraded,
+            "/instances/box-a/file",
+            "read",
+            {},
+            {
+                workspace: "/override",
+            },
+        ),
+        null,
+    );
     await assert.rejects(
         () => core.dispatcher.invoke(downgraded, "/instances/box-a/secret", "set", {}),
         ObjectError,
@@ -903,16 +915,21 @@ test("shouldLogAuthAuditEvent suppresses only allowed owner-root polling status 
         reason: "Authorized.",
         timestamp: "2026-12-17T00:00:00.000Z",
     };
-    assert.equal(shouldLogAuthAuditEvent(base), false);
-    assert.equal(
-        shouldLogAuthAuditEvent({ ...base, method: "get", path: "/control/overview" }),
-        false,
-    );
-    assert.equal(
-        shouldLogAuthAuditEvent({ ...base, method: "status", path: "/control/server" }),
-        false,
-    );
-    // Denials, mutations, auth.explain, downgraded spaces, and non-owner actors are always logged.
+    for (const [path, method] of [
+        ["/control/auth", "status"],
+        ["/control/auth", "listApprovals"],
+        ["/control/overview", "get"],
+        ["/control/server", "status"],
+        ["/instances", "list"],
+        ["/instances", "snapshot"],
+    ]) {
+        assert.equal(
+            shouldLogAuthAuditEvent({ ...base, method, path }),
+            false,
+            `${path}#${method}`,
+        );
+    }
+    assert.equal(shouldLogAuthAuditEvent({ ...base, method: "decideApproval" }), true);
     assert.equal(shouldLogAuthAuditEvent({ ...base, decision: "deny", layer: "space" }), true);
     assert.equal(shouldLogAuthAuditEvent({ ...base, method: "explain" }), true);
     assert.equal(

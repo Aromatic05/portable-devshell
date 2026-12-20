@@ -55,8 +55,8 @@ test("instance creation and endpoint updates share one configuration mutation bo
         instanceRegistry: registry,
     });
 
-    const endpointUpdate = editor.updateWebConfig({
-        patch: {
+    const endpointUpdate = editor.updateConfig({
+        web: {
             enabled: true,
             listenHost: "127.0.0.1",
             listenPort: 17910,
@@ -128,8 +128,8 @@ test("stale cleanup reconciliation during instance creation does not hold the co
     await observed;
     try {
         await Promise.race([
-            new ConfigEditorCoordinator({ engine }).updateWebConfig({
-                patch: {
+            new ConfigEditorCoordinator({ engine }).updateConfig({
+                web: {
                     enabled: true,
                     listenHost: "127.0.0.1",
                     listenPort: 17910,

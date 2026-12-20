@@ -221,8 +221,14 @@ test("Artifact capability end-to-end: stateless same-entry isolation, disabled m
         instance: string,
         source: string,
         opts: { audience?: "model" | "native"; ctxId?: string; workspace?: string } = {},
-    ) =>
-        code.eval(
+    ) => {
+        if (opts.ctxId && !objectCore.registry.getContext(opts.ctxId)) {
+            const entryId = boxes.get(instance)?.id;
+            if (entryId) {
+                objectCore.registry.upsertContext({ ctxId: opts.ctxId, entryInstanceId: entryId });
+            }
+        }
+        return code.eval(
             { source },
             {
                 principal: {
@@ -237,6 +243,7 @@ test("Artifact capability end-to-end: stateless same-entry isolation, disabled m
                 },
             },
         );
+    };
     const cliAs = (argv: readonly string[], defaultInstance?: string) =>
         nativeCli.command("artifact", argv, {
             availableInstances: [...boxes.keys()],
@@ -384,7 +391,7 @@ test("Artifact capability end-to-end: stateless same-entry isolation, disabled m
     assert.deepEqual(
         (
             await evalAs("box-renamed", `return await devshell.artifact.shares();`, {
-                ctxId: "ctx-rename",
+                ctxId: "ctx-recreated",
                 workspace: "/repo/a",
             })
         ).value,

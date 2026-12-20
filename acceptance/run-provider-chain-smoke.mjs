@@ -56,7 +56,7 @@ try {
         fixture.runtime,
         async (shared, endpoint) => {
             const instances = shared.createInstanceTransport(endpoint);
-            const result = await instances.createInstance({
+            const result = await instances.create({
                 name: instanceName,
                 provider: "reverse",
                 enabled: true,
@@ -215,7 +215,7 @@ try {
     const deletion = await withTestspaceControlConnection(
         fixture.runtime,
         async (shared, endpointConnection) =>
-            await shared.createInstanceTransport(endpointConnection).deleteInstance(instanceName),
+            await shared.createInstanceTransport(endpointConnection).delete(instanceName),
     );
     // Config deletion is committed even when retirement is pending. A
     // compensating public retry is supported; only unresolved old-generation
@@ -266,7 +266,7 @@ try {
         fixture.runtime,
         async (shared, endpointConnection) => {
             const instances = shared.createInstanceTransport(endpointConnection);
-            const result = await instances.createInstance({
+            const result = await instances.create({
                 name: instanceName,
                 provider: "reverse",
                 enabled: true,
@@ -316,7 +316,7 @@ try {
     const finalDelete = await withTestspaceControlConnection(
         fixture.runtime,
         async (shared, endpointConnection) =>
-            await shared.createInstanceTransport(endpointConnection).deleteInstance(instanceName),
+            await shared.createInstanceTransport(endpointConnection).delete(instanceName),
     );
     assert.equal(finalDelete.cleanupPending, false, JSON.stringify(finalDelete));
     instanceExists = false;
@@ -333,7 +333,7 @@ try {
     if (instanceExists && controlStarted) {
         try {
             await withTestspaceControlConnection(fixture.runtime, async (shared, endpoint) => {
-                await shared.createInstanceTransport(endpoint).deleteInstance(instanceName);
+                await shared.createInstanceTransport(endpoint).delete(instanceName);
             });
         } catch (error) {
             cleanupFailures.push(String(error));
@@ -408,7 +408,7 @@ async function readSnapshot(runtimeDirectory, name) {
 async function listInstances(runtimeDirectory) {
     return await withTestspaceControlConnection(
         runtimeDirectory,
-        async (shared, endpoint) => await shared.createInstanceTransport(endpoint).listInstances(),
+        async (shared, endpoint) => await shared.createInstanceTransport(endpoint).list(),
     );
 }
 

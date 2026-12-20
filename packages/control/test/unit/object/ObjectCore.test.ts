@@ -98,6 +98,15 @@ test("context maskedInstanceIds hides target instance and rejects with mask laye
 
 test("Owner parity across channels and /control /contexts isolation from Context space", () =>
     withCore(async (core) => {
+        const internal = core.registry.ensureStatelessContext(UUID_A);
+        assert.equal(
+            core.dispatcher.headers(ownerRoot()).some((h) => h.uuid === internal.uuid),
+            false,
+        );
+        assert.throws(
+            () => core.dispatcher.resolve(ownerRoot(), `/contexts/${internal.ctxId}`),
+            NOT_FOUND,
+        );
         for (const owner of [
             ownerRoot("local-socket"),
             ownerRoot("oauth2"),
@@ -268,7 +277,7 @@ test("context immutability, entry deactivation, and controlMounts monotonic dele
         });
     }));
 
-test("control-scoped extension capabilities mount under /extensions/<id>/capabilities/<cap>", () =>
+test("control-scoped extension capabilities mount under /extensions/<id>/<cap>", () =>
     withCore(async (core) => {
         const owner = ownerRoot(),
             model = modelInContext("ctx-1", UUID_A, "box-a");
@@ -283,22 +292,17 @@ test("control-scoped extension capabilities mount under /extensions/<id>/capabil
             scope: "control",
         });
         core.registry.upsertControlObject(
-            "/extensions/ext-ctrl/capabilities/ext-ctrl-cap",
+            "/extensions/ext-ctrl/ext-ctrl-cap",
             "ext-ctrl-cap",
             "active",
             "capability",
         );
         core.dispatcher.registerHandler("ext-ctrl-cap", (_h, method) => ({ method, ok: true }));
         assert.deepEqual(
-            await core.dispatcher.invoke(
-                owner,
-                "/extensions/ext-ctrl/capabilities/ext-ctrl-cap",
-                "admin",
-                {},
-            ),
+            await core.dispatcher.invoke(owner, "/extensions/ext-ctrl/ext-ctrl-cap", "admin", {}),
             { method: "admin", ok: true },
         );
-        checkExplain(core, model, "/extensions/ext-ctrl/capabilities/ext-ctrl-cap", "ping", {
+        checkExplain(core, model, "/extensions/ext-ctrl/ext-ctrl-cap", "ping", {
             allowed: false,
             layer: "space",
         });

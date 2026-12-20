@@ -41,8 +41,6 @@ export interface ConfigEditorPort {
     reload?(): Promise<JsonValue>;
     updateConfig(params?: JsonValue): Promise<JsonValue>;
     updateCorePaths?(patch: Readonly<Record<string, JsonValue>>): Promise<void>;
-    updateMcpConfig(params?: JsonValue): Promise<JsonValue>;
-    updateWebConfig(params?: JsonValue): Promise<JsonValue>;
     validateConfigDraft(params?: JsonValue): JsonValue;
 }
 
@@ -124,12 +122,6 @@ export function createConfigControlObject(
                     }) as unknown as JsonValue,
             ),
             update: ControlObject.ownerWrite(async (input) => await config().updateConfig(input)),
-            updateMcpEndpoint: ControlObject.ownerWrite(
-                async (input) => await config().updateMcpConfig(input),
-            ),
-            updateWeb: ControlObject.ownerWrite(
-                async (input) => await config().updateWebConfig(input),
-            ),
             validate: ControlObject.ownerRead((input) => config().validateConfigDraft(input)),
         },
         subscribe: (stream, request) => {
@@ -157,44 +149,28 @@ export function createConfigSectionControlObjects(
                 schema: ControlObject.ownerRead(() =>
                     resolveControlConfigSchema({ domain: name }, schemaRegistry),
                 ),
-                ...(name === "mcp"
+                ...(name !== "network"
                     ? {
-                          update: ControlObject.ownerWrite(
-                              async (input) => await service.updateMcpConfig(input),
+                          update: ControlObject.ownerWrite((input) =>
+                              service.updateConfig({ [name]: input ?? {} }),
                           ),
                       }
-                    : name === "web"
+                    : service.updateCorePaths
                       ? {
-                            update: ControlObject.ownerWrite(
-                                async (input) => await service.updateWebConfig(input),
-                            ),
+                            update: ControlObject.ownerWrite(async (input) => {
+                                const patch = Input.record(input, "config.network.update");
+                                await service.updateCorePaths!(
+                                    Object.fromEntries(
+                                        Object.entries(patch).map(([k, v]) => [`network.${k}`, v]),
+                                    ),
+                                );
+                                const view = service.getConfigView();
+                                return (
+                                    Input.isRecord(view) ? (view.network ?? null) : null
+                                ) as JsonValue;
+                            }),
                         }
-                      : name === "control"
-                        ? {
-                              update: ControlObject.ownerWrite(
-                                  async (input) =>
-                                      await service.updateConfig({ control: input ?? {} }),
-                              ),
-                          }
-                        : name === "network" && service.updateCorePaths
-                          ? {
-                                update: ControlObject.ownerWrite(async (input) => {
-                                    const patch = Input.record(input, "config.network.update");
-                                    await service.updateCorePaths!(
-                                        Object.fromEntries(
-                                            Object.entries(patch).map(([k, v]) => [
-                                                `network.${k}`,
-                                                v,
-                                            ]),
-                                        ),
-                                    );
-                                    const view = service.getConfigView();
-                                    return (
-                                        Input.isRecord(view) ? (view.network ?? null) : null
-                                    ) as JsonValue;
-                                }),
-                            }
-                          : {}),
+                      : {}),
             },
         });
     const instances = ControlObject.define({

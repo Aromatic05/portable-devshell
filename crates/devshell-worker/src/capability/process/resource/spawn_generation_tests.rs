@@ -17,6 +17,7 @@ fn old_reader_drains_output_without_replies_crossing_shell_generation() {
         shell_generation: 0,
         input: Some(old_tx),
         completion: None,
+        on_exit: None,
     };
     assert_eq!(state.advance_shell(new_tx), 1);
     assert!(matches!(

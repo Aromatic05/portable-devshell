@@ -99,7 +99,7 @@ function fixture(stdin: Readable) {
                 },
             },
             instance: {
-                async createInstance() {
+                async create() {
                     current.instances = [
                         normalizeConfigInstanceDraft({
                             name: "local-pc",

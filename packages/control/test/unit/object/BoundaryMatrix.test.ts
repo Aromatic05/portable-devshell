@@ -39,7 +39,6 @@ import { SandboxCapabilityDispatcher } from "../../../src/extension/sandbox/brid
 import { InstanceRegistry } from "../../../src/instance/Registry.ts";
 import type { ObjectRegistry, Principal } from "../../../src/object/Api.js";
 import {
-    CONTROL_INSTANCES_CALLER_METHODS,
     createObjectCore,
     ownerPrincipalFromControlSubject,
     statelessContextIdForInstance,
@@ -67,10 +66,20 @@ function mountTestInstancesControl(core: ReturnType<typeof createObjectCore>) {
     core.registry.registerDefinition({
         id: "control.instances",
         kind: "control",
-        methods: CONTROL_INSTANCES_CALLER_METHODS,
+        methods: [
+            { mutating: true, name: "create", visibility: "caller" },
+            { mutating: true, name: "delete", visibility: "caller" },
+            { mutating: true, name: "disable", visibility: "caller" },
+            { mutating: true, name: "enable", visibility: "caller" },
+            { name: "list", visibility: "caller" },
+            { mutating: true, name: "update", visibility: "caller" },
+        ],
         scope: "control",
     });
     core.registry.upsertControlObject("/instances", "control.instances");
+    core.dispatcher.registerHandler("control.instances", (_handle, method) => ({
+        controlMethod: method,
+    }));
 }
 
 async function createTempCtxRegistry(
@@ -207,11 +216,12 @@ async function setupHandleRevalHarness(t: TestContext, autoRemote: boolean) {
         ],
     };
     const provider: CodeObjectProvider = {
-        closeHandle: async () => {},
         describe: () => [desc],
         describeGlobal: () => [desc],
-        invokeHandle: async () => ({ pingCount: ++pingCount }),
-        openHandle: async () => "h-remote-1",
+        openHandle: async () => ({
+            close: async () => {},
+            invoke: async () => ({ pingCount: ++pingCount }),
+        }),
         invoke: async (_ns, method, input) => {
             if (method !== "mutate") return { ok: false };
             const mode = (input as { mode?: string }).mode;
@@ -466,23 +476,6 @@ test("shared ObjectCore drives CodeService, ModelCommandBroker, and stable Lark 
         endpoint,
         instances,
         objectCore,
-        instanceCreate: {
-            createInstance: async (d: unknown) => {
-                actions.push(`code.create:${(d as { name?: string }).name ?? ""}`);
-                return { ok: true };
-            },
-            getSchema: () => ({}),
-            validateDraft: () => ({}),
-        } as never,
-        instanceEditor: {
-            deleteInstance: async () => ({}),
-            disableInstance: async (r: { instanceName: string }) => {
-                actions.push(`code.disable:${r.instanceName}`);
-                return {};
-            },
-            enableInstance: async () => ({}),
-            updateInstanceConfig: async () => ({}),
-        } as never,
     });
     const code = new CodeService({
         config: () => cfg,
@@ -589,7 +582,7 @@ test("shared ObjectCore drives CodeService, ModelCommandBroker, and stable Lark 
         )?.exitCode,
         1,
     );
-    assert.deepEqual(actions, ["code.disable:peer-a", "broker:disable peer-a"]);
+    assert.deepEqual(actions, ["broker:disable peer-a"]);
 });
 
 test("HandleSession + TargetRouting + ContextRegistry revokes open remote handles in autoRemote and manual modes", async (t) => {
@@ -808,14 +801,6 @@ test("delegated create rejects array-wildcard, whitespace-padded, and malformed 
         config: () => cfg,
         endpoint,
         instances: new InstanceRegistry([]),
-        instanceCreate: {
-            createInstance: async () => {
-                created.push("code");
-                return { ok: true };
-            },
-            getSchema: () => ({}),
-            validateDraft: () => ({}),
-        } as never,
     });
     const entry = createBrokerInstance({
         controlInstances: ["create"],
@@ -998,11 +983,6 @@ test("unattached mask syncs into ObjectCore, discarded ctx fails closed, TargetR
     const nativeProv = createControlCodeObjectProvider({
         config: () => cfg,
         endpoint,
-        instanceCreate: {
-            createInstance: async () => ({ ok: true }),
-            getSchema: () => ({}),
-            validateDraft: () => ({}),
-        } as never,
         instances: new InstanceRegistry([]),
         objectCore: core,
     });

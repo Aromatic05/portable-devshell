@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { aborted } from "node:util";
 import {
     artifactErrorCodes,
     controlErrorCodes,
@@ -660,7 +661,6 @@ export class ArtifactTransferService {
         state: RunLeaseState,
     ) {
         if (lease === undefined) return { detach: () => undefined, stopTimer: () => undefined };
-        let renewInFlight = false;
         const onLeaseAbort = () => {
             controller.abort(
                 lease.revocationReason ?? lease.signal.reason ?? "Artifact transfer lease revoked.",
@@ -681,23 +681,21 @@ export class ArtifactTransferService {
                 return;
             }
             if (
-                renewInFlight ||
+                state.renewInFlight ||
                 !state.workerLeaseRegistered ||
                 state.targetEndpoint?.renewOperationLease === undefined
             )
                 return;
-            renewInFlight = true;
-            void state.targetEndpoint
+            state.renewInFlight = state.targetEndpoint
                 .renewOperationLease(lease.id, this.#leaseTtlMs)
                 .catch((err: unknown) => {
-                    const code = toRemoteErrorBody(err)?.code;
-                    if (code === "worker.leaseExpired" || code === "artifact.leaseExpired") {
+                    if (isLeaseExpired(err)) {
                         controller.abort("Worker operation lease expired.");
                         void lease.revoke("Worker operation lease expired.");
                     }
                 })
                 .finally(() => {
-                    renewInFlight = false;
+                    state.renewInFlight = undefined;
                 });
         }, this.#leaseRenewIntervalMs);
         renewTimer.unref?.();
@@ -817,6 +815,7 @@ export class ArtifactTransferService {
                 initialOffset: receive.nextOffsetBytes,
                 initialReceiveId: receive.receiveId,
                 lease,
+                leaseState,
                 liveSource,
                 liveTarget,
                 payloadId: opened.payloadId,
@@ -890,6 +889,7 @@ export class ArtifactTransferService {
         initialOffset: number;
         initialReceiveId: string;
         lease?: RevocationLease;
+        leaseState: RunLeaseState;
         liveSource: string;
         liveTarget: string;
         payloadId: string;
@@ -903,6 +903,7 @@ export class ArtifactTransferService {
         const {
             generation,
             lease,
+            leaseState,
             liveSource,
             liveTarget,
             payloadId,
@@ -954,17 +955,26 @@ export class ArtifactTransferService {
                     this.#assertRunActive(generation);
                 }
                 directComplete = true;
-            } catch {
+            } catch (error) {
                 this.#throwIfCancelled(transfer, lease, signal);
                 this.#assertRunActive(generation);
+                if (isLeaseExpired(error)) throw error;
                 if (receiverId !== undefined) {
                     await targetEndpoint
                         .closeArtifactDirectReceive(receiverId)
                         .catch(() => undefined);
                     receiverId = undefined;
                 }
+                // Abort unbinds the worker lease. Drain renewals before that, not after rebind.
+                leaseState.workerLeaseRegistered = false;
+                if (leaseState.renewInFlight)
+                    await Promise.race([leaseState.renewInFlight, aborted(signal, leaseState)]);
+                this.#throwIfCancelled(transfer, lease, signal);
                 await targetEndpoint.abortArtifactReceive(receiveId);
+                transfer.receiveId = undefined;
+                this.#throwIfCancelled(transfer, lease, signal);
                 const restarted = await targetEndpoint.beginArtifactReceive(receiveInput, signal);
+                leaseState.workerLeaseRegistered = lease !== undefined;
                 receiveId = restarted.receiveId;
                 transfer.receiveId = receiveId;
                 offsetBytes = restarted.nextOffsetBytes;
@@ -1197,8 +1207,14 @@ export class ArtifactTransferService {
 
 interface RunLeaseState {
     committed: boolean;
+    renewInFlight?: Promise<void>;
     targetEndpoint?: WorkerArtifactApi;
     workerLeaseRegistered: boolean;
+}
+
+function isLeaseExpired(error: unknown): boolean {
+    const code = toRemoteErrorBody(error)?.code;
+    return code === "worker.leaseExpired" || code === "artifact.leaseExpired";
 }
 
 const isSourceUnbound = (t: StoredArtifactTransfer): boolean =>

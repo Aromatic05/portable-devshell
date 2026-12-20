@@ -11,7 +11,8 @@ it("keeps Audit current while visible without repeatedly pulling every Web domai
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     try {
         const domains = new WebTestDomains();
-        domains.setInstances([{ name: "alpha" }]);
+        domains.setInstances([{ name: "alpha" }, { name: "disabled", enabled: false }]);
+        const disabled = vi.spyOn(domains.domains.approval("disabled"), "load");
         domains.setToolCalls("alpha", [auditCall]);
         const refreshed = { ...auditCall, callId: "new-call", toolName: "file_read" };
         const refresh = vi.fn(async (instance: string) => {
@@ -34,6 +35,7 @@ it("keeps Audit current while visible without repeatedly pulling every Web domai
         await act(async () => {
             await vi.advanceTimersByTimeAsync(30_000);
         });
+        expect(disabled).not.toHaveBeenCalled();
         expect(refresh).toHaveBeenCalledExactlyOnceWith("alpha", expect.any(AbortSignal));
         expect(screen.getByText("file_read", { selector: "strong" })).toBeInTheDocument();
         expect(fullRefresh).not.toHaveBeenCalled();
