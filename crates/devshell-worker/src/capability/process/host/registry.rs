@@ -1,5 +1,6 @@
 use super::super::protocol::{
-    MAX_INPUT_BYTES, SpawnInput, TerminalLease, invalid, serialize, validate_dimensions, validate_terminal_name,
+    MAX_INPUT_BYTES, SpawnInput, TerminalLease, invalid, serialize, validate_dimensions,
+    validate_terminal_name,
 };
 use super::super::resource::{ManagedProcess, SpawnSpec};
 use super::Host;
@@ -64,7 +65,8 @@ impl Host {
             if !input.tty || !input.interactive || input.id.is_some() {
                 return Err(invalid("leased terminal requires a new interactive PTY"));
             }
-            self.leases.ensure_registerable(&lease.lease_id, lease.ttl_ms, lease.owner.as_ref())?;
+            self.leases
+                .ensure_registerable(&lease.lease_id, lease.ttl_ms, lease.owner.as_ref())?;
         }
         if input.command.trim().is_empty() && !input.interactive {
             return Err(invalid("command is required"));

@@ -124,15 +124,22 @@ impl TerminalManager {
     }
 
     pub(crate) fn lease_rpc<T: DeserializeOwned>(
-        &self, method: &str, params: Value,
+        &self,
+        method: &str,
+        params: Value,
     ) -> Result<Option<T>, RpcError> {
-        let Some(client) = self.connect()? else { return Ok(None) };
+        let Some(client) = self.connect()? else {
+            return Ok(None);
+        };
         decode(client.call_rpc(method, params, TIMEOUT)?)
     }
 
     pub fn open(
-        &self, input: TerminalOpenInput, leases: &OperationLeaseRegistry,
-        context: Option<&RpcRequestContext>, owner: Option<&RpcOwner>,
+        &self,
+        input: TerminalOpenInput,
+        leases: &OperationLeaseRegistry,
+        context: Option<&RpcRequestContext>,
+        owner: Option<&RpcOwner>,
     ) -> Result<TerminalDescriptor, RpcError> {
         validate_dimensions(input.cols, input.rows)?;
         resolve_cwd(
@@ -160,10 +167,14 @@ impl TerminalManager {
         let (id, ttl) = resolve_lease_params(input.operation_lease_id, input.lease_ttl_ms, context);
         let created = match id {
             Some(id) => leases.spawn_terminal(&id, ttl, owner, |ttl_ms| {
-                client.call_rpc("process.v1.spawnLeasedTerminal", json!({
-                    "spawn": spawn_params,
-                    "lease": { "leaseId": id, "ttlMs": ttl_ms, "owner": owner },
-                }), TIMEOUT)
+                client.call_rpc(
+                    "process.v1.spawnLeasedTerminal",
+                    json!({
+                        "spawn": spawn_params,
+                        "lease": { "leaseId": id, "ttlMs": ttl_ms, "owner": owner },
+                    }),
+                    TIMEOUT,
+                )
             })?,
             None => client.call_rpc("process.v1.spawn", spawn_params, TIMEOUT)?,
         };
@@ -276,7 +287,11 @@ impl TerminalManager {
         )
     }
 
-    pub fn kill(&self, input: TerminalCommandInput, owner: Option<&RpcOwner>) -> Result<TerminalDescriptor, RpcError> {
+    pub fn kill(
+        &self,
+        input: TerminalCommandInput,
+        owner: Option<&RpcOwner>,
+    ) -> Result<TerminalDescriptor, RpcError> {
         decode(self.require()?.call_rpc(
             "process.v1.terminalKill",
             json!({"terminal": input, "owner": owner}),

@@ -54,7 +54,8 @@ pub fn dispatch_rpc(
             request.owner = owner;
             let permit = if tool {
                 Some(router.acquire_tool_permit(&request))
-            } else if control && matches_control_port(&request.method, &port)
+            } else if control
+                && matches_control_port(&request.method, &port)
                 && router.is_cancellable_control_method(&request.method)
             {
                 Some(router.acquire_control_permit(&request))
@@ -64,7 +65,8 @@ pub fn dispatch_rpc(
             thread::spawn(move || {
                 let reply_source = dest;
                 let reply_dest = source;
-                let response = if request.owner
+                let response = if request
+                    .owner
                     .as_ref()
                     .is_some_and(|o| !context_clone.peer_router.credential_active(&o.3))
                 {

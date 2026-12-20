@@ -19,7 +19,8 @@ impl Host {
             "process.v1.spawn" => self.spawn(parse(request)?, None).map(|(value, _)| value),
             "process.v1.spawnLeasedTerminal" => {
                 let input: LeasedTerminalSpawn = parse(request)?;
-                self.spawn(input.spawn, Some(input.lease)).map(|(value, _)| value)
+                self.spawn(input.spawn, Some(input.lease))
+                    .map(|(value, _)| value)
             }
             "process.v1.pinWait" => {
                 let input: WaitPinInput = parse(request)?;
@@ -103,11 +104,22 @@ impl Host {
                 )
             }
             "process.v1.terminalKill" => {
-                let TerminalRequest { terminal, owner } = parse::<TerminalRequest<TerminalCommandInput>>(request)?;
-                let binding = lookup_owned_binding(&self.terminal_leases, &terminal.terminal_id, owner.as_ref())?;
-                let descriptor = self.require(&terminal.terminal_id)?.terminal_kill(terminal)?;
+                let TerminalRequest { terminal, owner } =
+                    parse::<TerminalRequest<TerminalCommandInput>>(request)?;
+                let binding = lookup_owned_binding(
+                    &self.terminal_leases,
+                    &terminal.terminal_id,
+                    owner.as_ref(),
+                )?;
+                let descriptor = self
+                    .require(&terminal.terminal_id)?
+                    .terminal_kill(terminal)?;
                 if let Some(binding) = binding {
-                    self.leases.unbind_resource(&self.terminal_leases, &descriptor.terminal_id, &binding);
+                    self.leases.unbind_resource(
+                        &self.terminal_leases,
+                        &descriptor.terminal_id,
+                        &binding,
+                    );
                 }
                 serialize(descriptor)
             }

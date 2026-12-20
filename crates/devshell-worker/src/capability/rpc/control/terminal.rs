@@ -10,11 +10,16 @@ use crate::capability::terminal::{
     TerminalWriteInput,
 };
 
-pub fn open(manager: TerminalManager, leases: Arc<OperationLeaseRegistry>) -> Arc<dyn ControlHandler> {
+pub fn open(
+    manager: TerminalManager,
+    leases: Arc<OperationLeaseRegistry>,
+) -> Arc<dyn ControlHandler> {
     control_handler(move |request| {
         serialize(manager.open(
-            parse_params::<TerminalOpenInput>(request)?, &leases,
-            request.context.as_ref(), request.owner.as_ref(),
+            parse_params::<TerminalOpenInput>(request)?,
+            &leases,
+            request.context.as_ref(),
+            request.owner.as_ref(),
         )?)
     })
 }
@@ -35,7 +40,10 @@ pub fn resize(manager: TerminalManager) -> Arc<dyn ControlHandler> {
 
 pub fn kill(manager: TerminalManager) -> Arc<dyn ControlHandler> {
     control_handler(move |request| {
-        serialize(manager.kill(parse_params::<TerminalCommandInput>(request)?, request.owner.as_ref())?)
+        serialize(manager.kill(
+            parse_params::<TerminalCommandInput>(request)?,
+            request.owner.as_ref(),
+        )?)
     })
 }
 

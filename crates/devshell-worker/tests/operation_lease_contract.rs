@@ -57,8 +57,10 @@ impl LeaseWorker {
     }
 
     fn restart(&self) {
-        self.env.json_command(&["stop", "--instance", self.instance]);
-        self.env.json_command(&["start", "--instance", self.instance]);
+        self.env
+            .json_command(&["stop", "--instance", self.instance]);
+        self.env
+            .json_command(&["start", "--instance", self.instance]);
     }
 
     fn rpc(&self, port: &str, method: &str, message: Value) -> Value {
@@ -95,19 +97,31 @@ impl LeaseWorker {
     }
 
     fn begin_receive(&self, lease_id: &str, ttl_ms: u64) -> Value {
-        self.ok("artifact", "artifact.receive.begin", json!({
-            "workspace": self.env.protocol_workspace(), "targetPath": "./lease.bin",
-            "operationLeaseId": lease_id, "leaseTtlMs": ttl_ms,
-            "descriptor": {
-                "type": "file", "name": "lease.bin", "mediaType": "application/octet-stream",
-                "payloadBytes": 0, "payloadBlake3": blake3::hash(b"").to_hex().to_string(),
-            },
-        }))["receiveId"].clone()
+        self.ok(
+            "artifact",
+            "artifact.receive.begin",
+            json!({
+                "workspace": self.env.protocol_workspace(), "targetPath": "./lease.bin",
+                "operationLeaseId": lease_id, "leaseTtlMs": ttl_ms,
+                "descriptor": {
+                    "type": "file", "name": "lease.bin", "mediaType": "application/octet-stream",
+                    "payloadBytes": 0, "payloadBlake3": blake3::hash(b"").to_hex().to_string(),
+                },
+            }),
+        )["receiveId"]
+            .clone()
     }
 
     fn assert_receive_removed(&self, id: Value) {
-        let reply = self.rpc("artifact", "artifact.receive.finish", json!({ "receiveId": id }));
-        assert_eq!(reply["error"]["code"], "artifact.receiveNotFound", "{reply}");
+        let reply = self.rpc(
+            "artifact",
+            "artifact.receive.finish",
+            json!({ "receiveId": id }),
+        );
+        assert_eq!(
+            reply["error"]["code"], "artifact.receiveNotFound",
+            "{reply}"
+        );
     }
 
     fn wait_exited(&self, terminal_id: &str, generation: u64) {
@@ -134,7 +148,8 @@ impl LeaseWorker {
 fn restart_preserves_terminal_deadlines_renewals_and_unleased_sessions() {
     let worker = LeaseWorker::start("lease-term-restart");
     let plain = worker.ok(
-        "terminal", "terminal.open",
+        "terminal",
+        "terminal.open",
         json!({
             "cols": 80, "rows": 24, "workspace": worker.env.protocol_workspace(),
             "command": "sleep 25",
@@ -145,24 +160,38 @@ fn restart_preserves_terminal_deadlines_renewals_and_unleased_sessions() {
     worker.restart();
     let receive = worker.begin_receive("renewed", 500);
     worker.ok(
-        "core", "worker.operationLease.renew",
+        "core",
+        "worker.operationLease.renew",
         json!({ "leaseId": "renewed", "ttlMs": 60_000 }),
     );
     let state = |id: &str, generation: u64| {
         worker.ok(
-            "terminal", "terminal.inspect",
+            "terminal",
+            "terminal.inspect",
             json!({ "terminalId": id, "generation": generation }),
-        )["session"]["state"].clone()
+        )["session"]["state"]
+            .clone()
     };
     assert_eq!(state(&original, og), "running");
     worker.wait_exited(&original, og);
     assert_eq!(state(&renewed, rg), "running");
-    assert_eq!(worker.ok(
-        "core", "worker.operationLease.revoke", json!({ "leaseId": "renewed" }),
-    )["revoked"], true);
+    assert_eq!(
+        worker.ok(
+            "core",
+            "worker.operationLease.revoke",
+            json!({ "leaseId": "renewed" }),
+        )["revoked"],
+        true
+    );
     worker.wait_exited(&renewed, rg);
     worker.assert_receive_removed(receive);
-    assert_eq!(state(plain["terminalId"].as_str().unwrap(), plain["generation"].as_u64().unwrap()), "running");
+    assert_eq!(
+        state(
+            plain["terminalId"].as_str().unwrap(),
+            plain["generation"].as_u64().unwrap()
+        ),
+        "running"
+    );
 }
 
 #[test]
@@ -171,7 +200,8 @@ fn shortening_a_shared_lease_expires_both_worker_and_host_registrations() {
     let receive = worker.begin_receive("mixed", 60_000);
     let (tid, generation, _) = worker.open_terminal("mixed", 60_000);
     worker.ok(
-        "terminal", "terminal.operationLease.renew",
+        "terminal",
+        "terminal.operationLease.renew",
         json!({ "leaseId": "mixed", "ttlMs": 500 }),
     );
     worker.wait_exited(&tid, generation);
@@ -256,11 +286,18 @@ fn terminal_kill_releases_only_its_own_registration_on_shared_lease() {
     );
     worker.wait_exited(&t2, g2);
     worker.restart();
-    let reopened = worker.rpc("terminal", "terminal.open", json!({
-        "cols": 80, "rows": 24, "workspace": worker.env.protocol_workspace(),
-        "operationLeaseId": lease_id,
-    }));
-    assert_eq!(reopened["error"]["code"], "worker.leaseExpired", "{reopened}");
+    let reopened = worker.rpc(
+        "terminal",
+        "terminal.open",
+        json!({
+            "cols": 80, "rows": 24, "workspace": worker.env.protocol_workspace(),
+            "operationLeaseId": lease_id,
+        }),
+    );
+    assert_eq!(
+        reopened["error"]["code"], "worker.leaseExpired",
+        "{reopened}"
+    );
 }
 
 #[test]

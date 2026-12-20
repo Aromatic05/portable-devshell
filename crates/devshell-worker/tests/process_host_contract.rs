@@ -207,12 +207,20 @@ fn raw_spawn_rejects_lease_metadata_and_owner_injection() {
     for (field, value) in [
         ("leaseId", json!("injected")),
         ("owner", owner.clone()),
-        ("terminalLease", json!({"leaseId": "injected", "ttlMs": 1000, "owner": owner})),
+        (
+            "terminalLease",
+            json!({"leaseId": "injected", "ttlMs": 1000, "owner": owner}),
+        ),
     ] {
-        let reply = request(&fixture.socket, "process.v1.spawn", json!({
-            "generation": fixture.generation, "command": "true",
-            "cwd": fixture.env.protocol_workspace(), "tty": true, (field): value,
-        })).unwrap();
+        let reply = request(
+            &fixture.socket,
+            "process.v1.spawn",
+            json!({
+                "generation": fixture.generation, "command": "true",
+                "cwd": fixture.env.protocol_workspace(), "tty": true, (field): value,
+            }),
+        )
+        .unwrap();
         assert_eq!(reply["error"]["code"], "rpc.invalidParams", "{reply}");
     }
     assert_eq!(fixture.call("process.v1.list", json!({})), json!([]));
@@ -235,21 +243,40 @@ fn hosted_terminal_lease_rejects_another_owner_on_worker_join_and_kill() {
         }));
         assert_eq!(reply["error"]["code"], "permission_denied", "{reply}");
     };
-    denied("artifact", "artifact.receive.begin", json!({
-        "workspace": fixture.env.protocol_workspace(), "targetPath": "./lease.bin",
-        "operationLeaseId": "owned", "descriptor": {
-            "type": "file", "name": "lease.bin", "mediaType": "application/octet-stream",
-            "payloadBytes": 0, "payloadBlake3": blake3::hash(b"").to_hex().to_string(),
-        },
-    }));
-    denied("core", "worker.operationLease.revoke", json!({"leaseId": "owned"}));
-    denied("terminal", "terminal.operationLease.renew", json!({"leaseId": "owned", "ttlMs": 1}));
-    denied("terminal", "terminal.kill", json!({
-        "terminalId": created["id"], "generation": 1, "version": created["terminal"]["version"],
-        "clientSeq": 1, "owner": owner,
-    }));
+    denied(
+        "artifact",
+        "artifact.receive.begin",
+        json!({
+            "workspace": fixture.env.protocol_workspace(), "targetPath": "./lease.bin",
+            "operationLeaseId": "owned", "descriptor": {
+                "type": "file", "name": "lease.bin", "mediaType": "application/octet-stream",
+                "payloadBytes": 0, "payloadBlake3": blake3::hash(b"").to_hex().to_string(),
+            },
+        }),
+    );
+    denied(
+        "core",
+        "worker.operationLease.revoke",
+        json!({"leaseId": "owned"}),
+    );
+    denied(
+        "terminal",
+        "terminal.operationLease.renew",
+        json!({"leaseId": "owned", "ttlMs": 1}),
+    );
+    denied(
+        "terminal",
+        "terminal.kill",
+        json!({
+            "terminalId": created["id"], "generation": 1, "version": created["terminal"]["version"],
+            "clientSeq": 1, "owner": owner,
+        }),
+    );
     fixture.env.json_command(&["stop", "--instance", INSTANCE]);
-    assert_eq!(fixture.call("process.v1.describe", json!({"id": created["id"]}))["state"], "running");
+    assert_eq!(
+        fixture.call("process.v1.describe", json!({"id": created["id"]}))["state"],
+        "running"
+    );
 }
 
 #[test]
