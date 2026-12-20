@@ -230,6 +230,7 @@ function resolvePrincipal(
 function serializeVisibleObject(entry: VisibleObjectEntry): JsonValue {
     return Input.compact({
         definition: Input.compact({
+            extensionId: entry.definition.extensionId,
             id: entry.definition.id,
             kind: entry.definition.kind,
             scope: entry.definition.scope,
