@@ -2,7 +2,7 @@
 
 portable-devshell 的 Extension 运行在 **Control**。Worker 不加载 Extension，也不存在 native Worker plugin ABI。
 
-当前 public Extension API version 为 `5.2.0`，manifest schema version 为 `1.4.0`。Builtin Extension 与独立安装的 Extension 使用同一套 ABI；builtin 身份不绕过 capability、registration、sandbox 或 generation ownership。
+当前 public Extension API version 为 `6.0.0`，manifest schema version 为 `2.0.0`。Builtin Extension 与独立安装的 Extension 使用同一套 ABI；builtin 身份不绕过 capability、registration、sandbox 或 generation ownership。
 
 ## 核心模型
 
@@ -25,12 +25,12 @@ Capability 不是 contribution，Extension Point 也不是 permission。Transpor
 
 ## Manifest
 
-Manifest 在 activation 前描述静态事实。`apiVersion` 与 `schemaVersion` 使用 `x.y.z`；Host 接受同一 major 内不高于自身版本的 Extension。两个字段必须是版本字符串，不接受整数 `5` / `1`：
+Manifest 在 activation 前描述静态事实。`apiVersion` 与 `schemaVersion` 使用 `x.y.z`；Host 接受同一 major 内不高于自身版本的 Extension。两个字段必须是版本字符串，不接受整数 `6` / `2`：
 
 ```json
 {
-  "schemaVersion": "1.4.0",
-  "apiVersion": "5.2.0",
+  "schemaVersion": "2.0.0",
+  "apiVersion": "6.0.0",
   "activation": "lazy",
   "id": "example",
   "name": "Example",
@@ -67,20 +67,20 @@ database
 instance.events.publish
 instance.manage
 instance.observe
+objects
 processes
 secrets
-services
 toolcall.history
 worker.delegate
 worker.execute
 worker.process
 ```
 
-`secrets` 是按 Extension 自身命名空间 `extension:<id>` 隔离的持久化只读凭据 capability：由 Control 独立加密 Vault（`<controlHome>/secrets/`）托管，区分临时（`context:<ctxId>`）与持久化（`extension / instance / control`）以及可见性（`model-hidden / model-blind / user-only`）。Extension 运行时只能读取自身命名空间下非 `user-only` 的凭据；Manifest 1.3.0 可通过静态 `secrets.slots` 声明凭据槽位，供 `devshell secret slots` 在不激活 lazy 扩展的情况下发现，`remove --purge` 自动删除该扩展命名空间凭据。
+`secrets` 是按 Extension 自身命名空间 `extension:<id>` 隔离的持久化只读凭据 capability：由 Control 独立加密 Vault（`<controlHome>/secrets/`）托管，区分临时（`context:<ctxId>`）与持久化（`extension / instance / control`）以及可见性（`model-hidden / model-blind / user-only`）。Extension 运行时只能读取自身命名空间下非 `user-only` 的凭据；Manifest 可通过静态 `secrets.slots` 声明凭据槽位，供 `devshell secret slots` 在不激活 lazy 扩展的情况下发现，`remove --purge` 自动删除该扩展命名空间凭据。
 
-`services` 与 Manifest 1.4.0 的 `extensionDependencies` / `optionalExtensionDependencies` 组成类型化跨扩展协作契约：
+`objects` 与 `extensionDependencies` / `optionalExtensionDependencies` 组成类型化跨扩展协作契约：
 - **依赖图（DAG）与生命周期门禁**：`extensionDependencies`（强依赖）与 `optionalExtensionDependencies`（可选依赖）复用与 `hostDependencies` 相同的 semver range 校验，禁止自依赖、强/弱重复声明以及环依赖。Control 启动时先解析依赖 DAG，将存在环或强依赖缺失的扩展隔离为失败状态而不影响其余健康扩展；健康的 `eager` 扩展按拓扑序（依赖先于依赖方）激活，同时保留 `lazy` 扩展的按需激活语义。禁用或移除被强依赖的扩展默认拒绝，需先禁用依赖方或显式使用 `devshell extension disable <id> --cascade`（按逆拓扑序级联禁用）；升级 provider 若破坏已启用强依赖方的 semver 约束也会被拒绝。
-- **Typed Service Contracts（`services.provides` + `services` capability）**：提供方通过 `services.provides` Extension Point 注册归属自身命名空间的版本化服务契约（`<extensionId>.<service-name>@<major>`、`version`、每个 operation 的 JSON Schema `inputSchema` / `outputSchema`）。消费方声明 `capabilities: ["services"]` 后，仅可发现和调用已在自身 `extensionDependencies` / `optionalExtensionDependencies` 中声明且满足版本范围的扩展服务。每次 `services.call` 独立做输入/输出 Schema 校验、透传 `instance / workspace / ctxId / signal / allowedExtensions`（不越权）、按需获取并释放目标扩展 generation lease；目标未安装、已禁用或故障时返回结构化 `extension.dependencyUnavailable` 错误，可选依赖可据此平滑降级。
+- **Typed Cross-Extension Object RPC（`objects` capability）**：消费方声明 `capabilities: ["objects"]` 后，可发现并调用已在自身 `extensionDependencies` / `optionalExtensionDependencies` 中声明且满足版本范围的目标扩展 `capability.objects` 方法。每次调用独立做参数与权限校验、透传调用方 `instance / workspace / ctxId / signal`（不越权）、按需获取并释放目标扩展 generation lease；目标未安装、已禁用或故障时返回结构化不可用错误，可选依赖可据此平滑降级。
 
 `artifacts` 除 `retainText` / share / transfer 外，还提供 `commitDirectory` / `inspectDirectory` / `listDirectories`，支持在目标 Worker 上原子提交不可变只读真实目录型 Artifact（`<artifacts_dir>/bundles/<artifact-id>/`），并受 `WorkspaceSecurityPolicy` 与 OS 沙箱显式只读放行。
 
@@ -332,11 +332,8 @@ Point identity 使用稳定 namespaced string：
 
 ```text
 capability.objects
-control.routes
-control.streams
 execution.environment
 execution.sandbox
-services.provides
 skill.entries
 toolcall.review
 toolcall.rewrite
@@ -345,7 +342,7 @@ web.applications
 web.pages
 ```
 
-旧版四个分离点（`cli.native-commands`、`cli.model-commands`、`code.objects`、`mcp.tools`）已统一收拢至 `capability.objects` 并从 `ExtensionPointRegistry` 退役。
+旧版分离点（`cli.native-commands`、`cli.model-commands`、`code.objects`、`mcp.tools`、`control.routes`、`control.streams`、`services.provides`）已统一收拢至 `capability.objects`（及其 `objects` 跨扩展调用 capability）并从 `ExtensionPointRegistry` 退役。
 
 Registration 使用 Extension-local id；Host 结合 point id、Extension id 和 local id 建立全局 identity。Runtime registration 默认属于当前 generation，generation retirement 自动撤销。
 
@@ -363,9 +360,7 @@ Control composition 还会校验 host `ExtensionPointRegistry` 与 sandbox codec
 
 ### Invocation-scoped Host interface
 
-`@portable-devshell/extension/control` 提供普通请求 `control.routes` 和输出流 `control.streams`。两者都声明 `module / operation / scope`，由 Control 接到 shared 的 `host:port` 通信层。Stream binding 接收 `stream.send()`、`stream.close()` 与 invocation `signal`；客户端取消、实例退役和 Extension generation 替换都会结束订阅并释放 generation lease。
-
-`control.streams` 也提供 `stream.write(Uint8Array)`，复用现有 Stream 输出原始字节；`send()` 继续负责结构化消息。Sandbox 私有 JSON bridge 转换字节编码，不改变网络 Stream 协议。
+`capability.objects` 同时承载普通 RPC 方法与流式方法（声明 `stream: true` 时由 Control 接入 shared 的 `host:port` 通信层，支持结构化消息与原始字节流）；客户端取消、实例退役和 Extension generation 替换都会结束订阅并释放 generation lease。
 
 `worker.process` 是独立于 `worker.execute` 的显式 capability grant。`context.capabilities.workerProcesses.start()` 启动 Worker 上 Extension 自有资源目录中的可执行文件，返回包含 `read/write/finish/close` 的双向字节进程句柄。路径使用 collection/key/path 逻辑资源引用，由 Control 解析；不暴露 Worker 私有 RPC。Instance 或 Extension generation 退役时回收进程 lease。该 capability 使用可移植运行时 Asset 额度（压缩 256 MiB、单文件 384 MiB、解包 1 GiB），普通 Extension 额度保持不变。
 
@@ -477,7 +472,7 @@ Web application 的 HTTP/WebSocket failure 也由 Web host 翻译，而不是把
 
 `@portable-devshell/extension/tui` 公开 `tui.pages`。它不是 Web page contract 的终端版，而是独立的 terminal interaction contract：Extension 返回 item / summary / detail / action snapshot，Host 将其投影到现有 TUI Box、focus、route、scroll 与 confirmation 行为。TUI invocation context 另外提供 `localOwner`，让管理 action 能保留 TUI 自己的 authority 语义；Extension 不获得 Ink component tree 或 TUI internal state。
 
-CLI、Web 与 TUI 因此只共享 Extension lifecycle、Config、generation lease 和 Extension 自己的业务 service，不共享 presentation / invocation contract。没有 public `management.pages`、generic contribution listing 或 runtime binding introspection API。当前 Access 同时实现 CLI、Web page、TUI page 和独立 Web application；Agent provider management 又作为第二个不同业务模型验证了同一组 surface contract，其中 Web page 保持只读，而 local-owner TUI page 可以执行 provider mutation。两者都不需要共享 presentation model。
+CLI、Web 与 TUI 因此只共享 Extension lifecycle、Config、generation lease 和 Extension 自己的业务 service，不共享 presentation / invocation contract。没有 public `management.pages`、generic contribution listing 或 runtime binding introspection API。当前 Access 通过统一 `capability.objects` 驱动 CLI、TUI page 与 WebUI Object Explorer（`/extensions/access`，原独立 Access Web UI 已在 `1.4.0` 退役）；Agent provider management 又作为第二个不同业务模型验证了同一组 surface contract，其中 Web 视图保持只读，而 local-owner TUI page 可以执行 provider mutation。两者都不需要共享 presentation model。
 
 ### Execution 与 ToolCall points
 
@@ -544,9 +539,9 @@ ExtensionActivation contribution object
 
 | Extension | Capabilities | Points |
 | --- | --- | --- |
-| access | `processes`, `config.core` | `capability.objects`, `tui.pages`, `web.applications`, `web.pages` |
+| access | `processes`, `config.core` | `capability.objects`, `tui.pages` |
 | artifact | `artifacts` | `capability.objects` |
-| comment | `artifacts`, `database`, `instance.observe`, `instance.events.publish`, `context.observe`, `worker.execute` | `capability.objects`, `control.streams`, `control.routes`, `toolcall.review`, `toolcall.rewrite` |
+| comment | `artifacts`, `database`, `instance.observe`, `instance.events.publish`, `context.observe`, `worker.execute` | `capability.objects`, `toolcall.review`, `toolcall.rewrite` |
 | direnv | 无 | `execution.environment` |
 | instance | `instance.observe`, `instance.manage` | `capability.objects`, `skill.entries` |
 | mcp | 无 | `capability.objects` |
@@ -555,9 +550,9 @@ ExtensionActivation contribution object
 | skill | `assets`, `instance.observe`, `worker.execute` | `capability.objects`, `skill.entries` |
 | storage | 无 | `capability.objects` |
 | agent（可选） | `worker.delegate`, `processes`, `database` | `capability.objects`, `web.applications`, `tui.pages`, `web.pages` |
-| browser（可选） | `assets`, `database`, `worker.process`, `artifacts`, `instance.observe` | `capability.objects`, `web.applications`, `control.routes`, `control.streams`, `skill.entries`, `services.provides` |
-| computer（可选） | `assets`, `database`, `worker.process`, `artifacts`, `instance.observe`, `config.core` | `capability.objects`, `web.applications`, `control.routes`, `control.streams`, `skill.entries` |
-| web（可选） | `assets`, `database`, `worker.process`, `artifacts`, `instance.observe`, `secrets`, `services` | `capability.objects`, `skill.entries` |
+| browser（可选） | `assets`, `database`, `worker.process`, `artifacts`, `instance.observe` | `capability.objects`, `web.applications`, `skill.entries` |
+| computer（可选） | `assets`, `database`, `worker.process`, `artifacts`, `instance.observe`, `config.core` | `capability.objects`, `web.applications`, `skill.entries` |
+| web（可选） | `assets`, `database`, `worker.process`, `artifacts`, `instance.observe`, `objects`, `secrets` | `capability.objects`, `skill.entries` |
 
 Builtin module 不应因为自身需求扩张 core taxonomy。
 

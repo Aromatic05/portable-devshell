@@ -63,9 +63,6 @@ path = "/demo-local/mcp"
 resourceName = "demo-local"
 requiredScopes = ["mcp"]
 documentationUrl = "https://devshell.example.com/docs"
-
-[extensions]
-model = ["instance"]
 ```
 
 必需条件：

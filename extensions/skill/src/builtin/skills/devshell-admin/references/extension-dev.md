@@ -1,6 +1,6 @@
 # Extending portable-devshell: Custom Extensions & Skills
 
-Use this guide when asked to **extend `portable-devshell`** — either by authoring an Agent Skill (lightweight workflows/scripts) or by developing a full Control Extension (ABI `5.2.0` / Manifest `1.4.0`).
+Use this guide when asked to **extend `portable-devshell`** — either by authoring an Agent Skill (lightweight workflows/scripts) or by developing a full Control Extension (ABI `6.0.0` / Manifest `2.0.0`).
 
 ## 1. Skill vs Extension — Pick the Right Mechanism
 
@@ -52,14 +52,14 @@ my-extension/
       SKILL.md
 ```
 
-### Manifest (`devshell-extension.json`, Schema `1.4.0` / ABI `5.2.0`)
+### Manifest (`devshell-extension.json`, Schema `2.0.0` / ABI `6.0.0`)
 
 In source repositories, keep `devshell-extension.json` formatted with 2-space indentation and only a lightweight stub under `capability.objects` (`[{ "id": "my-ext" }]`). During build, run `node scripts/write-extension-manifest.mjs <source-manifest> <dist-manifest> [--entry index.js] <modulePath>:<exportName>` to compile the `defineCapabilityObject(...)` descriptor into the full canonical `capability.objects` IR in the packaged manifest (standalone JS bundles without a build step can place the canonical descriptor directly in `devshell-extension.json`):
 
 ```json
 {
-  "schemaVersion": "1.4.0",
-  "apiVersion": "5.2.0",
+  "schemaVersion": "2.0.0",
+  "apiVersion": "6.0.0",
   "activation": "lazy",
   "idleTimeoutMs": 60000,
   "id": "my-ext",

@@ -9,7 +9,7 @@ Use this guide whenever you are maintaining, debugging, or contributing changes 
 | `packages/shared` | Shared protocol frames, transport primitives, config schema, ToolCall runtime API |
 | `packages/core` | Instance model, ExecutionTarget, Approval, Audit, Scheduler, Sandbox |
 | `packages/control` | Control daemon, RPC, Extension host/sandbox/sync, OAuth2, Secret Vault, Peer routing |
-| `packages/extension` | Public Extension ABI (`5.2.0`) & Manifest schema (`1.4.0`) types and domain helpers |
+| `packages/extension` | Public Extension ABI (`6.0.0`) & Manifest schema (`2.0.0`) types and domain helpers |
 | `packages/cli` | `devshell` CLI entrypoint, `init`, `doctor`, `extension`, `code`, `terminal`, `update` |
 | `packages/mcp` / `packages/mcpapp` | Streamable HTTP MCP endpoints (`/stateless`, `/explicit`, `/mcp`, `/agy-session`) & MCP App |
 | `packages/tui` / `packages/web` | Full-screen Terminal UI (`devshell tui`) and Material Design 3 WebUI |

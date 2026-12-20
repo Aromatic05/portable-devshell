@@ -22,7 +22,7 @@ If you opened this file directly from GitHub without cloning the repository, fet
   - `references/install.md` — Prerequisites, release/source install, `devshell init`, upgrade, uninstall
   - `references/clients.md` — Gemini Web, ChatGPT Web, Claude Code, Cursor, Codex, agy, MCP Shim, `pi-web`, Android, HTTPS tunnels (`devshell access cloudflare` / `ssh` / FRP) & OAuth2
   - `references/extensions.md` — Official catalog (`web`, `browser`, `computer`, `agent`), runtime auto-projection, WebUI/TUI management, source builds, Secret Vault slots
-  - `references/extension-dev.md` — Developing & packaging custom Extensions (ABI `5.2.0` / Manifest `1.4.0`) and authoring custom Skills
+  - `references/extension-dev.md` — Developing & packaging custom Extensions (ABI `6.0.0` / Manifest `2.0.0`) and authoring custom Skills
   - `references/contributing.md` — `portable-devshell` monorepo architecture, build/test/testspace workflows, verification gates, and PR conventions
   - `references/troubleshooting.md` — Symptom → command matrix and log/audit inspection
 

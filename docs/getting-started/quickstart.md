@@ -131,9 +131,6 @@ path = "/local-pc/mcp"
 resourceName = "local-pc"
 requiredScopes = ["mcp"]
 
-[extensions]
-model = ["artifact", "comment", "instance", "mcp", "recall", "secret", "skill"]
-
 [workspace]
 enabled = false
 ```
@@ -150,7 +147,7 @@ environ_info(workspace=/absolute/path/on/worker)
 
 开始。
 
-它会建立 portable-devshell Context、prepare 当前 workspace，并在 Host 支持时一起 bootstrap Live Workspace。MCP `tools/list` 合并 Worker schema、Control runtime primitive 和 Extension `mcp.tools`，后者 contribution 变化会更新 catalog；instance group/capability 配置不裁剪目录，`[extensions].model` 单独控制 shell command。当前 endpoint 拒绝 legacy 协议请求，client 必须支持 2026-07-28。
+它会建立 portable-devshell Context、prepare 当前 workspace，并在 Host 支持时一起 bootstrap Live Workspace。MCP `tools/list` 合并 Worker schema、Control runtime primitive 和 Extension 通过 `capability.objects` 投影的可选 MCP 工具，后者变化会同步更新 catalog；已安装且启用的扩展默认遵循 `install = trust` 对模型开放，可通过 `[extensions.<id>].enabled = false` 按实例关闭。当前 endpoint 拒绝 legacy 协议请求，client 必须支持 2026-07-28。
 
 `openai-session` 把内部 `ctxId` 隐藏在 model-facing schema 之外；`explicit` Context mode 则让通用 MCP client 显式携带它。详见 [Context](../concepts/context.md)。
 

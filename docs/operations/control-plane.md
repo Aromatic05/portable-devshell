@@ -176,7 +176,7 @@ devshell context renew <ctxId>
 
 Goal 表示当前 Context 的最终目标，不存储步骤清单。模型通过 `workspace_goal` 创建、更新和完成 Goal；通过 `devshell memory init <name>` 或 `devshell memory inherit <name>` 绑定记录计划与 Checkpoint 的持久化目录。`progress_report` 仅负责向用户报告进度。
 
-Web/TUI 的 Goals 页面展示权威快照；用户 Pause/Resume/Stop 操作通过 MCP App 和领域服务执行，不由管理界面直接写入目标状态。详细机制见 [Workspace](../concepts/workspace.md)。
+TUI 的 Goals 页面展示权威快照（WebUI 独立的顶层 Goals 页面已在 `1.4.0` 退役）；用户 Pause/Resume/Stop 操作通过 MCP App 和领域服务执行，不由管理界面直接写入目标状态。详细机制见 [Workspace](../concepts/workspace.md)。
 
 ## Artifact
 
@@ -222,7 +222,7 @@ Control 是物理 Listener owner，按 host:port 共享监听；MCP/Web/Artifact
 
 Web 支持 `none`、`token`、`oauth2`。公网部署同样应由部署者明确选择认证和反向代理边界；Control 不根据公网/内网自动替换你的安全策略。
 
-WebUI 采用 **Material Design 3** 设计语言（支持亮/暗色主题切换与移动端窄屏适配），提供与 TUI 对齐的实例/全局配置编辑（含 `description`、`tags`、`security.remote`、`mcp.modelOutput`）、stateless scope 审计查看与多模态图片快照预览、**Device** 与二维码配对（`MobilePairCard`）、**Connect a device** 多设备邀请与 Controller 地址迁移、连接诊断弹窗（分别展示浏览器链路与 Worker 链路状态及直连探测结果）、Artifact 分享链接显式 Reveal，以及内置 **Terminal** 页面（基于 xterm.js + WebGL2、Nerd Font 与 TrueColor 渲染，在 Android 客户端内嵌 WebUI 中可一键转入原生终端），支持在浏览器中查看和接管 **Shells**（持久终端）与 **Sessions**（运行中任务）。安装 Agent Extension 并使用 `pi` Provider 时，还会在 `/web/extensions/agent` 挂载内置的 MD3 风格 `pi-web` 应用。
+WebUI 采用 **Material Design 3** 设计语言（支持亮/暗色主题切换与移动端窄屏适配），以模块化 **Object Explorer** 为核心管理界面，按统一对象树浏览和操作实例、全局与实例配置（含 `description`、`tags`、`security.remote`、`mcp.modelOutput`）、扩展（`/extensions`，含 Access 隧道端点与扩展商店安装/升级/卸载）、Reverse 多设备邀请与 Controller 地址迁移、Secret / Artifact / Context / 审计日志（含 stateless scope 与多模态图片快照预览），同时保留 **Device** 二维码配对（`MobilePairCard`）、连接诊断弹窗与内置 **Terminal** 页面（基于 xterm.js + WebGL2、Nerd Font 与 TrueColor 渲染，在 Android 客户端内嵌 WebUI 中可一键转入原生终端），支持查看和接管 **Shells**（持久终端）与 **Sessions**（运行中任务）。安装 Agent Extension 并使用 `pi` Provider 时，还会在 `/web/extensions/agent` 挂载内置的 MD3 风格 `pi-web` 应用。
 
 ## Debug / Secret / Skill
 

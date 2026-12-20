@@ -134,7 +134,7 @@ devshell-worker enroll --controller <publicBaseUrl> --device-code <code> \
 
 ## Control 入口地址迁移
 
-可在 Web 的全局 Connections 页面打开 **Control address migration**、在 TUI（Instances 页按 `g` 打开 Reverse Migration）或使用 CLI 管理同一 Control 的新 URL 迁移（可选 SPKI SHA-256）：
+可在 Web Object Explorer 中打开 **Control address migration**、在 TUI（Instances 页按 `g` 打开 Reverse Migration）或使用 CLI 管理同一 Control 的新 URL 迁移（可选 SPKI SHA-256）：
 
 ```bash
 devshell instance migration status

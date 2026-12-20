@@ -8,7 +8,7 @@ Artifact 域不再单独向 MCP 工具目录暴露独立工具（旧的 `artifac
 - **原 `handle` 迁移方式**：原先通过 `artifact_viewImage({ handle })` 读取保留结果图片的调用，统一改为 `file_read({ files: [{ path: "/.devshell/tool-results/<handle>/<stream>" }] })`；跨实例传输与外链分享则继续使用 `devshell artifact share` / `transfer` 命令。
 - **只读目录 Artifact**：对于包含索引、Markdown 与原件的多文件结果，Extension 可通过 `artifacts.commitDirectory` 在目标 Worker 上原子提交不可变只读真实目录 Artifact（`<artifacts_dir>/bundles/<artifact-id>/`）；该受管目录在 `security.mode = "workspace"` 与 OS 沙箱下均显式只读放行，模型可直接使用 `file_read` / `file_glob` / `file_grep` 与只读 shell 工具访问，且可直接参与 `devshell artifact share` / `transfer`。
 
-本地用户通过 `devshell artifact ...` 使用 Artifact native Extension command。模型要调用同一 domain，必须先由当前 instance 的 `[extensions].model` 允许 `artifact`，然后在 `bash_run` 中通过 Context-bound `devshell artifact ...` 调用；不存在从 model command 到 builtin CLI 的 fallback。
+本地用户通过 `devshell artifact ...` 使用 Artifact 能力对象。内置 `artifact` 扩展默认遵循 `install = trust` 对模型开放（除非在目标实例配置中设置 `[extensions.artifact].enabled = false`），模型可在 `bash_run` 中通过 Context-bound `devshell artifact ...` 或在 `code_eval` 中通过 `devshell.artifact.*` 调用；不存在从 model command 到 builtin CLI 的 fallback。
 
 ## 图片查看与审计快照
 

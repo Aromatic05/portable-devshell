@@ -185,8 +185,8 @@ Capability 单独验收：`assets`、`artifacts`、`config.core`、`context.obse
 | T02 | C05 | [Credential.test.ts](../../packages/control/test/unit/control/reverse/Credential.test.ts) | Reverse Credential 替换激活失败后保留可重试的凭据关系 |
 | T03 | C22 | [OverviewService.test.ts](../../packages/control/test/unit/control/OverviewService.test.ts) | 单个 Instance 的 RPC 采集故障不拖垮 Overview，恢复后告警解除 |
 | T04 | C23 | [Service.test.ts](../../packages/control/test/unit/control/debug/Service.test.ts) | Scoped Debug Patch 异常退出后不污染另一个 Context，旧 Patch 可以替换 |
-| T05 | C30/P03 | [Dispatch.test.ts](../../packages/control/test/unit/control/extension/api/point/control/Dispatch.test.ts) | Control Route 执行失败释放 Generation Lease，后续请求身份与 request context 不串线 |
-| T06 | C30/P04 | [Stream.test.ts](../../packages/control/test/unit/control/extension/Stream.test.ts) | 相同 Generation 重新激活时关闭旧订阅；未授权观察立即撤销 Stream/Lease |
+| T05 | C30/P03 | `packages/control/test/unit/control/extension/api/point/control/Dispatch.test.ts`（已由 [CapabilityDispatcher.test.ts](../../packages/control/test/unit/control/extension/host/CapabilityDispatcher.test.ts) 替代） | Control Route 执行失败释放 Generation Lease，后续请求身份与 request context 不串线 |
+| T06 | C30/P04 | `packages/control/test/unit/control/extension/Stream.test.ts`（已由统一对象能力流式接口替代） | 相同 Generation 重新激活时关闭旧订阅；未授权观察立即撤销 Stream/Lease |
 | T07 | C09 | [Context.test.ts](../../packages/mcp/test/unit/Context.test.ts) | Context 不能被另一 principal 解析，但仍对原 owner 有效 |
 | T08 | C09/C11 | [Ingress.test.ts](../../packages/mcp/test/unit/endpoint/Ingress.test.ts) | 越权 Context 在进入 ToolCall Ingress 前被拒绝，执行计数保持零 |
 | T09 | C11 | [Http.test.ts](../../packages/mcp/test/integration/Http.test.ts) | 运行时 Tool Catalog 移除旧工具后，旧 recipient 返回 `core.toolSchemaUnavailable` 而非继续 Execute |

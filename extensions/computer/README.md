@@ -12,7 +12,7 @@ Supported desktop targets:
 - **CLI (`devshell computer`)**:
   - Direct subcommands (`doctor`, `displays`, `windows`, `observe`, `act`, `click`, `type`, `key`, `screenshot`, `status`, `takeover`, `release`, `mode`, `close`, `runtime install|list|use`).
   - Restricted QuickJS script entry for non-Code-Mode single-turn orchestration: `devshell computer run '<js>'`.
-- **WebUI (`extensions/computer/web`)**: low-latency Screencast Canvas viewer over DevShell's existing `control.routes` and `control.streams` (no standalone HTTP API server or VNC server required), with `shared` / `human` (takeover) / `agent` control arbitration and `revision` / `expectedRevision` consistency checks.
+- **WebUI (`extensions/computer/web`)**: low-latency Screencast Canvas viewer over DevShell's unified `capability.objects` RPC and streaming transport (no standalone HTTP API server or VNC server required), with `shared` / `human` (takeover) / `agent` control arbitration and `revision` / `expectedRevision` consistency checks.
 
 ## Build & Runtime Preparation
 

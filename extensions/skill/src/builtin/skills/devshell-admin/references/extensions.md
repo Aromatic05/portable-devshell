@@ -3,7 +3,7 @@
 ## 1. Install = Trust Model
 
 - Builtin extensions (`access`, `artifact`, `comment`, `direnv`, `instance`, `mcp`, `recall`, `secret`, `skill`, `storage`) cannot be removed via `extension remove`; `comment` cannot be disabled.
-- Optional extensions (`agent`, `web`, `browser`, `computer`, or custom `.dsext`) are installed explicitly via `devshell extension install`, the TUI Extensions page (`devshell tui`), or the WebUI Extensions page (`/web`).
+- Optional extensions (`agent`, `web`, `browser`, `computer`, or custom `.dsext`) are installed explicitly via `devshell extension install`, the TUI Extensions page (`devshell tui`), or the WebUI Object Explorer Extensions view (`/web`, `/extensions`).
 - Once installed and enabled, an extension's unified `capability.objects` (automatically projected to host CLI, model CLI shim, Code Mode `devshell.<id>.*`, and opt-in MCP tools) and bundled skills (`skill.entries`) are **immediately available** with no Control restart and no legacy `[extensions].model` allowlist step.
 - To turn off an extension's capability objects on a single instance without disabling it globally, set `[extensions.<id>].enabled = false` in `~/.devshell/control/instances/<instance>.toml`. Models and callers lose visibility immediately; Owner root keeps a maintenance facet for methods declaring `maintenanceWhenDisabled: true`.
 - Verify exact visibility or permissions for any space with `devshell auth explain <path> <method> [--as <space|ctx>] [--json]` or run a command downgraded via `devshell --as <space|ctx> <command...>`.

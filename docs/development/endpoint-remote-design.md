@@ -83,7 +83,7 @@ remote = ["*"] # 全部受管 instance；可收窄为 ["aromatic-pc", "build-box
    - ACL 始终绑定在**会话/请求的入口 Instance** 上；
    - 若入口 A 允许 B、B 允许 C，从 A 发起的任何调用（含 `code_eval`、远程 `bash_run` 等）仍按 A 的 ACL 校验，不能经 B 跳到 C。
 2. **发现与执行同源**：
-   - **发现面**：`bash_run` 中模型侧 `devshell` shim 的 `devshell instance list/status/logs`（经 [Broker.ts](../../packages/control/src/extension/api/point/cli/command/Broker.ts) 与 [InstanceCapability.ts](../../extensions/instance/src/builtin/InstanceCapability.ts)）以及 Code Mode 的 `devshell.instance.list/status/logs`（[ControlNativeProvider.ts](../../packages/control/src/code/registry/ControlNativeProvider.ts)）严格按入口 ACL 过滤显示，未授权 Instance 彻底不可见；
+   - **发现面**：`bash_run` 中模型侧 `devshell` shim 的 `devshell instance list/status/logs`（经 [Broker.ts](../../packages/control/src/extension/api/point/cli/command/Broker.ts) 与 [InstanceCapability.ts](../../extensions/instance/src/builtin/InstanceCapability.ts)）以及 Code Mode 的 `devshell.instance.list/status/logs`（原 `packages/control/src/code/registry/ControlNativeProvider.ts`，现由统一 `SpaceProjection` 驱动）严格按入口 ACL 过滤显示，未授权 Instance 彻底不可见；
    - **执行面**：`environ_remote(attach/mask)`、MCP `instance` 路由、`/stateless` `instance` 路由、`code_eval` 的 `devshell.instance(...)`、自动端点工具路由全部经过同一校验点。
 3. **实例创建门禁（仅 `"*"` 允许 `devshell instance create`）**：
    - 模型侧 `devshell instance create` 仅在入口 Instance 的 `security.remote` 包含 `"*"`（即全量管理权限）时允许执行；
@@ -167,7 +167,7 @@ Pi Adapter     OpenCode    ExplicitMcpShim
 
 关键收敛点：
 - **Pi 原生（[StandaloneClient.ts](../../extensions/agent/src/provider/pi/adapt/StandaloneClient.ts)）与嵌入式 Agent（[AgentToolAdapter.ts](../../extensions/agent/src/builtin/AgentToolAdapter.ts)）** 接入 Control 的 Context-backed 统一会话能力，不再死绑单实例 `control.tool(instance)` / 单实例 `workerDelegate`；
-- 接入后，Pi 与嵌入式 Agent 内的 `code_eval` 自然拥有活跃 `ctxId` 与入口 ACL，消除当前 [Service.ts:102-105](../../packages/control/src/code/Service.ts#L102-L105) 因无 Context 导致的跨机失败；
+- 接入后，Pi 与嵌入式 Agent 内的 `code_eval` 自然拥有活跃 `ctxId` 与入口 ACL，消除当时 `packages/control/src/code/Service.ts:102-105` 因无 Context 导致的跨机失败；
 - **`ExplicitMcpShim` 移除手动 `--remote` 暴露 `environ_remote` 的特例**：隐藏 `environ_info` 的同时也隐藏 `environ_remote`，所有 Worker 工具在入口 ACL 允许时默认带可选 `instance` 参数并走自动附着。
 
 ---
@@ -234,7 +234,7 @@ Pi Adapter     OpenCode    ExplicitMcpShim
   - 为自动管理模式增加 `ensureAutoRemoteAttached(ctxId, entryInstance, targetInstance)`：校验入口 ACL -> `acquireReference` -> 读取 Worker `homeDirectory` -> `prepareWorkspace(homeDirectory)`；
   - 保持手动端点（`environ_remote`）的显式 attach 校验，同时叠加入口 ACL 检查；
   - `security.mode = "workspace"` 越界时补充清晰错误提示。
-- [packages/control/src/code/Service.ts](../../packages/control/src/code/Service.ts)、[packages/control/src/code/registry/ControlNativeProvider.ts](../../packages/control/src/code/registry/ControlNativeProvider.ts)、[packages/control/src/code/tool/Installer.ts](../../packages/control/src/code/tool/Installer.ts)
+- `packages/control/src/code/Service.ts`、`packages/control/src/code/registry/ControlNativeProvider.ts`、`packages/control/src/code/tool/Installer.ts`（后收敛至统一对象能力与 `SpaceProjection`）
   - `devshell.instance.list/status/logs` 与 `devshell.instance(...)` 接入入口 ACL 过滤与校验；
   - 自动管理会话支持按名称（省略 `workspace` 时自动回退远程 `homeDirectory`）解析跨机目标。
 - [packages/control/src/extension/api/point/cli/command/Broker.ts](../../packages/control/src/extension/api/point/cli/command/Broker.ts) & [extensions/instance/src/builtin/InstanceCapability.ts](../../extensions/instance/src/builtin/InstanceCapability.ts)
@@ -250,7 +250,7 @@ Pi Adapter     OpenCode    ExplicitMcpShim
   - 入口 ACL 为 `[]` 时，所有 MCP 端点自动隐藏不必要的 `instance` 参数（手动端点若仍保留 `environ_remote` 也与 ACL 联动）。
 - [packages/mcp/src/protocol/dispatch/Dispatch.ts](../../packages/mcp/src/protocol/dispatch/Dispatch.ts)
   - 为 `stateless` 与 Context-bound 端点统一增加入口 ACL 校验；`stateless` 允许在 ACL 范围内跨 `instance` 路由（仍要求绝对路径 / `cwd`，不创建 Context）。
-- [packages/mcp/src/server/Host.ts](../../packages/mcp/src/server/Host.ts) & [packages/control/src/server/mcp/Endpoint.ts](../../packages/control/src/server/mcp/Endpoint.ts)
+- [packages/mcp/src/server/Host.ts](../../packages/mcp/src/server/Host.ts) & [packages/control/src/server/mcp/Runtime.ts](../../packages/control/src/server/mcp/Runtime.ts)（原 `Endpoint.ts`）
   - 将入口 Instance 的 remote ACL / 动态配置能力接入 `McpEndpoint`。
 
 ### Phase 4：Agent 共享投影、Pi Freeform 与 `ExplicitMcpShim` 收敛

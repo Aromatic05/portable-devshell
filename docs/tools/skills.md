@@ -122,7 +122,7 @@ Worker Resource Host 校验并准备 `~/.devshell/skills`（拒绝符号链接�
 
 ## Model command 与 Code Mode
 
-模型通过 MCP `bash_run` 中的 Context-bound `devshell` shim 使用 `cli.model-commands/skill`，或在 `code_eval` 中使用 `devshell.skill.*`：
+模型通过 MCP `bash_run` 中的 Context-bound `devshell` shim 使用 `devshell skill ...`（由 `capability.objects` 自动投影），或在 `code_eval` 中使用 `devshell.skill.*`：
 
 ```bash
 devshell skill list
@@ -141,7 +141,7 @@ devshell skill read <name> <path>
 
 ## Pi 插件与外部 Agent
 
-- **Pi 插件**：启动时依次扫描当前 Worker workspace 的 `.agents/skills`、`.pi/skills`、目标 Worker 的 `~/.devshell/skills`，并自动从 Control Skill catalog 补齐目标机尚未同步的内置/托管 Skill（如远端 SSH/容器实例上的 `devshell-remote`），按当前会话的远程路由权限与扩展白名单过滤后注入 `<available_skills>` 与 `/skill:<name>`；目标机上的 Skill 直接通过 `file_read` 读取，仅存在于 Control catalog 的 Skill 通过 `devshell skill load <name>` 或 `devshell.skill.load({ name })` 读取。
+- **Pi 插件**：启动时依次扫描当前 Worker workspace 的 `.agents/skills`、`.pi/skills`、目标 Worker 的 `~/.devshell/skills`，并自动从 Control Skill catalog 补齐目标机尚未同步的内置/托管 Skill（如远端 SSH/容器实例上的 `devshell-remote`），按当前会话的远程路由权限与实例扩展启用状态过滤后注入 `<available_skills>` 与 `/skill:<name>`；目标机上的 Skill 直接通过 `file_read` 读取，仅存在于 Control catalog 的 Skill 通过 `devshell skill load <name>` 或 `devshell.skill.load({ name })` 读取。
 - **外部 Agent（`mcp-shim` / `stateless` 等）**：可在 `AGENTS.md` 或对话提示中直接引导模型读取 `~/.devshell/skills/`，需要跨机使用带脚本 Skill 时通过 `devshell skill push` 主动传输到目标机。
 
 ## 安全边界

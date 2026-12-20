@@ -46,12 +46,9 @@ provider = "local"
 enabled = true
 auth = "none"
 path = "/demo-local/mcp"
-
-[extensions]
-model = ["artifact", "comment", "instance", "mcp", "recall", "secret", "skill"]
 ```
 
-这是 version 4 instance 配置示例；需要模型显式携带 `ctxId` 的通用 Host 使用 `/<instance>/mcp/explicit`。MCP `tools/list` 本身合并 Worker、Control primitive 与 Extension `mcp.tools` 声明，不由 `[extensions].model` 裁剪。
+这是 version 4 instance 配置示例；需要模型显式携带 `ctxId` 的通用 Host 使用 `/<instance>/mcp/explicit`。MCP `tools/list` 本身合并 Worker、Control primitive 与 Extension `capability.objects` 声明的可选 MCP 工具；已安装且启用的扩展默认遵循 `install = trust` 对模型开放，如需在单个实例关闭某扩展，可配置 `[extensions.<id>].enabled = false`。
 
 `path` 由 instance 名生成，当前契约固定为 `/<instance>/mcp`。
 
@@ -131,7 +128,7 @@ oauth2
 
 ## MCP catalog、Extension contribution 与 command ACL
 
-MCP endpoint 不再用 instance 配置中的 group/capability 去动态裁剪 `tools/list`。Control 合并固定的 protocol/runtime primitive、当前 Worker tool schema 和 Extension `mcp.tools` 静态声明。Extension contribution 的安装、移除或声明变化会同步增删 catalog 和 executor；`[extensions].model` 则只授权 shell model command，不能代替 MCP tool contribution 的生命周期或执行检查。
+MCP endpoint 不再用 instance 配置中的 group/capability 去动态裁剪 `tools/list`。Control 合并固定的 protocol/runtime primitive、当前 Worker tool schema 和 Extension `capability.objects` 声明的可选 MCP 工具。Extension 的安装、禁用、移除或声明变化会同步增删 catalog 和 executor；单实例屏蔽统一通过 `[extensions.<id>].enabled = false` 控制。
 
 主要边界是：
 
@@ -151,16 +148,16 @@ Worker catalog 的 description 只描述 canonical capability 契约；MCP endpo
 
 跨 instance bootstrap 受入口 Instance 的 `[security].remote` ACL 统一约束（默认 `["*"]` 允许全部受管 Instance，可收窄为精确白名单数组或 `[]`；ACL 非传递；当 `[security].remote = []` 时，手动 MCP 端点一并隐藏 `environ_remote` 与 `instance` 路由参数）。手动管理端点上分成两步：model-facing `devshell instance list/status/logs` 仅按入口 ACL 过滤并返回当前 Context 可见的 managed instance，为非 primary instance 返回 opaque handle；随后固定 MCP `environ_remote` 使用该 handle 及绝对 `workspace` 路径修改 Context environment。它采用稳定的开放 command envelope，当前命令为 `help`、`attach`、`mask`，command 不写进 JSON Schema enum，因此以后增加子命令不要求刷新 tool schema。`mask` 对当前 Context 不可撤销，并从 model discovery 与所有 routed tool 中屏蔽对应 instance。模型侧 `devshell instance create` 仅在入口 `[security].remote` 包含 `"*"` 时放行，受限白名单或 `[]` 会在 Control 侧拒绝；其他 owner 生命周期管理仍由原生 `devshell instance ...` / TUI 负责。
 
-可扩展命令走另一条数据面。`bash_run` 启动的进程环境中存在 Context-bound `devshell` shim；它只解析 `cli.model-commands`，并按当前 instance 的 `[extensions].model` allowlist 授权。例如：
+可扩展命令走另一条数据面。`bash_run` 启动的进程环境中存在 Context-bound `devshell` shim；它由各扩展统一的 `capability.objects` 自动投影生成。采用 `install = trust` 模型：已安装且启用的内置或可选扩展默认对模型可见，如需在某个实例禁用，在对应实例配置中写：
 
 ```toml
-[extensions]
-model = ["instance", "artifact"]
+[extensions.browser]
+enabled = false
 ```
 
-当前 bundled 默认是 `artifact / comment / instance / mcp / recall / secret / skill`；独立安装的 Extension（例如 `agent`）需要显式加入。`environ_info` 会报告当前 Context 实际可用的 model `devshell` root，并提示使用 `devshell --help` / `devshell <command> --help`。model command 找不到或不在 ACL 中时不会 fallback 到原生 builtin CLI。
+`environ_info` 会报告当前 Context 实际可用的 model `devshell` root，并提示使用 `devshell --help` / `devshell <command> --help`。未安装或已禁用的扩展命令不会 fallback 到原生 builtin CLI，可用 `devshell auth explain` 检查具体空间的可见性与权限边界。
 
-Artifact 分享与跨实例传输属于 Artifact Extension command，不再是 MCP tool。人类本地使用 `devshell artifact ...`；模型只有在 `artifact` 被当前 instance 的 model Extension ACL 允许时，才能通过 shell 中的 `devshell artifact ...` 调用。
+Artifact 分享与跨实例传输属于 Artifact Extension 的统一能力对象，不再是独立 MCP tool。人类本地使用 `devshell artifact ...`；只要该实例未通过 `[extensions.artifact].enabled = false` 关闭，模型即可通过 shell 中的 `devshell artifact ...` 或 Code Mode 的 `devshell.artifact.*` 调用。
 
 ## Workspace App 工具边界
 

@@ -36,9 +36,9 @@ devshell --version
 ```
 
 Optional overrides:
-- Pin version: `PORTABLE_DEVSHELL_VERSION=v1.3.1 sh install-release.sh`
+- Pin version: `PORTABLE_DEVSHELL_VERSION=v1.4.0 sh install-release.sh`
 - Custom repo: `PORTABLE_DEVSHELL_RELEASE_REPOSITORY=owner/repo sh install-release.sh`
-- Custom mirror: `PORTABLE_DEVSHELL_RELEASE_BASE_URL=https://mirror.example.com/portable-devshell/v1.3.1 sh install-release.sh`
+- Custom mirror: `PORTABLE_DEVSHELL_RELEASE_BASE_URL=https://mirror.example.com/portable-devshell/v1.4.0 sh install-release.sh`
 
 ### Windows (PowerShell)
 

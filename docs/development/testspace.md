@@ -88,7 +88,7 @@ MCP auth          none
 MCP route         /explicit (generic tools), /openai-session (App smoke)
 approval          allow
 security.mode     disabled
-extensions.model  artifact,comment,instance,mcp,recall,secret,skill
+extensions        install = trust（无需 extensions.model 白名单）
 MCP tools         fixed runtime catalog
 ```
 

@@ -5,7 +5,7 @@
 产品版本不能替代各 public contract 自己的版本。一个 DevShell release 同时依赖多个彼此独立的 compatibility surface：
 
 ```text
-DevShell release        1.0.0-rc.1
+DevShell release        1.4.0
     Control Protocol    x.y.z
     Worker Protocol     x.y.z
     Frame Protocol      x.y.z
@@ -16,16 +16,16 @@ DevShell release        1.0.0-rc.1
 
 这些版本只在对应 contract 发生变化时推进，不随 DevShell release 同步 bump。
 
-### RC 候选实现（1.0.0-rc.1）
+### 当前实现（1.4.0）
 
 | Surface | 当前 representation | 源码 owner |
 | --- | --- | --- |
-| DevShell release | `1.0.0-rc.1` | 根 `package.json`（发布提交） |
-| Control Protocol | semantic range `1.0.0`–`1.0.0` | `shared/src/control/server/Model.ts` |
-| Worker Protocol | semantic range `1.0.0`–`1.0.0` | `shared/src/types/Worker.ts` / Rust RPC codec |
+| DevShell release | `1.4.0` | 根 `package.json`（发布提交） |
+| Control Protocol | semantic range `2.0.0`–`2.0.0` | `shared/src/control/server/Model.ts` |
+| Worker Protocol | semantic range `1.0.0`–`1.1.0` | `shared/src/types/Worker.ts` / Rust RPC codec |
 | Frame Protocol | semantic range `1.0.0`–`1.0.0`；wire format v1 | `shared/src/transport/frame/Codec.ts` |
-| Extension API | `5.0.0` | `extension/src/ExtensionManifest.ts` |
-| Extension Schema | `1.1.0` | `extension/src/ExtensionManifest.ts` |
+| Extension API | `6.0.0` | `extension/src/ExtensionManifest.ts` |
+| Extension Schema | `2.0.0` | `extension/src/ExtensionManifest.ts` |
 | Persistent Schema | domain-owned；例如 instance config v4、Context v2 | 各 domain codec/migration |
 
 表中 TS owner 路径相对 `packages/`。当前不再承诺 legacy Control integer `1`、Worker `7` 或 Frame no-negotiation adapter；不能从旧发布记录推导当前 admission。Extension manifest 的 `apiVersion` / `schemaVersion` 必须为 `x.y.z` 字符串，同 major 且 requested 不高于 Host，不接受旧整数写法。
