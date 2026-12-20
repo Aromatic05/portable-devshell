@@ -98,6 +98,23 @@ function makeEchoProvider(events: string[] = []): CodeObjectProvider {
     };
 }
 
+test("code_eval.describe and devshell.help resolve qualified methods and handle methods", async () => {
+    const code = new CodeService({ providers: [makeEchoProvider()] });
+    const describe = (target: string) => code.describe({ target }, NATIVE).dts;
+    const ping = describe("echo.ping");
+    assert.match(ping, /function ping\(/u);
+    assert.equal(describe("devshell.echo.ping"), ping);
+    assert.equal(describe("devshell.echo"), describe("echo"));
+    const say = describe("devshell.echo.say");
+    assert.match(say, /^interface EchoHandle \{.*say\(/su);
+    assert.equal(describe("echo.say"), say);
+    const help = await code.eval(
+        { source: 'devshell.help("devshell.echo.say")' },
+        { principal: NATIVE },
+    );
+    assert.equal(help.value, say);
+});
+
 test("QuickJS sandbox evaluates sync, top-level await, object literals, logs, and rejects non-JSON", async () => {
     const code = new CodeService({ providers: [makeEchoProvider()] });
     const streamed: string[] = [];

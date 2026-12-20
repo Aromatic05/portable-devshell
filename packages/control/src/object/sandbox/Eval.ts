@@ -51,7 +51,7 @@ function renderDts(
     target?: string,
     filter?: string,
 ): string {
-    const normalized = target?.trim();
+    const normalized = target?.trim().replace(/^devshell\./u, "");
     if (!normalized) return emitOverviewDts(descriptors, filter);
     const dot = normalized.indexOf(".");
     const objId = dot === -1 ? normalized : normalized.slice(0, dot);
@@ -62,10 +62,10 @@ function renderDts(
     }
     if (methodName === undefined) return emitObjectDts(obj, filter);
     const method = obj.methods.find((m) => m.name === methodName);
-    if (!method) {
-        return `// Method "${objId}.${methodName}" is not available.\n// Available on devshell.${objId}: ${obj.methods.map((m) => m.name).join(", ") || "(none)"}`;
-    }
-    return emitMethodDts(obj, method);
+    if (method) return emitMethodDts(obj, method);
+    const handleMethod = obj.handleMethods?.find((m) => m.name === methodName);
+    if (handleMethod) return emitMethodDts(obj, handleMethod, true);
+    return `// Method "${objId}.${methodName}" is not available.\n// Available on devshell.${objId}: ${obj.methods.map((m) => m.name).join(", ") || "(none)"}`;
 }
 
 export class CodeService implements CodePort {
