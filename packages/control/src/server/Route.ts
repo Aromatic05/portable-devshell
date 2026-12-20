@@ -527,9 +527,6 @@ export class ControlRouteRegistry {
                       instances: options.instances,
                       ...Input.compact({
                           configuredDefault: options.configuredDefaultInstance,
-                          tuiPages: options.tuiPages,
-                          webApplications: options.webApplications,
-                          webPages: options.webPages,
                       }),
                   }),
         ]);
