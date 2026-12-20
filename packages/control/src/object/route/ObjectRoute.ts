@@ -68,10 +68,7 @@ export function registerEventStreams(
         core.registry.registerDefinition({
             id,
             kind: "control",
-            methods: [
-                { name: "read", visibility: "owner" },
-                { name: "export", visibility: "owner" },
-            ],
+            methods: [{ name: "read", visibility: "owner" }],
             scope: "control",
         });
         core.dispatcher.registerHandler(id, (handle, _method, input) => {

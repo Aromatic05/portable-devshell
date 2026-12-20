@@ -326,6 +326,7 @@ test("stream pagination requires the seed UUID and returns the preceding page in
     t.after(() => core.dispose());
     const path = "/debug/events";
     const stream = registerEventStreams(core)(path);
+    assert.deepEqual(core.dispatcher.describeObject(OWNER, path)!.methods.map((m) => m.name), ["read"]);
     for (const type of ["first", "second", "third"]) stream.append(type, "info", null);
     const { uuid, events } = stream.read({ limit: 1 });
     const cursor = { beforeSeq: events[0]!.seq, limit: 2 };
