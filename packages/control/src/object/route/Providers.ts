@@ -132,10 +132,6 @@ const remoteErr = (code: string, message: string, details: Record<string, JsonVa
         message,
         retryable: false,
     });
-const requirePort = <T>(value: T | undefined, label: string): T => {
-    if (value !== undefined) return value;
-    throw remoteErr(controlErrorCodes.invalidTarget, `${label} is unavailable.`, { port: label });
-};
 const metaFields = (item: { description?: string; tags?: readonly string[] }) => ({
     ...(item.description === undefined ? {} : { description: item.description }),
     ...(item.tags?.length ? { tags: [...item.tags] } : {}),
