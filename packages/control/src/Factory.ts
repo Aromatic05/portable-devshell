@@ -795,8 +795,8 @@ export class ControlFactory {
                     }
                     const tools = createToolTransport(internalEndpoint, inst.name);
                     for (const [ns, items] of grouped) {
-                        const capabilityId = `worker.${ns}`;
-                        const defId = `${capabilityId}.${instanceId}`;
+                        const capabilityId = ns;
+                        const defId = `worker.${ns}.${instanceId}`;
                         const def = {
                             id: defId,
                             kind: "capability" as const,

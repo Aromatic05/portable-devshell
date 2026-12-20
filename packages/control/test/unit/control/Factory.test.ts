@@ -222,7 +222,7 @@ test("Factory isolates live worker catalogs and resolves the workspace from the 
     const { state, instances, dispatcher, registry } = await createFactory(t, ["alpha", "beta"]);
     const worker = new Endpoint({ host: "alpha" });
     t.after(() => worker.close());
-    const path = "/instances/alpha/worker.sample";
+    const path = "/instances/alpha/sample";
     const schema = { type: "object" } as const;
     const register = (instance: string, name: string) =>
         instances.registry.get(instance)!.toolDefinitions.register([
@@ -254,8 +254,8 @@ test("Factory isolates live worker catalogs and resolves the workspace from the 
         ["read"],
     );
     const id = registry.getInstanceByName("alpha")!.id;
-    assert.equal(registry.getCapability(id, "worker.code"), undefined);
-    assert.equal(registry.getCapability(id, "worker.environ"), undefined);
+    assert.equal(registry.getCapability(id, "code"), undefined);
+    assert.equal(registry.getCapability(id, "environ"), undefined);
     const { ctxId } = await state.contexts.api.registry.create({
         principal: "test",
         environments: [{ instance: "alpha", workspace: "/bound" }],
