@@ -1,7 +1,6 @@
 import type {
     InstanceListEntry,
     JsonValue,
-    type InstanceLogQuery,
     ProcessTransport,
     WorkspaceEnvLookupInput,
     WorkspaceEnvSetInput,
@@ -88,7 +87,9 @@ export function createInstanceConfigControlObject(
                         throw Errors.invalidTarget(`Unknown instance logs method: ${method}`);
                     const match = /^\/instances\/([^/]+)\/logs$/u.exec(handle.path);
                     if (!match) throw Errors.invalidTarget(`Invalid instance logs path: ${handle.path}`);
-                    const query = Input.isRecord(input) ? (input as unknown as InstanceLogQuery) : undefined;
+                    const query = Input.isRecord(input)
+                        ? (input as Parameters<ProcessTransport["readLogs"]>[0])
+                        : undefined;
                     return (await processFor(match[1]!).readLogs(query, signal)) as never;
                 },
             },
