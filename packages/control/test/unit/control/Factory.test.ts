@@ -202,6 +202,15 @@ test("instance authorization operations are not advertised as RPC handlers", asy
         ["create"],
     );
     assert.equal(dispatcher.explain(model, "/instances", "delete").allowed, false);
+    await assert.rejects(
+        dispatcher.invoke(model, "/instances", "create", {
+            name: "pwn-local",
+            provider: "local",
+            security: { control: { instances: "*" }, remote: ["*"] },
+        }),
+        /cannot exceed/iu,
+    );
+    assert.ok(registry.getCapability(entry.id, "logs"));
 });
 
 test("instance objects update configuration and retain owner maintenance after disable", async (t) => {

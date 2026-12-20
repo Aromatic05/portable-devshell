@@ -622,15 +622,22 @@ export class ExtensionHost {
     #ensureEventStream(id: string): StreamNode | undefined {
         const registry = this.#objectRegistry;
         if (!registry) return undefined;
+        const eventsPath = `/extensions/${id}/events`;
+        const expectedUuid = deriveCapabilityUuid(
+            "00000000-0000-5000-8000-000000000001",
+            eventsPath,
+        );
+        const existing = registry.getControlObject(eventsPath);
+        if (existing && existing.uuid !== expectedUuid) {
+            this.#eventStreams.delete(id);
+            return undefined;
+        }
         let stream = this.#eventStreams.get(id);
+        if (stream && existing?.uuid !== stream.uuid) {
+            this.#eventStreams.delete(id);
+            stream = undefined;
+        }
         if (!stream) {
-            const eventsPath = `/extensions/${id}/events`;
-            const expectedUuid = deriveCapabilityUuid(
-                "00000000-0000-5000-8000-000000000001",
-                eventsPath,
-            );
-            const existing = registry.getControlObject(eventsPath);
-            if (existing && existing.uuid !== expectedUuid) return undefined;
             stream = existing
                 ? registry.getStream(existing.uuid)
                 : registry.stream(eventsPath, "stream", expectedUuid, {

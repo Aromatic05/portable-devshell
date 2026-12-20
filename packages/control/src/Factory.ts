@@ -84,12 +84,14 @@ import { ReverseIngress } from "./server/reverse/Ingress.js";
 import { ReverseDirectHost } from "./server/reverse/DirectHost.js";
 
 const QUIET_OWNER_ROOT_AUDIT_CALLS = new Set([
+    "/contexts#snapshot",
     "/control/auth#listApprovals",
     "/control/auth#status",
     "/control/overview#get",
     "/control/server#status",
     "/instances#list",
     "/instances#snapshot",
+    "/network/reverse#getMigrationStatus",
 ]);
 
 export function shouldLogAuthAuditEvent(event: ObjectAuthAuditEvent): boolean {
@@ -200,6 +202,12 @@ export class ControlFactory {
                         status,
                     });
                     objectCore.registry.ensureStatelessContext(id);
+                    objectCore.registry.upsertCapability({
+                        capabilityId: "logs",
+                        definitionId: "instance.logs",
+                        instanceId: id,
+                        status,
+                    });
                 }
             } finally {
                 syncingInstances = false;
@@ -750,22 +758,6 @@ export class ControlFactory {
                     const curDef = objectCore.registry.getDefinition(def.id);
                     if (!curDef || JSON.stringify(curDef) !== JSON.stringify(def))
                         objectCore.registry.registerDefinition(def);
-                    const objectId = extensionCapabilityObjectPath(
-                        registration.extensionId,
-                        decl.id,
-                    );
-                    if (
-                        mountedCtrlCaps.has(objectId) ||
-                        objectCore.registry.getControlObject(objectId) === undefined
-                    ) {
-                        nextCtrl.set(objectId, def.id);
-                        objectCore.registry.upsertControlObject(
-                            objectId,
-                            def.id,
-                            "active",
-                            "capability",
-                        );
-                    }
                     if (decl.scopeLevel === "instance") {
                         for (const inst of configured) {
                             const instanceId = resolveConfiguredInstanceObjectId(inst);
@@ -783,6 +775,23 @@ export class ControlFactory {
                                 instanceId,
                                 status,
                             });
+                        }
+                    } else if (decl.scopeLevel === "control") {
+                        const objectId = extensionCapabilityObjectPath(
+                            registration.extensionId,
+                            decl.id,
+                        );
+                        if (
+                            mountedCtrlCaps.has(objectId) ||
+                            objectCore.registry.getControlObject(objectId) === undefined
+                        ) {
+                            nextCtrl.set(objectId, def.id);
+                            objectCore.registry.upsertControlObject(
+                                objectId,
+                                def.id,
+                                "active",
+                                "capability",
+                            );
                         }
                     }
                 }
@@ -865,8 +874,13 @@ export class ControlFactory {
                         objectCore.registry.removeCapability(key.slice(0, i), key.slice(i + 1));
                     }
                 }
-                for (const id of mountedCtrlCaps.keys()) {
-                    if (!nextCtrl.has(id)) objectCore.registry.removeControlObject(id);
+                for (const [id, defId] of mountedCtrlCaps) {
+                    if (
+                        !nextCtrl.has(id) &&
+                        objectCore.registry.getControlObject(id)?.definitionId === defId
+                    ) {
+                        objectCore.registry.removeControlObject(id);
+                    }
                 }
                 const activeDefs = new Set([...nextInst.values(), ...nextCtrl.values()]);
                 for (const defId of new Set([

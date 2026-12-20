@@ -390,6 +390,9 @@ export async function attachStreamNode(
                         await sendEvent(entry, true);
                         cursor = entry.seq + 1;
                     }
+                    if (page.events.length === 0 && page.headSeq >= (cursor ?? 1)) {
+                        cursor = page.headSeq + 1;
+                    }
                     pending ||= (cursor ?? 1) <= source.headSeq;
                     continue;
                 }
@@ -556,28 +559,39 @@ export function createObjectRouteModule(options: ObjectRouteModuleOptions): Cont
                 const payload = requireObjectPayload(request.payload, "subscribe");
                 const path = requireNonEmptyField(payload, "path", "subscribe");
                 const principal = resolvePrincipal(context, payload.as, options);
+                let subscriptionPath = path;
                 try {
                     if (path === "/") {
                         watchRoot(stream, options.objectCore, principal, context.signal);
                         return;
                     }
                     const handle = options.objectCore.dispatcher.resolve(principal, path);
-                    const source = options.objectCore.registry.getStream(handle.uuid);
-                    if (source) {
-                        watchEvents(
-                            stream,
-                            options.objectCore,
-                            source,
-                            principal,
-                            handle,
-                            payload,
-                            context.signal,
-                        );
-                        return;
+                    subscriptionPath = handle.path;
+                    const customSubscriber =
+                        payload.uuid === undefined && isOwnerPrincipal(principal)
+                            ? options.subscriptions?.[handle.path]
+                            : undefined;
+                    if (!customSubscriber) {
+                        const source = options.objectCore.registry.getStream(handle.uuid);
+                        if (source) {
+                            watchEvents(
+                                stream,
+                                options.objectCore,
+                                source,
+                                principal,
+                                handle,
+                                payload,
+                                context.signal,
+                            );
+                            return;
+                        }
                     }
                     if (!isOwnerPrincipal(principal))
                         invalidObjectRequest("Management subscriptions require owner authority.");
-                    if (options.objectCore.dispatcher.hasStreamHandler(handle.definitionId)) {
+                    if (
+                        !customSubscriber &&
+                        options.objectCore.dispatcher.hasStreamHandler(handle.definitionId)
+                    ) {
                         await options.objectCore.dispatcher.subscribe(
                             principal,
                             path,
@@ -590,7 +604,7 @@ export function createObjectRouteModule(options: ObjectRouteModuleOptions): Cont
                 } catch (error) {
                     mapObjectError(error);
                 }
-                const subscriber = options.subscriptions?.[path];
+                const subscriber = options.subscriptions?.[subscriptionPath];
                 if (!subscriber)
                     invalidObjectRequest(`Object "${path}" does not support subscriptions.`);
                 await subscriber(

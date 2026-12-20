@@ -96,10 +96,11 @@ export function createArtifactControlObject(service?: ArtifactRouteApi): Control
                     )) as unknown as JsonValue,
             ),
             viewImage: ControlObject.ownerRead(
-                async (input) =>
+                async (input, context) =>
                     (await artifact().viewImage(
                         readArtifactViewImageInput(input),
                         readDefaultInstance(input),
+                        context.signal,
                     )) as unknown as JsonValue,
             ),
         },

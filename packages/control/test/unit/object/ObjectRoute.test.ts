@@ -295,7 +295,7 @@ test("stream replay detects eviction, rejects replaced UUID, and closes on revoc
 test("artifact stream drains an append made while the first live send is blocked", async (t) => {
     const core = createObjectCore();
     t.after(() => core.dispose());
-    const source = registerEventStreams(core)("/artifacts/events");
+    const source = registerEventStreams(core)("/extensions/artifact/events");
     const gate = deferred();
     const frames: (number | string)[] = [];
     const ctrl = new AbortController();
@@ -332,4 +332,33 @@ test("stream pagination requires the seed UUID and returns the preceding page in
     await assert.rejects(read(cursor), /Stream identity changed/u);
     await assert.rejects(read({ limit: 0 }), { code: controlErrorCodes.invalidTarget });
     assert.deepEqual(await read({ ...cursor, uuid }), stream.read({ fromSeq: 1, limit: 2 }));
+});
+
+test("owner custom subscription takes precedence over StreamNode when uuid is omitted and invalid paths reject", async (t) => {
+    const core = createObjectCore();
+    t.after(() => core.dispose());
+    const path = "/extensions/artifact/events";
+    registerEventStreams(core)(path);
+    const seen: JsonValue[] = [];
+    const port = createObjectRouteModule({
+        objectCore: core,
+        subscriptions: {
+            [path]: async (_stream, request) => {
+                seen.push(request.payload ?? null);
+            },
+        },
+    });
+    const subscribe = port.streams?.find((entry) => entry.name === "subscribe")!;
+    await subscribe.handle(
+        { async close() {}, onCancel() {}, onClose() {}, async send() {} } as never,
+        { id: "sub-1", name: "subscribe", payload: { fromSeq: 0, path: `${path}/` } },
+        {
+            signal: new AbortController().signal,
+            subject: { id: "uid:1000", kind: "local-owner" },
+        } as ControlPortContext,
+    );
+    assert.deepEqual(seen, [{ fromSeq: 0 }]);
+    for (const bad of ["/context/extra", "/contexts/a/b", "/instances/a/b/c", "/instances/ a "]) {
+        assert.equal(core.dispatcher.explain(OWNER, bad, "get").code, "object.invalidPath");
+    }
 });

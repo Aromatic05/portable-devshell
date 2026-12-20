@@ -15,6 +15,7 @@ import {
     type ControlPortDefinition,
     type ToolCallProvenanceApi,
     type JsonValue,
+    type ProcessTransport,
     ControlObject,
     Errors,
     Input,
@@ -295,6 +296,7 @@ interface ControlRouteRegistryOptions {
     objectCore?: ObjectCoreRuntime;
     overview: OperationalOverviewApi;
     peer?: PeerCoordinator;
+    process?: (name: string) => ProcessTransport;
     resolveContextEntryInstance?: (ctxId: string) => string | undefined;
     restart?: () => Promise<void> | void;
     reverse?: ReverseCredentials;
@@ -390,7 +392,10 @@ export class ControlRouteRegistry {
                 configuredInstances: options.configuredInstances,
                 create: options.instanceCreate,
                 editor: options.instanceEditor,
-                ...Input.compact({ envStore: options.instanceEnvStore }),
+                ...Input.compact({
+                    envStore: options.instanceEnvStore,
+                    process: options.process,
+                }),
                 objectRegistry: objectCore.registry,
                 registry: options.instances,
             }),

@@ -313,7 +313,10 @@ export class ArtifactShareService {
             }
             this.#shares.set(shareId, stored);
             this.#shareIdsByToken.set(token, shareId);
-            this.#record("artifact.shareCreated", stored.authorityInstance, stored.result);
+            this.#record("artifact.shareCreated", stored.authorityInstance, {
+                ...stored.result,
+                url: "[redacted]",
+            });
             return structuredClone(stored.result);
         } finally {
             this.#activeCreations.delete(creation);
@@ -338,6 +341,8 @@ export class ArtifactShareService {
                     } catch {
                         result.url = "";
                     }
+                } else {
+                    result.url = "[redacted]";
                 }
                 return result;
             })
@@ -557,7 +562,10 @@ export class ArtifactShareService {
         });
         if (exhausted) {
             await this.#closeSharePayload(share);
-            this.#record("artifact.shareExhausted", share.authorityInstance, share.result);
+            this.#record("artifact.shareExhausted", share.authorityInstance, {
+                ...share.result,
+                url: "[redacted]",
+            });
             await this.#compactTerminalHistory();
         }
     }
@@ -584,7 +592,10 @@ export class ArtifactShareService {
             );
         } else if (skipIfSameState) return;
         await this.#closeSharePayload(share);
-        this.#record(eventType, share.authorityInstance, share.result);
+        this.#record(eventType, share.authorityInstance, {
+            ...share.result,
+            url: "[redacted]",
+        });
         await this.#compactTerminalHistory();
     }
 
