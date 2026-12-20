@@ -87,8 +87,8 @@ const QUIET_OWNER_ROOT_AUDIT_CALLS = new Set([
     "/control/auth#status",
     "/control/overview#get",
     "/control/server#status",
-    "/instances#listInstances",
-    "/instances#snapshotInstances",
+    "/instances#list",
+    "/instances#snapshot",
 ]);
 
 export function shouldLogAuthAuditEvent(event: ObjectAuthAuditEvent): boolean {

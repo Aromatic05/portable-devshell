@@ -914,8 +914,8 @@ test("shouldLogAuthAuditEvent suppresses only allowed owner-root polling status 
         ["/control/auth", "listApprovals"],
         ["/control/overview", "get"],
         ["/control/server", "status"],
-        ["/instances", "listInstances"],
-        ["/instances", "snapshotInstances"],
+        ["/instances", "list"],
+        ["/instances", "snapshot"],
     ]) {
         assert.equal(shouldLogAuthAuditEvent({ ...base, method, path }), false, `${path}#${method}`);
     }
