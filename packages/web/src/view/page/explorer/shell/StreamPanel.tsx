@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Input, type JsonValue } from "@portable-devshell/shared";
 
 import type { ExplorerStreamEntry } from "../model/ViewModel.js";
+import { PaginatedTable } from "./Primitives.js";
 
 const LEVELS = ["all", "error", "warn", "info", "debug"] as const;
 const PAGE_SIZE = 25;
@@ -46,15 +47,13 @@ export function StreamPanel({
     const [page, setPage] = useState(0);
     const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
     const q = query.trim().toLowerCase();
-    const filtered = events.filter((e) => {
-        if (level !== "all" && e.level !== level) return false;
-        if (!q) return true;
-        return `${e.type} ${e.level} ${JSON.stringify(e.data)}`.toLowerCase().includes(q);
-    });
-    const ordered = [...filtered].reverse();
-    const totalPages = Math.max(1, Math.ceil(ordered.length / PAGE_SIZE));
-    const safePage = Math.min(page, totalPages - 1);
-    const visible = ordered.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
+    const ordered = events
+        .filter((e) => {
+            if (level !== "all" && e.level !== level) return false;
+            if (!q) return true;
+            return `${e.type} ${e.level} ${JSON.stringify(e.data)}`.toLowerCase().includes(q);
+        })
+        .reverse();
 
     const toggleRow = (key: string) => {
         setExpanded((prev) => {
@@ -93,7 +92,7 @@ export function StreamPanel({
                         setQuery(e.target.value);
                         setPage(0);
                     }}
-                    placeholder="Filter logs…"
+                    placeholder="Filter events…"
                     type="search"
                     value={query}
                 />
@@ -111,128 +110,106 @@ export function StreamPanel({
                     Stream gap detected — older events were dropped by the server buffer.
                 </div>
             ) : null}
-            {ordered.length === 0 ? (
-                <p className="explorer-empty-hint">No events captured yet.</p>
-            ) : (
-                <div className="explorer-stream-list">
-                    {visible.map((entry) => {
-                        const rowKey = `${entry.seq}:${entry.at}`;
-                        const isOpen = expanded.has(rowKey);
-                        const auditTarget =
-                            Input.isRecord(entry.data) &&
-                            typeof entry.data.path === "string" &&
-                            typeof entry.data.method === "string"
-                                ? { method: entry.data.method, path: entry.data.path }
-                                : undefined;
-                        return (
-                            <div className={`explorer-stream-row ${entry.level}`} key={rowKey}>
-                                <button
-                                    aria-expanded={isOpen}
-                                    className="explorer-stream-summary"
-                                    onClick={() => toggleRow(rowKey)}
-                                    type="button"
-                                >
-                                    <span className="explorer-muted">{isOpen ? "▾" : "▸"}</span>
-                                    <span className="explorer-mono explorer-muted">{entry.at}</span>
-                                    <span
-                                        className={`explorer-tag ${entry.level === "error" ? "deny" : entry.level === "warn" ? "warn" : "neutral"}`}
+            <PaginatedTable
+                emptyMessage="No events captured yet."
+                extraActions={
+                    hasMore && onLoadOlder ? (
+                        <button
+                            className="explorer-tonal-btn sm"
+                            disabled={loadingMore}
+                            onClick={onLoadOlder}
+                            type="button"
+                        >
+                            {loadingMore ? "Loading…" : "Load older"}
+                        </button>
+                    ) : undefined
+                }
+                items={ordered}
+                onPageChange={setPage}
+                page={page}
+                pageSize={PAGE_SIZE}
+                renderTable={(visible) => (
+                    <div className="explorer-stream-list">
+                        {visible.map((entry) => {
+                            const rowKey = `${entry.seq}:${entry.at}`;
+                            const isOpen = expanded.has(rowKey);
+                            const auditTarget =
+                                Input.isRecord(entry.data) &&
+                                typeof entry.data.path === "string" &&
+                                typeof entry.data.method === "string"
+                                    ? { method: entry.data.method, path: entry.data.path }
+                                    : undefined;
+                            return (
+                                <div className={`explorer-stream-row ${entry.level}`} key={rowKey}>
+                                    <button
+                                        aria-expanded={isOpen}
+                                        className="explorer-stream-summary"
+                                        onClick={() => toggleRow(rowKey)}
+                                        type="button"
                                     >
-                                        {entry.level}
-                                    </span>
-                                    <strong className="explorer-mono">{entry.type}</strong>
-                                    <span className="explorer-stream-preview">
-                                        {summarizePayload(entry.data)}
-                                    </span>
-                                    <span className="explorer-mono explorer-muted">
-                                        #{entry.seq}
-                                    </span>
-                                </button>
-                                {isOpen ? (
-                                    <div className="explorer-stream-detail">
-                                        {Input.isRecord(entry.data) ? (
-                                            <div className="explorer-kv-grid">
-                                                {Object.entries(entry.data).map(([k, v]) => (
-                                                    <div className="explorer-kv-item" key={k}>
-                                                        <span className="explorer-muted">{k}</span>
-                                                        <span className="explorer-mono">
-                                                            {typeof v === "string"
-                                                                ? v
-                                                                : JSON.stringify(v)}
-                                                        </span>
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        ) : (
-                                            <pre className="explorer-invoke-output compact">
-                                                {JSON.stringify(entry.data, null, 2)}
-                                            </pre>
-                                        )}
-                                        {auditTarget && onExplainAudit ? (
-                                            <div className="explorer-stream-detail-actions">
-                                                <button
-                                                    className="explorer-tonal-btn sm"
-                                                    onClick={() =>
-                                                        onExplainAudit(
-                                                            auditTarget.path,
-                                                            auditTarget.method,
-                                                        )
-                                                    }
-                                                    type="button"
-                                                >
-                                                    Explain in Access →
-                                                </button>
-                                            </div>
-                                        ) : null}
-                                    </div>
-                                ) : null}
-                            </div>
-                        );
-                    })}
-                </div>
-            )}
-            {ordered.length > PAGE_SIZE || hasMore ? (
-                <div className="explorer-pager">
-                    <span className="explorer-muted">
-                        Showing {ordered.length === 0 ? 0 : safePage * PAGE_SIZE + 1}–
-                        {Math.min((safePage + 1) * PAGE_SIZE, ordered.length)} of {ordered.length}
-                    </span>
-                    <div className="explorer-inline-form">
-                        {totalPages > 1 ? (
-                            <>
-                                <button
-                                    className="explorer-tonal-btn sm"
-                                    disabled={safePage === 0}
-                                    onClick={() => setPage((p) => Math.max(0, p - 1))}
-                                    type="button"
-                                >
-                                    Prev
-                                </button>
-                                <span className="explorer-muted explorer-mono">
-                                    {safePage + 1} / {totalPages}
-                                </span>
-                                <button
-                                    className="explorer-tonal-btn sm"
-                                    disabled={safePage >= totalPages - 1}
-                                    onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-                                    type="button"
-                                >
-                                    Next
-                                </button>
-                            </>
-                        ) : null}
-                        {hasMore && onLoadOlder ? (
-                            <button
-                                className="explorer-tonal-btn sm"
-                                disabled={loadingMore}
-                                onClick={onLoadOlder}
-                                type="button"
-                            >
-                                {loadingMore ? "Loading…" : "Load older"}
-                            </button>
-                        ) : null}
+                                        <span className="explorer-muted">{isOpen ? "▾" : "▸"}</span>
+                                        <span className="explorer-mono explorer-muted">
+                                            {entry.at}
+                                        </span>
+                                        <span
+                                            className={`explorer-tag ${entry.level === "error" ? "deny" : entry.level === "warn" ? "warn" : "neutral"}`}
+                                        >
+                                            {entry.level}
+                                        </span>
+                                        <strong className="explorer-mono">{entry.type}</strong>
+                                        <span className="explorer-stream-preview">
+                                            {summarizePayload(entry.data)}
+                                        </span>
+                                        <span className="explorer-mono explorer-muted">
+                                            #{entry.seq}
+                                        </span>
+                                    </button>
+                                    {isOpen ? (
+                                        <div className="explorer-stream-detail">
+                                            {Input.isRecord(entry.data) ? (
+                                                <div className="explorer-kv-grid">
+                                                    {Object.entries(entry.data).map(([k, v]) => (
+                                                        <div className="explorer-kv-item" key={k}>
+                                                            <span className="explorer-muted">
+                                                                {k}
+                                                            </span>
+                                                            <span className="explorer-mono">
+                                                                {typeof v === "string"
+                                                                    ? v
+                                                                    : JSON.stringify(v)}
+                                                            </span>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            ) : (
+                                                <pre className="explorer-invoke-output compact">
+                                                    {JSON.stringify(entry.data, null, 2)}
+                                                </pre>
+                                            )}
+                                            {auditTarget && onExplainAudit ? (
+                                                <div className="explorer-action-row">
+                                                    <button
+                                                        className="explorer-tonal-btn sm"
+                                                        onClick={() =>
+                                                            onExplainAudit(
+                                                                auditTarget.path,
+                                                                auditTarget.method,
+                                                            )
+                                                        }
+                                                        type="button"
+                                                    >
+                                                        Explain in Access →
+                                                    </button>
+                                                </div>
+                                            ) : null}
+                                        </div>
+                                    ) : null}
+                                </div>
+                            );
+                        })}
                     </div>
-                </div>
-            ) : null}
+                )}
+            />
         </div>
     );
 }

@@ -2,96 +2,95 @@ import { useEffect, useState } from "react";
 import { Input, type JsonValue, type ObjectMethodSummary } from "@portable-devshell/shared";
 
 import { ObjectField, type FieldSpec } from "../../../component/ObjectField.js";
+import { ChevronIcon } from "./Primitives.js";
 
 const BUILTIN_METHOD_SUMMARIES: Readonly<Record<string, string>> = {
+    authorize: "Authorize a peer node grant.",
     cancelMigration: "Cancel an active reverse-link migration.",
     cancelTransfer: "Cancel an in-progress artifact transfer.",
-    create: "Create a new item in this collection.",
+    connect: "Establish a connection with a peer node.",
+    create: "Create a new resource in this collection.",
     createCode: "Generate a one-time reverse pairing code.",
-    createInstance: "Create and register a new managed instance.",
-    createInstanceSchema: "Retrieve the JSON schema for creating an instance.",
     createInvite: "Create a reverse-connection enrollment invite.",
     createMobilePair: "Create a pairing token for a mobile client.",
-    createShare: "Create a temporary download share for an artifact.",
+    createSchema: "Retrieve the JSON schema for creating a new instance.",
     decideApproval: "Approve or deny a pending command approval request.",
-    delete: "Delete an entry or resource.",
-    deleteInstance: "Delete a configured instance.",
+    delete: "Delete an entry or configured resource.",
     deleteWorkspaceEnv: "Remove a saved workspace environment variable.",
     detachInstance: "Detach an instance from active contexts.",
-    disable: "Disable this item.",
-    disableInstance: "Disable a configured instance.",
-    enable: "Enable this item.",
-    enableInstance: "Enable a configured instance.",
+    diff: "Compare visible objects across two spaces.",
+    disable: "Disable this configured resource.",
+    discover: "Discover reachable peer nodes.",
+    enable: "Enable this configured resource.",
     ensureAutoSession: "Ensure an automatic execution session exists.",
     explain: "Explain whether an action is allowed or denied by access policy.",
     get: "Fetch the current state record.",
     getMigrationStatus: "Check the status of an ongoing reverse-link migration.",
-    getTransfer: "Inspect the status of a specific artifact transfer.",
     getWorkspaceEnv: "Read a workspace environment variable.",
-    install: "Install an extension from a local path.",
+    grants: "List active peer authorization grants.",
+    install: "Install an extension from a local host path.",
     installFromCatalog: "Install an official extension from the catalog.",
-    list: "List all items in this collection.",
+    list: "List items in this collection.",
     listApprovals: "List pending and recent approval requests.",
     listCleanupDebts: "List pending cleanup tasks for removed instances.",
-    listInstances: "List all registered instances.",
     listInvites: "List active reverse-connection invites.",
-    listShares: "List active artifact download shares.",
-    listTransfers: "List active and recent artifact transfers.",
     listWorkspaceEnvs: "List configured workspace environment variables.",
-    logs: "Read recent logs for an instance.",
+    load: "Load a runtime debug patch.",
+    offer: "Create a peer connection offer.",
     persistentDelete: "Delete a persistent secret value.",
     persistentList: "List persistent secret keys.",
     persistentSet: "Store or update a persistent secret value.",
     ping: "Verify control server responsiveness.",
     putToFile: "Write a secret value into a target file.",
+    read: "Read entries from this stream or log source.",
     readImage: "Read an artifact image payload.",
     reconcileInstance: "Reconcile context bindings for an instance.",
     referenceInstance: "Attach an instance reference to a context.",
-    reload: "Reload extension code and re-register its bindings.",
-    remove: "Uninstall this extension.",
-    rename: "Rename an existing instance.",
-    renew: "Extend the lifetime of an active context.",
+    refresh: "Refresh live process state and runtime snapshot.",
+    release: "Release a loaded runtime debug patch.",
+    reload: "Reload configuration or extension runtime.",
+    remove: "Uninstall an extension.",
+    renew: "Extend the lifetime of an active context or peer grant.",
+    reprobe: "Re-probe direct transport reachability.",
     resolve: "Resolve context metadata and target bindings.",
     restart: "Restart the control server process.",
     retryCleanupDebt: "Retry a failed instance cleanup task.",
-    revoke: "Revoke an active lease or grant.",
+    revoke: "Revoke an active share, lease, or grant.",
     revokeInvite: "Revoke a reverse-connection enrollment invite.",
-    revokeShare: "Revoke an active artifact download share.",
     revokeToken: "Revoke a reverse-connection authentication token.",
     rotateToken: "Rotate a reverse-connection authentication token.",
     schema: "Fetch the JSON schema for this configuration.",
     set: "Set a secret or configuration value.",
     setFromFile: "Store a secret value loaded from a file.",
     setWorkspaceEnv: "Set a workspace environment variable.",
+    share: "Create a temporary download share for an artifact.",
+    shares: "List artifact shares (download URLs are redacted).",
+    shareUrl: "Resolve the active download URL for a specific share.",
     shutdown: "Gracefully shut down the control server.",
     slots: "List available secret storage slots.",
     snapshot: "Fetch a full revisioned state snapshot.",
-    snapshotInstances: "Fetch a snapshot of all configured instances.",
+    start: "Start the managed worker process for this instance.",
     startMigration: "Start migrating a reverse-connected peer.",
-    startTransfer: "Start transferring an artifact between instances.",
     status: "Read current runtime status and health.",
-    tuiPage: "Invoke a TUI extension page action.",
-    tuiPages: "List registered TUI extension pages.",
+    stop: "Stop the managed worker process for this instance.",
+    targets: "List available debug patch targets.",
+    transfer: "Start transferring an artifact between instances.",
+    transfers: "List active and recent artifact transfers.",
+    transferStatus: "Inspect the status of a specific artifact transfer.",
+    unload: "Unload a runtime debug patch.",
     unsetWorkspaceEnv: "Unset a workspace environment variable.",
     update: "Apply a partial update to this configuration.",
-    updateInstance: "Update configuration for a managed instance.",
     validate: "Validate proposed changes without saving.",
+    validateCreate: "Validate parameters for creating a new instance.",
     validateForInstance: "Validate context compatibility with an instance.",
-    validateInstanceCreate: "Validate parameters for creating a new instance.",
     validateWorkspaceEnv: "Validate workspace environment settings.",
     viewImage: "Inspect an artifact image with metadata.",
-    webApplications: "List web applications provided by extensions.",
-    webPage: "Invoke a Web extension page action.",
-    webPages: "List registered Web extension pages.",
 };
 
 function compactMethodSummary(
     method: ObjectMethodSummary,
     path: string,
-): {
-    readonly full?: string;
-    readonly short: string;
-} {
+): { readonly full?: string; readonly short: string } {
     const raw = (method.summary ?? method.description ?? "").trim();
     if (raw.length > 0) {
         const firstSentence = raw.split(/(?<=[.!?])\s+/u)[0] ?? raw;
@@ -99,12 +98,15 @@ function compactMethodSummary(
             firstSentence.length > 100 ? `${firstSentence.slice(0, 97).trimEnd()}…` : firstSentence;
         return { full: raw !== short ? raw : undefined, short };
     }
-    if (path.startsWith("/extensions/")) {
+    if (path === "/extensions") {
         if (method.name === "disable") {
-            return { short: "Disable this extension (optional { cascade: true })." };
+            return { short: "Disable an extension ({ extensionId, cascade? })." };
         }
         if (method.name === "remove") {
-            return { short: "Uninstall this extension (optional { purge: true })." };
+            return { short: "Uninstall an extension ({ extensionId, purge? })." };
+        }
+        if (method.name === "enable" || method.name === "reload" || method.name === "get") {
+            return { short: `${BUILTIN_METHOD_SUMMARIES[method.name]} ({ extensionId }).` };
         }
     }
     return { short: BUILTIN_METHOD_SUMMARIES[method.name] ?? "" };
@@ -143,8 +145,9 @@ function extractFlatFields(
     for (const [key, prop] of entries) {
         if (!Input.isRecord(prop)) return undefined;
         const t = prop.type;
-        if (t !== "string" && t !== "number" && t !== "integer" && t !== "boolean")
+        if (t !== "string" && t !== "number" && t !== "integer" && t !== "boolean") {
             return undefined;
+        }
         const options =
             Array.isArray(prop.enum) && prop.enum.every((v): v is string => typeof v === "string")
                 ? prop.enum
@@ -215,8 +218,8 @@ export function MethodsPanel({
                             : undefined
                     }
                     key={`${path}:${method.name}`}
-                    needsWorkspace={allowWorkspace && !!method.requiresWorkspace}
                     method={method}
+                    needsWorkspace={allowWorkspace && !!method.requiresWorkspace}
                     onInvoke={onInvoke}
                     path={path}
                     validateMethod={method.name === "update" ? validateMethod : undefined}
@@ -295,12 +298,13 @@ function MethodCard({
         setRunning(true);
         setError(undefined);
         try {
-            const res = await onInvoke(
-                targetMethod,
-                parsed.value,
-                needsWorkspace ? workspace.trim() : undefined,
+            setResult(
+                await onInvoke(
+                    targetMethod,
+                    parsed.value,
+                    needsWorkspace ? workspace.trim() : undefined,
+                ),
             );
-            setResult(res);
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
         } finally {
@@ -331,20 +335,7 @@ function MethodCard({
                     ) : null}
                 </span>
                 <span className="explorer-method-summary">{summary.short}</span>
-                <svg
-                    aria-hidden="true"
-                    className={`explorer-chevron-svg${open ? " open" : ""}`}
-                    viewBox="0 0 16 16"
-                >
-                    <path
-                        d="M6 3.5 10.5 8 6 12.5"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth="1.6"
-                    />
-                </svg>
+                <ChevronIcon open={open} />
             </button>
             {open ? (
                 <div className="explorer-method-body">

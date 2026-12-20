@@ -45,9 +45,10 @@ export function AccessPanel({
 
     useEffect(() => {
         setMethod(defaultMethod ?? methods[0]?.name ?? "get");
+        setAsSpace(activeSpace.as ?? "");
         setResult(undefined);
         setError(undefined);
-    }, [defaultMethod, methods, path]);
+    }, [activeSpace.as, defaultMethod, methods, path]);
 
     const run = async () => {
         if (!method.trim()) return;

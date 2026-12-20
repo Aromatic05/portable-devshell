@@ -19,6 +19,13 @@ export interface ExplorerTreeNode {
     readonly totalCount: number;
 }
 
+export interface MountedExtensionCapability {
+    readonly label: string;
+    readonly path: string;
+    readonly scope: "Control" | "Instance";
+    readonly status: string;
+}
+
 export const ROOT_EXPLORER_SPACE: ExplorerSpaceOption = Object.freeze({
     id: "root",
     kind: "root",
@@ -32,8 +39,7 @@ const ROOT_PARTITION_ORDER: Readonly<Record<string, number>> = {
     extensions: 4,
     network: 5,
     contexts: 6,
-    artifacts: 7,
-    debug: 8,
+    debug: 7,
 };
 
 function compareTreeNodes(parentPath: string, a: MutableNode, b: MutableNode): number {
@@ -57,8 +63,7 @@ export function buildExplorerSpaces(
             kind: "instance",
             label: `instance:${name}`,
         }));
-    const ctxs = contexts
-        .filter(({ ctxId }) => !ctxId.startsWith("stateless-"))
+    const ctxs = [...contexts]
         .sort((a, b) => a.ctxId.localeCompare(b.ctxId))
         .map(({ ctxId }): ExplorerSpaceOption => ({
             as: `ctx:${ctxId}`,
@@ -101,7 +106,7 @@ export function buildExplorerTree(
             .sort((a, b) => compareTreeNodes(node.path, a, b))
             .map(freeze);
         let errorCount = node.header?.status === "error" ? 1 : 0;
-        let streamCount = node.header?.kind === "stream" ? 1 : 0;
+        let streamCount = isStreamOrLogHeader(node.header) ? 1 : 0;
         let totalCount = node.header ? 1 : 0;
         for (const child of children) {
             errorCount += child.errorCount;
@@ -121,14 +126,19 @@ export function buildExplorerTree(
     return freeze(root);
 }
 
+export function isStreamOrLogHeader(header?: TreeObjectHeader): boolean {
+    return header?.kind === "stream" || header?.definitionId === "instance.logs";
+}
+
 function matchesSelf(node: ExplorerTreeNode, query: string, filter: ExplorerFilter): boolean {
     if (filter === "issues" && node.header?.status !== "error") return false;
-    if (filter === "streams" && node.header?.kind !== "stream") return false;
+    if (filter === "streams" && !isStreamOrLogHeader(node.header)) return false;
     if (!query) return node.header !== undefined;
     const h = node.header;
     return (
         node.path.toLowerCase().includes(query) ||
         (h?.definitionId.toLowerCase().includes(query) ?? false) ||
+        (h?.extensionId?.toLowerCase().includes(query) ?? false) ||
         (h?.status.toLowerCase().includes(query) ?? false) ||
         (h?.uuid.toLowerCase().includes(query) ?? false)
     );
@@ -175,42 +185,86 @@ export function relatedExplorerPaths(
     const cfgInst = /^\/config\/instances\/([^/]+)$/u.exec(path);
     if (cfgInst) candidates.push({ label: "Runtime", path: `/instances/${cfgInst[1]}` });
     const ext = /^\/extensions\/([^/]+)$/u.exec(path);
-    if (ext) candidates.push({ label: "Config", path: `/config/extensions/${ext[1]}` });
+    if (ext) {
+        candidates.push({ label: "Config", path: `/config/extensions/${ext[1]}` });
+        if (
+            !findExplorerNode(root, `/config/extensions/${ext[1]}`)?.header &&
+            findExplorerNode(root, `/config/${ext[1]}`)?.header
+        ) {
+            candidates.push({ label: "Config", path: `/config/${ext[1]}` });
+        }
+    }
     const cfgExt = /^\/config\/extensions\/([^/]+)$/u.exec(path);
     if (cfgExt) candidates.push({ label: "Extension", path: `/extensions/${cfgExt[1]}` });
-    return candidates.filter((c) => findExplorerNode(root, c.path)?.header !== undefined);
+    return candidates.filter((c) => {
+        const target = findExplorerNode(root, c.path);
+        return (
+            target !== undefined &&
+            (target.header !== undefined || /^\/extensions\/[^/]+$/u.test(c.path))
+        );
+    });
 }
 
-export function isSubsidiaryStreamNode(node: ExplorerTreeNode): boolean {
-    return (
-        node.header?.kind === "stream" &&
-        (node.name === "events" || node.name === "logs") &&
-        node.children.length === 0
-    );
-}
-
-export function isInternalStatelessContextNode(node: ExplorerTreeNode): boolean {
-    return /^\/contexts\/stateless-/u.test(node.path);
+export function isSubsidiaryNode(node: ExplorerTreeNode): boolean {
+    if (node.children.length > 0 || !node.header) return false;
+    if (node.header.definitionId === "instance.logs") return true;
+    return node.header.kind === "stream" && (node.name === "events" || node.name === "logs");
 }
 
 export function attachedStreamPath(root: ExplorerTreeNode, path: string): string | undefined {
-    for (const suffix of ["/logs", "/events"]) {
+    for (const suffix of ["/events", "/logs"]) {
         const candidate = findExplorerNode(root, `${path}${suffix}`);
         if (candidate?.header?.kind === "stream") return candidate.path;
     }
     return undefined;
 }
 
-export function attachedConfigPath(root: ExplorerTreeNode, path: string): string | undefined {
-    const inst = /^\/instances\/([^/]+)$/u.exec(path);
-    if (inst) {
-        const candidate = `/config/instances/${inst[1]}`;
-        return findExplorerNode(root, candidate)?.header ? candidate : undefined;
-    }
-    const ext = /^\/extensions\/([^/]+)$/u.exec(path);
-    if (ext) {
-        const candidate = `/config/extensions/${ext[1]}`;
-        return findExplorerNode(root, candidate)?.header ? candidate : undefined;
-    }
-    return undefined;
+export function attachedLogsPath(root: ExplorerTreeNode, path: string): string | undefined {
+    const candidate = findExplorerNode(root, `${path}/logs`);
+    return candidate?.header?.definitionId === "instance.logs" ? candidate.path : undefined;
+}
+
+export function findMountedExtensionCapabilities(
+    root: ExplorerTreeNode | undefined,
+    extId: string,
+): readonly MountedExtensionCapability[] {
+    if (!root) return [];
+    const found: MountedExtensionCapability[] = [];
+    const seen = new Set<string>();
+    const walk = (node: ExplorerTreeNode) => {
+        const h = node.header;
+        if (h && !isSubsidiaryNode(node) && !seen.has(node.path)) {
+            const p = node.path;
+            const isDirectControl = p === `/extensions/${extId}`;
+            const isChildControl = p.startsWith(`/extensions/${extId}/`);
+            const instMatch = /^\/instances\/([^/]+)\/([^/]+)$/u.exec(p);
+            const ownedByHeader = h.extensionId === extId;
+            if (
+                ownedByHeader ||
+                isDirectControl ||
+                isChildControl ||
+                (instMatch && instMatch[2] === extId)
+            ) {
+                seen.add(p);
+                if (instMatch) {
+                    found.push({
+                        label: `${instMatch[1]} / ${instMatch[2]}`,
+                        path: p,
+                        scope: "Instance",
+                        status: h.status,
+                    });
+                } else {
+                    found.push({
+                        label: isDirectControl ? extId : node.name,
+                        path: p,
+                        scope: "Control",
+                        status: h.status,
+                    });
+                }
+            }
+        }
+        for (const child of node.children) walk(child);
+    };
+    walk(root);
+    return found;
 }

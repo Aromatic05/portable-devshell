@@ -3,7 +3,6 @@ import { createObjectClient, Format, type ObjectClient } from "@portable-devshel
 
 import "./explorer.css";
 
-import { copyToClipboard } from "../../../app/Clipboard.js";
 import { useDomainSnapshot, useWebDomains } from "../../../app/domain/Context.js";
 import type { WebRoute } from "../../../app/Route.js";
 import { overviewAlertRoute, overviewAlerts, overviewToolCalls } from "../../ReadModel.js";
@@ -14,20 +13,23 @@ import { InstanceCreate } from "../InstancesCreate.js";
 import { SystemResources } from "../Overview.js";
 import type { WebStore } from "../../../state/Store.js";
 import {
+    attachedLogsPath,
     attachedStreamPath,
     buildExplorerSpaces,
     findExplorerNode,
-    isSubsidiaryStreamNode,
+    isSubsidiaryNode,
     relatedExplorerPaths,
     type ExplorerFilter,
     type ExplorerSpaceOption,
     type ExplorerTreeNode,
 } from "./model/Tree.js";
 import { ExplorerViewModel, type ExplorerProjectionDiff } from "./model/ViewModel.js";
-import { resolveExplorerOverviewRenderer } from "./renderer/Registry.js";
+import { InstanceLogsView } from "./renderer/PartitionRenderers.js";
+import { resolveExplorerOverviewRenderer, type ExplorerNodeContext } from "./renderer/Registry.js";
 import { AccessPanel } from "./shell/AccessPanel.js";
 import { ExplorerTree } from "./shell/ExplorerTree.js";
 import { MethodsPanel } from "./shell/MethodsPanel.js";
+import { ChevronIcon, CopyButton, StatusTag, SummaryStrip } from "./shell/Primitives.js";
 import { StreamPanel } from "./shell/StreamPanel.js";
 
 type InspectorTab = "access" | "config" | "methods" | "overview" | "stream";
@@ -36,6 +38,7 @@ const TREE_WIDTH_KEY = "portable-devshell.explorer.treeWidth";
 
 function createUnavailableObjectClient(
     getInstances: () => readonly {
+        readonly enabled?: boolean;
         readonly name: string;
         readonly snapshot: { readonly status: string };
     }[],
@@ -49,7 +52,7 @@ function createUnavailableObjectClient(
         list: async () => ({
             objects: [
                 {
-                    definitionId: "instances",
+                    definitionId: "control.instances",
                     kind: "collection" as const,
                     path: "/instances",
                     revision: 0,
@@ -57,14 +60,12 @@ function createUnavailableObjectClient(
                     uuid: "instances",
                 },
                 ...getInstances().map((instance) => ({
-                    definitionId: "instance.runtime",
+                    definitionId: "instance-bundle",
                     kind: "state" as const,
                     path: `/instances/${instance.name}`,
                     revision: 0,
                     status:
-                        instance.snapshot.status === "ready"
-                            ? ("active" as const)
-                            : ("stopped" as const),
+                        instance.enabled === false ? ("disabled" as const) : ("active" as const),
                     uuid: instance.name,
                 })),
             ],
@@ -86,6 +87,15 @@ function formatDefinitionId(id: string): string {
     return id.replace(/\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu, "");
 }
 
+function isVirtualObjectFolder(node: ExplorerTreeNode): boolean {
+    return (
+        !node.header &&
+        (/^\/instances(?:\/[^/]+)?$/u.test(node.path) ||
+            /^\/extensions\/[^/]+$/u.test(node.path) ||
+            node.path === "/contexts")
+    );
+}
+
 export function ExplorerPage({
     disabled,
     instanceView,
@@ -96,7 +106,7 @@ export function ExplorerPage({
 }: {
     disabled?: boolean;
     instanceView?: "config" | "connections";
-    mode?: "overview" | "instances";
+    mode?: "instances" | "overview";
     navigate(route: WebRoute): boolean | void;
     route?: Extract<WebRoute, { page: "explorer" }>;
     store: WebStore;
@@ -120,7 +130,6 @@ export function ExplorerPage({
     const [tab, setTab] = useState<InspectorTab>("overview");
     const [explainMethod, setExplainMethod] = useState<string | undefined>(undefined);
     const [rawOpen, setRawOpen] = useState(false);
-    const [copiedKey, setCopiedKey] = useState<string | undefined>(undefined);
     const [diffOpen, setDiffOpen] = useState(false);
     const [diffLeft, setDiffLeft] = useState("");
     const [diffRight, setDiffRight] = useState("");
@@ -132,7 +141,6 @@ export function ExplorerPage({
     const [creating, setCreating] = useState(false);
     const [connectingDevice, setConnectingDevice] = useState(false);
     const [createNotice, setCreateNotice] = useState<string>();
-    const [copiedEnrollment, setCopiedEnrollment] = useState(false);
     const searchInputRef = useRef<HTMLInputElement>(null);
     const now = useNow(30_000);
 
@@ -155,23 +163,14 @@ export function ExplorerPage({
         return () => window.removeEventListener("keydown", onKeyDown);
     }, []);
 
-    useEffect(() => {
-        void explorer.start();
-        return () => explorer.close();
-    }, [explorer]);
+    useEffect(() => () => explorer.close(), [explorer]);
 
     useEffect(() => {
         explorer.setSpaces(buildExplorerSpaces(instancesState.instances, contextState.contexts));
     }, [contextState.contexts, explorer, instancesState.instances]);
 
     useEffect(() => {
-        let current = true;
-        void explorer.setSpace(route?.space || undefined).then(() => {
-            if (current) void explorer.select(route?.path);
-        });
-        return () => {
-            current = false;
-        };
+        void explorer.syncRoute(route?.space || undefined, route?.path);
     }, [explorer, route?.path, route?.space]);
 
     const selectedNode = state.selectedPath
@@ -186,52 +185,41 @@ export function ExplorerPage({
         methods.some((m) => m.name === "update" || m.name === "validate"),
     );
     const isStream = header?.kind === "stream";
-    const isInstanceFolder = Boolean(
-        selectedNode &&
-        !header &&
-        (/^\/instances(?:\/[^/]+)?$/u.test(selectedNode.path) || selectedNode.path === "/contexts"),
-    );
+    const isLogsNode = header?.definitionId === "instance.logs";
+    const virtualFolder = selectedNode ? isVirtualObjectFolder(selectedNode) : false;
     const linkedStreamPath =
         selectedNode && !isStream ? attachedStreamPath(state.root, selectedNode.path) : undefined;
+    const linkedLogsPath =
+        selectedNode && !isLogsNode ? attachedLogsPath(state.root, selectedNode.path) : undefined;
     const effectiveStreamPath = isStream ? header?.path : linkedStreamPath;
-    const hasStreamTab = Boolean(effectiveStreamPath);
+    const hasStreamOrLogsTab = Boolean(
+        (!isStream && linkedStreamPath) || (!isLogsNode && linkedLogsPath),
+    );
 
     useEffect(() => {
         setRawOpen(false);
-        if (!header && !isInstanceFolder) {
+        if (!header && !virtualFolder) {
             setTab("overview");
             return;
         }
-        if (header?.kind === "stream") {
+        if (header?.kind === "stream" || isLogsNode) {
             setTab("overview");
             return;
         }
-        if (explainMethod !== undefined) {
-            setTab("access");
-            return;
-        }
-        setTab("overview");
+        setTab(explainMethod !== undefined ? "access" : "overview");
     }, [selectedNode?.path]);
 
     useEffect(() => {
-        if ((tab === "stream" && !hasStreamTab) || (tab === "config" && !hasConfig)) {
+        if ((tab === "stream" && !hasStreamOrLogsTab) || (tab === "config" && !hasConfig)) {
             setTab("overview");
         }
-    }, [hasConfig, hasStreamTab, tab]);
+    }, [hasConfig, hasStreamOrLogsTab, tab]);
 
     useEffect(() => {
         if (tab === "stream" && effectiveStreamPath) {
-            explorer.openStream(effectiveStreamPath);
+            void explorer.openStream(effectiveStreamPath);
         }
     }, [explorer, effectiveStreamPath, tab]);
-
-    const copyText = (key: string, value: string) => {
-        void copyToClipboard(value).then((ok) => {
-            if (!ok) return;
-            setCopiedKey(key);
-            setTimeout(() => setCopiedKey((prev) => (prev === key ? undefined : prev)), 1500);
-        });
-    };
 
     const onStartResize = (e: React.PointerEvent) => {
         e.preventDefault();
@@ -240,9 +228,8 @@ export function ExplorerPage({
         const startWidth = treeWidth;
         let latestWidth = startWidth;
         const onMove = (ev: PointerEvent) => {
-            const next = Math.min(520, Math.max(260, startWidth + ev.clientX - startX));
-            latestWidth = next;
-            setTreeWidth(next);
+            latestWidth = Math.min(520, Math.max(260, startWidth + ev.clientX - startX));
+            setTreeWidth(latestWidth);
         };
         const onUp = () => {
             setDragging(false);
@@ -270,6 +257,16 @@ export function ExplorerPage({
         }
     };
 
+    const selectPath = (path?: string, space = state.space.as) => {
+        const next: WebRoute = {
+            page: "explorer",
+            ...(space === undefined ? {} : { space }),
+            ...(path === undefined ? {} : { path }),
+        };
+        if (navigate(next) === false) return;
+        void explorer.select(path);
+    };
+
     const jumpExplain = (targetPath: string, method: string) => {
         setExplainMethod(method);
         setTab("access");
@@ -281,11 +278,8 @@ export function ExplorerPage({
         { count: state.root.errorCount, id: "issues", label: "Issues" },
         { count: state.root.streamCount, id: "streams", label: "Streams" },
     ];
-    const related = header
-        ? relatedExplorerPaths(state.root, header.path)
-        : isInstanceFolder && selectedNode
-          ? relatedExplorerPaths(state.root, selectedNode.path)
-          : [];
+    const related =
+        header || virtualFolder ? relatedExplorerPaths(state.root, selectedNode!.path) : [];
     const breadcrumbs = selectedNode
         ? selectedNode.path
               .split("/")
@@ -306,17 +300,53 @@ export function ExplorerPage({
                 : state.space.label;
 
     const treeRoot =
-        route?.path === "/instances" ? { ...state.filteredRoot, children: [] } : state.filteredRoot;
+        mode === "instances" && route?.path === "/instances"
+            ? { ...state.filteredRoot, children: [] }
+            : state.filteredRoot;
 
-    const selectPath = (path?: string, space = state.space.as) => {
-        const next: WebRoute = {
-            page: "explorer",
-            ...(space === undefined ? {} : { space }),
-            ...(path === undefined ? {} : { path }),
-        };
-        if (navigate(next) === false) return;
-        void explorer.select(path);
-    };
+    const makeNodeContext = (node: ExplorerTreeNode): ExplorerNodeContext => ({
+        activeSpace: state.space,
+        detail: state.detail,
+        disabled,
+        explain: (p, m, as) => explorer.explain(p, m, as),
+        explainMethod,
+        initialInstanceTab: instanceView === "connections" ? "connections" : undefined,
+        invoke: (p, m, input, ws) => explorer.invoke(p, m, input, ws),
+        navigate: (p, opts) => {
+            if (opts?.explainMethod) {
+                jumpExplain(p, opts.explainMethod);
+            } else {
+                setExplainMethod(undefined);
+                selectPath(p);
+            }
+        },
+        node,
+        refresh: () => explorer.refresh(),
+        root: state.root,
+        spaces: state.spaces,
+        stateError: state.stateError,
+        stateSnapshot: state.stateSnapshot,
+        store,
+        stream: {
+            clear: () => explorer.clearStream(),
+            connected: state.streamConnected,
+            events: streamEvents,
+            gap: state.streamGap,
+            hasMore: state.streamHasMore,
+            loadOlder: () => void explorer.loadOlderStreamEvents(),
+            loadingMore: state.streamLoadingMore,
+            paused: state.pausedEvents !== undefined,
+            togglePause: () => explorer.toggleStreamPause(),
+        },
+    });
+
+    const ov = overviewState.overview;
+    const readyCount = instancesState.instances.filter((i) => i.snapshot.status === "ready").length;
+    const alerts = ov ? overviewAlerts(ov) : [];
+    const calls = ov ? overviewToolCalls(ov) : [];
+    const pendingApprovals = new Map<string, number>(
+        (ov?.instances ?? []).map((instance) => [String(instance.name), instance.pendingApprovals]),
+    );
 
     return (
         <div className={`explorer-page${selectedNode ? " has-selection" : ""}`}>
@@ -339,7 +369,7 @@ export function ExplorerPage({
                     />
                 </div>
                 <div className="explorer-perspective-secondary">
-                    <div className="explorer-chips" role="group" aria-label="Object filters">
+                    <div aria-label="Object filters" className="explorer-chips" role="group">
                         {filters.map((f) => (
                             <button
                                 className={`explorer-toggle-chip${state.filter === f.id ? " active" : ""}${f.id === "issues" && f.count > 0 ? " has-error" : ""}`}
@@ -368,7 +398,7 @@ export function ExplorerPage({
                         Diff
                     </button>
                     <button
-                        className="explorer-refresh-btn"
+                        className="explorer-tonal-btn"
                         disabled={state.loading}
                         onClick={() => void explorer.refresh()}
                         type="button"
@@ -376,7 +406,7 @@ export function ExplorerPage({
                         {state.loading ? "…" : "Refresh"}
                     </button>
                     <button
-                        className="explorer-refresh-btn"
+                        className="explorer-tonal-btn"
                         disabled={disabled || creating || connectingDevice}
                         onClick={() => {
                             setConnectingDevice(true);
@@ -393,7 +423,6 @@ export function ExplorerPage({
                             setCreating(true);
                             setConnectingDevice(false);
                             setCreateNotice(undefined);
-                            setCopiedEnrollment(false);
                         }}
                         type="button"
                     >
@@ -420,29 +449,20 @@ export function ExplorerPage({
                     store={store}
                 />
             ) : null}
-            {createNotice === undefined ? null : (
+            {createNotice !== undefined ? (
                 <div className="card notice explorer-enrollment-notice" role="status">
                     <div className="explorer-section-bar">
                         <strong>Instance enrollment</strong>
                         <div className="explorer-action-row">
+                            <CopyButton
+                                className="explorer-link-btn"
+                                copiedLabel="Copied"
+                                label="Copy command"
+                                value={createNotice.split("\n", 1)[0] ?? createNotice}
+                            />
                             <button
                                 className="explorer-link-btn"
-                                onClick={() => {
-                                    const command = createNotice.split("\n", 1)[0] ?? createNotice;
-                                    void copyToClipboard(command).then((ok) => {
-                                        if (ok) setCopiedEnrollment(true);
-                                    });
-                                }}
-                                type="button"
-                            >
-                                {copiedEnrollment ? "Copied" : "Copy command"}
-                            </button>
-                            <button
-                                className="explorer-link-btn"
-                                onClick={() => {
-                                    setCreateNotice(undefined);
-                                    setCopiedEnrollment(false);
-                                }}
+                                onClick={() => setCreateNotice(undefined)}
                                 type="button"
                             >
                                 Dismiss
@@ -453,7 +473,7 @@ export function ExplorerPage({
                         <code>{createNotice}</code>
                     </pre>
                 </div>
-            )}
+            ) : null}
 
             {state.error ? (
                 <div className="explorer-banner deny" role="alert">
@@ -582,236 +602,178 @@ export function ExplorerPage({
                                         </button>
                                     ) : null}
                                 </div>
-                                {(() => {
-                                    const ov = overviewState.overview;
-                                    const readyCount = instancesState.instances.filter(
-                                        (i) => i.snapshot.status === "ready",
-                                    ).length;
-                                    const alerts = ov ? overviewAlerts(ov) : [];
-                                    const calls = ov ? overviewToolCalls(ov) : [];
-                                    const pendingApprovals = new Map<string, number>(
-                                        (ov?.instances ?? []).map((instance) => [
-                                            String(instance.name),
-                                            instance.pendingApprovals,
-                                        ]),
-                                    );
-                                    return (
-                                        <>
-                                            <div className="explorer-summary-strip">
-                                                <div className="explorer-summary-item">
-                                                    <span className="explorer-summary-label">
-                                                        Health
-                                                    </span>
-                                                    <span className="explorer-summary-value">
-                                                        {ov?.health ?? "unknown"}
-                                                    </span>
-                                                </div>
-                                                <div className="explorer-summary-item">
-                                                    <span className="explorer-summary-label">
-                                                        Instances
-                                                    </span>
-                                                    <span className="explorer-summary-value">
-                                                        {readyCount} /{" "}
-                                                        {instancesState.instances.length} ready
-                                                    </span>
-                                                </div>
-                                                <div className="explorer-summary-item">
-                                                    <span className="explorer-summary-label">
-                                                        Pending approvals
-                                                    </span>
-                                                    <span className="explorer-summary-value">
-                                                        {ov?.counts.pendingApprovals ?? 0}
-                                                    </span>
-                                                </div>
-                                                <div className="explorer-summary-item">
-                                                    <span className="explorer-summary-label">
-                                                        Alerts
-                                                    </span>
-                                                    <span className="explorer-summary-value">
-                                                        {alerts.length}
-                                                    </span>
-                                                </div>
+                                <SummaryStrip
+                                    items={[
+                                        { label: "Health", value: ov?.health ?? "unknown" },
+                                        {
+                                            label: "Instances",
+                                            value: `${readyCount} / ${instancesState.instances.length} ready`,
+                                        },
+                                        {
+                                            label: "Pending approvals",
+                                            value: ov?.counts.pendingApprovals ?? 0,
+                                        },
+                                        { label: "Alerts", value: alerts.length },
+                                    ]}
+                                />
+                                <SystemResources
+                                    system={ov?.controller.system}
+                                    uptimeSeconds={ov?.controller.uptimeSeconds}
+                                />
+                                <div className="explorer-dashboard-actions">
+                                    <button
+                                        className="explorer-btn primary"
+                                        onClick={() => selectPath("/instances")}
+                                        type="button"
+                                    >
+                                        Manage instances
+                                    </button>
+                                    <button
+                                        className="explorer-btn"
+                                        onClick={() => selectPath("/extensions")}
+                                        type="button"
+                                    >
+                                        Manage extensions
+                                    </button>
+                                    <a className="explorer-btn" href="#/audit">
+                                        Open audit
+                                    </a>
+                                </div>
+                                {alerts.length > 0 ? (
+                                    <section className="explorer-flat-section">
+                                        <div className="explorer-section-bar">
+                                            <h3 className="explorer-section-heading">
+                                                Active alerts
+                                            </h3>
+                                            <span className="explorer-muted">
+                                                {alerts.length} active
+                                            </span>
+                                        </div>
+                                        <div className="explorer-alert-list">
+                                            {alerts.map((alert) => (
+                                                <a
+                                                    className={`explorer-banner ${alert.severity === "critical" ? "deny" : "warn"}`}
+                                                    href={overviewAlertRoute(alert.kind)}
+                                                    key={alert.id}
+                                                >
+                                                    <strong>{alert.title}</strong>
+                                                    <span>{alert.detail}</span>
+                                                </a>
+                                            ))}
+                                        </div>
+                                    </section>
+                                ) : null}
+                                <div className="explorer-dashboard-grid">
+                                    <section className="explorer-flat-section">
+                                        <div className="explorer-section-bar">
+                                            <a
+                                                className="explorer-section-heading explorer-section-link"
+                                                href="#/audit"
+                                            >
+                                                Recent tool calls
+                                            </a>
+                                            <a className="explorer-link-btn" href="#/audit">
+                                                Audit →
+                                            </a>
+                                        </div>
+                                        {calls.length === 0 ? (
+                                            <p className="explorer-empty-hint">
+                                                No recent activity.
+                                            </p>
+                                        ) : (
+                                            <div className="explorer-compact-list">
+                                                {calls.map((call) => (
+                                                    <a
+                                                        className="explorer-compact-row explorer-compact-link"
+                                                        href={`#/audit/instance/${encodeURIComponent(call.instance)}/call/${encodeURIComponent(call.callId)}`}
+                                                        key={call.callId}
+                                                    >
+                                                        <span>
+                                                            <span className="explorer-muted">
+                                                                {Format.relativeTime(
+                                                                    call.completedAt ??
+                                                                        call.startedAt,
+                                                                    now,
+                                                                )}
+                                                            </span>{" "}
+                                                            <strong>{call.instance}</strong>{" "}
+                                                            {call.toolName}
+                                                        </span>
+                                                        <span className="explorer-tag neutral">
+                                                            {call.status}
+                                                        </span>
+                                                    </a>
+                                                ))}
                                             </div>
-                                            <SystemResources
-                                                system={ov?.controller.system}
-                                                uptimeSeconds={ov?.controller.uptimeSeconds}
-                                            />
-                                            <div className="explorer-dashboard-actions">
+                                        )}
+                                    </section>
+                                    {mode === "instances" ? null : (
+                                        <section className="explorer-flat-section">
+                                            <div className="explorer-section-bar">
+                                                <h3 className="explorer-section-heading">
+                                                    Instances
+                                                </h3>
                                                 <button
-                                                    className="explorer-btn primary"
+                                                    className="explorer-link-btn"
                                                     onClick={() => selectPath("/instances")}
                                                     type="button"
                                                 >
-                                                    Manage instances
+                                                    All →
                                                 </button>
-                                                <button
-                                                    className="explorer-btn"
-                                                    onClick={() => selectPath("/extensions")}
-                                                    type="button"
-                                                >
-                                                    Manage extensions
-                                                </button>
-                                                <a className="explorer-btn" href="#/audit">
-                                                    Open audit
-                                                </a>
                                             </div>
-                                            {alerts.length > 0 ? (
-                                                <section className="explorer-flat-section">
-                                                    <div className="explorer-section-bar">
-                                                        <h3 className="explorer-section-heading">
-                                                            Active alerts
-                                                        </h3>
-                                                        <span className="explorer-muted">
-                                                            {alerts.length} active
-                                                        </span>
-                                                    </div>
-                                                    <div className="explorer-alert-list">
-                                                        {alerts.map((alert) => (
-                                                            <a
-                                                                className={`explorer-banner ${alert.severity === "critical" ? "deny" : "warn"}`}
-                                                                href={overviewAlertRoute(
-                                                                    alert.kind,
-                                                                )}
-                                                                key={alert.id}
-                                                            >
-                                                                <strong>{alert.title}</strong>
-                                                                <span>{alert.detail}</span>
-                                                            </a>
-                                                        ))}
-                                                    </div>
-                                                </section>
-                                            ) : null}
-                                            <div className="explorer-dashboard-grid">
-                                                <section className="explorer-flat-section">
-                                                    <div className="explorer-section-bar">
-                                                        <a
-                                                            className="explorer-section-heading explorer-section-link"
-                                                            href="#/audit"
-                                                        >
-                                                            Recent tool calls
-                                                        </a>
-                                                        <a
-                                                            className="explorer-link-btn"
-                                                            href="#/audit"
-                                                        >
-                                                            Audit →
-                                                        </a>
-                                                    </div>
-                                                    {calls.length === 0 ? (
-                                                        <p className="explorer-empty-hint">
-                                                            No recent activity.
-                                                        </p>
-                                                    ) : (
-                                                        <div className="explorer-compact-list">
-                                                            {calls.map((call) => (
-                                                                <a
-                                                                    className="explorer-compact-row explorer-compact-link"
-                                                                    href={`#/audit/instance/${encodeURIComponent(call.instance)}/call/${encodeURIComponent(call.callId)}`}
-                                                                    key={call.callId}
-                                                                >
-                                                                    <span>
-                                                                        <span className="explorer-muted">
-                                                                            {Format.relativeTime(
-                                                                                call.completedAt ??
-                                                                                    call.startedAt,
-                                                                                now,
-                                                                            )}
-                                                                        </span>{" "}
-                                                                        <strong>
-                                                                            {call.instance}
-                                                                        </strong>{" "}
-                                                                        {call.toolName}
-                                                                    </span>
-                                                                    <span className="explorer-tag neutral">
-                                                                        {call.status}
-                                                                    </span>
-                                                                </a>
-                                                            ))}
-                                                        </div>
-                                                    )}
-                                                </section>
-                                                {mode === "instances" ? null : (
-                                                    <section className="explorer-flat-section">
-                                                        <div className="explorer-section-bar">
-                                                            <h3 className="explorer-section-heading">
-                                                                Instances
-                                                            </h3>
+                                            {instancesState.instances.length === 0 ? (
+                                                <p className="explorer-empty-hint">
+                                                    No instances configured yet.
+                                                </p>
+                                            ) : (
+                                                <div className="explorer-compact-list">
+                                                    {instancesState.instances
+                                                        .slice(0, 6)
+                                                        .map((instance) => (
                                                             <button
-                                                                className="explorer-link-btn"
+                                                                className="explorer-compact-row explorer-compact-link"
+                                                                key={instance.name}
                                                                 onClick={() =>
-                                                                    selectPath("/instances")
+                                                                    selectPath(
+                                                                        `/instances/${instance.name}`,
+                                                                    )
                                                                 }
                                                                 type="button"
                                                             >
-                                                                All →
+                                                                <span>
+                                                                    <strong>{instance.name}</strong>{" "}
+                                                                    <span className="explorer-muted">
+                                                                        {instance.snapshot.status} ·{" "}
+                                                                        {
+                                                                            instance.snapshot
+                                                                                .connectionState
+                                                                        }
+                                                                    </span>
+                                                                    {(pendingApprovals.get(
+                                                                        instance.name,
+                                                                    ) ?? 0) > 0 ? (
+                                                                        <span className="summary-pending-pill">
+                                                                            {pendingApprovals.get(
+                                                                                instance.name,
+                                                                            )}{" "}
+                                                                            pending
+                                                                        </span>
+                                                                    ) : null}
+                                                                </span>
+                                                                <ChevronRightIcon size={16} />
                                                             </button>
-                                                        </div>
-                                                        {instancesState.instances.length === 0 ? (
-                                                            <p className="explorer-empty-hint">
-                                                                No instances configured yet.
-                                                            </p>
-                                                        ) : (
-                                                            <div className="explorer-compact-list">
-                                                                {instancesState.instances
-                                                                    .slice(0, 6)
-                                                                    .map((instance) => (
-                                                                        <button
-                                                                            className="explorer-compact-row explorer-compact-link"
-                                                                            key={instance.name}
-                                                                            onClick={() =>
-                                                                                selectPath(
-                                                                                    `/instances/${instance.name}`,
-                                                                                )
-                                                                            }
-                                                                            type="button"
-                                                                        >
-                                                                            <span>
-                                                                                <strong>
-                                                                                    {instance.name}
-                                                                                </strong>{" "}
-                                                                                <span className="explorer-muted">
-                                                                                    {
-                                                                                        instance
-                                                                                            .snapshot
-                                                                                            .status
-                                                                                    }{" "}
-                                                                                    ·{" "}
-                                                                                    {
-                                                                                        instance
-                                                                                            .snapshot
-                                                                                            .connectionState
-                                                                                    }
-                                                                                </span>
-                                                                                {(pendingApprovals.get(
-                                                                                    instance.name,
-                                                                                ) ?? 0) > 0 ? (
-                                                                                    <span className="summary-pending-pill">
-                                                                                        {pendingApprovals.get(
-                                                                                            instance.name,
-                                                                                        )}{" "}
-                                                                                        pending
-                                                                                    </span>
-                                                                                ) : null}
-                                                                            </span>
-                                                                            <ChevronRightIcon
-                                                                                size={16}
-                                                                            />
-                                                                        </button>
-                                                                    ))}
-                                                            </div>
-                                                        )}
-                                                    </section>
-                                                )}
-                                            </div>
-                                        </>
-                                    );
-                                })()}
+                                                        ))}
+                                                </div>
+                                            )}
+                                        </section>
+                                    )}
+                                </div>
                                 <ChildrenTable
                                     nodes={state.root.children}
                                     onSelect={(p) => selectPath(p)}
                                 />
                             </div>
-                        ) : !header && !isInstanceFolder ? (
+                        ) : !header && !virtualFolder ? (
                             <div className="explorer-inspector-body">
                                 <Breadcrumbs
                                     crumbs={breadcrumbs}
@@ -860,21 +822,21 @@ export function ExplorerPage({
                                                             </span>
                                                             <span>·</span>
                                                             <span>rev {header.revision}</span>
-                                                            <button
+                                                            <CopyButton
                                                                 className="explorer-tonal-btn sm explorer-mono"
-                                                                onClick={() =>
-                                                                    copyText("uuid", header.uuid)
-                                                                }
+                                                                label={header.uuid.slice(0, 8)}
                                                                 title={`Copy UUID: ${header.uuid}`}
-                                                                type="button"
-                                                            >
-                                                                {copiedKey === "uuid"
-                                                                    ? "Copied"
-                                                                    : header.uuid.slice(0, 8)}
-                                                            </button>
+                                                                value={header.uuid}
+                                                            />
                                                         </>
                                                     ) : (
-                                                        <span>instance.runtime</span>
+                                                        <span>
+                                                            {selectedNode.path.startsWith(
+                                                                "/extensions/",
+                                                            )
+                                                                ? "extension"
+                                                                : "instance-bundle"}
+                                                        </span>
                                                     )}
                                                     {related.map((link) => (
                                                         <button
@@ -899,20 +861,23 @@ export function ExplorerPage({
                                                     {"{ } Raw"}
                                                 </button>
                                             ) : null}
+                                            {state.detail?.disabledMaintenanceFacet ? (
+                                                <span className="explorer-tag warn">
+                                                    maintenance only
+                                                </span>
+                                            ) : null}
                                             {header ? (
                                                 <>
                                                     <span className="explorer-tag accent">
                                                         {header.kind}
                                                     </span>
-                                                    <span
-                                                        className={`explorer-tag ${header.status === "active" ? "allow" : header.status === "error" ? "deny" : "neutral"}`}
-                                                    >
-                                                        {header.status}
-                                                    </span>
+                                                    <StatusTag status={header.status} />
                                                 </>
                                             ) : (
                                                 <span className="explorer-tag accent">
-                                                    instance
+                                                    {selectedNode.path.startsWith("/extensions/")
+                                                        ? "extension"
+                                                        : "instance"}
                                                 </span>
                                             )}
                                         </div>
@@ -940,7 +905,7 @@ export function ExplorerPage({
                                                 Config
                                             </button>
                                         ) : null}
-                                        {hasStreamTab && !isStream ? (
+                                        {hasStreamOrLogsTab ? (
                                             <button
                                                 aria-controls="explorer-inspector-panel"
                                                 aria-selected={tab === "stream"}
@@ -949,8 +914,11 @@ export function ExplorerPage({
                                                 role="tab"
                                                 type="button"
                                             >
-                                                Events / Logs
-                                                {state.streamPath === effectiveStreamPath
+                                                {linkedLogsPath && !linkedStreamPath
+                                                    ? "Logs"
+                                                    : "Events / Logs"}
+                                                {linkedStreamPath &&
+                                                state.streamPath === effectiveStreamPath
                                                     ? ` (${streamEvents.length})`
                                                     : ""}
                                             </button>
@@ -1001,24 +969,15 @@ export function ExplorerPage({
                                                 <strong className="explorer-mono">
                                                     Raw Snapshot
                                                 </strong>
-                                                <button
-                                                    className="explorer-tonal-btn sm"
-                                                    onClick={() =>
-                                                        copyText(
-                                                            "json",
-                                                            JSON.stringify(
-                                                                state.stateSnapshot,
-                                                                null,
-                                                                2,
-                                                            ),
-                                                        )
-                                                    }
-                                                    type="button"
-                                                >
-                                                    {copiedKey === "json"
-                                                        ? "Copied JSON"
-                                                        : "Copy JSON"}
-                                                </button>
+                                                <CopyButton
+                                                    copiedLabel="Copied JSON"
+                                                    label="Copy JSON"
+                                                    value={JSON.stringify(
+                                                        state.stateSnapshot,
+                                                        null,
+                                                        2,
+                                                    )}
+                                                />
                                             </div>
                                             <pre className="explorer-invoke-output">
                                                 {JSON.stringify(state.stateSnapshot, null, 2)}
@@ -1027,54 +986,18 @@ export function ExplorerPage({
                                     ) : null}
                                     {tab === "overview" ? (
                                         <div className="explorer-overview">
-                                            {resolveExplorerOverviewRenderer(selectedNode)({
-                                                activeSpace: state.space,
-                                                detail: state.detail,
-                                                disabled,
-                                                explain: (p, m, as) => explorer.explain(p, m, as),
-                                                explainMethod,
-                                                initialInstanceTab:
-                                                    instanceView === "connections"
-                                                        ? "connections"
-                                                        : undefined,
-                                                invoke: (p, m, input, ws) =>
-                                                    explorer.invoke(p, m, input, ws),
-                                                navigate: (p, opts) => {
-                                                    if (opts?.explainMethod) {
-                                                        jumpExplain(p, opts.explainMethod);
-                                                    } else {
-                                                        setExplainMethod(undefined);
-                                                        selectPath(p);
-                                                    }
-                                                },
-                                                node: selectedNode,
-                                                refresh: () => explorer.refresh(),
-                                                root: state.root,
-                                                spaces: state.spaces,
-                                                store,
-                                                stateError: state.stateError,
-                                                stateSnapshot: state.stateSnapshot,
-                                                stream: {
-                                                    clear: () => explorer.clearStream(),
-                                                    connected: state.streamConnected,
-                                                    events: streamEvents,
-                                                    gap: state.streamGap,
-                                                    hasMore: state.streamHasMore,
-                                                    loadOlder: () =>
-                                                        void explorer.loadOlderStreamEvents(),
-                                                    loadingMore: state.streamLoadingMore,
-                                                    paused: state.pausedEvents !== undefined,
-                                                    togglePause: () => explorer.toggleStreamPause(),
-                                                },
-                                            })}
+                                            {resolveExplorerOverviewRenderer(selectedNode)(
+                                                makeNodeContext(selectedNode),
+                                            )}
                                         </div>
                                     ) : null}
-                                    {tab === "config" && hasConfig && header ? (
+                                    {(tab === "config" && hasConfig && header) ||
+                                    (tab === "methods" && header) ? (
                                         <MethodsPanel
                                             allowWorkspace={state.space.kind === "root"}
                                             disabled={disabled}
                                             methods={methods}
-                                            mode="config"
+                                            mode={tab === "config" ? "config" : "methods"}
                                             onInvoke={(method, input, workspace) =>
                                                 explorer.invoke(
                                                     header.path,
@@ -1084,41 +1007,33 @@ export function ExplorerPage({
                                                 )
                                             }
                                             path={header.path}
-                                            stateSnapshot={state.stateSnapshot}
+                                            stateSnapshot={
+                                                tab === "config" ? state.stateSnapshot : undefined
+                                            }
                                         />
                                     ) : null}
-                                    {tab === "stream" && hasStreamTab ? (
-                                        <StreamPanel
-                                            connected={state.streamConnected}
-                                            events={streamEvents}
-                                            gap={state.streamGap}
-                                            hasMore={state.streamHasMore}
-                                            loadingMore={state.streamLoadingMore}
-                                            onClear={() => explorer.clearStream()}
-                                            onExplainAudit={jumpExplain}
-                                            onLoadOlder={() =>
-                                                void explorer.loadOlderStreamEvents()
-                                            }
-                                            onTogglePause={() => explorer.toggleStreamPause()}
-                                            paused={state.pausedEvents !== undefined}
-                                        />
-                                    ) : null}
-                                    {tab === "methods" && header ? (
-                                        <MethodsPanel
-                                            allowWorkspace={state.space.kind === "root"}
-                                            disabled={disabled}
-                                            methods={methods}
-                                            mode="methods"
-                                            onInvoke={(method, input, workspace) =>
-                                                explorer.invoke(
-                                                    header.path,
-                                                    method,
-                                                    input,
-                                                    workspace,
-                                                )
-                                            }
-                                            path={header.path}
-                                        />
+                                    {tab === "stream" && hasStreamOrLogsTab ? (
+                                        linkedLogsPath && !linkedStreamPath ? (
+                                            <InstanceLogsView
+                                                ctx={makeNodeContext(selectedNode)}
+                                                path={linkedLogsPath}
+                                            />
+                                        ) : (
+                                            <StreamPanel
+                                                connected={state.streamConnected}
+                                                events={streamEvents}
+                                                gap={state.streamGap}
+                                                hasMore={state.streamHasMore}
+                                                loadingMore={state.streamLoadingMore}
+                                                onClear={() => explorer.clearStream()}
+                                                onExplainAudit={jumpExplain}
+                                                onLoadOlder={() =>
+                                                    void explorer.loadOlderStreamEvents()
+                                                }
+                                                onTogglePause={() => explorer.toggleStreamPause()}
+                                                paused={state.pausedEvents !== undefined}
+                                            />
+                                        )
                                     ) : null}
                                     {tab === "access" && header ? (
                                         <AccessPanel
@@ -1187,16 +1102,7 @@ function SpaceCombobox({
                     {active.kind === "context" ? "ctx" : active.kind}
                 </span>
                 <span className="explorer-space-name">{active.label}</span>
-                <svg aria-hidden="true" className="explorer-chevron-svg open" viewBox="0 0 16 16">
-                    <path
-                        d="M6 3.5 10.5 8 6 12.5"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth="1.6"
-                    />
-                </svg>
+                <ChevronIcon open />
             </button>
             {open ? (
                 <div className="explorer-combobox-popover" role="listbox">
@@ -1275,7 +1181,6 @@ function Breadcrumbs({
 }
 
 const PARTITION_DESCRIPTIONS: Readonly<Record<string, string>> = {
-    "/artifacts": "Shared files, exports, and temporary download links",
     "/config": "Controller, instance, extension, network, and web settings",
     "/config/control": "Core controller daemon settings and runtime defaults",
     "/config/extensions": "Extension enablement, trust policy, and registry config",
@@ -1296,6 +1201,7 @@ const PARTITION_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "/debug/projection": "Object graph projection state and sync diagnostics",
     "/debug/runtime": "Process PID, uptime, and V8/RSS memory breakdown",
     "/extensions": "Installed extensions, versions, reload, and enable/disable controls",
+    "/extensions/artifact": "Shared files, artifact transfers, and on-demand download links",
     "/instances": "Managed worker instances, terminals, and process lifecycle",
     "/network": "Reverse invites, peer nodes, and direct transport endpoints",
     "/network/direct": "Direct transport listener, port, and SPKI fingerprint",
@@ -1310,7 +1216,7 @@ function ChildrenTable({
     nodes: readonly ExplorerTreeNode[];
     onSelect(path: string): void;
 }) {
-    const visibleNodes = nodes.filter((child) => !isSubsidiaryStreamNode(child));
+    const visibleNodes = nodes.filter((child) => !isSubsidiaryNode(child));
     return (
         <div className="explorer-table-wrap">
             <table className="explorer-table">
@@ -1329,12 +1235,12 @@ function ChildrenTable({
                             <tr
                                 className="explorer-table-clickable"
                                 key={child.path}
+                                onClick={() => onSelect(child.path)}
                                 onKeyDown={(event) => {
                                     if (event.key !== "Enter" && event.key !== " ") return;
                                     event.preventDefault();
                                     onSelect(child.path);
                                 }}
-                                onClick={() => onSelect(child.path)}
                                 tabIndex={0}
                             >
                                 <td>
@@ -1352,11 +1258,7 @@ function ChildrenTable({
                                 </td>
                                 <td>
                                     {child.header ? (
-                                        <span
-                                            className={`explorer-tag ${child.header.status === "active" ? "allow" : child.header.status === "error" ? "deny" : "neutral"}`}
-                                        >
-                                            {child.header.status}
-                                        </span>
+                                        <StatusTag status={child.header.status} />
                                     ) : child.errorCount > 0 ? (
                                         <span className="explorer-tag deny">
                                             {child.errorCount} error(s)

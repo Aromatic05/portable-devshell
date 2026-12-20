@@ -2,7 +2,6 @@ import { useEffect, useState, type ReactNode } from "react";
 import {
     Format,
     Input,
-    runInstanceProcess,
     type AuthExplainResult,
     type JsonValue,
     type VisibleObjectSummary,
@@ -19,12 +18,22 @@ import {
 } from "../../../component/ReverseLinkBadge.js";
 import { overviewAlerts, overviewToolCalls } from "../../../ReadModel.js";
 import {
-    isSubsidiaryStreamNode,
+    isSubsidiaryNode,
     type ExplorerSpaceOption,
     type ExplorerTreeNode,
 } from "../model/Tree.js";
 import type { ExplorerStreamEntry } from "../model/ViewModel.js";
 import { AccessPanel } from "../shell/AccessPanel.js";
+import {
+    CopyButton,
+    InlineConfirmButton,
+    PaginatedTable,
+    StatusTag,
+    StructuredJson,
+    SummaryStrip,
+    useAsyncAction,
+    useRpcQuery,
+} from "../shell/Primitives.js";
 import { StreamPanel } from "../shell/StreamPanel.js";
 import { ConfigEditorView } from "./ConfigEditor.js";
 import {
@@ -36,12 +45,15 @@ import {
     DebugRuntimeView,
     ExtensionDetailView,
     ExtensionsListView,
-    InlineConfirmButton,
+    InstanceActionControls,
+    InstanceConfigActions,
+    InstanceLogsView,
     InstancesListView,
+    LeasesSection,
     NetworkDirectView,
     NetworkPeersView,
     NetworkReverseView,
-    StructuredJson,
+    useInstanceActions,
 } from "./PartitionRenderers.js";
 
 export interface ExplorerNodeContext {
@@ -49,13 +61,13 @@ export interface ExplorerNodeContext {
     readonly detail?: VisibleObjectSummary;
     readonly disabled?: boolean;
     readonly explainMethod?: string;
-    readonly initialInstanceTab?: "overview" | "connections";
+    readonly initialInstanceTab?: "connections" | "overview";
     readonly node: ExplorerTreeNode;
     readonly root?: ExplorerTreeNode;
     readonly spaces: readonly ExplorerSpaceOption[];
-    readonly store: WebStore;
     readonly stateError?: string;
     readonly stateSnapshot?: JsonValue;
+    readonly store: WebStore;
     readonly stream: {
         readonly connected: boolean;
         readonly events: readonly ExplorerStreamEntry[];
@@ -75,27 +87,60 @@ export interface ExplorerNodeContext {
 
 export type ExplorerNodeRenderer = (ctx: ExplorerNodeContext) => ReactNode;
 
+const ARTIFACT_PATH = "/extensions/artifact";
+
+function useArtifactActions(ctx: ExplorerNodeContext) {
+    const domains = useWebDomains();
+    const action = useAsyncAction();
+
+    const revokeShare = (shareId: string) =>
+        action.run(
+            `revoke:${shareId}`,
+            async () => {
+                await ctx.invoke(ARTIFACT_PATH, "revoke", { shareId });
+                void domains.artifact.refresh().catch(() => undefined);
+                await ctx.refresh();
+            },
+            "Share revoked.",
+        );
+
+    const resolveShareUrl = async (shareId: string): Promise<string> => {
+        const res = await ctx.invoke(ARTIFACT_PATH, "shareUrl", { shareId });
+        if (Input.isRecord(res) && typeof res.url === "string" && res.url.length > 0) {
+            return res.url;
+        }
+        throw new Error(`Download URL for share ${shareId} is unavailable.`);
+    };
+
+    const cancelTransfer = (transferId: string) =>
+        action.run(
+            `cancel:${transferId}`,
+            async () => {
+                await ctx.invoke(ARTIFACT_PATH, "cancelTransfer", { transferId });
+                void domains.artifact.refresh().catch(() => undefined);
+                await ctx.refresh();
+            },
+            "Transfer cancelled.",
+        );
+
+    return { ...action, cancelTransfer, resolveShareUrl, revokeShare };
+}
+
 function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const domains = useWebDomains();
     const overviewState = useDomainSnapshot(domains.overview);
     const instancesState = useDomainSnapshot(domains.instances);
     const artifactState = useDomainSnapshot(domains.artifact);
     const configState = useDomainSnapshot(domains.config);
-    const [busyId, setBusyId] = useState<string | undefined>(undefined);
-    const [lifecycleBusy, setLifecycleBusy] = useState<"start" | "stop" | "restart" | undefined>(
-        undefined,
-    );
-    const [managementBusy, setManagementBusy] = useState<
-        "enable" | "disable" | "delete" | "refresh"
-    >();
-    const [detailTab, setDetailTab] = useState<"overview" | "connections">("overview");
-    const [actionError, setActionError] = useState<string | undefined>(undefined);
+    const instActions = useInstanceActions(ctx);
+    const shareActions = useArtifactActions(ctx);
+    const [detailTab, setDetailTab] = useState<"connections" | "overview">("overview");
 
     const instName = ctx.node.name;
-
     useEffect(() => {
         if (ctx.initialInstanceTab !== undefined) setDetailTab(ctx.initialInstanceTab);
     }, [ctx.initialInstanceTab]);
+
     const overview = overviewState.overview;
     const overviewInst = overview?.instances.find((item) => item.name === instName);
     const listEntry = instancesState.instances.find((item) => item.name === instName);
@@ -112,23 +157,29 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
               .slice(0, 5)
         : [];
     const shares = artifactState.shares.filter((s) => s.source.instance === instName);
-    const enabled = configInstances(configState.view).find(
+    const cfgEnabled = configInstances(configState.view).find(
         (item) => item.name === instName,
     )?.enabled;
-    const capabilities = ctx.node.children.filter((c) => !isSubsidiaryStreamNode(c));
+    const enabled =
+        typeof cfgEnabled === "boolean"
+            ? cfgEnabled
+            : typeof listEntry?.enabled === "boolean"
+              ? listEntry.enabled
+              : undefined;
+    const isDisabled = enabled === false || ctx.node.header?.status === "disabled";
+    const configStatus = ctx.node.header?.status ?? (isDisabled ? "disabled" : "active");
+    const runtimeStatus = snapshot?.status ?? "stopped";
+    const isRunning = snapshot?.daemonState === "running" || runtimeStatus === "ready";
     const selfManaged = snapshot?.reverse?.managementMode === "selfManaged";
-    const isStopped = (snapshot?.status ?? ctx.node.header?.status) === "stopped";
+
+    const capabilities = ctx.node.children.filter((c) => !isSubsidiaryNode(c));
     const execCaps = capabilities.filter((c) =>
-        /^(worker\.)?(bash|code|environ|exec|file|fs|git|pty|shell|task|terminal|workspace)/iu.test(
-            c.name,
-        ),
+        /^(bash|code|environ|exec|file|fs|git|pty|shell|task|terminal|workspace)/iu.test(c.name),
     );
     const toolCaps = capabilities.filter(
         (c) =>
             !execCaps.includes(c) &&
-            /^(worker\.)?(artifact|direnv|mcp|recall|scheduler|secret|skill|storage|tool)/iu.test(
-                c.name,
-            ),
+            /^(artifact|direnv|mcp|recall|scheduler|secret|skill|storage|tool)/iu.test(c.name),
     );
     const otherCaps = capabilities.filter((c) => !execCaps.includes(c) && !toolCaps.includes(c));
     const capabilityGroups = [
@@ -137,157 +188,76 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
         { items: otherCaps, title: "Other" },
     ].filter((g) => g.items.length > 0);
 
-    const runLifecycle = async (action: "start" | "stop" | "restart") => {
-        setLifecycleBusy(action);
-        setActionError(undefined);
-        try {
-            await runInstanceProcess(domains, instName, action);
-            domains.overview.scheduleRefresh(0);
-            await ctx.refresh();
-        } catch (err) {
-            setActionError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setLifecycleBusy(undefined);
-        }
-    };
-
-    const revokeShare = async (shareId: string) => {
-        setBusyId(shareId);
-        setActionError(undefined);
-        try {
-            await ctx.invoke("/artifacts", "revokeShare", { shareId });
-            await ctx.refresh();
-        } catch (err) {
-            setActionError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setBusyId(undefined);
-        }
-    };
-
-    const runManagement = async (action: "enable" | "disable" | "delete" | "refresh") => {
-        setManagementBusy(action);
-        setActionError(undefined);
-        try {
-            const succeeded =
-                action === "enable"
-                    ? await ctx.store.setInstanceEnabled(instName, true)
-                    : action === "disable"
-                      ? await ctx.store.setInstanceEnabled(instName, false)
-                      : action === "delete"
-                        ? await ctx.store.deleteInstance(instName)
-                        : (await ctx.refresh(), true);
-            if (!succeeded) {
-                setActionError(ctx.store.state.error ?? `${instName} ${action} failed.`);
-                return;
-            }
-            await ctx.refresh();
-            if (action === "delete") ctx.navigate("/instances");
-        } catch (err) {
-            setActionError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setManagementBusy(undefined);
-        }
-    };
+    const busy = instActions.busyKey !== undefined || Boolean(ctx.disabled);
+    const errorMsg = instActions.error ?? shareActions.error;
 
     return (
         <div className="explorer-overview-stack">
             <h3 className="explorer-instance-title">{instName}</h3>
             <nav aria-label="Instance sections" className="explorer-instance-sections">
-                <a href={webRouteHref({ page: "instances", instance: instName, view: "config" })}>
+                <a href={webRouteHref({ instance: instName, page: "instances", view: "config" })}>
                     Config
                 </a>
                 <a
                     href={webRouteHref({
-                        page: "instances",
                         instance: instName,
+                        page: "instances",
                         view: "connections",
                     })}
                 >
                     Connections
                 </a>
             </nav>
-            <div className="explorer-summary-strip">
-                <div className="explorer-summary-cell">
-                    <span className="explorer-summary-label">Status</span>
-                    <strong className={`explorer-summary-val ${ctx.node.header?.status ?? ""}`}>
-                        {snapshot?.status ?? ctx.node.header?.status ?? "unknown"}
-                    </strong>
-                    <span className="explorer-muted">
-                        {snapshot?.connectionState ?? snapshot?.daemonState ?? "instance"}
-                    </span>
-                </div>
-                <div className="explorer-summary-cell">
-                    <span className="explorer-summary-label">Transport</span>
-                    {snapshot?.reverse ? (
-                        <ReverseLinkBadge reverse={snapshot.reverse} />
-                    ) : (
-                        <strong className="explorer-summary-val">
-                            {snapshot?.daemonState ?? "local"}
-                        </strong>
-                    )}
-                </div>
-                <div className="explorer-summary-cell">
-                    <span className="explorer-summary-label">Worker</span>
-                    <strong className="explorer-summary-val">
-                        {worker ? `${worker.platform.os}/${worker.platform.arch}` : "—"}
-                    </strong>
-                    <span className="explorer-muted">
-                        {worker
+
+            <SummaryStrip
+                items={[
+                    {
+                        label: "Config State",
+                        sub: enabled === false ? "maintenance only" : "enabled",
+                        value: <StatusTag status={configStatus} />,
+                    },
+                    {
+                        label: "Runtime State",
+                        sub: `${snapshot?.daemonState ?? "stopped"} · ${snapshot?.connectionState ?? "disconnected"}`,
+                        value: <StatusTag status={runtimeStatus} />,
+                    },
+                    {
+                        label: "Transport",
+                        value: snapshot?.reverse ? (
+                            <ReverseLinkBadge reverse={snapshot.reverse} />
+                        ) : (
+                            (listEntry?.provider ?? snapshot?.daemonState ?? "local")
+                        ),
+                    },
+                    {
+                        label: "Worker",
+                        sub: worker
                             ? `v${worker.version}`
                             : overview?.controller.uptimeSeconds !== undefined
                               ? `ctrl up ${Format.duration(overview.controller.uptimeSeconds)}`
-                              : "idle"}
-                    </span>
+                              : "idle",
+                        value: worker ? `${worker.platform.os}/${worker.platform.arch}` : "—",
+                    },
+                    { label: "Capabilities", sub: "mounted", value: capabilities.length },
+                ]}
+            />
+
+            {isDisabled ? (
+                <div className="explorer-banner warn" role="status">
+                    This instance is disabled in configuration; enable it before starting the
+                    managed worker process.
                 </div>
-                <div className="explorer-summary-cell">
-                    <span className="explorer-summary-label">Capabilities</span>
-                    <strong className="explorer-summary-val">{capabilities.length}</strong>
-                    <span className="explorer-muted">mounted</span>
-                </div>
-            </div>
+            ) : null}
 
             {!selfManaged ? (
                 <div className="explorer-action-bar">
-                    {isStopped ? (
-                        <button
-                            className="explorer-btn primary"
-                            disabled={ctx.disabled || lifecycleBusy !== undefined}
-                            onClick={() => void runLifecycle("start")}
-                            type="button"
-                        >
-                            {lifecycleBusy === "start" ? "Starting..." : "Start"}
-                        </button>
-                    ) : (
-                        <>
-                            <a
-                                className="explorer-btn primary"
-                                href={webRouteHref({
-                                    instance: instName,
-                                    page: "terminal",
-                                    tab: "instances",
-                                })}
-                            >
-                                Open Terminal
-                            </a>
-                            <button
-                                className="explorer-btn"
-                                disabled={ctx.disabled || lifecycleBusy !== undefined}
-                                onClick={() => void runLifecycle("restart")}
-                                type="button"
-                            >
-                                {lifecycleBusy === "restart" ? "Restarting..." : "Restart"}
-                            </button>
-                            <InlineConfirmButton
-                                busyLabel="Stopping..."
-                                className="explorer-btn danger"
-                                confirmLabel="Confirm Stop"
-                                disabled={ctx.disabled || lifecycleBusy !== undefined}
-                                isBusy={lifecycleBusy === "stop"}
-                                label="Stop"
-                                onConfirm={() => void runLifecycle("stop")}
-                            />
-                        </>
-                    )}
+                    <InstanceActionControls
+                        actions={instActions}
+                        disabled={ctx.disabled}
+                        enabled={enabled}
+                        isRunning={isRunning}
+                        name={instName}
+                    />
                     <button
                         className="explorer-btn"
                         onClick={() => ctx.navigate(`/config/instances/${instName}`)}
@@ -297,16 +267,16 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                     </button>
                     <button
                         className="explorer-btn"
-                        disabled={ctx.disabled || managementBusy !== undefined}
-                        onClick={() => void runManagement("refresh")}
+                        disabled={busy}
+                        onClick={() => void instActions.refreshInstance(instName)}
                         type="button"
                     >
-                        {managementBusy === "refresh" ? "Refreshing…" : "Refresh"}
+                        {instActions.busyKey === `${instName}:refresh` ? "Refreshing…" : "Refresh"}
                     </button>
                 </div>
             ) : null}
 
-            <div className="explorer-detail-tabs" role="tablist" aria-label="Instance details">
+            <div aria-label="Instance details" className="explorer-detail-tabs" role="tablist">
                 <button
                     aria-selected={detailTab === "overview"}
                     className={`explorer-tab${detailTab === "overview" ? " active" : ""}`}
@@ -337,46 +307,26 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
 
             {detailTab === "overview" && enabled !== undefined ? (
                 <div className="explorer-action-row">
-                    {enabled ? (
-                        <InlineConfirmButton
-                            className="explorer-tonal-btn sm danger"
-                            confirmLabel="Confirm Disable"
-                            disabled={ctx.disabled || managementBusy !== undefined}
-                            isBusy={managementBusy === "disable"}
-                            label="Disable"
-                            onConfirm={() => void runManagement("disable")}
-                        />
-                    ) : (
-                        <button
-                            className="explorer-tonal-btn sm"
-                            disabled={ctx.disabled || managementBusy !== undefined}
-                            onClick={() => void runManagement("enable")}
-                            type="button"
-                        >
-                            {managementBusy === "enable" ? "Enabling…" : "Enable"}
-                        </button>
-                    )}
-                    <InlineConfirmButton
-                        className="explorer-tonal-btn sm danger"
-                        confirmLabel="Confirm Delete"
-                        disabled={ctx.disabled || managementBusy !== undefined}
-                        isBusy={managementBusy === "delete"}
-                        label="Delete"
-                        onConfirm={() => void runManagement("delete")}
+                    <InstanceConfigActions
+                        actions={instActions}
+                        disabled={ctx.disabled}
+                        enabled={enabled}
+                        name={instName}
+                        onDeleted={() => ctx.navigate("/instances")}
                     />
                 </div>
             ) : null}
 
-            {actionError ? (
+            {errorMsg ? (
                 <div className="explorer-banner deny" role="alert">
-                    {actionError}
+                    {errorMsg}
                 </div>
             ) : null}
 
             {detailTab === "overview" ? (
                 <>
                     {alerts.length > 0 ? (
-                        <div className="explorer-flat-alerts">
+                        <div className="explorer-alert-list">
                             {alerts.map((a) => (
                                 <div
                                     className={`explorer-banner ${a.severity === "critical" ? "deny" : "warn"}`}
@@ -433,7 +383,7 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                         )}
                     </section>
 
-                    <div className="explorer-flat-grid">
+                    <div className="explorer-dashboard-grid">
                         <section className="explorer-flat-section">
                             <div className="explorer-section-bar">
                                 <h3 className="explorer-section-heading">Recent Tool Calls</h3>
@@ -470,7 +420,7 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                 <h3 className="explorer-section-heading">Instance Shares</h3>
                                 <button
                                     className="explorer-link-btn"
-                                    onClick={() => ctx.navigate("/artifacts")}
+                                    onClick={() => ctx.navigate(ARTIFACT_PATH)}
                                     type="button"
                                 >
                                     All →
@@ -480,21 +430,54 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                 <p className="explorer-empty-hint">No active artifact shares.</p>
                             ) : (
                                 <div className="explorer-compact-list">
-                                    {shares.map((share) => (
-                                        <div className="explorer-compact-row" key={share.shareId}>
-                                            <span className="explorer-mono">
-                                                {share.downloadName || share.shareId}
-                                            </span>
-                                            <button
-                                                className="explorer-link-btn danger"
-                                                disabled={busyId === share.shareId || ctx.disabled}
-                                                onClick={() => void revokeShare(share.shareId)}
-                                                type="button"
+                                    {shares.map((share) => {
+                                        const isActive = share.state === "active";
+                                        return (
+                                            <div
+                                                className="explorer-compact-row"
+                                                key={share.shareId}
                                             >
-                                                {busyId === share.shareId ? "…" : "Revoke"}
-                                            </button>
-                                        </div>
-                                    ))}
+                                                <span className="explorer-mono">
+                                                    {share.downloadName || share.shareId}
+                                                </span>
+                                                <div className="explorer-inline-form">
+                                                    {isActive ? (
+                                                        <CopyButton
+                                                            copiedLabel="Copied link"
+                                                            disabled={ctx.disabled}
+                                                            label="Copy link"
+                                                            onError={shareActions.setError}
+                                                            resolveValue={() =>
+                                                                shareActions.resolveShareUrl(
+                                                                    share.shareId,
+                                                                )
+                                                            }
+                                                        />
+                                                    ) : null}
+                                                    <button
+                                                        className="explorer-link-btn danger"
+                                                        disabled={
+                                                            !isActive ||
+                                                            shareActions.busyKey ===
+                                                                `revoke:${share.shareId}` ||
+                                                            ctx.disabled
+                                                        }
+                                                        onClick={() =>
+                                                            void shareActions.revokeShare(
+                                                                share.shareId,
+                                                            )
+                                                        }
+                                                        type="button"
+                                                    >
+                                                        {shareActions.busyKey ===
+                                                        `revoke:${share.shareId}`
+                                                            ? "…"
+                                                            : "Revoke"}
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
                                 </div>
                             )}
                         </section>
@@ -506,44 +489,6 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
 }
 
 function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
-    const [leases, setLeases] = useState<readonly Record<string, JsonValue>[]>([]);
-    const [leaseQuery, setLeaseQuery] = useState("");
-    const [leasePage, setLeasePage] = useState(0);
-    const [leaseError, setLeaseError] = useState<string | undefined>(undefined);
-    const [busyLease, setBusyLease] = useState<string | undefined>(undefined);
-
-    const loadLeases = async () => {
-        try {
-            const res = await ctx.invoke("/debug/leases", "list", {});
-            const items =
-                Input.isRecord(res) && Array.isArray(res.leases)
-                    ? res.leases.filter((v): v is Record<string, JsonValue> => Input.isRecord(v))
-                    : Array.isArray(res)
-                      ? res.filter((v): v is Record<string, JsonValue> => Input.isRecord(v))
-                      : [];
-            setLeases(items);
-            setLeaseError(undefined);
-        } catch (err) {
-            setLeaseError(err instanceof Error ? err.message : String(err));
-        }
-    };
-
-    useEffect(() => {
-        void loadLeases();
-    }, [ctx.activeSpace.id]);
-
-    const revoke = async (leaseId: string) => {
-        setBusyLease(leaseId);
-        try {
-            await ctx.invoke("/debug/leases", "revoke", { leaseId });
-            await loadLeases();
-        } catch (err) {
-            setLeaseError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setBusyLease(undefined);
-        }
-    };
-
     return (
         <div className="explorer-overview-stack">
             <AccessPanel
@@ -554,86 +499,12 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                 path={ctx.node.path}
                 spaces={ctx.spaces}
             />
-            <section className="explorer-flat-section">
-                <div className="explorer-section-bar">
-                    <h3 className="explorer-section-heading">Active Leases ({leases.length})</h3>
-                    <div className="explorer-inline-form">
-                        <input
-                            aria-label="Filter leases"
-                            className="explorer-compact-input"
-                            onChange={(e) => {
-                                setLeaseQuery(e.target.value);
-                                setLeasePage(0);
-                            }}
-                            placeholder="Filter leases…"
-                            type="search"
-                            value={leaseQuery}
-                        />
-                        <button
-                            className="explorer-link-btn"
-                            onClick={() => void loadLeases()}
-                            type="button"
-                        >
-                            Refresh
-                        </button>
-                    </div>
-                </div>
-                {leaseError ? (
-                    <p className="explorer-empty-hint">{leaseError}</p>
-                ) : leases.length === 0 ? (
-                    <p className="explorer-empty-hint">No active revocation leases.</p>
-                ) : (
-                    <PaginatedTable
-                        items={leases.filter((l) => {
-                            const q = leaseQuery.trim().toLowerCase();
-                            return !q || JSON.stringify(l).toLowerCase().includes(q);
-                        })}
-                        onPageChange={setLeasePage}
-                        page={leasePage}
-                        pageSize={10}
-                        renderTable={(rows) => (
-                            <table className="explorer-table">
-                                <thead>
-                                    <tr>
-                                        <th>Lease</th>
-                                        <th>Target</th>
-                                        <th>Action</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {rows.map((lease, idx) => {
-                                        const id = String(lease.leaseId ?? lease.id ?? idx);
-                                        return (
-                                            <tr key={id}>
-                                                <td className="explorer-mono">{id}</td>
-                                                <td className="explorer-mono">
-                                                    {String(lease.targetPath ?? lease.path ?? "—")}
-                                                </td>
-                                                <td>
-                                                    <button
-                                                        className="explorer-link-btn danger"
-                                                        disabled={busyLease === id || ctx.disabled}
-                                                        onClick={() => void revoke(id)}
-                                                        type="button"
-                                                    >
-                                                        {busyLease === id ? "…" : "Revoke"}
-                                                    </button>
-                                                </td>
-                                            </tr>
-                                        );
-                                    })}
-                                </tbody>
-                            </table>
-                        )}
-                    />
-                )}
-            </section>
+            <LeasesSection ctx={ctx} />
         </div>
     );
 }
 
 function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
-    const [entries, setEntries] = useState<readonly Record<string, JsonValue>[]>([]);
     const [secretQuery, setSecretQuery] = useState("");
     const [secretPage, setSecretPage] = useState(0);
     const [scope, setScope] = useState("control");
@@ -641,71 +512,28 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const [newKey, setNewKey] = useState("");
     const [newValue, setNewValue] = useState("");
     const [visibility, setVisibility] = useState("model-hidden");
-    const [error, setError] = useState<string | undefined>(undefined);
-    const [busy, setBusy] = useState(false);
+    const action = useAsyncAction();
 
-    const load = async (targetScope = scope) => {
-        setError(undefined);
-        try {
-            const res = await ctx.invoke(ctx.node.path, "persistentList", { scope: targetScope });
-            const list =
-                Input.isRecord(res) && Array.isArray(res.entries)
-                    ? res.entries.filter((v): v is Record<string, JsonValue> => Input.isRecord(v))
-                    : Input.isRecord(res) && Array.isArray(res.secrets)
-                      ? res.secrets.filter((v): v is Record<string, JsonValue> => Input.isRecord(v))
-                      : Array.isArray(res)
-                        ? res.filter((v): v is Record<string, JsonValue> => Input.isRecord(v))
-                        : [];
-            setEntries(list);
-        } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
-            setEntries([]);
-        }
-    };
+    const query = useRpcQuery(async () => {
+        const res = await ctx.invoke(ctx.node.path, "persistentList", { scope });
+        const raw =
+            Input.isRecord(res) && Array.isArray(res.entries)
+                ? res.entries
+                : Input.isRecord(res) && Array.isArray(res.secrets)
+                  ? res.secrets
+                  : Array.isArray(res)
+                    ? res
+                    : [];
+        return raw.filter((v): v is Record<string, JsonValue> => Input.isRecord(v));
+    }, [ctx.node.path, scope, ctx.activeSpace.id]);
 
-    useEffect(() => {
-        void load(scope);
-    }, [ctx.node.path, scope]);
-
-    const saveSecret = async () => {
-        if (!newKey.trim() || !newValue) return;
-        setBusy(true);
-        setError(undefined);
-        try {
-            await ctx.invoke(ctx.node.path, "persistentSet", {
-                key: newKey.trim(),
-                scope,
-                value: newValue,
-                visibility,
-            });
-            setNewKey("");
-            setNewValue("");
-            setAdding(false);
-            await load(scope);
-        } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setBusy(false);
-        }
-    };
-
-    const removeSecret = async (key: string) => {
-        setBusy(true);
-        setError(undefined);
-        try {
-            await ctx.invoke(ctx.node.path, "persistentDelete", { key, scope });
-            await load(scope);
-        } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setBusy(false);
-        }
-    };
+    const entries = query.data ?? [];
+    const busy = action.busyKey !== undefined;
 
     return (
         <div className="explorer-overview-stack">
             <div className="explorer-section-bar">
-                <div className="explorer-inline-controls">
+                <div className="explorer-inline-form">
                     <input
                         aria-label="Secret scope"
                         className="explorer-compact-input"
@@ -716,10 +544,11 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                     />
                     <button
                         className="explorer-tonal-btn"
-                        onClick={() => void load(scope)}
+                        disabled={query.loading}
+                        onClick={() => void query.reload()}
                         type="button"
                     >
-                        Load
+                        {query.loading ? "Loading…" : "Load"}
                     </button>
                 </div>
                 <button
@@ -732,9 +561,9 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                 </button>
             </div>
 
-            {error ? (
+            {query.error || action.error ? (
                 <div className="explorer-banner deny" role="alert">
-                    {error}
+                    {action.error ?? query.error}
                 </div>
             ) : null}
 
@@ -766,10 +595,23 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                     <button
                         className="explorer-exec-btn"
                         disabled={busy || !newKey.trim() || !newValue}
-                        onClick={() => void saveSecret()}
+                        onClick={() =>
+                            void action.run("save", async () => {
+                                await ctx.invoke(ctx.node.path, "persistentSet", {
+                                    key: newKey.trim(),
+                                    scope,
+                                    value: newValue,
+                                    visibility,
+                                });
+                                setNewKey("");
+                                setNewValue("");
+                                setAdding(false);
+                                await query.reload();
+                            })
+                        }
                         type="button"
                     >
-                        {busy ? "Saving…" : "Save"}
+                        {action.busyKey === "save" ? "Saving…" : "Save"}
                     </button>
                 </div>
             ) : null}
@@ -829,14 +671,26 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                         : "—"}
                                                 </td>
                                                 <td>
-                                                    <button
-                                                        className="explorer-link-btn danger"
+                                                    <InlineConfirmButton
+                                                        busyLabel="Deleting…"
+                                                        confirmLabel="Confirm Delete"
                                                         disabled={busy || ctx.disabled}
-                                                        onClick={() => void removeSecret(key)}
-                                                        type="button"
-                                                    >
-                                                        Delete
-                                                    </button>
+                                                        isBusy={action.busyKey === `del:${key}`}
+                                                        label="Delete"
+                                                        onConfirm={() =>
+                                                            void action.run(
+                                                                `del:${key}`,
+                                                                async () => {
+                                                                    await ctx.invoke(
+                                                                        ctx.node.path,
+                                                                        "persistentDelete",
+                                                                        { key, scope },
+                                                                    );
+                                                                    await query.reload();
+                                                                },
+                                                            )
+                                                        }
+                                                    />
                                                 </td>
                                             </tr>
                                         );
@@ -854,37 +708,40 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
 function ArtifactsOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const domains = useWebDomains();
     const artifact = useDomainSnapshot(domains.artifact);
+    const shareActions = useArtifactActions(ctx);
     const [sharePage, setSharePage] = useState(0);
     const [transferPage, setTransferPage] = useState(0);
-    const [busyId, setBusyId] = useState<string | undefined>(undefined);
-    const [error, setError] = useState<string | undefined>(undefined);
 
-    const revokeShare = async (shareId: string) => {
-        setBusyId(shareId);
-        setError(undefined);
-        try {
-            await ctx.invoke("/artifacts", "revokeShare", { shareId });
-            await ctx.refresh();
-        } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setBusyId(undefined);
-        }
-    };
+    const activeShares = artifact.shares.filter((s) => s.state === "active").length;
 
     return (
         <div className="explorer-overview-stack">
-            {error ? (
+            <SummaryStrip
+                items={[
+                    { label: "Active Shares", value: activeShares },
+                    { label: "Total Shares", value: artifact.shares.length },
+                    { label: "Transfers", value: artifact.transfers.length },
+                ]}
+            />
+            {shareActions.error ? (
                 <div className="explorer-banner deny" role="alert">
-                    {error}
+                    {shareActions.error}
+                </div>
+            ) : null}
+            {shareActions.notice ? (
+                <div className="explorer-banner allow" role="status">
+                    {shareActions.notice}
                 </div>
             ) : null}
             <section className="explorer-flat-section">
-                <h3 className="explorer-section-heading">
-                    Active Shares ({artifact.shares.length})
-                </h3>
+                <div className="explorer-section-bar">
+                    <h3 className="explorer-section-heading">Shares ({artifact.shares.length})</h3>
+                    <span className="explorer-muted">
+                        Share URLs are redacted in snapshots; use Copy link to fetch on demand.
+                    </span>
+                </div>
                 {artifact.shares.length === 0 ? (
-                    <p className="explorer-empty-hint">No active artifact shares.</p>
+                    <p className="explorer-empty-hint">No artifact shares.</p>
                 ) : (
                     <PaginatedTable
                         items={artifact.shares}
@@ -897,32 +754,79 @@ function ArtifactsOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                     <tr>
                                         <th>Artifact</th>
                                         <th>Instance</th>
-                                        <th>Action</th>
+                                        <th>State</th>
+                                        <th>Actions</th>
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {rows.map((share) => (
-                                        <tr key={share.shareId}>
-                                            <td className="explorer-mono">
-                                                {share.downloadName || share.shareId}
-                                            </td>
-                                            <td className="explorer-muted">
-                                                {share.source.instance}
-                                            </td>
-                                            <td>
-                                                <button
-                                                    className="explorer-link-btn danger"
-                                                    disabled={
-                                                        busyId === share.shareId || ctx.disabled
-                                                    }
-                                                    onClick={() => void revokeShare(share.shareId)}
-                                                    type="button"
-                                                >
-                                                    {busyId === share.shareId ? "…" : "Revoke"}
-                                                </button>
-                                            </td>
-                                        </tr>
-                                    ))}
+                                    {rows.map((share) => {
+                                        const isActive = share.state === "active";
+                                        const downloads =
+                                            share.maxDownloads !== undefined
+                                                ? `${share.downloadCount ?? 0}/${share.maxDownloads}`
+                                                : `${share.downloadCount ?? 0}`;
+                                        return (
+                                            <tr key={share.shareId}>
+                                                <td>
+                                                    <div className="explorer-cell-stack">
+                                                        <span className="explorer-mono">
+                                                            {share.downloadName || share.shareId}
+                                                        </span>
+                                                        <span className="explorer-muted">
+                                                            downloads: {downloads}
+                                                        </span>
+                                                    </div>
+                                                </td>
+                                                <td className="explorer-muted">
+                                                    {share.source.instance}
+                                                </td>
+                                                <td>
+                                                    <StatusTag status={share.state} />
+                                                </td>
+                                                <td>
+                                                    <div className="explorer-inline-form">
+                                                        {isActive ? (
+                                                            <CopyButton
+                                                                copiedLabel="Copied link"
+                                                                disabled={ctx.disabled}
+                                                                label="Copy link"
+                                                                onError={shareActions.setError}
+                                                                resolveValue={() =>
+                                                                    shareActions.resolveShareUrl(
+                                                                        share.shareId,
+                                                                    )
+                                                                }
+                                                            />
+                                                        ) : null}
+                                                        {isActive ? (
+                                                            <InlineConfirmButton
+                                                                busyLabel="Revoking…"
+                                                                confirmLabel="Confirm Revoke"
+                                                                disabled={
+                                                                    shareActions.busyKey !==
+                                                                        undefined || ctx.disabled
+                                                                }
+                                                                isBusy={
+                                                                    shareActions.busyKey ===
+                                                                    `revoke:${share.shareId}`
+                                                                }
+                                                                label="Revoke"
+                                                                onConfirm={() =>
+                                                                    void shareActions.revokeShare(
+                                                                        share.shareId,
+                                                                    )
+                                                                }
+                                                            />
+                                                        ) : (
+                                                            <span className="explorer-muted">
+                                                                —
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
                                 </tbody>
                             </table>
                         )}
@@ -948,22 +852,53 @@ function ArtifactsOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                         <th>Transfer</th>
                                         <th>Route</th>
                                         <th>State</th>
+                                        <th>Action</th>
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {rows.map((tr) => (
-                                        <tr key={tr.transferId}>
-                                            <td className="explorer-mono">{tr.transferId}</td>
-                                            <td className="explorer-muted">
-                                                {tr.source.instance} → {tr.target.instance}
-                                            </td>
-                                            <td>
-                                                <span className="explorer-tag neutral">
-                                                    {tr.status}
-                                                </span>
-                                            </td>
-                                        </tr>
-                                    ))}
+                                    {rows.map((tr) => {
+                                        const cancellable =
+                                            tr.status === "queued" ||
+                                            tr.status === "preparing" ||
+                                            tr.status === "transferring" ||
+                                            tr.status === "verifying" ||
+                                            tr.status === "committing";
+                                        return (
+                                            <tr key={tr.transferId}>
+                                                <td className="explorer-mono">{tr.transferId}</td>
+                                                <td className="explorer-muted">
+                                                    {tr.source.instance} → {tr.target.instance}
+                                                </td>
+                                                <td>
+                                                    <StatusTag status={tr.status} />
+                                                </td>
+                                                <td>
+                                                    {cancellable ? (
+                                                        <InlineConfirmButton
+                                                            busyLabel="Cancelling…"
+                                                            confirmLabel="Confirm Cancel"
+                                                            disabled={
+                                                                shareActions.busyKey !==
+                                                                    undefined || ctx.disabled
+                                                            }
+                                                            isBusy={
+                                                                shareActions.busyKey ===
+                                                                `cancel:${tr.transferId}`
+                                                            }
+                                                            label="Cancel"
+                                                            onConfirm={() =>
+                                                                void shareActions.cancelTransfer(
+                                                                    tr.transferId,
+                                                                )
+                                                            }
+                                                        />
+                                                    ) : (
+                                                        <span className="explorer-muted">—</span>
+                                                    )}
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
                                 </tbody>
                             </table>
                         )}
@@ -974,64 +909,8 @@ function ArtifactsOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     );
 }
 
-function PaginatedTable<T>({
-    items,
-    onPageChange,
-    page,
-    pageSize,
-    renderTable,
-}: {
-    items: readonly T[];
-    onPageChange(page: number): void;
-    page: number;
-    pageSize: number;
-    renderTable(rows: readonly T[]): ReactNode;
-}) {
-    const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
-    const safePage = Math.min(page, totalPages - 1);
-    const rows = items.slice(safePage * pageSize, (safePage + 1) * pageSize);
-    return (
-        <>
-            {rows.length === 0 ? (
-                <p className="explorer-empty-hint">No matching items.</p>
-            ) : (
-                renderTable(rows)
-            )}
-            {items.length > pageSize ? (
-                <div className="explorer-pager">
-                    <span className="explorer-muted">
-                        Showing {safePage * pageSize + 1}–
-                        {Math.min((safePage + 1) * pageSize, items.length)} of {items.length}
-                    </span>
-                    <div className="explorer-inline-form">
-                        <button
-                            className="explorer-tonal-btn sm"
-                            disabled={safePage === 0}
-                            onClick={() => onPageChange(Math.max(0, safePage - 1))}
-                            type="button"
-                        >
-                            Prev
-                        </button>
-                        <span className="explorer-muted explorer-mono">
-                            {safePage + 1} / {totalPages}
-                        </span>
-                        <button
-                            className="explorer-tonal-btn sm"
-                            disabled={safePage >= totalPages - 1}
-                            onClick={() => onPageChange(Math.min(totalPages - 1, safePage + 1))}
-                            type="button"
-                        >
-                            Next
-                        </button>
-                    </div>
-                </div>
-            ) : null}
-        </>
-    );
-}
-
 function GenericOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
-    const visibleChildren = ctx.node.children.filter((c) => !isSubsidiaryStreamNode(c));
+    const visibleChildren = ctx.node.children.filter((c) => !isSubsidiaryNode(c));
     return (
         <div className="explorer-overview-stack">
             {ctx.stateError ? (
@@ -1134,6 +1013,10 @@ const RENDERER_REGISTRY: readonly RegisteredRenderer[] = [
         ),
     },
     {
+        match: (node) => node.header?.definitionId === "instance.logs",
+        render: (ctx) => <InstanceLogsView ctx={ctx} />,
+    },
+    {
         match: (node) => /^\/instances\/[^/]+$/u.test(node.path),
         render: (ctx) => <InstanceOverviewView ctx={ctx} />,
     },
@@ -1162,7 +1045,8 @@ const RENDERER_REGISTRY: readonly RegisteredRenderer[] = [
     },
     {
         match: (node) =>
-            node.path === "/artifacts" || node.header?.definitionId === "artifacts.control",
+            node.path === ARTIFACT_PATH ||
+            node.header?.definitionId === "control.extensions.artifact",
         render: (ctx) => <ArtifactsOverviewView ctx={ctx} />,
     },
     {

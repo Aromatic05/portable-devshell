@@ -44,6 +44,7 @@ export interface ExplorerState {
     readonly filteredRoot: ExplorerTreeNode;
     readonly headers: readonly TreeObjectHeader[];
     readonly loading: boolean;
+    readonly pausedEvents?: readonly ExplorerStreamEntry[];
     readonly policyEpoch?: number;
     readonly query: string;
     readonly revision?: number;
@@ -59,9 +60,8 @@ export interface ExplorerState {
     readonly streamHasMore: boolean;
     readonly streamLoadingMore: boolean;
     readonly streamOldestSeq?: number;
-    readonly streamUuid?: string;
     readonly streamPath?: string;
-    readonly pausedEvents?: readonly ExplorerStreamEntry[];
+    readonly streamUuid?: string;
 }
 
 const EMPTY_STREAM = {
@@ -72,8 +72,8 @@ const EMPTY_STREAM = {
     streamHasMore: false,
     streamLoadingMore: false,
     streamOldestSeq: undefined,
-    streamUuid: undefined,
     streamPath: undefined,
+    streamUuid: undefined,
 } as const;
 const MAX_STREAM_EVENTS = 300;
 const REFRESH_DEBOUNCE_MS = 120;
@@ -89,6 +89,7 @@ export class ExplorerViewModel {
     #refreshTimer?: ReturnType<typeof setTimeout>;
     #listEpoch = 0;
     #detailEpoch = 0;
+    #started = false;
     #closed = false;
 
     constructor(client: ObjectClient) {
@@ -122,11 +123,12 @@ export class ExplorerViewModel {
         if (
             prev.length === spaces.length &&
             prev.every((s, i) => s.id === spaces[i]!.id && s.label === spaces[i]!.label)
-        )
+        ) {
             return;
+        }
         const active = spaces.find((s) => s.id === this.#state.space.id);
         this.#patch({ space: active ?? this.#state.space, spaces });
-        if (!active) void this.setSpace();
+        if (!active && this.#started) void this.setSpace();
     }
 
     setFilter(filter: ExplorerFilter): void {
@@ -145,37 +147,46 @@ export class ExplorerViewModel {
         });
     }
 
+    async syncRoute(as?: string, path?: string): Promise<void> {
+        if (this.#closed) return;
+        const next = this.#resolveSpace(as);
+        const spaceChanged = this.#state.space.id !== next.id;
+        if (!this.#started || spaceChanged) {
+            this.#started = true;
+            this.#stopNodeStream();
+            this.#detailEpoch++;
+            const root = buildExplorerTree([], next.label);
+            this.#patch({
+                detail: undefined,
+                detailError: undefined,
+                detailLoading: false,
+                filteredRoot: root,
+                headers: [],
+                policyEpoch: undefined,
+                revision: undefined,
+                root,
+                selectedPath: path,
+                space: next,
+                stateError: undefined,
+                stateSnapshot: undefined,
+                ...EMPTY_STREAM,
+            });
+            void this.#startRootStream();
+            await this.refresh();
+            return;
+        }
+        await this.select(path);
+    }
+
     async setSpace(as?: string): Promise<void> {
-        const next =
-            this.#state.spaces.find((s) => s.as === as) ??
-            (as
-                ? { as, id: as, kind: as.startsWith("ctx:") ? "context" : "instance", label: as }
-                : ROOT_EXPLORER_SPACE);
-        if (this.#state.space.id === next.id && this.#state.headers.length > 0) return;
-        this.#stopNodeStream();
-        this.#detailEpoch++;
-        const root = buildExplorerTree([], next.label);
-        this.#patch({
-            detail: undefined,
-            detailError: undefined,
-            detailLoading: false,
-            filteredRoot: root,
-            headers: [],
-            policyEpoch: undefined,
-            revision: undefined,
-            root,
-            selectedPath: undefined,
-            space: next,
-            stateError: undefined,
-            stateSnapshot: undefined,
-            ...EMPTY_STREAM,
-        });
-        void this.#startRootStream();
-        await this.refresh();
+        const next = this.#resolveSpace(as);
+        if (this.#started && this.#state.space.id === next.id) return;
+        await this.syncRoute(as, undefined);
     }
 
     async start(): Promise<void> {
-        if (this.#closed) return;
+        if (this.#closed || this.#started) return;
+        this.#started = true;
         void this.#startRootStream();
         await this.refresh();
     }
@@ -204,9 +215,17 @@ export class ExplorerViewModel {
                 root,
                 selectedPath,
             });
-            if (selectedPath && selectedNode?.header) void this.#loadDetail(selectedPath);
-            else if (this.#state.detail)
+            if (selectedPath && selectedNode?.header) {
+                void this.#loadDetail(selectedPath);
+                if (
+                    selectedNode.header.kind === "stream" &&
+                    this.#state.streamPath !== selectedPath
+                ) {
+                    void this.openStream(selectedPath);
+                }
+            } else if (this.#state.detail) {
                 this.#patch({ detail: undefined, stateSnapshot: undefined });
+            }
         } catch (err) {
             if (this.#closed || epoch !== this.#listEpoch) return;
             this.#patch({ error: Errors.message(err), loading: false });
@@ -214,7 +233,7 @@ export class ExplorerViewModel {
     }
 
     async select(path?: string): Promise<void> {
-        if (path === this.#state.selectedPath && this.#state.detail) return;
+        if (path === this.#state.selectedPath && (path === undefined || this.#state.detail)) return;
         this.#stopNodeStream();
         this.#patch({
             detail: undefined,
@@ -286,8 +305,9 @@ export class ExplorerViewModel {
                 streamOldestSeq: oldestSeq,
             });
         } catch {
-            if (!this.#closed && epoch === this.#nodeStreamEpoch)
+            if (!this.#closed && epoch === this.#nodeStreamEpoch) {
                 this.#patch({ streamLoadingMore: false });
+            }
         }
     }
 
@@ -355,6 +375,15 @@ export class ExplorerViewModel {
         this.#listeners.clear();
     }
 
+    #resolveSpace(as?: string): ExplorerSpaceOption {
+        return (
+            this.#state.spaces.find((s) => s.as === as) ??
+            (as
+                ? { as, id: as, kind: as.startsWith("ctx:") ? "context" : "instance", label: as }
+                : ROOT_EXPLORER_SPACE)
+        );
+    }
+
     async #loadDetail(path: string): Promise<void> {
         const epoch = ++this.#detailEpoch;
         try {
@@ -362,13 +391,15 @@ export class ExplorerViewModel {
                 path,
                 this.#state.space.as ? { as: this.#state.space.as } : {},
             );
-            if (this.#closed || epoch !== this.#detailEpoch || this.#state.selectedPath !== path)
+            if (this.#closed || epoch !== this.#detailEpoch || this.#state.selectedPath !== path) {
                 return;
+            }
             this.#patch({ detail, detailError: undefined, detailLoading: false });
             await this.#refreshStateSnapshot(path, detail);
         } catch (err) {
-            if (this.#closed || epoch !== this.#detailEpoch || this.#state.selectedPath !== path)
+            if (this.#closed || epoch !== this.#detailEpoch || this.#state.selectedPath !== path) {
                 return;
+            }
             this.#patch({
                 detail: undefined,
                 detailError: Errors.message(err),
@@ -395,8 +426,15 @@ export class ExplorerViewModel {
             path === "/instances" ||
             path === "/contexts" ||
             props.some((k) => /^(extensionId|instance|ctxId|id|name)$/u.test(k));
-        if (!getMethod || required.length > 0 || expectsId || node?.header?.kind === "stream")
+        if (
+            !getMethod ||
+            required.length > 0 ||
+            expectsId ||
+            node?.header?.kind === "stream" ||
+            node?.header?.definitionId === "instance.logs"
+        ) {
             return;
+        }
         try {
             const snapshot = await this.#client.invoke(
                 path,
@@ -404,11 +442,13 @@ export class ExplorerViewModel {
                 {},
                 this.#state.space.as ? { as: this.#state.space.as } : {},
             );
-            if (!this.#closed && epoch === this.#detailEpoch && this.#state.selectedPath === path)
+            if (!this.#closed && epoch === this.#detailEpoch && this.#state.selectedPath === path) {
                 this.#patch({ stateError: undefined, stateSnapshot: snapshot });
+            }
         } catch (err) {
-            if (!this.#closed && epoch === this.#detailEpoch && this.#state.selectedPath === path)
+            if (!this.#closed && epoch === this.#detailEpoch && this.#state.selectedPath === path) {
                 this.#patch({ stateError: Errors.message(err), stateSnapshot: undefined });
+            }
         }
     }
 
@@ -467,10 +507,12 @@ export class ExplorerViewModel {
                     epoch !== this.#nodeStreamEpoch ||
                     chunk.type === "close" ||
                     chunk.type === "fin"
-                )
+                ) {
                     break;
-                if (!Input.isRecord(chunk.message) || typeof chunk.message.name !== "string")
+                }
+                if (!Input.isRecord(chunk.message) || typeof chunk.message.name !== "string") {
                     continue;
+                }
                 if (chunk.message.name === "gap") {
                     this.#patch({ streamGap: true });
                     continue;
@@ -483,17 +525,16 @@ export class ExplorerViewModel {
                     typeof payload.uuid === "string"
                 ) {
                     this.#patch({
-                        streamUuid: payload.uuid,
                         streamOldestSeq:
                             typeof payload.oldestSeq === "number" ? payload.oldestSeq : undefined,
+                        streamUuid: payload.uuid,
                     });
                 }
                 if (incoming.length === 0) continue;
                 const seen = new Set(this.#state.streamEvents.map((e) => e.seq));
                 const fresh = incoming.filter((e) => !seen.has(e.seq));
                 if (fresh.length === 0) continue;
-                const merged = [...this.#state.streamEvents, ...fresh];
-                const events = merged.slice(-MAX_STREAM_EVENTS);
+                const events = [...this.#state.streamEvents, ...fresh].slice(-MAX_STREAM_EVENTS);
                 const { streamOldestSeq } = this.#state;
                 this.#patch({
                     streamEvents: events,
@@ -501,11 +542,13 @@ export class ExplorerViewModel {
                         streamOldestSeq !== undefined && events[0]!.seq > streamOldestSeq,
                 });
             }
-            if (!this.#closed && epoch === this.#nodeStreamEpoch)
+            if (!this.#closed && epoch === this.#nodeStreamEpoch) {
                 this.#patch({ streamConnected: false });
+            }
         } catch (err) {
-            if (!this.#closed && epoch === this.#nodeStreamEpoch)
+            if (!this.#closed && epoch === this.#nodeStreamEpoch) {
                 this.#patch({ detailError: Errors.message(err), streamConnected: false });
+            }
         }
     }
 
@@ -524,8 +567,9 @@ export class ExplorerViewModel {
 
 function decodeStreamEntries(name: string, payload: JsonValue | undefined): ExplorerStreamEntry[] {
     const toEntry = (raw: unknown): ExplorerStreamEntry | undefined => {
-        if (!Input.isRecord(raw) || typeof raw.seq !== "number" || typeof raw.type !== "string")
+        if (!Input.isRecord(raw) || typeof raw.seq !== "number" || typeof raw.type !== "string") {
             return undefined;
+        }
         return {
             at: typeof raw.at === "string" ? raw.at : "",
             data: (raw.data as JsonValue | undefined) ?? null,

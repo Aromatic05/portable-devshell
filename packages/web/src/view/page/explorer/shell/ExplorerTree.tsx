@@ -1,11 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { TreeNodeKind } from "@portable-devshell/shared";
 
-import {
-    isInternalStatelessContextNode,
-    isSubsidiaryStreamNode,
-    type ExplorerTreeNode,
-} from "../model/Tree.js";
+import { isSubsidiaryNode, type ExplorerTreeNode } from "../model/Tree.js";
+import { ChevronIcon } from "./Primitives.js";
 
 function NodeIcon({ isFolder, kind }: { isFolder: boolean; kind?: TreeNodeKind }) {
     if (isFolder && !kind) {
@@ -51,13 +48,7 @@ function NodeIcon({ isFolder, kind }: { isFolder: boolean; kind?: TreeNodeKind }
                     strokeWidth="1.8"
                 />
                 <path
-                    d="M5 6.5v11c0 1.55 3.13 2.8 7 2.8s7-1.25 7-2.8v-11"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                />
-                <path
-                    d="M5 12c0 1.55 3.13 2.8 7 2.8s7-1.25 7-2.8"
+                    d="M5 6.5v11c0 1.55 3.13 2.8 7 2.8s7-1.25 7-2.8v-11M5 12c0 1.55 3.13 2.8 7 2.8s7-1.25 7-2.8"
                     fill="none"
                     stroke="currentColor"
                     strokeWidth="1.8"
@@ -91,6 +82,7 @@ export function ExplorerTree({
     selectedPath?: string;
 }) {
     const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(["/"]));
+    const listRef = useRef<HTMLUListElement>(null);
 
     useEffect(() => {
         if (root.children.length === 0) return;
@@ -134,18 +126,34 @@ export function ExplorerTree({
         });
     };
 
+    const moveFocus = (current: HTMLElement, delta: "end" | "home" | -1 | 1) => {
+        const rows = Array.from(
+            listRef.current?.querySelectorAll<HTMLElement>(".explorer-tree-row") ?? [],
+        );
+        if (rows.length === 0) return;
+        const idx = rows.indexOf(current);
+        const target =
+            delta === "home"
+                ? rows[0]
+                : delta === "end"
+                  ? rows[rows.length - 1]
+                  : rows[Math.min(rows.length - 1, Math.max(0, idx + delta))];
+        target?.focus();
+    };
+
     if (root.children.length === 0) {
         return <p className="explorer-empty-hint">No matching objects in this space.</p>;
     }
 
     return (
-        <ul className="explorer-tree-list" role="tree" aria-label="Object tree">
+        <ul aria-label="Object tree" className="explorer-tree-list" ref={listRef} role="tree">
             <TreeBranch
                 expanded={expanded}
                 foldSubsidiaryStreams={foldSubsidiaryStreams}
                 forceExpand={forceExpand}
                 isRoot
                 node={root}
+                onMoveFocus={moveFocus}
                 onSelect={onSelect}
                 onToggle={toggle}
                 selectedPath={selectedPath}
@@ -160,6 +168,7 @@ function TreeBranch({
     forceExpand,
     isRoot = false,
     node,
+    onMoveFocus,
     onSelect,
     onToggle,
     selectedPath,
@@ -169,15 +178,14 @@ function TreeBranch({
     forceExpand: boolean;
     isRoot?: boolean;
     node: ExplorerTreeNode;
+    onMoveFocus(current: HTMLElement, delta: "end" | "home" | -1 | 1): void;
     onSelect(path: string): void;
     onToggle(path: string): void;
     selectedPath?: string;
 }) {
-    const visibleChildren = node.children.filter((c) => {
-        if (foldSubsidiaryStreams && isSubsidiaryStreamNode(c)) return false;
-        if (!forceExpand && isInternalStatelessContextNode(c)) return false;
-        return true;
-    });
+    const visibleChildren = foldSubsidiaryStreams
+        ? node.children.filter((c) => !isSubsidiaryNode(c))
+        : node.children;
     const hasChildren = visibleChildren.length > 0;
     const isOpen = forceExpand || expanded.has(node.path);
     const isSelected = selectedPath === node.path;
@@ -186,8 +194,8 @@ function TreeBranch({
 
     return (
         <li
-            aria-level={level}
             aria-expanded={hasChildren ? isOpen : undefined}
+            aria-level={level}
             aria-selected={isSelected}
             className="explorer-tree-branch"
             role="treeitem"
@@ -195,24 +203,32 @@ function TreeBranch({
             <div
                 aria-label={node.path === "/" ? "Object root" : node.path}
                 className={`explorer-tree-row${isSelected ? " selected" : ""}${status === "error" ? " is-error" : ""}`}
+                onClick={() => onSelect(node.path)}
+                onDoubleClick={hasChildren ? () => onToggle(node.path) : undefined}
                 onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
                         event.preventDefault();
                         onSelect(node.path);
-                        return;
-                    }
-                    if (event.key === "ArrowRight" && hasChildren && !isOpen) {
+                    } else if (event.key === "ArrowDown") {
+                        event.preventDefault();
+                        onMoveFocus(event.currentTarget, 1);
+                    } else if (event.key === "ArrowUp") {
+                        event.preventDefault();
+                        onMoveFocus(event.currentTarget, -1);
+                    } else if (event.key === "Home") {
+                        event.preventDefault();
+                        onMoveFocus(event.currentTarget, "home");
+                    } else if (event.key === "End") {
+                        event.preventDefault();
+                        onMoveFocus(event.currentTarget, "end");
+                    } else if (event.key === "ArrowRight" && hasChildren && !isOpen) {
                         event.preventDefault();
                         onToggle(node.path);
-                        return;
-                    }
-                    if (event.key === "ArrowLeft" && hasChildren && isOpen) {
+                    } else if (event.key === "ArrowLeft" && hasChildren && isOpen) {
                         event.preventDefault();
                         onToggle(node.path);
                     }
                 }}
-                onClick={() => onSelect(node.path)}
-                onDoubleClick={hasChildren ? () => onToggle(node.path) : undefined}
                 tabIndex={isSelected || (!selectedPath && isRoot) ? 0 : -1}
                 title={node.path}
             >
@@ -226,20 +242,7 @@ function TreeBranch({
                         }}
                         type="button"
                     >
-                        <svg
-                            aria-hidden="true"
-                            className={`explorer-chevron-svg${isOpen ? " open" : ""}`}
-                            viewBox="0 0 16 16"
-                        >
-                            <path
-                                d="M6 3.5 10.5 8 6 12.5"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                strokeWidth="1.6"
-                            />
-                        </svg>
+                        <ChevronIcon open={isOpen} />
                     </button>
                 ) : (
                     <span className="explorer-tree-chevron placeholder" />
@@ -272,6 +275,7 @@ function TreeBranch({
                             forceExpand={forceExpand}
                             key={child.path}
                             node={child}
+                            onMoveFocus={onMoveFocus}
                             onSelect={onSelect}
                             onToggle={onToggle}
                             selectedPath={selectedPath}

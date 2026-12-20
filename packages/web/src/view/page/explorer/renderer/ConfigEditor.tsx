@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
-import { Input, type JsonValue } from "@portable-devshell/shared";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Errors, Input, type JsonValue } from "@portable-devshell/shared";
 
 import type { ExplorerNodeContext } from "./Registry.js";
+import { ChevronIcon, SummaryStrip } from "../shell/Primitives.js";
 
 interface SchemaProp {
     readonly description?: string;
@@ -62,145 +63,15 @@ const FIELD_HINTS: Readonly<Record<string, string>> = {
     remote: "Allowed remote host patterns (* allows any).",
 };
 
-function isComputedReadOnlyField(name: string, prop?: SchemaProp): boolean {
-    if (prop?.readOnly === true) return true;
-    return name === "effectiveMode" || /^effective[A-Z]/u.test(name);
-}
-
-function ConfigChevron() {
-    return (
-        <svg aria-hidden="true" className="explorer-chevron-svg" viewBox="0 0 16 16">
-            <path
-                d="M6 3.5 10.5 8 6 12.5"
-                fill="none"
-                stroke="currentColor"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="1.6"
-            />
-        </svg>
-    );
-}
-
-function humanizeKey(key: string): string {
-    if (LABEL_OVERRIDES[key]) return LABEL_OVERRIDES[key];
-    const spaced = key
-        .replace(/([a-z0-9])([A-Z])/gu, "$1 $2")
-        .replace(/[_-]+/gu, " ")
-        .trim();
-    return spaced
-        .split(/\s+/u)
-        .map((word) => {
-            const lower = word.toLowerCase();
-            if (ACRONYMS.has(lower)) return lower.toUpperCase();
-            return lower.charAt(0).toUpperCase() + lower.slice(1);
-        })
-        .join(" ");
-}
-
-function primaryType(prop?: SchemaProp, sample?: JsonValue): string {
-    const t = prop?.type;
-    if (typeof t === "string") return t;
-    if (Array.isArray(t)) {
-        const nonNull = t.find((x) => x !== "null");
-        if (nonNull) return nonNull;
-    }
-    if (typeof sample === "boolean") return "boolean";
-    if (typeof sample === "number") return "number";
-    if (typeof sample === "string") return "string";
-    if (Array.isArray(sample)) return "array";
-    if (Input.isRecord(sample)) return "object";
-    return "string";
-}
-
-function isStringArrayField(prop?: SchemaProp, sample?: JsonValue): boolean {
-    if (prop?.items && primaryType(prop.items) === "string") return true;
-    if (Array.isArray(sample)) {
-        return sample.every((item) => typeof item === "string");
-    }
-    return false;
-}
-
-function extractSchemaProps(raw: JsonValue | undefined): Readonly<Record<string, SchemaProp>> {
-    if (!Input.isRecord(raw)) return {};
-    const inner = Input.isRecord(raw.schema) ? raw.schema : raw;
-    if (Input.isRecord(inner.properties)) {
-        return inner.properties as unknown as Readonly<Record<string, SchemaProp>>;
-    }
-    return {};
-}
-
-function computePatch(
-    base: Readonly<Record<string, JsonValue>>,
-    draft: Readonly<Record<string, JsonValue>>,
-): Record<string, JsonValue> {
-    const patch: Record<string, JsonValue> = {};
-    for (const [k, nextVal] of Object.entries(draft)) {
-        const prevVal = base[k];
-        if (JSON.stringify(prevVal) === JSON.stringify(nextVal)) continue;
-        if (Input.isRecord(prevVal) && Input.isRecord(nextVal)) {
-            const sub = computePatch(prevVal, nextVal);
-            if (Object.keys(sub).length > 0) patch[k] = sub;
-        } else {
-            patch[k] = nextVal;
-        }
-    }
-    return patch;
-}
-
-function countDiffKeys(patch: Readonly<Record<string, JsonValue>>): number {
-    let count = 0;
-    for (const val of Object.values(patch)) {
-        if (Input.isRecord(val)) count += countDiffKeys(val);
-        else count += 1;
-    }
-    return count;
-}
-
-function cloneRecord(value: JsonValue | undefined): Record<string, JsonValue> {
-    if (!Input.isRecord(value)) return {};
-    return JSON.parse(JSON.stringify(value)) as Record<string, JsonValue>;
-}
-
-function getAtPath(
-    obj: Readonly<Record<string, JsonValue>>,
-    path: readonly string[],
-): JsonValue | undefined {
-    let cursor: JsonValue | undefined = obj;
-    for (const seg of path) {
-        if (!Input.isRecord(cursor)) return undefined;
-        cursor = cursor[seg];
-    }
-    return cursor;
-}
-
 const INSTANCE_META_KEYS = new Set(["createdAt", "id", "name", "provider", "version"]);
 const PROVIDER_ONLY_FIELDS: Readonly<Record<string, readonly string[]>> = {
-    docker: ["container", "docker", "dockerBinary", "image", "mounts", "network"],
-    orbstack: ["machine", "orbstack", "orbstackBinary"],
-    podman: ["podman", "podmanBinary"],
+    docker: ["container", "docker", "image", "mounts", "network"],
+    orbstack: ["machine", "orbstack"],
+    podman: ["podman"],
     reverse: ["peer", "reverse"],
-    ssh: ["host", "identityFile", "port", "remote", "ssh", "sshBinary", "user"],
-    wsl: ["distro", "wsl", "wslBinary"],
+    ssh: ["host", "identityFile", "port", "remote", "ssh", "user"],
+    wsl: ["distro", "wsl"],
 };
-
-function isFieldVisibleForProvider(fieldName: string, provider?: string): boolean {
-    if (!provider) return true;
-    if (INSTANCE_META_KEYS.has(fieldName)) return false;
-    for (const [owner, fields] of Object.entries(PROVIDER_ONLY_FIELDS)) {
-        if (owner === provider) continue;
-        if (
-            fields.some(
-                (prefix) =>
-                    fieldName === prefix ||
-                    fieldName.toLowerCase().startsWith(prefix.toLowerCase()),
-            )
-        ) {
-            return false;
-        }
-    }
-    return true;
-}
 
 const INSTANCE_SECTIONS: readonly ConfigSectionDef[] = [
     {
@@ -280,21 +151,133 @@ const GENERIC_ADVANCED_KEYS = new Set([
     "timeouts",
 ]);
 
-function isNestedGroup(val: JsonValue | undefined, prop?: SchemaProp): boolean {
-    const kind = primaryType(prop, val);
-    if (kind !== "object") return false;
+function isComputedReadOnlyField(name: string, prop?: SchemaProp): boolean {
+    return prop?.readOnly === true || name === "effectiveMode" || /^effective[A-Z]/u.test(name);
+}
+
+function humanizeKey(key: string): string {
+    if (LABEL_OVERRIDES[key]) return LABEL_OVERRIDES[key];
+    return key
+        .replace(/([a-z0-9])([A-Z])/gu, "$1 $2")
+        .replace(/[_-]+/gu, " ")
+        .trim()
+        .split(/\s+/u)
+        .map((w) => {
+            const lower = w.toLowerCase();
+            return ACRONYMS.has(lower)
+                ? lower.toUpperCase()
+                : lower.charAt(0).toUpperCase() + lower.slice(1);
+        })
+        .join(" ");
+}
+
+function primaryType(prop?: SchemaProp, sample?: JsonValue): string {
+    const t = prop?.type;
+    if (typeof t === "string") return t;
+    if (Array.isArray(t)) {
+        const nonNull = t.find((x) => x !== "null");
+        if (nonNull) return nonNull;
+    }
+    if (typeof sample === "boolean") return "boolean";
+    if (typeof sample === "number") return "number";
+    if (typeof sample === "string") return "string";
+    if (Array.isArray(sample)) return "array";
+    if (Input.isRecord(sample)) return "object";
+    return "string";
+}
+
+function isStringArrayField(prop?: SchemaProp, sample?: JsonValue): boolean {
+    if (prop?.items && primaryType(prop.items) === "string") return true;
+    return Array.isArray(sample) && sample.every((item) => typeof item === "string");
+}
+
+function isStringRecordField(name: string, prop?: SchemaProp, sample?: JsonValue): boolean {
+    if (name === "env") return true;
     return (
-        (Boolean(prop?.properties) && Object.keys(prop?.properties ?? {}).length > 0) ||
+        Input.isRecord(sample) &&
+        !prop?.properties &&
+        Object.values(sample).every((v) => typeof v === "string")
+    );
+}
+
+function extractSchemaProps(raw: JsonValue | undefined): Readonly<Record<string, SchemaProp>> {
+    if (!Input.isRecord(raw)) return {};
+    const inner = Input.isRecord(raw.schema) ? raw.schema : raw;
+    return Input.isRecord(inner.properties)
+        ? (inner.properties as unknown as Readonly<Record<string, SchemaProp>>)
+        : {};
+}
+
+function computePatch(
+    base: Readonly<Record<string, JsonValue>>,
+    draft: Readonly<Record<string, JsonValue>>,
+): Record<string, JsonValue> {
+    const patch: Record<string, JsonValue> = {};
+    for (const [k, nextVal] of Object.entries(draft)) {
+        const prevVal = base[k];
+        if (JSON.stringify(prevVal) === JSON.stringify(nextVal)) continue;
+        if (Input.isRecord(prevVal) && Input.isRecord(nextVal)) {
+            const sub = computePatch(prevVal, nextVal);
+            if (Object.keys(sub).length > 0) patch[k] = sub;
+        } else {
+            patch[k] = nextVal;
+        }
+    }
+    return patch;
+}
+
+function countDiffKeys(patch: Readonly<Record<string, JsonValue>>): number {
+    let count = 0;
+    for (const val of Object.values(patch)) {
+        count += Input.isRecord(val) ? countDiffKeys(val) : 1;
+    }
+    return count;
+}
+
+function cloneRecord(value: JsonValue | undefined): Record<string, JsonValue> {
+    return Input.isRecord(value)
+        ? (JSON.parse(JSON.stringify(value)) as Record<string, JsonValue>)
+        : {};
+}
+
+function getAtPath(
+    obj: Readonly<Record<string, JsonValue>>,
+    path: readonly string[],
+): JsonValue | undefined {
+    let cursor: JsonValue | undefined = obj;
+    for (const seg of path) {
+        if (!Input.isRecord(cursor)) return undefined;
+        cursor = cursor[seg];
+    }
+    return cursor;
+}
+
+function isFieldVisibleForProvider(fieldName: string, provider?: string): boolean {
+    if (!provider) return true;
+    if (INSTANCE_META_KEYS.has(fieldName)) return false;
+    const lower = fieldName.toLowerCase();
+    for (const [owner, prefixes] of Object.entries(PROVIDER_ONLY_FIELDS)) {
+        if (owner === provider) continue;
+        if (prefixes.some((p) => lower === p.toLowerCase() || lower.startsWith(p.toLowerCase()))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function isNestedGroup(val: JsonValue | undefined, prop?: SchemaProp): boolean {
+    if (primaryType(prop, val) !== "object") return false;
+    return (
+        Object.keys(prop?.properties ?? {}).length > 0 ||
         (Input.isRecord(val) && Object.keys(val).length > 0)
     );
 }
 
 function countNestedFields(val: JsonValue | undefined, prop?: SchemaProp): number {
-    const keys = new Set([
+    return new Set([
         ...(Input.isRecord(val) ? Object.keys(val) : []),
         ...(prop?.properties ? Object.keys(prop.properties) : []),
-    ]);
-    return keys.size;
+    ]).size;
 }
 
 export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
@@ -308,15 +291,11 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
     const [saveNotice, setSaveNotice] = useState<string | undefined>(undefined);
     const [openedSections, setOpenedSections] = useState<ReadonlySet<string>>(() => new Set());
 
-    const hasSchemaMethod = Boolean(
-        ctx.detail?.methods.some((m) => m.name === "schema" && m.allowed),
-    );
-    const hasUpdateMethod = Boolean(
-        ctx.detail?.methods.some((m) => m.name === "update" && m.allowed),
-    );
-    const hasValidateMethod = Boolean(
-        ctx.detail?.methods.some((m) => m.name === "validate" && m.allowed),
-    );
+    const hasMethod = (name: string) =>
+        Boolean(ctx.detail?.methods.some((m) => m.name === name && m.allowed));
+    const hasSchemaMethod = hasMethod("schema");
+    const hasUpdateMethod = hasMethod("update");
+    const hasValidateMethod = hasMethod("validate");
     const isInstanceConfig = /^\/config\/instances\/[^/]+$/u.test(ctx.node.path);
     const provider =
         isInstanceConfig && typeof draft.provider === "string" ? draft.provider : undefined;
@@ -348,28 +327,41 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
     const dirtyCount = useMemo(() => countDiffKeys(patch), [patch]);
     const hasJsonErrors = Object.keys(jsonErrors).length > 0;
 
+    const handleSave = useCallback(async () => {
+        if (!hasUpdateMethod || dirtyCount === 0 || hasJsonErrors || saving || ctx.disabled) return;
+        setSaving(true);
+        setSaveError(undefined);
+        setSaveNotice(undefined);
+        try {
+            await ctx.invoke(ctx.node.path, "update", patch);
+            setSaveNotice(`Saved ${dirtyCount} changed field${dirtyCount === 1 ? "" : "s"}.`);
+            await ctx.refresh();
+        } catch (err) {
+            setSaveError(Errors.message(err));
+        } finally {
+            setSaving(false);
+        }
+    }, [ctx, dirtyCount, hasJsonErrors, hasUpdateMethod, patch, saving]);
+
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-                if (!hasUpdateMethod || dirtyCount === 0 || hasJsonErrors || saving || ctx.disabled)
+                if (
+                    !hasUpdateMethod ||
+                    dirtyCount === 0 ||
+                    hasJsonErrors ||
+                    saving ||
+                    ctx.disabled
+                ) {
                     return;
+                }
                 e.preventDefault();
-                void ctx
-                    .invoke(ctx.node.path, "update", patch)
-                    .then(() => {
-                        setSaveNotice(
-                            `Saved ${dirtyCount} changed field${dirtyCount === 1 ? "" : "s"}.`,
-                        );
-                        return ctx.refresh();
-                    })
-                    .catch((err: unknown) => {
-                        setSaveError(err instanceof Error ? err.message : String(err));
-                    });
+                void handleSave();
             }
         };
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
-    }, [ctx, dirtyCount, hasJsonErrors, hasUpdateMethod, patch, saving]);
+    }, [ctx.disabled, dirtyCount, handleSave, hasJsonErrors, hasUpdateMethod, saving]);
 
     const allTopKeys = useMemo(() => {
         const raw = Array.from(new Set([...Object.keys(draft), ...Object.keys(schemaProps)]));
@@ -392,8 +384,8 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                 const diagIdx = sections.findIndex((s) => s.def.id === "diagnostics");
                 if (diagIdx >= 0) {
                     sections[diagIdx] = {
-                        def: sections[diagIdx].def,
-                        keys: [...sections[diagIdx].keys, ...leftovers],
+                        def: sections[diagIdx]!.def,
+                        keys: [...sections[diagIdx]!.keys, ...leftovers],
                     };
                 } else {
                     sections.push({
@@ -416,55 +408,45 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
         const secondaryKeys: string[] = [];
         const advancedKeys: string[] = [];
         for (const k of [...allTopKeys].sort()) {
-            if (GENERIC_ADVANCED_KEYS.has(k.toLowerCase())) {
-                advancedKeys.push(k);
-            } else if (isNestedGroup(draft[k], schemaProps[k])) {
-                secondaryKeys.push(k);
-            } else {
-                primaryKeys.push(k);
-            }
+            if (GENERIC_ADVANCED_KEYS.has(k.toLowerCase())) advancedKeys.push(k);
+            else if (isNestedGroup(draft[k], schemaProps[k])) secondaryKeys.push(k);
+            else primaryKeys.push(k);
         }
-        const sections: { readonly def: ConfigSectionDef; readonly keys: readonly string[] }[] = [];
-        if (primaryKeys.length > 0) {
-            sections.push({
+        return [
+            {
                 def: {
                     defaultOpen: true,
                     description: "Core settings that control primary behavior.",
                     id: "primary",
                     keys: primaryKeys,
-                    tier: "primary",
+                    tier: "primary" as const,
                     title: "Core Settings",
                 },
                 keys: primaryKeys,
-            });
-        }
-        if (secondaryKeys.length > 0) {
-            sections.push({
+            },
+            {
                 def: {
                     defaultOpen: false,
                     description: "Feature-specific configuration sections.",
                     id: "features",
                     keys: secondaryKeys,
-                    tier: "secondary",
+                    tier: "secondary" as const,
                     title: "Feature Sections",
                 },
                 keys: secondaryKeys,
-            });
-        }
-        if (advancedKeys.length > 0) {
-            sections.push({
+            },
+            {
                 def: {
                     defaultOpen: false,
                     description: "Diagnostics, logging, and low-level tuning.",
                     id: "advanced",
                     keys: advancedKeys,
-                    tier: "advanced",
+                    tier: "advanced" as const,
                     title: "Advanced & Diagnostics",
                 },
                 keys: advancedKeys,
-            });
-        }
-        return sections;
+            },
+        ].filter((s) => s.keys.length > 0);
     }, [allTopKeys, draft, isInstanceConfig, schemaProps]);
 
     if (
@@ -508,7 +490,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                             ))}
                         </div>
                     ) : (
-                        <div className="explorer-banner warn">
+                        <div className="explorer-banner warn explorer-banner-row">
                             <span>
                                 No individual configuration entries are stored under{" "}
                                 <code>{ctx.node.path}</code> yet.
@@ -535,14 +517,11 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
             const next = cloneRecord(prev);
             let cursor: Record<string, JsonValue> = next;
             for (let i = 0; i < path.length - 1; i++) {
-                const seg = path[i];
-                const existing = cursor[seg];
-                if (!Input.isRecord(existing)) {
-                    cursor[seg] = {};
-                }
+                const seg = path[i]!;
+                if (!Input.isRecord(cursor[seg])) cursor[seg] = {};
                 cursor = cursor[seg] as Record<string, JsonValue>;
             }
-            cursor[path[path.length - 1]] = value;
+            cursor[path[path.length - 1]!] = value;
             return next;
         });
         setSaveNotice(undefined);
@@ -556,22 +535,6 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
             else delete next[fieldKey];
             return next;
         });
-    };
-
-    const handleSave = async () => {
-        if (dirtyCount === 0 || hasJsonErrors) return;
-        setSaving(true);
-        setSaveError(undefined);
-        setSaveNotice(undefined);
-        try {
-            await ctx.invoke(ctx.node.path, "update", patch);
-            setSaveNotice(`Saved ${dirtyCount} changed field${dirtyCount === 1 ? "" : "s"}.`);
-            await ctx.refresh();
-        } catch (err) {
-            setSaveError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setSaving(false);
-        }
     };
 
     const handleReset = () => {
@@ -590,7 +553,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
             await ctx.invoke(ctx.node.path, "validate", dirtyCount > 0 ? patch : draft);
             setSaveNotice("Configuration is valid.");
         } catch (err) {
-            setSaveError(err instanceof Error ? err.message : String(err));
+            setSaveError(Errors.message(err));
         } finally {
             setSaving(false);
         }
@@ -608,18 +571,20 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
         const kind = primaryType(prop, val);
         const enumVals = prop?.enum;
         const label = humanizeKey(name);
-        const baseVal = getAtPath(base, fieldPath);
-        const isDirty = JSON.stringify(baseVal) !== JSON.stringify(val);
+        const isDirty = JSON.stringify(getAtPath(base, fieldPath)) !== JSON.stringify(val);
         const dirtyClass = isDirty ? " is-dirty" : "";
         const hint = prop?.description ?? FIELD_HINTS[name];
+        const labelEl = (
+            <span className="explorer-config-label">
+                <span className="explorer-config-label-title">{label}</span>
+                {hint ? <span className="explorer-muted">{hint}</span> : null}
+            </span>
+        );
 
         if (isComputedReadOnlyField(name, prop)) {
             return (
                 <div className="explorer-config-field" key={fieldKey}>
-                    <span className="explorer-config-label">
-                        <span className="explorer-config-label-title">{label}</span>
-                        {hint ? <span className="explorer-muted">{hint}</span> : null}
-                    </span>
+                    {labelEl}
                     <div className="explorer-config-readonly-value">
                         <span className="explorer-mono">
                             {val === undefined || val === null ? "—" : String(val)}
@@ -633,10 +598,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
         if (kind === "boolean") {
             return (
                 <div className={`explorer-config-field${dirtyClass}`} key={fieldKey}>
-                    <span className="explorer-config-label">
-                        <span className="explorer-config-label-title">{label}</span>
-                        {hint ? <span className="explorer-muted">{hint}</span> : null}
-                    </span>
+                    {labelEl}
                     <label className="explorer-config-switch-row">
                         <input
                             checked={Boolean(val)}
@@ -651,14 +613,13 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
         }
 
         if (kind === "array" && isStringArrayField(prop, val)) {
-            const items = Array.isArray(val) ? val.map((v) => String(v)) : [];
-            const wideClass = items.length > 0 || name === "remote" ? " wide" : "";
+            const items = Array.isArray(val) ? val.map(String) : [];
             return (
-                <div className={`explorer-config-field${wideClass}${dirtyClass}`} key={fieldKey}>
-                    <span className="explorer-config-label">
-                        <span className="explorer-config-label-title">{label}</span>
-                        {hint ? <span className="explorer-muted">{hint}</span> : null}
-                    </span>
+                <div
+                    className={`explorer-config-field${items.length > 0 || name === "remote" ? " wide" : ""}${dirtyClass}`}
+                    key={fieldKey}
+                >
+                    {labelEl}
                     <StringListFieldInput
                         disabled={readOnly}
                         onChange={(nextItems) => setAtPath(fieldPath, [...nextItems])}
@@ -682,10 +643,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
             }
             return (
                 <div className={`explorer-config-field wide${dirtyClass}`} key={fieldKey}>
-                    <span className="explorer-config-label">
-                        <span className="explorer-config-label-title">{label}</span>
-                        {hint ? <span className="explorer-muted">{hint}</span> : null}
-                    </span>
+                    {labelEl}
                     <KeyValueFieldInput
                         disabled={readOnly}
                         onChange={(next) => setAtPath(fieldPath, next)}
@@ -697,10 +655,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
 
         return (
             <label className={`explorer-config-field${dirtyClass}`} key={fieldKey}>
-                <span className="explorer-config-label">
-                    <span className="explorer-config-label-title">{label}</span>
-                    {hint ? <span className="explorer-muted">{hint}</span> : null}
-                </span>
+                {labelEl}
                 {enumVals && enumVals.length > 0 ? (
                     <select
                         className="explorer-compact-input"
@@ -753,20 +708,19 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
         );
     };
 
-    const renderNestedFields = (
+    const renderFieldTree = (
         obj: Readonly<Record<string, JsonValue>>,
         props: Readonly<Record<string, SchemaProp>>,
+        keys: readonly string[],
         prefix: readonly string[],
-        depth = 1,
+        depth: number,
     ) => {
-        const fieldNames = Array.from(new Set([...Object.keys(obj), ...Object.keys(props)])).sort();
         const scalars: string[] = [];
         const groups: string[] = [];
-        for (const name of fieldNames) {
+        for (const name of keys) {
             if (isNestedGroup(obj[name], props[name])) groups.push(name);
             else scalars.push(name);
         }
-
         return (
             <>
                 {scalars.length > 0 ? (
@@ -780,8 +734,11 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                     const subObj = Input.isRecord(obj[name]) ? obj[name] : {};
                     const subProps = props[name]?.properties ?? {};
                     const subPath = [...prefix, name];
+                    const subKeys = Array.from(
+                        new Set([...Object.keys(subObj), ...Object.keys(subProps)]),
+                    ).sort();
                     const fieldCount = countNestedFields(subObj, props[name]);
-                    if (depth >= 1) {
+                    if (depth > 0) {
                         return (
                             <div className="explorer-config-nested-section" key={subPath.join(".")}>
                                 <div className="explorer-config-subhead">
@@ -792,7 +749,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                                         {fieldCount} setting{fieldCount === 1 ? "" : "s"}
                                     </span>
                                 </div>
-                                {renderNestedFields(subObj, subProps, subPath, depth + 1)}
+                                {renderFieldTree(subObj, subProps, subKeys, subPath, depth + 1)}
                             </div>
                         );
                     }
@@ -800,7 +757,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                         <details className="explorer-config-group" key={subPath.join(".")}>
                             <summary className="explorer-config-group-title">
                                 <span className="explorer-config-summary-left">
-                                    <ConfigChevron />
+                                    <ChevronIcon />
                                     <span>{humanizeKey(name)}</span>
                                 </span>
                                 <span className="explorer-config-group-meta">
@@ -808,61 +765,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                                 </span>
                             </summary>
                             <div className="explorer-config-group-body">
-                                {renderNestedFields(subObj, subProps, subPath, depth + 1)}
-                            </div>
-                        </details>
-                    );
-                })}
-            </>
-        );
-    };
-
-    const renderKeyList = (keys: readonly string[], inlineGroups: boolean) => {
-        const scalars: string[] = [];
-        const groups: string[] = [];
-        for (const k of keys) {
-            if (isNestedGroup(draft[k], schemaProps[k])) groups.push(k);
-            else scalars.push(k);
-        }
-        return (
-            <>
-                {scalars.length > 0 ? (
-                    <div className="explorer-config-grid">
-                        {scalars.map((k) => renderScalarControl(k, [k], draft[k], schemaProps[k]))}
-                    </div>
-                ) : null}
-                {groups.map((k) => {
-                    const subObj = Input.isRecord(draft[k]) ? draft[k] : {};
-                    const subProps = schemaProps[k]?.properties ?? {};
-                    const fieldCount = countNestedFields(subObj, schemaProps[k]);
-                    if (inlineGroups) {
-                        return (
-                            <div className="explorer-config-subblock" key={k}>
-                                <div className="explorer-config-subhead">
-                                    <span className="explorer-config-subhead-title">
-                                        {humanizeKey(k)}
-                                    </span>
-                                    <span className="explorer-muted">
-                                        {fieldCount} setting{fieldCount === 1 ? "" : "s"}
-                                    </span>
-                                </div>
-                                {renderNestedFields(subObj, subProps, [k], 1)}
-                            </div>
-                        );
-                    }
-                    return (
-                        <details className="explorer-config-group" key={k}>
-                            <summary className="explorer-config-group-title">
-                                <span className="explorer-config-summary-left">
-                                    <ConfigChevron />
-                                    <span>{humanizeKey(k)}</span>
-                                </span>
-                                <span className="explorer-config-group-meta">
-                                    {fieldCount} setting{fieldCount === 1 ? "" : "s"}
-                                </span>
-                            </summary>
-                            <div className="explorer-config-group-body">
-                                {renderNestedFields(subObj, subProps, [k], 1)}
+                                {renderFieldTree(subObj, subProps, subKeys, subPath, depth + 1)}
                             </div>
                         </details>
                     );
@@ -874,32 +777,29 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
     return (
         <div className="explorer-overview-stack">
             {isInstanceConfig ? (
-                <div className="explorer-summary-strip">
-                    <div className="explorer-summary-item">
-                        <span className="explorer-summary-label">Instance</span>
-                        <span className="explorer-summary-value explorer-mono">
-                            {typeof draft.name === "string" ? draft.name : ctx.node.name}
-                        </span>
-                    </div>
-                    <div className="explorer-summary-item">
-                        <span className="explorer-summary-label">Provider</span>
-                        <span className="explorer-summary-value">{provider ?? "local"}</span>
-                    </div>
-                    <div className="explorer-summary-item">
-                        <span className="explorer-summary-label">Status</span>
-                        <span
-                            className={`explorer-tag ${draft.enabled === false ? "warn" : "allow"}`}
-                        >
-                            {draft.enabled === false ? "disabled" : "enabled"}
-                        </span>
-                    </div>
-                    {typeof draft.createdAt === "string" ? (
-                        <div className="explorer-summary-item">
-                            <span className="explorer-summary-label">Created</span>
-                            <span className="explorer-summary-value">{draft.createdAt}</span>
-                        </div>
-                    ) : null}
-                </div>
+                <SummaryStrip
+                    items={[
+                        {
+                            label: "Instance",
+                            mono: true,
+                            value: typeof draft.name === "string" ? draft.name : ctx.node.name,
+                        },
+                        { label: "Provider", value: provider ?? "local" },
+                        {
+                            label: "Config State",
+                            value: (
+                                <span
+                                    className={`explorer-tag ${draft.enabled === false ? "warn" : "allow"}`}
+                                >
+                                    {draft.enabled === false ? "disabled" : "enabled"}
+                                </span>
+                            ),
+                        },
+                        ...(typeof draft.createdAt === "string"
+                            ? [{ label: "Created", value: draft.createdAt }]
+                            : []),
+                    ]}
+                />
             ) : null}
             <div className="explorer-config-bar sticky">
                 <span className="explorer-muted">
@@ -958,7 +858,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                 </div>
             ) : null}
             {categorizedSections.length > 1 ? (
-                <div className="explorer-config-jump-bar" aria-label="Config sections">
+                <div aria-label="Config sections" className="explorer-config-jump-bar">
                     {categorizedSections.map(({ def }) => (
                         <button
                             className="explorer-tonal-btn sm"
@@ -967,8 +867,9 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                                 if (def.tier !== "primary") {
                                     setOpenedSections((prev) => new Set(prev).add(def.id));
                                 }
-                                const el = document.getElementById(`cfg-sec-${def.id}`);
-                                el?.scrollIntoView({ behavior: "smooth", block: "start" });
+                                document
+                                    .getElementById(`cfg-sec-${def.id}`)
+                                    ?.scrollIntoView({ behavior: "smooth", block: "start" });
                             }}
                             type="button"
                         >
@@ -979,6 +880,11 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
             ) : null}
             <div className="explorer-config-form">
                 {categorizedSections.map(({ def, keys }) => {
+                    const body = (
+                        <div className="explorer-config-card">
+                            {renderFieldTree(draft, schemaProps, keys, [], 0)}
+                        </div>
+                    );
                     if (def.tier === "primary") {
                         return (
                             <section
@@ -995,9 +901,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                                     </div>
                                     <span className="explorer-tag accent">Core</span>
                                 </div>
-                                <div className="explorer-config-card">
-                                    {renderKeyList(keys, false)}
-                                </div>
+                                {body}
                             </section>
                         );
                     }
@@ -1020,7 +924,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                         >
                             <summary className="explorer-config-tier-summary">
                                 <span className="explorer-config-summary-left">
-                                    <ConfigChevron />
+                                    <ChevronIcon />
                                     <span className="explorer-config-tier-summary-text">
                                         <span className="explorer-config-tier-title">
                                             {def.title}
@@ -1036,7 +940,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                                     </span>
                                 </span>
                             </summary>
-                            <div className="explorer-config-card">{renderKeyList(keys, false)}</div>
+                            {body}
                         </details>
                     );
                 })}
@@ -1057,21 +961,17 @@ function StringListFieldInput({
     values: readonly string[];
 }) {
     const [draftItem, setDraftItem] = useState("");
-
-    const commitItem = (raw: string) => {
-        const parts = raw
+    const commitItem = () => {
+        const parts = draftItem
             .split(",")
             .map((s) => s.trim())
             .filter(Boolean);
         if (parts.length === 0) return;
         const next = [...values];
-        for (const p of parts) {
-            if (!next.includes(p)) next.push(p);
-        }
+        for (const p of parts) if (!next.includes(p)) next.push(p);
         onChange(next);
         setDraftItem("");
     };
-
     return (
         <div className="explorer-chip-editor">
             {values.length > 0 ? (
@@ -1101,7 +1001,7 @@ function StringListFieldInput({
                     onKeyDown={(e) => {
                         if (e.key === "Enter") {
                             e.preventDefault();
-                            commitItem(draftItem);
+                            commitItem();
                         }
                     }}
                     placeholder={placeholder}
@@ -1111,7 +1011,7 @@ function StringListFieldInput({
                 <button
                     className="explorer-tonal-btn"
                     disabled={disabled || !draftItem.trim()}
-                    onClick={() => commitItem(draftItem)}
+                    onClick={commitItem}
                     type="button"
                 >
                     + Add
@@ -1133,7 +1033,6 @@ function KeyValueFieldInput({
     const [newKey, setNewKey] = useState("");
     const [newVal, setNewVal] = useState("");
     const entries = Object.entries(values);
-
     const addPair = () => {
         const k = newKey.trim();
         if (!k) return;
@@ -1141,7 +1040,12 @@ function KeyValueFieldInput({
         setNewKey("");
         setNewVal("");
     };
-
+    const onEnter = (e: React.KeyboardEvent) => {
+        if (e.key === "Enter") {
+            e.preventDefault();
+            addPair();
+        }
+    };
     return (
         <div className="explorer-chip-editor">
             {entries.length > 0 ? (
@@ -1174,12 +1078,7 @@ function KeyValueFieldInput({
                     className="explorer-compact-input"
                     disabled={disabled}
                     onChange={(e) => setNewKey(e.target.value)}
-                    onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                            e.preventDefault();
-                            addPair();
-                        }
-                    }}
+                    onKeyDown={onEnter}
                     placeholder="KEY"
                     type="text"
                     value={newKey}
@@ -1188,12 +1087,7 @@ function KeyValueFieldInput({
                     className="explorer-compact-input"
                     disabled={disabled}
                     onChange={(e) => setNewVal(e.target.value)}
-                    onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                            e.preventDefault();
-                            addPair();
-                        }
-                    }}
+                    onKeyDown={onEnter}
                     placeholder="value"
                     type="text"
                     value={newVal}
@@ -1228,7 +1122,6 @@ function JsonFieldInput({
     useEffect(() => {
         setText(JSON.stringify(value ?? null, null, 2));
     }, [value]);
-
     return (
         <div className="explorer-json-field">
             <textarea
@@ -1238,10 +1131,9 @@ function JsonFieldInput({
                     const next = e.target.value;
                     setText(next);
                     try {
-                        const parsed = JSON.parse(next) as JsonValue;
-                        onChange(parsed);
+                        onChange(JSON.parse(next) as JsonValue);
                     } catch (err) {
-                        onError(err instanceof Error ? err.message : "Invalid JSON");
+                        onError(Errors.message(err));
                     }
                 }}
                 rows={Math.min(6, Math.max(2, text.split("\n").length))}
@@ -1251,11 +1143,4 @@ function JsonFieldInput({
             {error ? <span className="explorer-field-err">{error}</span> : null}
         </div>
     );
-}
-function isStringRecordField(name: string, prop?: SchemaProp, sample?: JsonValue): boolean {
-    if (name === "env") return true;
-    if (Input.isRecord(sample) && !prop?.properties) {
-        return Object.values(sample).every((v) => typeof v === "string");
-    }
-    return false;
 }
