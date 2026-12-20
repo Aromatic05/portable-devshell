@@ -937,8 +937,6 @@ export class ControlFactory {
                     reload: reloadConfig,
                     updateConfig: (params) => configEditor.updateConfig(params),
                     updateCorePaths: (patch) => configEditor.updateCorePaths(patch),
-                    updateMcpConfig: (params) => configEditor.updateMcpConfig(params),
-                    updateWebConfig: (params) => configEditor.updateWebConfig(params),
                     validateConfigDraft: (params) => configEditor.validateConfigDraft(params),
                 },
                 configRegistry: options.config.registry,
