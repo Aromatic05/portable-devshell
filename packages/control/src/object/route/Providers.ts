@@ -140,7 +140,6 @@ const metaFields = (item: { description?: string; tags?: readonly string[] }) =>
 function buildObjectCorePrincipal(
     objectCore: ObjectCoreRuntime,
     ctx: CtxLike,
-    fallbackOwner = false,
 ): Principal | undefined {
     const reqId = ctx.requestId ?? "code";
     const owner = (): Principal => ({
@@ -157,7 +156,7 @@ function buildObjectCorePrincipal(
             ? objectCore.registry.getContext(ctx.ctxId)
             : objectCore.registry.ensureStatelessContext(entry.id)
         : undefined;
-    if (!entry || !ctxRecord) return fallbackOwner ? owner() : undefined;
+    if (!entry || !ctxRecord) return undefined;
     return {
         actor: {
             entryInstanceId: entry.id,
@@ -1046,7 +1045,7 @@ export function createObjectCoreCapabilityProvider(
         }
         for (const ctrlMount of view.controlObjects.values()) {
             const def = objectCore.registry.getDefinition(ctrlMount.object.definitionId);
-            if (!def || (instanceName && def.scope === "instance")) continue;
+            if (!def || def.scope === "instance") continue;
             collect(
                 ctrlMount.object.objectId,
                 ctrlMount.object.definitionId,
@@ -1054,6 +1053,44 @@ export function createObjectCoreCapabilityProvider(
             );
         }
         return out;
+    };
+    const resolveCapabilityTarget = (
+        objectId: string,
+        operation: string,
+        context: CodeMethodInvocationContext,
+    ) => {
+        const def = objectCore.registry.getDefinition(objectId);
+        if (!def || !isCapDef(def)) {
+            throw new TypeError(`Unknown capability namespace: devshell.${objectId}`);
+        }
+        if (
+            context.audience === "model" &&
+            context.allowedExtensions &&
+            def.extensionId &&
+            !context.allowedExtensions.includes(def.extensionId)
+        ) {
+            throw remoteErr(
+                controlErrorCodes.invalidTarget,
+                `Capability namespace devshell.${objectId} is unavailable in this execution scope.`,
+                { objectId },
+            );
+        }
+        const principal = buildObjectCorePrincipal(objectCore, context);
+        if (!principal) {
+            throw remoteErr(
+                controlErrorCodes.ownerAccessDenied,
+                `devshell.${operation} requires an active mounted Context or Owner authority.`,
+                { operation },
+            );
+        }
+        const extId = def.extensionId ?? objectId;
+        const path =
+            def.scope === "control"
+                ? objectId === extId
+                    ? `/extensions/${extId}`
+                    : `/extensions/${extId}/${objectId}`
+                : `/instances/${context.instance ?? context.entryInstance ?? ""}/${objectId}`;
+        return { def, path, principal };
     };
     return {
         describe,
@@ -1063,19 +1100,19 @@ export function createObjectCoreCapabilityProvider(
                 .filter((def) => isCapDef(def) && (def.methods.length > 0 || def.callable === true))
                 .map((def) => toCodeDescriptorFromObjectDef(def)),
         invoke: async (objectId, method, input, context) => {
-            const def = objectCore.registry.getDefinition(objectId);
-            if (!def || !isCapDef(def)) {
-                throw new TypeError(`Unknown capability namespace: devshell.${objectId}`);
-            }
-            const extId = def.extensionId ?? objectId;
-            const path =
-                def.scope === "control"
-                    ? objectId === extId
-                        ? `/extensions/${extId}`
-                        : `/extensions/${extId}/${objectId}`
-                    : `/instances/${context.instance ?? context.entryInstance ?? ""}/${objectId}`;
-            const principal = buildObjectCorePrincipal(objectCore, context, true)!;
+            const { path, principal } = resolveCapabilityTarget(
+                objectId,
+                `${objectId}.${method}`,
+                context,
+            );
             return await objectCore.dispatcher.invoke(principal, path, method, input, {
+                invocation: Input.compact({
+                    allowedExtensions: context.allowedExtensions,
+                    autoRemote: context.autoRemote,
+                    remoteAccess: context.remoteAccess,
+                    resolveInstanceTarget: context.resolveInstanceTarget,
+                    workingDirectory: context.workingDirectory,
+                }),
                 resolvedWorkspace: context.workspace,
                 signal: context.signal,
             });
@@ -1083,6 +1120,27 @@ export function createObjectCoreCapabilityProvider(
         openHandle: async (objectId, target, context) => {
             const open = objectCore.dispatcher.getHandleOpener(objectId);
             if (!open) throw new TypeError(`devshell.${objectId} does not support opening handles.`);
+            const { def, path, principal } = resolveCapabilityTarget(
+                objectId,
+                `${objectId}()`,
+                context,
+            );
+            const handle = objectCore.dispatcher.resolve(principal, path);
+            if (def.callable !== true || handle.disabledMaintenanceFacet) {
+                throw remoteErr(
+                    controlErrorCodes.invalidTarget,
+                    `devshell.${objectId} is not callable in this space.`,
+                    { objectId, path },
+                );
+            }
+            objectCore.dispatcher.recordAudit(principal, path, "openHandle", {
+                allowed: true,
+                layer: "allowed",
+                method: "openHandle",
+                path,
+                reason: "Authorized.",
+                targetUuid: handle.uuid,
+            });
             return open(target, context);
         },
     };

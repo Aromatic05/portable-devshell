@@ -9,12 +9,7 @@ import type {
     CodeObjectDeclaration,
     CodeObjectInvocationContext,
 } from "@portable-devshell/extension/code";
-import {
-    Input,
-    controlErrorCodes,
-    createRemoteError,
-    type JsonValue,
-} from "@portable-devshell/shared";
+import { controlErrorCodes, createRemoteError, type JsonValue } from "@portable-devshell/shared";
 import { evaluateCapabilityMethodAccess, isOwnerPrincipal } from "../../../../object/Public.js";
 import type { ObjectDispatcher, ObjectMethodHandler } from "../../../../object/Api.js";
 import type { SecretServiceApi } from "../../../../secret/Api.js";
@@ -266,35 +261,38 @@ export function syncCapabilityObjectHandlers(options: {
     const buildInvocationContext = (
         handle: Parameters<ObjectMethodHandler>[0],
         method: string,
-        input: JsonValue,
         context: Parameters<ObjectMethodHandler>[3],
         signal: AbortSignal = context.signal,
     ): CodeObjectInvocationContext => {
         const isOwner = isOwnerPrincipal(context.principal);
-        const ctxId =
-            context.principal.effectiveSpace.kind === "context"
-                ? context.principal.effectiveSpace.ctxId
-                : handle.ctxId;
-        const inputInstance =
-            handle.instanceName === undefined &&
-            Input.isRecord(input) &&
-            typeof input.instance === "string" &&
-            input.instance.trim().length > 0
-                ? input.instance.trim()
-                : undefined;
-        const instance = handle.instanceName ?? inputInstance;
+        const space = context.principal.effectiveSpace;
+        const ctxId = space.kind === "context" ? space.ctxId : handle.ctxId;
+        const entryInstance = space.kind === "context" ? space.entryInstanceName : undefined;
+        const meta = context.invocation;
         return Object.freeze({
+            ...(meta?.allowedExtensions === undefined
+                ? {}
+                : { allowedExtensions: meta.allowedExtensions }),
             audience: isOwner ? "native" : "model",
+            ...(meta?.autoRemote === undefined ? {} : { autoRemote: meta.autoRemote }),
             ...(ctxId === undefined ? {} : { ctxId }),
-            ...(instance === undefined ? {} : { instance }),
+            ...(entryInstance === undefined ? {} : { entryInstance }),
+            ...(handle.instanceName === undefined ? {} : { instance: handle.instanceName }),
             ...(handle.instanceId === undefined ? {} : { instanceId: handle.instanceId }),
             localOwner: isOwner,
             parentCallId: `object:${handle.path}:${method}`,
             ...(context.portContext?.peer === undefined
                 ? {}
                 : { peer: context.portContext.peer as CodeObjectInvocationContext["peer"] }),
+            ...(meta?.remoteAccess === undefined ? {} : { remoteAccess: meta.remoteAccess }),
             requestId: `object:${handle.path}:${method}`,
+            ...(meta?.resolveInstanceTarget === undefined
+                ? {}
+                : { resolveInstanceTarget: meta.resolveInstanceTarget }),
             signal,
+            ...(meta?.workingDirectory === undefined
+                ? {}
+                : { workingDirectory: meta.workingDirectory }),
             ...(handle.workspace === undefined ? {} : { workspace: handle.workspace }),
         });
     };
@@ -321,7 +319,7 @@ export function syncCapabilityObjectHandlers(options: {
         const handler: ObjectMethodHandler = async (handle, method, input, context) => {
             const result = await acquireAndInvokeCapability({
                 ...services,
-                context: buildInvocationContext(handle, method, input, context),
+                context: buildInvocationContext(handle, method, context),
                 decl,
                 extensionId,
                 input: (input ?? {}) as ExtensionJsonValue,
@@ -400,10 +398,17 @@ export function syncCapabilityObjectHandlers(options: {
                 objectId,
                 async (handle, stream, input, context) => {
                     const isOwner = isOwnerPrincipal(context.principal);
+                    const controller = new AbortController();
+                    const invocationCtx = buildInvocationContext(
+                        handle,
+                        "subscribe",
+                        context,
+                        controller.signal,
+                    );
                     checkAccess(
                         isOwner ? "native" : "model",
                         isOwner,
-                        handle.instanceName,
+                        invocationCtx.instance,
                         hasSubscribeMethod ? "subscribe" : undefined,
                     );
                     const acquired = await services.extensions.acquireRegistration(
@@ -416,7 +421,6 @@ export function syncCapabilityObjectHandlers(options: {
                             throw new Error(
                                 `Capability object "${objectId}" does not support subscriptions.`,
                             );
-                        const controller = new AbortController();
                         const abort = () => controller.abort();
                         const offCancel = stream.onCancel(abort);
                         const offClose = stream.onClose(abort);
@@ -441,16 +445,7 @@ export function syncCapabilityObjectHandlers(options: {
                                     },
                                 },
                                 (input ?? {}) as ExtensionJsonValue,
-                                withResolvedInstanceId(
-                                    buildInvocationContext(
-                                        handle,
-                                        "subscribe",
-                                        input,
-                                        context,
-                                        controller.signal,
-                                    ),
-                                    services.resolveInstanceId,
-                                ),
+                                withResolvedInstanceId(invocationCtx, services.resolveInstanceId),
                             );
                         } finally {
                             offCancel();

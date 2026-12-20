@@ -125,6 +125,13 @@ export class ExtensionObjectCapabilityControl implements ExtensionObjectCapabili
         }
         const instance = input.context?.instance ?? target.instance;
         const isOwner = input.context?.localOwner === true;
+        if (decl.scopeLevel === "instance" && instance === undefined && !isOwner) {
+            throw createRemoteError({
+                code: controlErrorCodes.invalidTarget,
+                message: `Capability object "${target.objectId}" requires a bound instance.`,
+                retryable: false,
+            });
+        }
         assertCapabilityAccess({
             audience: isOwner ? "native" : "model",
             decl,

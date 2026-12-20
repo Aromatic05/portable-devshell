@@ -19,6 +19,7 @@ import {
     ObjectError,
     freezeCompact,
     isOwnerPrincipal,
+    isValidSegment,
     type Actor,
     type AuthDecision,
     type AuthDecisionLayer,
@@ -27,6 +28,7 @@ import {
     type ObjectAuthAuditEvent,
     type ObjectErrorCode,
     type ObjectHandle,
+    type ObjectInvocationMetadata,
     type ObjectMethodDescriptor,
     type ObjectMethodHandler,
     type ObjectStreamHandler,
@@ -35,6 +37,7 @@ import {
 } from "../Types.js";
 
 interface ObjectInvokeOptions {
+    readonly invocation?: ObjectInvocationMetadata;
     readonly portContext?: ControlPortContext;
     /** Code Mode target already resolved by routing, not an RPC workspace override. */
     readonly resolvedWorkspace?: string;
@@ -156,11 +159,16 @@ export class ObjectDispatcher {
         const methods = definition.methods.filter(
             (m) => this.#evaluateMethod(principal, handle, m.name).allowed,
         );
-        if (
-            principal.audience === "model" &&
-            methods.length === 0 &&
-            !(definition.callable === true && !handle.disabledMaintenanceFacet)
-        )
+        const isRootOwner =
+            principal.actor.kind === "owner" && principal.effectiveSpace.kind === "root";
+        const callableVisible =
+            definition.callable === true &&
+            !handle.disabledMaintenanceFacet &&
+            (!definition.handleMethods ||
+                definition.handleMethods.some(
+                    (m) => !m.audiences || m.audiences.includes(isRootOwner ? "native" : "model"),
+                ));
+        if (principal.audience === "model" && methods.length === 0 && !callableVisible)
             return undefined;
         return Input.compact<VisibleObjectEntry>({
             definition,
@@ -326,10 +334,7 @@ export class ObjectDispatcher {
     }
 
     #resolveTarget(principal: Principal, target: string): ResolveResult {
-        const parsed =
-            this.#registry.getControlObject(target)?.path === target
-                ? { kind: "control" as const, objectId: target }
-                : parseObjectPath(target);
+        const parsed = parseObjectPath(target);
         if (parsed === undefined)
             return fail(
                 notFound(
@@ -352,6 +357,10 @@ export class ObjectDispatcher {
                 ),
             );
         }
+        const normalized = target.length > 1 && target.endsWith("/") ? target.slice(0, -1) : target;
+        const mountedControl = view.controlObjects.get(normalized);
+        if (mountedControl !== undefined)
+            return ok(mkControlHandle(mountedControl, mountedControl.object.objectId, target));
         return this.#resolveInView(principal, view, parsed, target);
     }
 
@@ -787,6 +796,7 @@ const dispatchContext = (
     options: ObjectInvokeOptions,
 ) => ({
     decision,
+    ...(options.invocation === undefined ? {} : { invocation: options.invocation }),
     ...(options.portContext === undefined ? {} : { portContext: options.portContext }),
     principal,
     signal: options.signal ?? options.portContext?.signal ?? new AbortController().signal,
@@ -809,15 +819,20 @@ function parseObjectPath(rawPath: string): ParsedObjectPath | undefined {
     const segments = (rawPath.length > 1 && rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath)
         .slice(1)
         .split("/");
-    if (segments.length === 0 || segments.some((s) => s.length === 0 || s === "." || s === ".."))
-        return undefined;
+    if (segments.length === 0 || segments.some((s) => !isValidSegment(s))) return undefined;
     const [head, second, third] = segments;
-    if (head === "contexts" && segments.length <= 2)
-        return second ? { ctxId: second, kind: "contexts" } : { kind: "contexts" };
-    if (head === "context" && segments.length === 1) return { kind: "context" };
-    if (head === "instances" && (segments.length === 2 || segments.length === 3))
-        return third
-            ? { capabilityId: third, instanceKey: second!, kind: "instance" }
-            : { instanceKey: second!, kind: "instance" };
+    if (head === "contexts")
+        return segments.length <= 2
+            ? second
+                ? { ctxId: second, kind: "contexts" }
+                : { kind: "contexts" }
+            : undefined;
+    if (head === "context") return segments.length === 1 ? { kind: "context" } : undefined;
+    if (head === "instances" && segments.length > 1)
+        return segments.length <= 3
+            ? third
+                ? { capabilityId: third, instanceKey: second!, kind: "instance" }
+                : { instanceKey: second!, kind: "instance" }
+            : undefined;
     return { kind: "control", objectId: `/${segments.join("/")}` };
 }
