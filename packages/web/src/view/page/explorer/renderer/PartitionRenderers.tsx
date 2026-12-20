@@ -1190,210 +1190,246 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
         }
     };
 
-    const renderExtCard = (
-        ext: ExtensionPublicRuntimeRecord | Record<string, JsonValue>,
+    const renderExtTable = (
+        records: readonly (ExtensionPublicRuntimeRecord | Record<string, JsonValue>)[],
         builtin: boolean,
-    ) => {
-        const id = str(ext.id, "");
-        const catalog = findOfficialExtensionById(id);
-        const name = typeof ext.name === "string" ? ext.name : (catalog?.name ?? id);
-        const enabled = ext.enabled !== false;
-        const failure = readFailure(ext);
-        const status = extensionStatusPresentation({
-            enabled,
-            failure,
-            state: typeof ext.state === "string" ? ext.state : undefined,
-            status: readStatus(ext),
-        });
-        const version = typeof ext.version === "string" ? ext.version : undefined;
-        const selectedGeneration =
-            typeof ext.selectedGeneration === "string" ? ext.selectedGeneration : undefined;
-        const webPages = extDomain.webPages.filter((page) => page.extensionId === id);
-        const webApps = extDomain.webApplications.filter((app) => app.extensionId === id);
-        const isBusy = busyId !== undefined;
+    ) => (
+        <table className="explorer-table explorer-ext-table">
+            <thead>
+                <tr>
+                    <th>Extension</th>
+                    <th>Status</th>
+                    <th>Version</th>
+                    <th className="explorer-ext-actions-col">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {records.map((ext) => {
+                    const id = str(ext.id, "");
+                    const catalog = findOfficialExtensionById(id);
+                    const name = typeof ext.name === "string" ? ext.name : (catalog?.name ?? id);
+                    const enabled = ext.enabled !== false;
+                    const failure = readFailure(ext);
+                    const status = extensionStatusPresentation({
+                        enabled,
+                        failure,
+                        state: typeof ext.state === "string" ? ext.state : undefined,
+                        status: readStatus(ext),
+                    });
+                    const version = typeof ext.version === "string" ? ext.version : undefined;
+                    const selectedGeneration =
+                        typeof ext.selectedGeneration === "string"
+                            ? ext.selectedGeneration
+                            : undefined;
+                    const webPages = extDomain.webPages.filter((page) => page.extensionId === id);
+                    const webApps = extDomain.webApplications.filter(
+                        (app) => app.extensionId === id,
+                    );
+                    const isBusy = busyId !== undefined;
 
-        return (
-            <article
-                className="extension-card"
-                data-extension-id={id}
-                data-extension-kind={builtin ? "builtin" : "optional"}
-                key={id}
-            >
-                <div className="extension-card-head">
-                    <div>
-                        <h3>
-                            <button
-                                className="explorer-link-btn"
-                                onClick={() => ctx.navigate(`/extensions/${id}`)}
-                                type="button"
-                            >
-                                {name}
-                            </button>
-                        </h3>
-                        <span className="extension-card-id">
-                            {id}
-                            {version ? ` · v${version}` : ""}
-                        </span>
-                    </div>
-                    <span className={`extension-pill ${status.tone}`}>{status.label}</span>
-                </div>
-
-                {catalog?.description === undefined ? null : (
-                    <p className="extension-card-desc">{catalog.description}</p>
-                )}
-
-                <div className="extension-card-meta">
-                    <span>Type: {builtin ? "built-in" : "optional"}</span>
-                    {selectedGeneration === undefined ? null : (
-                        <span>Gen: {selectedGeneration.slice(0, 12)}</span>
-                    )}
-                    {catalog?.runtime.kind === "on-demand" ? (
-                        <span>
-                            Runtime: <code>{catalog.runtime.prepareCommand}</code>
-                        </span>
-                    ) : null}
-                </div>
-
-                {failure === undefined ? null : (
-                    <p className="error" role="alert">
-                        {failure.message}
-                    </p>
-                )}
-
-                <div className="extension-card-actions">
-                    {webPages.map((page) => (
-                        <button
-                            className="explorer-tonal-btn sm"
-                            disabled={ctx.disabled}
-                            key={`page:${page.id}`}
-                            onClick={() => openExtensionPage(page.id)}
-                            type="button"
+                    return (
+                        <tr
+                            data-extension-id={id}
+                            data-extension-kind={builtin ? "builtin" : "optional"}
+                            key={id}
                         >
-                            Open {page.title}
-                        </button>
-                    ))}
-                    {webApps.map((app) => (
-                        <a
-                            className="explorer-tonal-btn sm"
-                            href={extensionApplicationHref(app.id)}
-                            key={`app:${app.id}`}
-                            rel="noreferrer"
-                            target="_blank"
-                        >
-                            Open {app.title} Web UI
-                        </a>
-                    ))}
+                            <td className="explorer-ext-name-cell">
+                                <div className="explorer-ext-title-row">
+                                    <button
+                                        className="explorer-link-btn explorer-ext-name"
+                                        onClick={() => ctx.navigate(`/extensions/${id}`)}
+                                        type="button"
+                                    >
+                                        {name}
+                                    </button>
+                                    {name !== id ? (
+                                        <code className="explorer-ext-id">{id}</code>
+                                    ) : null}
+                                    {selectedGeneration === undefined ? null : (
+                                        <span className="explorer-ext-gen explorer-mono">
+                                            {selectedGeneration.slice(0, 12)}
+                                        </span>
+                                    )}
+                                </div>
+                                {catalog?.description === undefined ? null : (
+                                    <p className="explorer-ext-sub">{catalog.description}</p>
+                                )}
+                                {catalog?.runtime.kind === "on-demand" ? (
+                                    <p className="explorer-ext-sub">
+                                        Runtime: <code>{catalog.runtime.prepareCommand}</code>
+                                    </p>
+                                ) : null}
+                                {failure === undefined ? null : (
+                                    <p className="explorer-ext-error" role="alert">
+                                        {failure.message}
+                                    </p>
+                                )}
+                            </td>
+                            <td>
+                                <span className={`extension-pill ${status.tone}`}>
+                                    {status.label}
+                                </span>
+                            </td>
+                            <td className="explorer-mono explorer-muted">
+                                {version ? `v${version}` : "—"}
+                            </td>
+                            <td className="explorer-ext-actions-col">
+                                <div className="explorer-ext-actions">
+                                    {webPages.map((page) => (
+                                        <button
+                                            className="explorer-tonal-btn sm"
+                                            disabled={ctx.disabled}
+                                            key={`page:${page.id}`}
+                                            onClick={() => openExtensionPage(page.id)}
+                                            type="button"
+                                        >
+                                            Open {page.title}
+                                        </button>
+                                    ))}
+                                    {webApps.map((app) => (
+                                        <a
+                                            className="explorer-tonal-btn sm"
+                                            href={extensionApplicationHref(app.id)}
+                                            key={`app:${app.id}`}
+                                            rel="noreferrer"
+                                            target="_blank"
+                                        >
+                                            Open {app.title} Web UI
+                                        </a>
+                                    ))}
 
-                    {enabled ? (
-                        <>
-                            <button
-                                className="explorer-tonal-btn sm"
-                                disabled={ctx.disabled || isBusy}
-                                onClick={() =>
-                                    void runMutation(
-                                        `reload:${id}`,
-                                        async () => {
-                                            if (useDomain) {
-                                                await domains.extension.reload(id);
-                                            } else {
-                                                await ctx.invoke("/extensions", "reload", {
-                                                    extensionId: id,
-                                                });
-                                            }
-                                        },
-                                        `Reloaded extension "${id}".`,
-                                    )
-                                }
-                                type="button"
-                            >
-                                {busyId === `reload:${id}` ? "Reloading…" : "Reload"}
-                            </button>
-                            {id === "comment" ? null : (
-                                <button
-                                    className="explorer-tonal-btn sm"
-                                    disabled={ctx.disabled || isBusy}
-                                    onClick={() =>
-                                        void runMutation(
-                                            `disable:${id}`,
-                                            async () => {
-                                                if (useDomain) {
-                                                    await domains.extension.disable(id);
-                                                } else {
-                                                    await ctx.invoke("/extensions", "disable", {
-                                                        extensionId: id,
-                                                    });
+                                    {enabled ? (
+                                        <>
+                                            <button
+                                                className="explorer-tonal-btn sm"
+                                                disabled={ctx.disabled || isBusy}
+                                                onClick={() =>
+                                                    void runMutation(
+                                                        `reload:${id}`,
+                                                        async () => {
+                                                            if (useDomain) {
+                                                                await domains.extension.reload(id);
+                                                            } else {
+                                                                await ctx.invoke(
+                                                                    "/extensions",
+                                                                    "reload",
+                                                                    {
+                                                                        extensionId: id,
+                                                                    },
+                                                                );
+                                                            }
+                                                        },
+                                                        `Reloaded extension "${id}".`,
+                                                    )
                                                 }
-                                            },
-                                            `Disabled extension "${id}".`,
-                                        )
-                                    }
-                                    type="button"
-                                >
-                                    {busyId === `disable:${id}` ? "Disabling…" : "Disable"}
-                                </button>
-                            )}
-                        </>
-                    ) : (
-                        <button
-                            className="explorer-exec-btn sm"
-                            disabled={ctx.disabled || isBusy}
-                            onClick={() =>
-                                void runMutation(
-                                    `enable:${id}`,
-                                    async () => {
-                                        if (useDomain) {
-                                            await domains.extension.enable(id);
-                                        } else {
-                                            await ctx.invoke("/extensions", "enable", {
-                                                extensionId: id,
-                                            });
-                                        }
-                                    },
-                                    `Enabled extension "${id}".`,
-                                )
-                            }
-                            type="button"
-                        >
-                            {busyId === `enable:${id}` ? "Enabling…" : "Enable"}
-                        </button>
-                    )}
+                                                type="button"
+                                            >
+                                                {busyId === `reload:${id}`
+                                                    ? "Reloading…"
+                                                    : "Reload"}
+                                            </button>
+                                            {id === "comment" ? null : (
+                                                <button
+                                                    className="explorer-tonal-btn sm"
+                                                    disabled={ctx.disabled || isBusy}
+                                                    onClick={() =>
+                                                        void runMutation(
+                                                            `disable:${id}`,
+                                                            async () => {
+                                                                if (useDomain) {
+                                                                    await domains.extension.disable(
+                                                                        id,
+                                                                    );
+                                                                } else {
+                                                                    await ctx.invoke(
+                                                                        "/extensions",
+                                                                        "disable",
+                                                                        {
+                                                                            extensionId: id,
+                                                                        },
+                                                                    );
+                                                                }
+                                                            },
+                                                            `Disabled extension "${id}".`,
+                                                        )
+                                                    }
+                                                    type="button"
+                                                >
+                                                    {busyId === `disable:${id}`
+                                                        ? "Disabling…"
+                                                        : "Disable"}
+                                                </button>
+                                            )}
+                                        </>
+                                    ) : (
+                                        <button
+                                            className="explorer-exec-btn sm"
+                                            disabled={ctx.disabled || isBusy}
+                                            onClick={() =>
+                                                void runMutation(
+                                                    `enable:${id}`,
+                                                    async () => {
+                                                        if (useDomain) {
+                                                            await domains.extension.enable(id);
+                                                        } else {
+                                                            await ctx.invoke(
+                                                                "/extensions",
+                                                                "enable",
+                                                                {
+                                                                    extensionId: id,
+                                                                },
+                                                            );
+                                                        }
+                                                    },
+                                                    `Enabled extension "${id}".`,
+                                                )
+                                            }
+                                            type="button"
+                                        >
+                                            {busyId === `enable:${id}` ? "Enabling…" : "Enable"}
+                                        </button>
+                                    )}
 
-                    {builtin ? null : (
-                        <>
-                            <button
-                                className="explorer-tonal-btn sm danger"
-                                disabled={ctx.disabled || isBusy}
-                                onClick={() =>
-                                    setPendingRemoval({
-                                        extensionId: id,
-                                        name,
-                                        purge: false,
-                                    })
-                                }
-                                type="button"
-                            >
-                                Remove
-                            </button>
-                            <button
-                                className="explorer-tonal-btn sm danger"
-                                disabled={ctx.disabled || isBusy}
-                                onClick={() =>
-                                    setPendingRemoval({
-                                        extensionId: id,
-                                        name,
-                                        purge: true,
-                                    })
-                                }
-                                type="button"
-                            >
-                                Purge
-                            </button>
-                        </>
-                    )}
-                </div>
-            </article>
-        );
-    };
+                                    {builtin ? null : (
+                                        <>
+                                            <button
+                                                className="explorer-tonal-btn sm danger"
+                                                disabled={ctx.disabled || isBusy}
+                                                onClick={() =>
+                                                    setPendingRemoval({
+                                                        extensionId: id,
+                                                        name,
+                                                        purge: false,
+                                                    })
+                                                }
+                                                type="button"
+                                            >
+                                                Remove
+                                            </button>
+                                            <button
+                                                className="explorer-tonal-btn sm danger"
+                                                disabled={ctx.disabled || isBusy}
+                                                onClick={() =>
+                                                    setPendingRemoval({
+                                                        extensionId: id,
+                                                        name,
+                                                        purge: true,
+                                                    })
+                                                }
+                                                type="button"
+                                            >
+                                                Purge
+                                            </button>
+                                        </>
+                                    )}
+                                </div>
+                            </td>
+                        </tr>
+                    );
+                })}
+            </tbody>
+        </table>
+    );
 
     return (
         <div className="explorer-overview-stack extensions-manager">
@@ -1513,9 +1549,7 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                                     : "No optional extensions installed yet. Install one from Official Extensions below."}
                             </p>
                         ) : (
-                            <div className="extensions-grid">
-                                {optionalItems.map((record) => renderExtCard(record, false))}
-                            </div>
+                            renderExtTable(optionalItems, false)
                         )}
                     </section>
 
@@ -1531,99 +1565,115 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                                         : "All official extensions are already installed."}
                                 </p>
                             ) : (
-                                <div className="extensions-grid">
-                                    {availableOfficial.map((entry) => (
-                                        <article
-                                            className="extension-card"
-                                            data-extension-catalog={entry.id}
-                                            key={entry.id}
-                                        >
-                                            <div className="extension-card-head">
-                                                <div>
-                                                    <h3>{entry.name}</h3>
-                                                    <span className="extension-card-id">
-                                                        {entry.id}
-                                                    </span>
-                                                </div>
-                                                <span className="extension-pill available">
-                                                    Available
-                                                </span>
-                                            </div>
-                                            <p className="extension-card-desc">
-                                                {entry.description}
-                                            </p>
-                                            <div className="extension-card-meta">
-                                                <span>Category: {entry.category}</span>
-                                                <span>Surfaces: {entry.surfaces.join(", ")}</span>
-                                                <span>
-                                                    Runtime:{" "}
+                                <table className="explorer-table explorer-ext-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Extension</th>
+                                            <th>Category</th>
+                                            <th>Surfaces</th>
+                                            <th>Runtime</th>
+                                            <th className="explorer-ext-actions-col">Action</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {availableOfficial.map((entry) => (
+                                            <tr data-extension-catalog={entry.id} key={entry.id}>
+                                                <td className="explorer-ext-name-cell">
+                                                    <div className="explorer-ext-title-row">
+                                                        <strong className="explorer-ext-name">
+                                                            {entry.name}
+                                                        </strong>
+                                                        <code className="explorer-ext-id">
+                                                            {entry.id}
+                                                        </code>
+                                                    </div>
+                                                    <p className="explorer-ext-sub">
+                                                        {entry.description}
+                                                    </p>
+                                                    {entry.runtime.kind === "on-demand" ? (
+                                                        <p className="explorer-ext-sub">
+                                                            After install, run{" "}
+                                                            <code>
+                                                                {entry.runtime.prepareCommand}
+                                                            </code>{" "}
+                                                            to pull Chromium on demand.
+                                                        </p>
+                                                    ) : null}
+                                                </td>
+                                                <td className="explorer-muted">{entry.category}</td>
+                                                <td className="explorer-mono explorer-muted">
+                                                    {entry.surfaces.join(", ")}
+                                                </td>
+                                                <td className="explorer-muted">
                                                     {entry.runtime.kind === "release-tarball"
                                                         ? "auto (release tarball)"
                                                         : entry.runtime.kind === "on-demand"
                                                           ? "on-demand"
                                                           : "none"}
-                                                </span>
-                                            </div>
-                                            {entry.runtime.kind === "on-demand" ? (
-                                                <p className="hint">
-                                                    After install, run{" "}
-                                                    <code>{entry.runtime.prepareCommand}</code> to
-                                                    pull Chromium on demand.
-                                                </p>
-                                            ) : null}
-                                            <div className="extension-card-actions">
-                                                <button
-                                                    className="explorer-exec-btn sm"
-                                                    disabled={ctx.disabled || busyId !== undefined}
-                                                    onClick={() =>
-                                                        void runMutation(
-                                                            `install:${entry.id}`,
-                                                            () =>
-                                                                domains.extension.installFromCatalog(
-                                                                    entry.id as OfficialExtensionId,
-                                                                ),
-                                                            (result) => {
-                                                                const runtime =
-                                                                    result.runtimeInstall;
-                                                                if (runtime?.status === "skipped") {
-                                                                    return {
-                                                                        kind: "error",
-                                                                        text: `Installed "${entry.id}", but runtime install was skipped (${runtime.reason ?? "unknown error"}). ${runtime.hint ?? ""}`.trim(),
-                                                                    };
-                                                                }
-                                                                if (
-                                                                    runtime?.status === "on-demand"
-                                                                ) {
-                                                                    return {
-                                                                        kind: "notice",
-                                                                        text: `Installed official extension "${entry.id}". ${runtime.hint ?? ""}`.trim(),
-                                                                    };
-                                                                }
-                                                                if (
-                                                                    runtime?.status === "installed"
-                                                                ) {
-                                                                    return {
-                                                                        kind: "notice",
-                                                                        text: `Installed official extension "${entry.id}" and its runtime.`,
-                                                                    };
-                                                                }
-                                                                return {
-                                                                    kind: "notice",
-                                                                    text: `Installed official extension "${entry.id}".`,
-                                                                };
-                                                            },
-                                                        )
-                                                    }
-                                                    type="button"
-                                                >
-                                                    {busyId === `install:${entry.id}`
-                                                        ? "Installing…"
-                                                        : "Install"}
-                                                </button>
-                                            </div>
-                                        </article>
-                                    ))}
-                                </div>
+                                                </td>
+                                                <td className="explorer-ext-actions-col">
+                                                    <div className="explorer-ext-actions">
+                                                        <button
+                                                            className="explorer-exec-btn sm"
+                                                            disabled={
+                                                                ctx.disabled || busyId !== undefined
+                                                            }
+                                                            onClick={() =>
+                                                                void runMutation(
+                                                                    `install:${entry.id}`,
+                                                                    () =>
+                                                                        domains.extension.installFromCatalog(
+                                                                            entry.id as OfficialExtensionId,
+                                                                        ),
+                                                                    (result) => {
+                                                                        const runtime =
+                                                                            result.runtimeInstall;
+                                                                        if (
+                                                                            runtime?.status ===
+                                                                            "skipped"
+                                                                        ) {
+                                                                            return {
+                                                                                kind: "error",
+                                                                                text: `Installed "${entry.id}", but runtime install was skipped (${runtime.reason ?? "unknown error"}). ${runtime.hint ?? ""}`.trim(),
+                                                                            };
+                                                                        }
+                                                                        if (
+                                                                            runtime?.status ===
+                                                                            "on-demand"
+                                                                        ) {
+                                                                            return {
+                                                                                kind: "notice",
+                                                                                text: `Installed official extension "${entry.id}". ${runtime.hint ?? ""}`.trim(),
+                                                                            };
+                                                                        }
+                                                                        if (
+                                                                            runtime?.status ===
+                                                                            "installed"
+                                                                        ) {
+                                                                            return {
+                                                                                kind: "notice",
+                                                                                text: `Installed official extension "${entry.id}" and its runtime.`,
+                                                                            };
+                                                                        }
+                                                                        return {
+                                                                            kind: "notice",
+                                                                            text: `Installed official extension "${entry.id}".`,
+                                                                        };
+                                                                    },
+                                                                )
+                                                            }
+                                                            type="button"
+                                                        >
+                                                            {busyId === `install:${entry.id}`
+                                                                ? "Installing…"
+                                                                : "Install"}
+                                                        </button>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
                             )}
                         </section>
                     ) : null}
@@ -1645,9 +1695,7 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                         {!builtinExpanded ? null : builtinItems.length === 0 ? (
                             <p className="explorer-empty-hint">No built-in extensions match.</p>
                         ) : (
-                            <div className="extensions-grid">
-                                {builtinItems.map((record) => renderExtCard(record, true))}
-                            </div>
+                            renderExtTable(builtinItems, true)
                         )}
                     </section>
                 </>

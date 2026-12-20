@@ -1816,6 +1816,59 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     font-size: var(--md-sys-typescale-label-small-size);
 }
 
+/* Extensions dense ops table */
+.explorer-ext-table td {
+    vertical-align: top;
+}
+.explorer-ext-name-cell {
+    min-width: 240px;
+}
+.explorer-ext-title-row {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+}
+.explorer-ext-name {
+    font-weight: 600;
+    font-size: var(--md-sys-typescale-body-medium-size);
+    text-align: left;
+}
+.explorer-ext-id {
+    font-size: var(--md-sys-typescale-label-small-size);
+    color: var(--md-sys-color-on-surface-variant);
+    background: var(--md-sys-color-surface-container-high);
+    padding: 0.05rem 0.35rem;
+    border-radius: var(--md-sys-shape-corner-xs);
+}
+.explorer-ext-gen {
+    font-size: var(--md-sys-typescale-label-small-size);
+    color: var(--md-sys-color-on-surface-variant);
+    opacity: 0.8;
+}
+.explorer-ext-sub {
+    margin: 0.25rem 0 0;
+    font-size: var(--md-sys-typescale-body-small-size);
+    color: var(--md-sys-color-on-surface-variant);
+    line-height: 1.4;
+}
+.explorer-ext-error {
+    margin: 0.3rem 0 0;
+    font-size: var(--md-sys-typescale-body-small-size);
+    color: var(--md-sys-color-error);
+}
+.explorer-ext-actions-col {
+    text-align: right;
+    white-space: nowrap;
+}
+.explorer-ext-actions {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
 /* Access endpoints upsert form grid */
 .explorer-access-upsert-grid {
     display: grid;

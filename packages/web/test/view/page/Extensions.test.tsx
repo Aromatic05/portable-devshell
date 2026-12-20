@@ -205,8 +205,8 @@ it("keeps a third-party alias out of Browser metadata, search and removal labels
         extensions: [{ enabled: true, id: "playwright", state: "installed" }],
     });
     render(withWebDomains(domains, <ExtensionsListView ctx={makeExtensionsContext(domains)} />));
-    const local = document.querySelector<HTMLElement>('[data-extension-id="playwright"]')!;
-    expect(within(local).getByRole("heading")).toHaveTextContent("playwright");
+    const local = document.querySelector<HTMLElement>('tr[data-extension-id="playwright"]')!;
+    expect(within(local).getByRole("button", { name: "playwright" })).toBeInTheDocument();
     expect(local).not.toHaveTextContent(/browser runtime prepare|persistent profiles/iu);
     fireEvent.click(within(local).getByRole("button", { name: "Remove" }));
     const dialog = screen.getByRole("dialog");
