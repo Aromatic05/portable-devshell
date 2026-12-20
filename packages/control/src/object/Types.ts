@@ -73,7 +73,6 @@ export interface ObjectMethodDescriptor {
     readonly visibility: "caller" | "context" | "owner" | "public";
 }
 export interface ObjectDefinition {
-    readonly authorizationMethods?: readonly ObjectMethodDescriptor[];
     readonly callable?: boolean;
     readonly callableExample?: string;
     readonly callableInterface?: string;
