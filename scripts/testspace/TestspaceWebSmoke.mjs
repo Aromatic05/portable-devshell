@@ -202,7 +202,8 @@ async function waitForProcessExit(process, timeoutMs) {
 }
 
 async function exerciseInstanceLifecycle(devtools, instanceName, timeoutMs) {
-    await clickButton(devtools, "Manage instances");
+    await clickButton(devtools, "Explorer", { outsideDialog: true, prefix: true });
+    await clickButton(devtools, "Manage instances", { outsideDialog: true });
     await waitForCondition(
         devtools,
         `document.body?.innerText.includes(${JSON.stringify(instanceName)}) === true`,
