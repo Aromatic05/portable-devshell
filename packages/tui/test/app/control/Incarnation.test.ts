@@ -16,6 +16,7 @@ import { TuiAppStore } from "../../../src/state/store/App.ts";
 import { TuiRuntimeExecutionOperations } from "../../../src/app/operation/Execution.ts";
 import { TuiDomainSession } from "../../../src/app/control/Client.ts";
 import { TuiDomainReader } from "../../../src/app/control/Reader.ts";
+import { TuiRouteDataLoader } from "../../../src/app/control/Route.ts";
 import { refreshTuiAudit } from "../../../src/app/control/Refresh.ts";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -452,6 +453,26 @@ for (const method of ["load", "reconnect"] as const) {
         assert.equal(connect.mock.callCount(), 0);
     });
 }
+test("global Audit keeps disabled instances in the catalog without opening their RPCs", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    const domains = h.domains;
+    const snapshot = domains.instanceTransport.snapshotInstances;
+    domains.instanceTransport.snapshotInstances = async () => {
+        const catalog = await snapshot();
+        const beta = catalog.instances.find(({ name }) => name === "beta")!;
+        beta.enabled = false;
+        delete beta.incarnation;
+        return catalog;
+    };
+    t.mock.method(domains.context, "refresh", async () => {});
+    const loader = new TuiRouteDataLoader({ domains, store: new TuiAppStore() });
+    await loader.enter({ route: { page: "audit", view: "contexts" }, signal: t.signal });
+    assert.deepEqual(domains.instances.state.instances.map(({ name }) => name), ["alpha", "beta"]);
+    assert.equal(h.started.has("alpha:process:readLogs"), true);
+    assert.deepEqual([...h.started].filter((key) => key.startsWith("beta:")), []);
+});
+
 test("Audit load released by catalog replacement cannot revive old logs", async (t) => {
     const h = harness();
     t.after(() => h.close());

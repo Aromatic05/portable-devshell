@@ -19,6 +19,7 @@ import {
     createProcessTransport,
     type ProcessStartOptions,
 } from "../execution/process/Transport.js";
+import type { InstanceListEntry } from "../execution/process/Model.js";
 import { ProcessViewModel } from "../execution/process/ViewModel.js";
 import { createConnectionTransport } from "../execution/reverse/Transport.js";
 import { createTerminalTransport } from "../execution/terminal/Transport.js";
@@ -124,6 +125,10 @@ export class ObjectSession {
                     this.releaseInstance(name);
             }
         });
+    }
+
+    static hasRuntime(instance: InstanceListEntry): boolean {
+        return instance.enabled && instance.incarnation !== undefined;
     }
 
     #binding(instance: string): InstanceBinding {

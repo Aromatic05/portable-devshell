@@ -1,5 +1,6 @@
 import {
     Errors,
+    ObjectSession,
     decideInstanceApproval,
     loadInstanceAudit,
     loadSessionMessages,
@@ -187,9 +188,9 @@ export class WebStore {
         ]);
         signal.throwIfAborted();
         await Promise.all(
-            this.domains.instances.state.instances.map(({ name }) =>
-                loadInstanceAudit(this.domains, name, signal),
-            ),
+            this.domains.instances.state.instances
+                .filter(ObjectSession.hasRuntime)
+                .map(({ name }) => loadInstanceAudit(this.domains, name, signal)),
         );
     }
 

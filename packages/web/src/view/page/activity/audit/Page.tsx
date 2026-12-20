@@ -9,6 +9,7 @@ import {
     type ContextRecord,
     type ToolCallRecord,
     Format,
+    ObjectSession,
 } from "@portable-devshell/shared";
 
 import { ContextBatchDisableDialog, ContextIntervention } from "./Context.js";
@@ -60,8 +61,9 @@ export function Audit({
     const instancesState = useDomainSnapshot(domains.instances);
     const contextState = useDomainSnapshot(domains.context);
     const toolCallsState = useDomainSnapshot(domains.toolCalls);
-    const instancesRef = useRef(instancesState.instances);
-    instancesRef.current = instancesState.instances;
+    const runtimes = instancesState.instances.filter(ObjectSession.hasRuntime);
+    const instancesRef = useRef(runtimes);
+    instancesRef.current = runtimes;
     useEffect(() => {
         if (server.status !== "online") return;
         const pending = new Map<string, AbortController>();
@@ -101,7 +103,7 @@ export function Audit({
     );
     const approvalSnapshots = useApprovalSnapshots(
         domains,
-        instancesState.instances,
+        runtimes,
         server.status === "online",
     );
     const allApprovals = approvalSnapshots.approvals;
@@ -184,7 +186,7 @@ export function Audit({
     }, [domains, server.status, contextInstance, contextId]);
     const scopedInstanceNames =
         scope.kind === "all"
-            ? instancesState.instances.map((entry) => entry.name)
+            ? runtimes.map((entry) => entry.name)
             : [scope.instance];
     const failingInstances = (scope.kind === "context" ? [] : scopedInstanceNames).filter(
         (instance) => toolCallsState.instances[instance]?.failure !== undefined,

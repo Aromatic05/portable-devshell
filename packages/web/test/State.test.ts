@@ -316,9 +316,15 @@ describe("WebStore", () => {
         expect(readLogs).toHaveBeenCalled();
     });
 
-    it("refreshes every Audit read surface", async () => {
+    it("refreshes every Audit read surface only for enabled registered runtimes", async () => {
         const domains = new WebTestDomains();
-        domains.setInstances([{ mcpEnabled: true, name: "demo", snapshot }]);
+        domains.setInstances([
+            { mcpEnabled: true, name: "demo", snapshot },
+            { name: "disabled", enabled: false },
+            { name: "unregistered", incarnation: undefined },
+        ]);
+        const disabled = vi.spyOn(domains.domains.runtime("disabled"), "load");
+        const unregistered = vi.spyOn(domains.domains.runtime("unregistered"), "load");
         const contextRefresh = vi.spyOn(domains.domains.context, "refresh");
         const loadToolCalls = vi.spyOn(domains.domains.toolCalls, "load");
         const messagesRefresh = vi.spyOn(domains.domains.messages, "refreshInstance");
@@ -330,8 +336,11 @@ describe("WebStore", () => {
 
         await store.refreshAudit();
 
+        expect(domains.instances.state.instances).toHaveLength(3);
+        expect(disabled).not.toHaveBeenCalled();
+        expect(unregistered).not.toHaveBeenCalled();
         expect(contextRefresh).toHaveBeenCalledOnce();
-        expect(loadToolCalls).toHaveBeenCalledWith("demo", undefined, expect.any(AbortSignal));
+        expect(loadToolCalls).toHaveBeenCalledExactlyOnceWith("demo", undefined, expect.any(AbortSignal));
         expect(messagesRefresh).toHaveBeenCalledWith("demo", expect.any(AbortSignal));
         expect(runtimeLoad).toHaveBeenCalledOnce();
         expect(readLogs).toHaveBeenCalledOnce();

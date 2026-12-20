@@ -379,7 +379,9 @@ export class WebTestDomains {
     }
 
     setInstances(instances: readonly any[]): void {
-        this.instances.patch({ instances: [...instances] });
+        this.instances.patch({
+            instances: instances.map((entry) => ({ enabled: true, incarnation: entry.name, ...entry })),
+        });
     }
 
     setRuntime(instance: string, patch: Record<string, unknown>): void {
