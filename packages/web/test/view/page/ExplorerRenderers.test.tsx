@@ -11,6 +11,7 @@ import {
 } from "../../../src/view/page/explorer/model/Tree.js";
 import { ExplorerViewModel } from "../../../src/view/page/explorer/model/ViewModel.js";
 import {
+    hasCustomOverviewRenderer,
     resolveExplorerOverviewRenderer,
     type ExplorerNodeContext,
 } from "../../../src/view/page/explorer/renderer/Registry.js";
@@ -152,9 +153,9 @@ describe("Explorer renderers aligned with unified object tree", () => {
                     source: { instance: "demo", kind: "file", path: "/tmp/report.pdf" },
                     state: "active",
                     url: "[redacted]",
-                } as any,
+                } as never,
             ],
-            status: "connected" as any,
+            status: "connected" as never,
             transfers: [
                 {
                     createdAt: "2026-12-20T00:00:00Z",
@@ -162,7 +163,7 @@ describe("Explorer renderers aligned with unified object tree", () => {
                     status: "transferring",
                     target: { instance: "prod", path: "/tmp/a" },
                     transferId: "tr-1",
-                } as any,
+                } as never,
             ],
         });
 
@@ -238,7 +239,7 @@ describe("Explorer renderers aligned with unified object tree", () => {
                     connectionState: "disconnected",
                     daemonState: "stopped",
                     lastSeq: 0,
-                    name: "demo" as any,
+                    name: "demo" as never,
                     ready: false,
                     status: "stopped",
                 },
@@ -398,5 +399,214 @@ describe("Explorer renderers aligned with unified object tree", () => {
         expect(
             screen.getByText("Resolve the active download URL for a specific share."),
         ).toBeInTheDocument();
+    });
+
+    it("AccessOverviewView loads auth status, decides OAuth approvals, and embeds MobilePairCard", async () => {
+        const domains = new WebTestDomains();
+        const invoke = vi.fn(async (_path: string, method: string, input?: JsonValue) => {
+            if (method === "status") return { running: true };
+            if (method === "listApprovals") {
+                return {
+                    approvals: [
+                        {
+                            approvalId: "apr-1",
+                            clientName: "Claude Desktop",
+                            instance: "demo",
+                            status: "pending",
+                        },
+                    ],
+                };
+            }
+            return { ok: true, method, input } as JsonValue;
+        });
+
+        const ctx = makeContext(
+            domains,
+            [
+                {
+                    definitionId: "control.auth",
+                    kind: "capability",
+                    path: "/control/auth",
+                    revision: 1,
+                    status: "active",
+                    uuid: "auth",
+                },
+            ],
+            "/control/auth",
+            invoke,
+        );
+
+        render(
+            <WebDomainProvider domains={domains.domains}>
+                {resolveExplorerOverviewRenderer(ctx.node)(ctx)}
+            </WebDomainProvider>,
+        );
+
+        expect(await screen.findByText("Claude Desktop")).toBeInTheDocument();
+        expect(screen.getByText("Pair Android App")).toBeInTheDocument();
+        expect(screen.getByText("Policy Diagnostics & Revocation Leases")).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+        await waitFor(() => {
+            expect(invoke).toHaveBeenCalledWith("/control/auth", "decideApproval", {
+                approvalId: "apr-1",
+                decision: "approve",
+            });
+        });
+    });
+
+    it("SecretOverviewView lists all scopes, renders extension slots, and encodes bytesBase64 on save", async () => {
+        const domains = new WebTestDomains();
+        const invoke = vi.fn(async (_path: string, method: string, input?: JsonValue) => {
+            if (method === "persistentList") {
+                return {
+                    secrets: [
+                        {
+                            bytes: 8,
+                            key: "EXISTING_KEY",
+                            scope: "control",
+                            visibility: "model-hidden",
+                        },
+                    ],
+                };
+            }
+            if (method === "slots") {
+                return {
+                    slots: [
+                        {
+                            configured: false,
+                            extensionId: "web",
+                            key: "TAVILY_API_KEY",
+                            optional: true,
+                            scope: "extension:web",
+                            summary: "Tavily search API key",
+                            visibility: "model-hidden",
+                        },
+                    ],
+                };
+            }
+            return { ok: true, method, input } as JsonValue;
+        });
+
+        const ctx = makeContext(
+            domains,
+            [
+                {
+                    definitionId: "control.secret",
+                    kind: "capability",
+                    path: "/control/secret",
+                    revision: 1,
+                    status: "active",
+                    uuid: "secret",
+                },
+            ],
+            "/control/secret",
+            invoke,
+        );
+
+        render(
+            <WebDomainProvider domains={domains.domains}>
+                {resolveExplorerOverviewRenderer(ctx.node)(ctx)}
+            </WebDomainProvider>,
+        );
+
+        expect(await screen.findByText("EXISTING_KEY")).toBeInTheDocument();
+        expect(await screen.findByText("TAVILY_API_KEY")).toBeInTheDocument();
+        expect(invoke).toHaveBeenCalledWith("/control/secret", "persistentList", {});
+        expect(invoke).toHaveBeenCalledWith("/control/secret", "slots", {});
+
+        fireEvent.click(screen.getByRole("button", { name: "Configure" }));
+        fireEvent.change(screen.getByLabelText("Secret value"), { target: { value: "s3cr3t!" } });
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+        await waitFor(() => {
+            expect(invoke).toHaveBeenCalledWith("/control/secret", "persistentSet", {
+                bytesBase64: btoa("s3cr3t!"),
+                key: "TAVILY_API_KEY",
+                scope: "extension:web",
+                visibility: "model-hidden",
+            });
+        });
+    });
+
+    it("InstanceLogsView filters by source and expands log rows with metadata", async () => {
+        const domains = new WebTestDomains();
+        const invoke = vi.fn(async () => [
+            {
+                at: "2026-12-20T08:00:00Z",
+                ctxId: "ctx-1234567890abcdef",
+                instanceName: "demo",
+                message: "hello from bash",
+                seq: 10,
+                source: "mcp",
+                stream: "stdout",
+                toolName: "bash_run",
+            },
+            {
+                at: "2026-12-20T08:00:01Z",
+                instanceName: "demo",
+                message: "daemon started",
+                seq: 11,
+                source: "worker",
+                stream: "stdout",
+            },
+        ]);
+        const ctx = makeContext(
+            domains,
+            [
+                {
+                    definitionId: "instance.logs",
+                    kind: "capability",
+                    path: "/instances/demo/logs",
+                    revision: 1,
+                    status: "active",
+                    uuid: "logs",
+                },
+            ],
+            "/instances/demo/logs",
+            invoke,
+        );
+
+        render(
+            <WebDomainProvider domains={domains.domains}>
+                {resolveExplorerOverviewRenderer(ctx.node)(ctx)}
+            </WebDomainProvider>,
+        );
+
+        expect(await screen.findByText("hello from bash")).toBeInTheDocument();
+        expect(screen.getByText("bash_run")).toBeInTheDocument();
+        expect(screen.getByText("daemon started")).toBeInTheDocument();
+
+        fireEvent.change(screen.getByLabelText("Filter by log source"), {
+            target: { value: "worker" },
+        });
+        expect(screen.queryByText("hello from bash")).not.toBeInTheDocument();
+        expect(screen.getByText("daemon started")).toBeInTheDocument();
+    });
+
+    it("does not hijack instance-scoped /instances/<name>/secret with control SecretOverviewView", () => {
+        const root = buildExplorerTree([
+            {
+                definitionId: "secret",
+                extensionId: "secret",
+                kind: "capability",
+                path: "/instances/demo/secret",
+                revision: 1,
+                status: "active",
+                uuid: "inst-sec",
+            },
+            {
+                definitionId: "control.secret",
+                kind: "capability",
+                path: "/control/secret",
+                revision: 1,
+                status: "active",
+                uuid: "ctrl-sec",
+            },
+        ]);
+        const instSecret = findExplorerNode(root, "/instances/demo/secret")!;
+        const ctrlSecret = findExplorerNode(root, "/control/secret")!;
+        expect(hasCustomOverviewRenderer(instSecret)).toBe(false);
+        expect(hasCustomOverviewRenderer(ctrlSecret)).toBe(true);
     });
 });
