@@ -1001,50 +1001,57 @@ const isCapDef = (def: ObjectDefinition): boolean =>
 export function createObjectCoreCapabilityProvider(
     objectCore: ObjectCoreRuntime,
 ): CodeObjectProvider {
-    const filterMethods = (
-        methods: readonly ObjectMethodDescriptor[],
-        audience: CodeAudience,
-        enabled: boolean,
-        isOwner: boolean,
-    ) =>
-        methods.filter(
-            (m) =>
-                (m.audiences ?? ["native", "model"]).includes(audience) &&
-                evaluateCapabilityMethodAccess({ enabled, isOwner, method: m }).allowed,
-        );
     const describe = (
         principal: CodeExecutionPrincipal,
         targetInstance?: string,
     ): readonly CodeObjectDescriptor[] => {
+        const corePrincipal = buildObjectCorePrincipal(objectCore, principal);
+        if (!corePrincipal) return [];
+        const view = objectCore.projection.project(corePrincipal.effectiveSpace);
+        if (!view.contextActive) return [];
         const instanceName = targetInstance ?? principal.instance;
-        const inst = instanceName ? objectCore.registry.getInstanceByName(instanceName) : undefined;
         const isOwner = principal.audience === "native" && principal.localOwner === true;
+        const allowedExt =
+            principal.audience === "model" ? principal.allowedExtensions : undefined;
         const out: CodeObjectDescriptor[] = [];
-        for (const def of objectCore.registry.listDefinitions()) {
-            if (!isCapDef(def)) continue;
-            if (
-                principal.audience === "model" &&
-                principal.allowedExtensions &&
-                def.extensionId &&
-                !principal.allowedExtensions.includes(def.extensionId)
-            ) {
-                continue;
-            }
-            const cap =
-                def.scope === "instance" && inst
-                    ? objectCore.registry.getCapability(inst.id, def.id)
-                    : undefined;
-            const enabled = cap === undefined || cap.status === "active";
-            if (!enabled && !isOwner) continue;
-            const methods = filterMethods(def.methods, principal.audience, enabled, isOwner);
+        const seen = new Set<string>();
+        const collect = (path: string, defId: string, disabled: boolean) => {
+            const def = objectCore.registry.getDefinition(defId);
+            if (!def || !isCapDef(def) || seen.has(def.id)) return;
+            if (allowedExt && def.extensionId && !allowedExt.includes(def.extensionId)) return;
+            const visible = objectCore.dispatcher.describeObject(corePrincipal, path);
+            if (!visible) return;
+            const enabled = !disabled;
+            const methods = visible.methods;
             const handleMethods =
                 enabled && def.handleMethods
-                    ? filterMethods(def.handleMethods, principal.audience, true, isOwner)
+                    ? def.handleMethods.filter(
+                          (m) =>
+                              (m.audiences ?? ["native", "model"]).includes(principal.audience) &&
+                              evaluateCapabilityMethodAccess({ enabled: true, isOwner, method: m })
+                                  .allowed,
+                      )
                     : undefined;
             const callable = enabled ? def.callable : undefined;
             if (methods.length > 0 || callable === true) {
+                seen.add(def.id);
                 out.push(toCodeDescriptorFromObjectDef(def, methods, handleMethods, callable));
             }
+        };
+        if (instanceName) {
+            const instMount = view.instancesByName.get(instanceName);
+            for (const capMount of instMount?.capabilities.values() ?? []) {
+                collect(capMount.path, capMount.capability.definitionId, capMount.disabledMaintenanceFacet);
+            }
+        }
+        for (const ctrlMount of view.controlObjects.values()) {
+            const def = objectCore.registry.getDefinition(ctrlMount.object.definitionId);
+            if (!def || (instanceName && def.scope === "instance")) continue;
+            collect(
+                ctrlMount.object.objectId,
+                ctrlMount.object.definitionId,
+                ctrlMount.object.status !== "active",
+            );
         }
         return out;
     };

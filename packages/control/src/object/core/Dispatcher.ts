@@ -156,7 +156,12 @@ export class ObjectDispatcher {
         const methods = definition.methods.filter(
             (m) => this.#evaluateMethod(principal, handle, m.name).allowed,
         );
-        if (principal.audience === "model" && methods.length === 0) return undefined;
+        if (
+            principal.audience === "model" &&
+            methods.length === 0 &&
+            !(definition.callable === true && !handle.disabledMaintenanceFacet)
+        )
+            return undefined;
         return Input.compact<VisibleObjectEntry>({
             definition,
             disabledMaintenanceFacet: handle.disabledMaintenanceFacet || undefined,

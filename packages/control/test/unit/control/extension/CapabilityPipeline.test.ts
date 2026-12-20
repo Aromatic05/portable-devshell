@@ -49,6 +49,7 @@ function createCapCodeProvider(
     opts: {
         instances?: readonly { readonly id: string; readonly name: string }[];
         isExtensionEnabled?: (instance: string, extensionId: string) => boolean;
+        remoteAcl?: readonly string[];
     } = {},
 ): { provider: CodeObjectProvider; sync: () => void } {
     const core = createObjectCore();
@@ -62,7 +63,7 @@ function createCapCodeProvider(
             id: inst.id,
             name: inst.name,
             provider: "local",
-            remoteAcl: [],
+            remoteAcl: opts.remoteAcl ?? [],
             status: "active",
         });
     }
@@ -424,7 +425,10 @@ test("CodeExtensionObjectService.owns respects targetInstance, ToolCallRegistry 
     const isExtensionEnabled = (inst: string, extId: string) =>
         extId === "demo-ext" ? (enabledByInstance.get(inst) ?? true) : true;
 
-    const codeService = createCapCodeProvider(host, { isExtensionEnabled }).provider;
+    const codeService = createCapCodeProvider(host, {
+        isExtensionEnabled,
+        remoteAcl: ["box-b"],
+    }).provider;
     const principal = {
         audience: "model" as const,
         instance: "box-a",
@@ -577,7 +581,10 @@ test("Code Mode requiresWorkspace overrides (direct + instance handle), async ho
         invoke: async () => ({}),
     };
     const isExtensionEnabled = () => enabled;
-    const codeService = createCapCodeProvider(host, { isExtensionEnabled }).provider;
+    const codeService = createCapCodeProvider(host, {
+        isExtensionEnabled,
+        remoteAcl: ["box-b"],
+    }).provider;
     const code = new CodeService({ providers: [codeService, instProvider] });
     const noWs = {
         audience: "native" as const,
