@@ -75,7 +75,6 @@ export class WorkerInstance implements WorkerInstanceApi {
             protocolClient,
         );
         const tunnel = new WorkerTunnel(dependencies.endpoint, workerHost);
-        const terminal = new WorkerTerminal(dependencies.endpoint, workerHost);
         const connection: WorkerInstanceConnection = new WorkerInstanceConnection({
             appendEvent: (type, data) => state.appendEvent(type, data),
             applyStateUpdate: (update, isCurrent) =>
@@ -135,8 +134,15 @@ export class WorkerInstance implements WorkerInstanceApi {
                 details: { instanceName: config.name },
             });
         };
+        const supportsOperationLease = () =>
+            connection.handshake?.capabilities.operationLease === true;
+        const terminal = new WorkerTerminal(
+            dependencies.endpoint,
+            workerHost,
+            supportsOperationLease,
+        );
         const artifact = guardArtifact(
-            createWorkerArtifact(dependencies.endpoint, workerHost),
+            createWorkerArtifact(dependencies.endpoint, workerHost, supportsOperationLease),
             assertReady,
         );
         const environment = new WorkerEnvironment({

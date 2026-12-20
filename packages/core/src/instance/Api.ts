@@ -71,6 +71,7 @@ export interface WorkerHandshakeResult {
         tools: boolean;
         streaming: boolean;
         cancel: boolean;
+        operationLease?: boolean;
         selfUpdate?: boolean;
     };
 }

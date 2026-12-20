@@ -19,11 +19,17 @@ export class WorkerTerminal implements WorkerTerminalPort {
     readonly #endpoint: Endpoint;
     readonly #port: PortClient;
     readonly #events: Event;
+    readonly #supportsOperationLease: () => boolean;
     readonly #workerHost: string;
 
-    constructor(endpoint: Endpoint, workerHost: string) {
+    constructor(
+        endpoint: Endpoint,
+        workerHost: string,
+        supportsOperationLease: () => boolean = () => true,
+    ) {
         this.#endpoint = endpoint;
         this.#workerHost = workerHost;
+        this.#supportsOperationLease = supportsOperationLease;
         this.#port = createPortClient(endpoint, workerHost, "terminal");
         this.#events = new Event(endpoint.bind("terminal"));
     }
@@ -34,7 +40,13 @@ export class WorkerTerminal implements WorkerTerminalPort {
             operationLeaseId?: string;
         },
     ): Promise<WorkerTerminalDescriptor> {
-        return await this.#request("terminal.open", input);
+        if (this.#supportsOperationLease()) {
+            return await this.#request("terminal.open", input);
+        }
+        const payload = { ...input };
+        delete payload.leaseTtlMs;
+        delete payload.operationLeaseId;
+        return await this.#request("terminal.open", payload);
     }
 
     async attach(input: {

@@ -15,6 +15,7 @@ import {
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 import { createAuditRuntime } from "../../../src/audit/index.ts";
 import { createWorkerArtifact } from "../../../src/instance/runtime/execution/capability/artifact/Artifact.ts";
+import { WorkerTerminal } from "../../../src/instance/runtime/execution/capability/terminal/Terminal.ts";
 import { WorkerProtocolClient } from "../../../src/instance/transport/packet/Client.ts";
 import { TransportConnection } from "../../../src/instance/transport/endpoint/Connection.ts";
 import { resolveWorkerInstanceConfig } from "../../../src/instance/runtime/provision/Config.ts";
@@ -98,6 +99,131 @@ test("worker artifact routes payload and receive lifecycle operations to the art
         ["begin", beginInput],
         ["finish", { receiveId: "receive-1" }],
         ["abort", { receiveId: "receive-2" }],
+    ]);
+});
+
+test("worker artifact and terminal gate operationLease RPCs on handshake capability", async (t) => {
+    const { accepting, client, server } = endpoints(t);
+    const calls: Array<[string, unknown]> = [];
+    const artifactRpc = new Rpc(server.bind("artifact"), {
+        "artifact.receive.begin": (input) => {
+            calls.push(["receive.begin", input]);
+            return { nextOffsetBytes: 0, receiveId: "receive-1", resumed: false };
+        },
+        "artifact.receive.finish": (input) => {
+            calls.push(["receive.finish", input]);
+            return { blake3: "0".repeat(64), bytes: 4, fileCount: 1, targetPath: "/tmp/a" };
+        },
+    });
+    const coreRpc = new Rpc(server.bind("core"), {
+        "worker.operationLease.renew": (input) => {
+            calls.push(["lease.renew", input]);
+            return { expiresAtMs: 1000, leaseId: "lease-1" };
+        },
+        "worker.operationLease.revoke": (input) => {
+            calls.push(["lease.revoke", input]);
+            return { leaseId: "lease-1", revoked: true };
+        },
+    });
+    const terminalRpc = new Rpc(server.bind("terminal"), {
+        "terminal.open": (input) => {
+            calls.push(["terminal.open", input]);
+            return {
+                cols: 80,
+                cwd: "/tmp",
+                generation: 1,
+                name: "sh",
+                rows: 24,
+                running: true,
+                terminalId: "term-1",
+                workspace: "/tmp",
+            };
+        },
+    });
+    t.after(() => {
+        artifactRpc.close();
+        coreRpc.close();
+        terminalRpc.close();
+    });
+
+    let supported = false;
+    const artifact = createWorkerArtifact(client, "alpha-worker", () => supported);
+    const terminal = new WorkerTerminal(client, "alpha-worker", () => supported);
+
+    await artifact.beginArtifactReceive({
+        descriptor,
+        leaseTtlMs: 30_000,
+        operationLeaseId: "lease-1",
+        overwrite: false,
+        targetPath: "/tmp/a",
+        workspace: "/tmp",
+    });
+    await accepting;
+    await artifact.renewOperationLease?.("lease-1", 30_000);
+    await artifact.finishArtifactReceive("receive-1", { operationLeaseId: "lease-1" });
+    await artifact.revokeOperationLease?.("lease-1");
+    await terminal.open({
+        cols: 80,
+        cwd: "/tmp",
+        leaseTtlMs: 30_000,
+        operationLeaseId: "lease-1",
+        rows: 24,
+        workspace: "/tmp",
+    });
+
+    supported = true;
+    await artifact.beginArtifactReceive({
+        descriptor,
+        leaseTtlMs: 30_000,
+        operationLeaseId: "lease-1",
+        overwrite: false,
+        targetPath: "/tmp/a",
+        workspace: "/tmp",
+    });
+    await artifact.renewOperationLease?.("lease-1", 30_000);
+    await artifact.finishArtifactReceive("receive-1", { operationLeaseId: "lease-1" });
+    await artifact.revokeOperationLease?.("lease-1");
+    await terminal.open({
+        cols: 80,
+        cwd: "/tmp",
+        leaseTtlMs: 30_000,
+        operationLeaseId: "lease-1",
+        rows: 24,
+        workspace: "/tmp",
+    });
+
+    assert.deepEqual(calls, [
+        [
+            "receive.begin",
+            { descriptor, overwrite: false, targetPath: "/tmp/a", workspace: "/tmp" },
+        ],
+        ["receive.finish", { receiveId: "receive-1" }],
+        ["terminal.open", { cols: 80, cwd: "/tmp", rows: 24, workspace: "/tmp" }],
+        [
+            "receive.begin",
+            {
+                descriptor,
+                leaseTtlMs: 30_000,
+                operationLeaseId: "lease-1",
+                overwrite: false,
+                targetPath: "/tmp/a",
+                workspace: "/tmp",
+            },
+        ],
+        ["lease.renew", { leaseId: "lease-1", ttlMs: 30_000 }],
+        ["receive.finish", { operationLeaseId: "lease-1", receiveId: "receive-1" }],
+        ["lease.revoke", { leaseId: "lease-1" }],
+        [
+            "terminal.open",
+            {
+                cols: 80,
+                cwd: "/tmp",
+                leaseTtlMs: 30_000,
+                operationLeaseId: "lease-1",
+                rows: 24,
+                workspace: "/tmp",
+            },
+        ],
     ]);
 });
 
