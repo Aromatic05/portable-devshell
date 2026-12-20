@@ -83,9 +83,12 @@ import { ReverseIngress } from "./server/reverse/Ingress.js";
 import { ReverseDirectHost } from "./server/reverse/DirectHost.js";
 
 const QUIET_OWNER_ROOT_AUDIT_CALLS = new Set([
+    "/control/auth#listApprovals",
     "/control/auth#status",
     "/control/overview#get",
     "/control/server#status",
+    "/instances#listInstances",
+    "/instances#snapshotInstances",
 ]);
 
 export function shouldLogAuthAuditEvent(event: ObjectAuthAuditEvent): boolean {

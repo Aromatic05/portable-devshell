@@ -903,16 +903,17 @@ test("shouldLogAuthAuditEvent suppresses only allowed owner-root polling status 
         reason: "Authorized.",
         timestamp: "2026-12-17T00:00:00.000Z",
     };
-    assert.equal(shouldLogAuthAuditEvent(base), false);
-    assert.equal(
-        shouldLogAuthAuditEvent({ ...base, method: "get", path: "/control/overview" }),
-        false,
-    );
-    assert.equal(
-        shouldLogAuthAuditEvent({ ...base, method: "status", path: "/control/server" }),
-        false,
-    );
-    // Denials, mutations, auth.explain, downgraded spaces, and non-owner actors are always logged.
+    for (const [path, method] of [
+        ["/control/auth", "status"],
+        ["/control/auth", "listApprovals"],
+        ["/control/overview", "get"],
+        ["/control/server", "status"],
+        ["/instances", "listInstances"],
+        ["/instances", "snapshotInstances"],
+    ]) {
+        assert.equal(shouldLogAuthAuditEvent({ ...base, method, path }), false, `${path}#${method}`);
+    }
+    assert.equal(shouldLogAuthAuditEvent({ ...base, method: "decideApproval" }), true);
     assert.equal(shouldLogAuthAuditEvent({ ...base, decision: "deny", layer: "space" }), true);
     assert.equal(shouldLogAuthAuditEvent({ ...base, method: "explain" }), true);
     assert.equal(
