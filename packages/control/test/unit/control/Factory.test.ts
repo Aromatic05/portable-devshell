@@ -185,7 +185,7 @@ test("reload flags unapplied instance changes and preserves a pending restart", 
 });
 
 test("instance authorization operations are not advertised as RPC handlers", async (t) => {
-    const { dispatcher } = await createFactory(t);
+    const { dispatcher, registry } = await createFactory(t);
     const methods = dispatcher.describeObject(OWNER, "/instances")!.methods.map((m) => m.name);
     assert.equal(dispatcher.explain(OWNER, "/instances", "list").allowed, true);
     assert.equal(methods.includes("list"), true);
@@ -194,6 +194,14 @@ test("instance authorization operations are not advertised as RPC handlers", asy
         await dispatcher.invoke(OWNER, "/instances", "list", {}),
         [{ name: "dev-local" }],
     );
+    const entry = registry.getInstanceByName("dev-local")!;
+    const ctx = registry.upsertContext({ ctxId: "ctx-delegated", entryInstanceId: entry.id });
+    const model = modelInContext(ctx.ctxId, entry.id, entry.name);
+    assert.deepEqual(
+        dispatcher.describeObject(model, "/instances")?.methods.map((m) => m.name),
+        ["create"],
+    );
+    assert.equal(dispatcher.explain(model, "/instances", "delete").allowed, false);
 });
 
 test("instance objects update configuration and retain owner maintenance after disable", async (t) => {

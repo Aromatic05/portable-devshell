@@ -37,6 +37,10 @@ export function createInstanceConfigControlObject(
         return names;
     };
 
+    const callerWrite = (
+        handle: Parameters<typeof ControlObject.ownerWrite>[0],
+    ) => ({ handle, mutating: true, visibility: "caller" as const });
+
     return ControlObject.define({
         objectId: "/instances",
         subscribePath: "/instances",
@@ -94,23 +98,15 @@ export function createInstanceConfigControlObject(
             },
         ],
         methods: {
-            create: ControlObject.ownerWrite(
-                async (input) => (await create().createInstance(input)) as never,
-            ),
+            create: callerWrite(async (input) => (await create().createInstance(input)) as never),
             createSchema: ControlObject.ownerRead(() => create().getSchema() as never),
-            delete: ControlObject.ownerWrite(
-                async (input) => await editor().deleteInstance(input),
-            ),
+            delete: callerWrite(async (input) => await editor().deleteInstance(input)),
             deleteWorkspaceEnv: ControlObject.ownerWrite(
                 async (input) =>
                     (await envStore().delete(readWorkspaceEnvLookupPayload(input))) as never,
             ),
-            disable: ControlObject.ownerWrite(
-                async (input) => await editor().disableInstance(input),
-            ),
-            enable: ControlObject.ownerWrite(
-                async (input) => await editor().enableInstance(input),
-            ),
+            disable: callerWrite(async (input) => await editor().disableInstance(input)),
+            enable: callerWrite(async (input) => await editor().enableInstance(input)),
             getWorkspaceEnv: ControlObject.ownerRead(async (input) => {
                 const payload = readWorkspaceEnvLookupPayload(input);
                 return ((await envStore().resolve(payload.instance, payload.workspace)) ??
@@ -169,9 +165,7 @@ export function createInstanceConfigControlObject(
                     ),
                 })) as never;
             }),
-            update: ControlObject.ownerWrite(
-                async (input) => await editor().updateInstanceConfig(input),
-            ),
+            update: callerWrite(async (input) => await editor().updateInstanceConfig(input)),
             validateCreate: ControlObject.ownerRead(
                 (input) => create().validateDraft(input) as never,
             ),
