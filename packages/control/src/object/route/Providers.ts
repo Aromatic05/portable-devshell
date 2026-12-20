@@ -13,11 +13,7 @@ import {
 } from "@portable-devshell/shared";
 import type { ContextApi } from "../../context/Api.js";
 import type { ExtensionControlPort } from "../../extension/Api.js";
-import type {
-    InstanceCreatePort,
-    InstanceEditorPort,
-    InstanceRegistry,
-} from "../../instance/Api.js";
+import type { InstanceRegistry } from "../../instance/Api.js";
 import {
     compileCapabilityToCodeObject,
     compileCapabilityToObjectDefinition,
@@ -205,8 +201,6 @@ export function createControlCodeObjectProvider(options: {
     readonly contexts?: ContextApi;
     readonly endpoint: Endpoint;
     readonly extensionControl?: ExtensionControlPort;
-    readonly instanceCreate?: InstanceCreatePort;
-    readonly instanceEditor?: InstanceEditorPort;
     readonly instances: InstanceRegistry;
     readonly objectCore?: ObjectCoreRuntime;
     readonly targets?: CodeTargetRouting;
@@ -244,6 +238,35 @@ export function createControlCodeObjectProvider(options: {
                 options.objectCore.dispatcher.explain(principal, "/instances", op).allowed,
             policy,
         };
+    };
+
+    const invokeInstanceAdmin = async (
+        ctx: CodeMethodInvocationContext,
+        method: ControlInstanceAdminOperation,
+        input: JsonValue,
+    ): Promise<JsonValue | undefined> => {
+        if (!options.objectCore) {
+            throw remoteErr(
+                controlErrorCodes.ownerAccessDenied,
+                `devshell.instance.${method} is unavailable without the Control object runtime.`,
+                { operation: `instance.${method}` },
+            );
+        }
+        const principal = buildObjectCorePrincipal(options.objectCore, ctx);
+        if (!principal) {
+            throw remoteErr(
+                controlErrorCodes.ownerAccessDenied,
+                `devshell.instance.${method} requires a mounted Context.`,
+                { operation: `instance.${method}` },
+            );
+        }
+        return await options.objectCore.dispatcher.invoke(
+            principal,
+            "/instances",
+            method,
+            input,
+            { signal: ctx.signal },
+        );
     };
 
     const assertAdminOp = (ctx: CodeMethodInvocationContext, op: ControlInstanceAdminOperation) => {
@@ -329,7 +352,6 @@ export function createControlCodeObjectProvider(options: {
     const adminTargetMethod = (
         op: Exclude<ControlInstanceAdminOperation, "create">,
         summary: string,
-        editorMethod: "deleteInstance" | "disableInstance" | "enableInstance",
     ): NsMethod => ({
         audiences: ["native", "model"],
         describe: (p) => (isManualModel(p) ? { inputSchema: MANUAL_HANDLE_SCHEMA } : undefined),
@@ -349,9 +371,7 @@ export function createControlCodeObjectProvider(options: {
                 targetName = (await targets.resolveObservedInstance({ [key]: rawTarget }, ctx))
                     .name;
             }
-            return await requirePort(options.instanceEditor, "Instance editing")[editorMethod]({
-                instanceName: targetName,
-            });
+            return await invokeInstanceAdmin(ctx, op, { instanceName: targetName });
         },
         inputSchema: NAME_SCHEMA,
         name: op,
@@ -546,9 +566,9 @@ export function createControlCodeObjectProvider(options: {
                         )) as unknown as JsonValue,
                     { limit: { type: "integer" } },
                 ),
-                adminTargetMethod("enable", "Enable a disabled instance.", "enableInstance"),
-                adminTargetMethod("disable", "Disable an enabled instance.", "disableInstance"),
-                adminTargetMethod("delete", "Delete an instance configuration.", "deleteInstance"),
+                adminTargetMethod("enable", "Enable a disabled instance."),
+                adminTargetMethod("disable", "Disable an enabled instance."),
+                adminTargetMethod("delete", "Delete an instance configuration."),
                 {
                     audiences: ["native", "model"],
                     handler: async (input, ctx) => {
@@ -569,10 +589,7 @@ export function createControlCodeObjectProvider(options: {
                                 );
                             }
                         }
-                        return (await requirePort(
-                            options.instanceCreate,
-                            "Instance creation",
-                        ).createInstance(input)) as unknown as JsonValue;
+                        return await invokeInstanceAdmin(ctx, "create", input);
                     },
                     inputSchema: { additionalProperties: true, type: "object" },
                     name: "create",
@@ -1049,7 +1066,7 @@ export function createObjectCoreCapabilityProvider(
             }
             const path =
                 def.scope === "control"
-                    ? `/extensions/${def.extensionId ?? objectId}/capabilities/${objectId}`
+                    ? `/extensions/${def.extensionId ?? objectId}/${objectId}`
                     : `/instances/${context.instance ?? context.entryInstance ?? ""}/${objectId}`;
             const principal = buildObjectCorePrincipal(objectCore, context, true)!;
             return await objectCore.dispatcher.invoke(principal, path, method, input, {

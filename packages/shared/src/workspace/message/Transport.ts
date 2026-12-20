@@ -40,7 +40,7 @@ export interface MessagePreferenceTransport {
     ): Promise<MessagePreferencesSnapshot>;
 }
 
-const MESSAGE_OBJECT_PATH = "/extensions/comment/capabilities/message";
+const MESSAGE_OBJECT_PATH = "/extensions/comment/message";
 
 export function createMessagePreferenceTransport(endpoint: Endpoint): MessagePreferenceTransport {
     const object = bindObjectPath(endpoint, MESSAGE_OBJECT_PATH);

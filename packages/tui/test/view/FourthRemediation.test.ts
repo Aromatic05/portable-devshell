@@ -184,7 +184,7 @@ function memoryMessagePeer() {
                 method: string;
                 input: { instance: string; ctxId: string; text: string };
             };
-            assert.equal(path, "/extensions/comment/capabilities/message");
+            assert.equal(path, "/extensions/comment/message");
             if (method === "listContextMessages") return { messages: [], lastSeq: 0 };
             if (method === "listMessageEntries") return { entries: [], lastSeq: 0 };
             assert.equal(method, "queueContextMessage");

@@ -55,7 +55,7 @@ function recordWrites(server: Endpoint, writes: string[]) {
             const { path, method } = payload as { path: string; method: string };
             if (path === "/control/server" && method === "status")
                 return { instanceCount: 1, ok: true };
-            if (path === "/extensions/comment/capabilities/message" && method === "preferences")
+            if (path === "/extensions/comment/message" && method === "preferences")
                 return createEmptyMessagePreferences();
             writes.push(`${path}:${method}`);
             return {};
@@ -164,7 +164,7 @@ it("an already accepted queue timeout remains unknown and never replays", async 
             if ((payload as { method: string }).method === "status")
                 return { instanceCount: 1, ok: true };
             expect(payload).toMatchObject({
-                path: "/extensions/comment/capabilities/message",
+                path: "/extensions/comment/message",
                 method: "queueContextMessage",
             });
             writes++;

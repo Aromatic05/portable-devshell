@@ -779,7 +779,7 @@ export class ControlFactory {
                             });
                         }
                     } else if (decl.scopeLevel === "control") {
-                        const objectId = `/extensions/${registration.extensionId}/capabilities/${decl.id}`;
+                        const objectId = `/extensions/${registration.extensionId}/${decl.id}`;
                         nextCtrl.set(objectId, def.id);
                         objectCore.registry.upsertControlObject(objectId, def.id, "active");
                     }

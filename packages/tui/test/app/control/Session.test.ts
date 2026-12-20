@@ -831,17 +831,17 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                     "/control/auth:status": () => toJson({ running: false }),
                     "/extensions:tuiPage": () => ({}),
                     "/extensions:tuiPages": () => [],
-                    "/extensions/comment/capabilities/message:preferences": () =>
+                    "/extensions/comment/message:preferences": () =>
                         emptyPreferences(),
-                    "/extensions/comment/capabilities/message:updatePreferences": (input) =>
+                    "/extensions/comment/message:updatePreferences": (input) =>
                         input ?? emptyPreferences(),
-                    "/extensions/comment/capabilities/message:listContextMessages": () =>
+                    "/extensions/comment/message:listContextMessages": () =>
                         worker.listContextMessages(),
-                    "/extensions/comment/capabilities/message:listMessageEntries": () => ({
+                    "/extensions/comment/message:listMessageEntries": () => ({
                         entries: options.messageHistoryEntries?.() ?? [],
                         lastSeq: worker.snapshot().lastSeq,
                     }),
-                    "/extensions/comment/capabilities/message:queueContextMessage": (input) =>
+                    "/extensions/comment/message:queueContextMessage": (input) =>
                         worker.queueContextMessage(readQueueInput(input)),
                 },
                 {
@@ -850,7 +850,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                             path: string;
                             input?: JsonValue;
                         };
-                        if (path !== "/extensions/comment/capabilities/message")
+                        if (path !== "/extensions/comment/message")
                             return emptySubscription(stream);
                         await subscriptions.subscribe(
                             stream,

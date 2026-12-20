@@ -271,7 +271,7 @@ test("context immutability, entry deactivation, and controlMounts monotonic dele
         });
     }));
 
-test("control-scoped extension capabilities mount under /extensions/<id>/capabilities/<cap>", () =>
+test("control-scoped extension capabilities mount under /extensions/<id>/<cap>", () =>
     withCore(async (core) => {
         const owner = ownerRoot(),
             model = modelInContext("ctx-1", UUID_A, "box-a");
@@ -286,7 +286,7 @@ test("control-scoped extension capabilities mount under /extensions/<id>/capabil
             scope: "control",
         });
         core.registry.upsertControlObject(
-            "/extensions/ext-ctrl/capabilities/ext-ctrl-cap",
+            "/extensions/ext-ctrl/ext-ctrl-cap",
             "ext-ctrl-cap",
             "active",
             "capability",
@@ -295,13 +295,13 @@ test("control-scoped extension capabilities mount under /extensions/<id>/capabil
         assert.deepEqual(
             await core.dispatcher.invoke(
                 owner,
-                "/extensions/ext-ctrl/capabilities/ext-ctrl-cap",
+                "/extensions/ext-ctrl/ext-ctrl-cap",
                 "admin",
                 {},
             ),
             { method: "admin", ok: true },
         );
-        checkExplain(core, model, "/extensions/ext-ctrl/capabilities/ext-ctrl-cap", "ping", {
+        checkExplain(core, model, "/extensions/ext-ctrl/ext-ctrl-cap", "ping", {
             allowed: false,
             layer: "space",
         });

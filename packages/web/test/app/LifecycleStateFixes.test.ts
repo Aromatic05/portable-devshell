@@ -507,7 +507,7 @@ it("mounted Messages restores both views with one new stream after replacement",
                     instances: [{ name: "alpha", incarnation: replacement ? "new" : "old" }],
                 };
             if (path === "/contexts") return { revision: 0, contexts: [] };
-            if (path !== "/extensions/comment/capabilities/message") return {};
+            if (path !== "/extensions/comment/message") return {};
             if (method === "preferences") return preferences;
             if (method === "updatePreferences") {
                 preferences = applyMessagePreferencesPatch(
@@ -531,7 +531,7 @@ it("mounted Messages restores both views with one new stream after replacement",
             };
         },
         (stream, payload) => {
-            if (payload?.path !== "/extensions/comment/capabilities/message") return;
+            if (payload?.path !== "/extensions/comment/message") return;
             const incarnation = replacement;
             opened.push(incarnation);
             stream.onClose(() => closed.push(incarnation));

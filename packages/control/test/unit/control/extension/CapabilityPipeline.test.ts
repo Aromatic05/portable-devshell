@@ -92,7 +92,7 @@ function createCapCodeProvider(
                 }
             } else {
                 core.registry.upsertControlObject(
-                    `/extensions/${reg.extensionId}/capabilities/${decl.id}`,
+                    `/extensions/${reg.extensionId}/${decl.id}`,
                     def.id,
                     "active",
                 );
@@ -1046,17 +1046,17 @@ test("ExtensionObjectCapabilityControl enforces extId, method, visibility, enabl
     });
     assert.deepEqual(
         [
-            await ctrl.has("/extensions/wrong/capabilities/sec", "read"),
-            await ctrl.has("/extensions/prov/capabilities/sec", "read"),
+            await ctrl.has("/extensions/wrong/sec", "read"),
+            await ctrl.has("/extensions/prov/sec", "read"),
         ],
         [false, true],
     );
     await assert.rejects(
-        () => ctrl.invoke({ method: "read", path: "/extensions/wrong/capabilities/sec" }),
+        () => ctrl.invoke({ method: "read", path: "/extensions/wrong/sec" }),
         /unavailable/iu,
     );
     await assert.rejects(
-        () => ctrl.invoke({ method: "missing", path: "/extensions/prov/capabilities/sec" }),
+        () => ctrl.invoke({ method: "missing", path: "/extensions/prov/sec" }),
         hasCode(controlErrorCodes.invalidTarget),
     );
     await assert.rejects(

@@ -47,7 +47,7 @@ function parseCapabilityTarget(
     if (trimmed.length === 0) return undefined;
     const inst = /^\/instances\/([^/]+)\/([^/]+)$/u.exec(trimmed);
     if (inst !== null) return { instance: inst[1]!, objectId: inst[2]! };
-    const ctrl = /^\/extensions\/([^/]+)\/capabilities\/([^/]+)$/u.exec(trimmed);
+    const ctrl = /^\/extensions\/([^/]+)\/([^/]+)$/u.exec(trimmed);
     if (ctrl !== null) return { extensionId: ctrl[1]!, objectId: ctrl[2]! };
     const bare = /^\/?([a-z][a-z0-9._-]*)$/u.exec(trimmed);
     return bare === null ? undefined : { objectId: bare[1]! };

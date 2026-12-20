@@ -42,7 +42,7 @@ function harness() {
                 if (path === "/control/server" && method === "status") {
                     return { instanceCount: 2, ok: true };
                 }
-                if (path !== "/extensions/comment/capabilities/message")
+                if (path !== "/extensions/comment/message")
                     throw new Error(`Unexpected ${path}`);
                 const { instance } = (payload as { input: { instance: string } }).input;
                 const key = `${instance}:message:${method}`;

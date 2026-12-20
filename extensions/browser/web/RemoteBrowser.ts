@@ -47,7 +47,7 @@ export class RemoteBrowser {
             ),
     });
     private readonly port = createPortClient(this.server.endpoint, "@control", "object");
-    private readonly viewerPath = "/extensions/browser/capabilities/browser-viewer";
+    private readonly viewerPath = "/extensions/browser/browser-viewer";
 
     get link(): BrowserTransportLinkInfo | undefined {
         return this.linkInfo;

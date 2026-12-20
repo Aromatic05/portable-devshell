@@ -479,7 +479,7 @@ function createRouteHosts(calls: {
                                             transfers: [],
                                         };
                                         break;
-                                    case "/extensions/comment/capabilities/message:preferences":
+                                    case "/extensions/comment/message:preferences":
                                         calls.preferences += 1;
                                         value = {
                                             hiddenContexts: {},
@@ -489,7 +489,7 @@ function createRouteHosts(calls: {
                                             workspaceOrder: [],
                                         };
                                         break;
-                                    case "/extensions/comment/capabilities/message:updatePreferences":
+                                    case "/extensions/comment/message:updatePreferences":
                                         value = {
                                             hiddenContexts: {},
                                             orderByWorkspace: {},

@@ -638,23 +638,23 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                     },
                     createMockObjectPort(
                         {
-                            "/extensions/comment/capabilities/message:preferences": () =>
+                            "/extensions/comment/message:preferences": () =>
                                 preferences.read(),
-                            "/extensions/comment/capabilities/message:updatePreferences": (input) =>
+                            "/extensions/comment/message:updatePreferences": (input) =>
                                 preferences.update((input ?? {}) as never),
-                            "/extensions/comment/capabilities/message:listMessageEntries": async (
+                            "/extensions/comment/message:listMessageEntries": async (
                                 input,
                             ) => ({
                                 entries: await messageStore.list((input ?? {}) as never),
                                 lastSeq: 1,
                             }),
-                            "/extensions/comment/capabilities/message:listContextMessages": async (
+                            "/extensions/comment/message:listContextMessages": async (
                                 input,
                             ) => ({
                                 messages: await messages.list((input as { ctxId?: string }).ctxId),
                                 lastSeq: 1,
                             }),
-                            "/extensions/comment/capabilities/message:queueContextMessage": (
+                            "/extensions/comment/message:queueContextMessage": (
                                 input,
                             ) => {
                                 routeCalls.contextQueue += 1;

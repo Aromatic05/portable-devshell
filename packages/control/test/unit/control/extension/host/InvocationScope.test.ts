@@ -12,7 +12,7 @@ import { capBinding, capCtx, setupTestSandbox } from "./SandboxHarness.ts";
 const EXTENSION_SOURCE = `
 export function activate(context) {
     let backgroundResult = null, abortGraceResult = null;
-    const svc = (input, ctx) => context.capabilities.objects.invoke({ ...(ctx ? { context: ctx } : {}), input, method: "echo", path: "/extensions/provider/capabilities/echo" });
+    const svc = (input, ctx) => context.capabilities.objects.invoke({ ...(ctx ? { context: ctx } : {}), input, method: "echo", path: "/extensions/provider/echo" });
     context.register({ id: "capability.objects" }, "probe", {
         async invoke(op, input, invocation) {
             if (op === "forge-service-out-of-acl") return svc({ op: "check" }, { allowedExtensions: ["probe", "secret"], ctxId: "ctx-forged", instance: "forbidden-box", localOwner: true, workspace: "/forged" });
