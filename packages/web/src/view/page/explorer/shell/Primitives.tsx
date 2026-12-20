@@ -22,6 +22,33 @@ export function formatMb(bytes: unknown): string {
         : "—";
 }
 
+export function formatLocalTime(
+    value: unknown,
+    includeMs = false,
+): { readonly full?: string; readonly short: string } {
+    if (typeof value !== "string" && typeof value !== "number") return { short: "—" };
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return { short: String(value) };
+    const pad = (n: number, len = 2) => String(n).padStart(len, "0");
+    const now = new Date();
+    const sameDay =
+        date.getFullYear() === now.getFullYear() &&
+        date.getMonth() === now.getMonth() &&
+        date.getDate() === now.getDate();
+    const hms = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${
+        includeMs ? `.${pad(date.getMilliseconds(), 3)}` : ""
+    }`;
+    const short = sameDay ? hms : `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${hms}`;
+    return { full: date.toISOString(), short };
+}
+
+export function encodeUtf8Base64(text: string): string {
+    const bytes = new TextEncoder().encode(text);
+    let binary = "";
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return btoa(binary);
+}
+
 export function statusTagClass(status: string): "allow" | "deny" | "neutral" | "warn" {
     const s = status.toLowerCase();
     if (
@@ -30,6 +57,7 @@ export function statusTagClass(status: string): "allow" | "deny" | "neutral" | "
         s === "healthy" ||
         s === "running" ||
         s === "connected" ||
+        s === "online" ||
         s === "enabled"
     ) {
         return "allow";
@@ -124,6 +152,7 @@ export function CopyButton({
 }
 
 export function InlineConfirmButton({
+    armedContent,
     busyLabel,
     className = "explorer-tonal-btn sm danger",
     confirmLabel,
@@ -132,6 +161,7 @@ export function InlineConfirmButton({
     label,
     onConfirm,
 }: {
+    armedContent?: ReactNode;
     busyLabel?: string;
     className?: string;
     confirmLabel?: string;
@@ -143,10 +173,10 @@ export function InlineConfirmButton({
     const [armed, setArmed] = useState(false);
 
     useEffect(() => {
-        if (!armed) return;
+        if (!armed || armedContent !== undefined) return;
         const timer = window.setTimeout(() => setArmed(false), 5000);
         return () => window.clearTimeout(timer);
-    }, [armed]);
+    }, [armed, armedContent]);
 
     if (isBusy) {
         return (
@@ -159,6 +189,7 @@ export function InlineConfirmButton({
     if (armed) {
         return (
             <span className="explorer-confirm-inline">
+                {armedContent}
                 <button
                     className="explorer-tonal-btn sm danger-solid"
                     disabled={disabled}

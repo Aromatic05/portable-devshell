@@ -623,31 +623,57 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     font-size: var(--md-sys-typescale-title-medium-size);
     word-break: break-all;
 }
+.explorer-object-desc {
+    margin: 0.22rem 0 0;
+    font-size: var(--md-sys-typescale-body-small-size);
+    color: var(--md-sys-color-on-surface-variant);
+    line-height: 1.4;
+}
 .explorer-inspector-meta {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.45rem;
-    margin-top: 0.3rem;
-    font-size: var(--md-sys-typescale-label-medium-size);
+    gap: 0.4rem;
+    margin-top: 0.25rem;
+    font-size: var(--md-sys-typescale-label-small-size);
     color: var(--md-sys-color-on-surface-variant);
+    opacity: 0.82;
+}
+.explorer-meta-copy {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.1rem 0.42rem;
+    border-radius: var(--md-sys-shape-corner-xs);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    background: transparent;
+    color: var(--md-sys-color-on-surface-variant);
+    font-size: var(--md-sys-typescale-label-small-size);
+    cursor: pointer;
+}
+.explorer-meta-copy:hover,
+.explorer-meta-copy.active {
+    background: var(--md-sys-color-surface-container-high);
+    color: var(--md-sys-color-on-surface);
 }
 .explorer-inspector-badges {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 0.35rem;
 }
 
 /* Tabs */
-.explorer-tabs,
-.explorer-detail-tabs {
+.explorer-tabs {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 0.25rem;
     border-bottom: 1px solid var(--md-sys-color-outline-variant);
     padding-bottom: 0.45rem;
 }
 .explorer-tab {
+    display: inline-flex;
+    align-items: center;
     min-height: 32px;
     padding: 0.28rem 0.78rem;
     border-radius: var(--md-sys-shape-corner-sm);
@@ -656,16 +682,29 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     color: var(--md-sys-color-on-surface-variant);
     font-size: var(--md-sys-typescale-label-medium-size);
     font-weight: 500;
+    text-decoration: none;
     cursor: pointer;
+}
+.explorer-tab.secondary {
+    opacity: 0.76;
+    font-size: var(--md-sys-typescale-label-small-size);
 }
 .explorer-tab:hover {
     background: var(--md-sys-color-surface-container-high);
     color: var(--md-sys-color-on-surface);
+    opacity: 1;
 }
 .explorer-tab.active {
     background: var(--md-sys-color-secondary-container);
     color: var(--md-sys-color-on-secondary-container);
     font-weight: 600;
+    opacity: 1;
+}
+.explorer-tab-sep {
+    width: 1px;
+    height: 18px;
+    margin: 0 0.25rem;
+    background: var(--md-sys-color-outline-variant);
 }
 
 .explorer-inspector-body,
@@ -1369,22 +1408,87 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     color: var(--md-sys-color-on-surface);
     font-size: var(--md-sys-typescale-title-large-size);
 }
-.explorer-instance-sections {
+.explorer-action-spacer {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    margin-left: auto;
+}
+.explorer-access-hint {
+    margin: 0;
+    font-size: var(--md-sys-typescale-body-small-size);
+}
+.explorer-card-panel {
+    padding: 0.75rem;
+    border-radius: var(--md-sys-shape-corner-md);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    background: var(--md-sys-color-surface-container-low);
+}
+.explorer-collapsible-section {
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: var(--md-sys-shape-corner-md);
+    background: var(--md-sys-color-surface-container-low);
+    overflow: hidden;
+}
+.explorer-collapsible-summary {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.6rem 0.8rem;
+    font-size: var(--md-sys-typescale-label-large-size);
+    font-weight: 600;
+    color: var(--md-sys-color-on-surface);
+    cursor: pointer;
+}
+.explorer-collapsible-summary:hover {
+    background: var(--md-sys-color-surface-container-high);
+}
+.explorer-collapsible-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 0.75rem 0.8rem;
+    border-top: 1px solid var(--md-sys-color-outline-variant);
+}
+.explorer-log-source {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.08rem 0.42rem;
+    border-radius: var(--md-sys-shape-corner-xs);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: var(--md-sys-typescale-label-small-size);
+    color: var(--md-sys-color-on-surface-variant);
+}
+.explorer-kv-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+.explorer-kv-rows {
+    display: flex;
+    flex-direction: column;
     gap: 0.35rem;
 }
-.explorer-instance-sections a {
-    padding: 0.3rem 0.6rem;
-    border: 1px solid var(--md-sys-color-outline-variant);
-    border-radius: var(--md-sys-shape-corner-full);
-    color: var(--md-sys-color-on-surface-variant);
-    font-size: var(--md-sys-typescale-label-large-size);
-    text-decoration: none;
+.explorer-kv-row {
+    display: grid;
+    grid-template-columns: minmax(110px, 180px) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.4rem;
 }
-.explorer-instance-sections a:hover {
-    border-color: var(--md-sys-color-primary);
-    color: var(--md-sys-color-primary);
+.explorer-kv-key {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--md-sys-typescale-label-medium-size);
+    color: var(--md-sys-color-on-surface-variant);
+}
+.explorer-kv-val {
+    width: 100%;
+    min-width: 0;
 }
 
 /* Config Schema Editor */
@@ -1406,6 +1510,9 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     z-index: 6;
     background: var(--md-sys-color-surface-container);
     box-shadow: var(--md-sys-elevation-1);
+}
+.explorer-config-bar.sticky.is-dirty {
+    border-color: var(--md-sys-color-primary);
 }
 .explorer-config-jump-bar {
     display: flex;

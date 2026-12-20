@@ -24,6 +24,8 @@ function compactSubjectId(subjectId: string): string {
 
 export function AccessPanel({
     activeSpace,
+    allowPathEdit = false,
+    availablePaths,
     defaultMethod,
     methods,
     onExplain,
@@ -31,12 +33,15 @@ export function AccessPanel({
     spaces,
 }: {
     activeSpace: ExplorerSpaceOption;
+    allowPathEdit?: boolean;
+    availablePaths?: readonly string[];
     defaultMethod?: string;
     methods: readonly ObjectMethodSummary[];
     onExplain(path: string, method: string, as?: string): Promise<AuthExplainResult>;
     path: string;
     spaces: readonly ExplorerSpaceOption[];
 }) {
+    const [targetPath, setTargetPath] = useState(path);
     const [method, setMethod] = useState(defaultMethod ?? methods[0]?.name ?? "get");
     const [asSpace, setAsSpace] = useState(activeSpace.as ?? "");
     const [loading, setLoading] = useState(false);
@@ -44,18 +49,20 @@ export function AccessPanel({
     const [error, setError] = useState<string | undefined>(undefined);
 
     useEffect(() => {
-        setMethod(defaultMethod ?? methods[0]?.name ?? "get");
+        setTargetPath(allowPathEdit ? (availablePaths?.[0] ?? path) : path);
+        setMethod(defaultMethod ?? (allowPathEdit ? "get" : (methods[0]?.name ?? "get")));
         setAsSpace(activeSpace.as ?? "");
         setResult(undefined);
         setError(undefined);
-    }, [activeSpace.as, defaultMethod, methods, path]);
+    }, [activeSpace.as, allowPathEdit, availablePaths, defaultMethod, methods, path]);
 
     const run = async () => {
-        if (!method.trim()) return;
+        const effectivePath = allowPathEdit ? targetPath.trim() : path;
+        if (!effectivePath || !method.trim()) return;
         setLoading(true);
         setError(undefined);
         try {
-            setResult(await onExplain(path, method.trim(), asSpace || undefined));
+            setResult(await onExplain(effectivePath, method.trim(), asSpace || undefined));
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
         } finally {
@@ -63,12 +70,43 @@ export function AccessPanel({
         }
     };
 
+    const datalistId = allowPathEdit ? "explorer-access-paths" : undefined;
+
     return (
         <div className="explorer-access">
+            <p className="explorer-muted explorer-access-hint">
+                {allowPathEdit ? (
+                    "Test whether a space is authorized to call a method on any object path."
+                ) : (
+                    <>
+                        Simulate authorization for <code className="explorer-mono">{path}</code>{" "}
+                        from root, instance, or context perspectives.
+                    </>
+                )}
+            </p>
             <div className="explorer-access-form">
+                {allowPathEdit ? (
+                    <label className="form-field">
+                        <span>Target Path</span>
+                        <input
+                            list={datalistId}
+                            onChange={(e) => setTargetPath(e.target.value)}
+                            placeholder="/instances/local/bash"
+                            type="text"
+                            value={targetPath}
+                        />
+                        {availablePaths && availablePaths.length > 0 ? (
+                            <datalist id={datalistId}>
+                                {availablePaths.map((p) => (
+                                    <option key={p} value={p} />
+                                ))}
+                            </datalist>
+                        ) : null}
+                    </label>
+                ) : null}
                 <label className="form-field">
                     <span>Method</span>
-                    {methods.length > 0 ? (
+                    {!allowPathEdit && methods.length > 0 ? (
                         <select onChange={(e) => setMethod(e.target.value)} value={method}>
                             {methods.map((m) => (
                                 <option key={m.name} value={m.name}>
@@ -79,6 +117,7 @@ export function AccessPanel({
                     ) : (
                         <input
                             onChange={(e) => setMethod(e.target.value)}
+                            placeholder="get / list / run"
                             type="text"
                             value={method}
                         />
@@ -96,7 +135,7 @@ export function AccessPanel({
                 </label>
                 <button
                     className="explorer-exec-btn"
-                    disabled={loading}
+                    disabled={loading || (allowPathEdit && !targetPath.trim()) || !method.trim()}
                     onClick={() => void run()}
                     type="button"
                 >

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Errors, Input, type JsonValue } from "@portable-devshell/shared";
 
+import { useUnsavedChangesGuard } from "../../../../app/UnsavedChanges.js";
 import type { ExplorerNodeContext } from "./Registry.js";
 import { ChevronIcon, SummaryStrip } from "../shell/Primitives.js";
 
@@ -280,10 +281,22 @@ function countNestedFields(val: JsonValue | undefined, prop?: SchemaProp): numbe
     ]).size;
 }
 
-export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
+export function ConfigEditorView({
+    ctx,
+    targetPath,
+}: {
+    ctx: ExplorerNodeContext;
+    targetPath?: string;
+}) {
+    const configPath = targetPath ?? ctx.node.path;
+    const embedded = targetPath !== undefined && targetPath !== ctx.node.path;
+    const [embeddedSnapshot, setEmbeddedSnapshot] = useState<JsonValue | undefined>(undefined);
+    const [embeddedError, setEmbeddedError] = useState<string | undefined>(undefined);
     const [schemaProps, setSchemaProps] = useState<Readonly<Record<string, SchemaProp>>>({});
+    const effectiveSnapshot = embedded ? embeddedSnapshot : ctx.stateSnapshot;
+    const effectiveStateError = embedded ? embeddedError : ctx.stateError;
     const [draft, setDraft] = useState<Record<string, JsonValue>>(() =>
-        cloneRecord(ctx.stateSnapshot),
+        cloneRecord(effectiveSnapshot),
     );
     const [jsonErrors, setJsonErrors] = useState<Readonly<Record<string, string>>>({});
     const [saving, setSaving] = useState(false);
@@ -292,27 +305,43 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
     const [openedSections, setOpenedSections] = useState<ReadonlySet<string>>(() => new Set());
 
     const hasMethod = (name: string) =>
-        Boolean(ctx.detail?.methods.some((m) => m.name === name && m.allowed));
+        embedded || Boolean(ctx.detail?.methods.some((m) => m.name === name && m.allowed));
     const hasSchemaMethod = hasMethod("schema");
     const hasUpdateMethod = hasMethod("update");
-    const hasValidateMethod = hasMethod("validate");
-    const isInstanceConfig = /^\/config\/instances\/[^/]+$/u.test(ctx.node.path);
+    const hasValidateMethod = !embedded && hasMethod("validate");
+    const isInstanceConfig = /^\/config\/instances\/[^/]+$/u.test(configPath);
     const provider =
         isInstanceConfig && typeof draft.provider === "string" ? draft.provider : undefined;
 
+    const loadEmbeddedSnapshot = useCallback(async () => {
+        if (!embedded) return;
+        setEmbeddedError(undefined);
+        try {
+            setEmbeddedSnapshot(await ctx.invoke(configPath, "get", {}));
+        } catch (err) {
+            setEmbeddedError(Errors.message(err));
+        }
+    }, [configPath, ctx, embedded]);
+
     useEffect(() => {
-        setDraft(cloneRecord(ctx.stateSnapshot));
+        if (!embedded) return;
+        setEmbeddedSnapshot(undefined);
+        void loadEmbeddedSnapshot();
+    }, [embedded, loadEmbeddedSnapshot]);
+
+    useEffect(() => {
+        setDraft(cloneRecord(effectiveSnapshot));
         setJsonErrors({});
         setSaveError(undefined);
         setSaveNotice(undefined);
-    }, [ctx.node.path, ctx.stateSnapshot]);
+    }, [configPath, effectiveSnapshot]);
 
     useEffect(() => {
         let active = true;
         setSchemaProps({});
         if (!hasSchemaMethod) return;
         void ctx
-            .invoke(ctx.node.path, "schema", {})
+            .invoke(configPath, "schema", {})
             .then((res) => {
                 if (active) setSchemaProps(extractSchemaProps(res));
             })
@@ -320,12 +349,13 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
         return () => {
             active = false;
         };
-    }, [ctx.node.path, hasSchemaMethod]);
+    }, [configPath, hasSchemaMethod]);
 
-    const base = useMemo(() => cloneRecord(ctx.stateSnapshot), [ctx.stateSnapshot]);
+    const base = useMemo(() => cloneRecord(effectiveSnapshot), [effectiveSnapshot]);
     const patch = useMemo(() => computePatch(base, draft), [base, draft]);
     const dirtyCount = useMemo(() => countDiffKeys(patch), [patch]);
     const hasJsonErrors = Object.keys(jsonErrors).length > 0;
+    useUnsavedChangesGuard(dirtyCount > 0, "Discard unsaved configuration changes?");
 
     const handleSave = useCallback(async () => {
         if (!hasUpdateMethod || dirtyCount === 0 || hasJsonErrors || saving || ctx.disabled) return;
@@ -333,15 +363,26 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
         setSaveError(undefined);
         setSaveNotice(undefined);
         try {
-            await ctx.invoke(ctx.node.path, "update", patch);
+            await ctx.invoke(configPath, "update", patch);
             setSaveNotice(`Saved ${dirtyCount} changed field${dirtyCount === 1 ? "" : "s"}.`);
+            if (embedded) await loadEmbeddedSnapshot();
             await ctx.refresh();
         } catch (err) {
             setSaveError(Errors.message(err));
         } finally {
             setSaving(false);
         }
-    }, [ctx, dirtyCount, hasJsonErrors, hasUpdateMethod, patch, saving]);
+    }, [
+        configPath,
+        ctx,
+        dirtyCount,
+        embedded,
+        hasJsonErrors,
+        hasUpdateMethod,
+        loadEmbeddedSnapshot,
+        patch,
+        saving,
+    ]);
 
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
@@ -450,13 +491,14 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
     }, [allTopKeys, draft, isInstanceConfig, schemaProps]);
 
     if (
-        ctx.node.header?.status === "error" ||
-        (Input.isRecord(ctx.stateSnapshot) && ctx.stateSnapshot.status === "error")
+        (!embedded && ctx.node.header?.status === "error") ||
+        (Input.isRecord(effectiveSnapshot) && effectiveSnapshot.status === "error") ||
+        (embedded && effectiveStateError !== undefined)
     ) {
         const msg =
-            (Input.isRecord(ctx.stateSnapshot) && typeof ctx.stateSnapshot.error === "string"
-                ? ctx.stateSnapshot.error
-                : ctx.stateError) ?? "Configuration failed to load.";
+            (Input.isRecord(effectiveSnapshot) && typeof effectiveSnapshot.error === "string"
+                ? effectiveSnapshot.error
+                : effectiveStateError) ?? "Configuration failed to load.";
         return (
             <div className="explorer-overview-stack">
                 <div className="explorer-banner deny" role="alert">
@@ -470,8 +512,8 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
         );
     }
 
-    if (ctx.stateSnapshot === undefined && Object.keys(draft).length === 0) {
-        if (ctx.node.header?.kind === "collection") {
+    if (effectiveSnapshot === undefined && Object.keys(draft).length === 0) {
+        if (!embedded && ctx.node.header?.kind === "collection") {
             const children = ctx.node.children.filter((c) => !c.path.endsWith("/events"));
             return (
                 <div className="explorer-overview-stack">
@@ -493,9 +535,9 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                         <div className="explorer-banner warn explorer-banner-row">
                             <span>
                                 No individual configuration entries are stored under{" "}
-                                <code>{ctx.node.path}</code> yet.
+                                <code>{configPath}</code> yet.
                             </span>
-                            {ctx.node.path === "/config/extensions" ? (
+                            {configPath === "/config/extensions" ? (
                                 <button
                                     className="explorer-tonal-btn sm"
                                     onClick={() => ctx.navigate("/extensions")}
@@ -538,7 +580,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
     };
 
     const handleReset = () => {
-        setDraft(cloneRecord(ctx.stateSnapshot));
+        setDraft(cloneRecord(effectiveSnapshot));
         setJsonErrors({});
         setSaveError(undefined);
         setSaveNotice(undefined);
@@ -550,7 +592,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
         setSaveError(undefined);
         setSaveNotice(undefined);
         try {
-            await ctx.invoke(ctx.node.path, "validate", dirtyCount > 0 ? patch : draft);
+            await ctx.invoke(configPath, "validate", dirtyCount > 0 ? patch : draft);
             setSaveNotice("Configuration is valid.");
         } catch (err) {
             setSaveError(Errors.message(err));
@@ -776,7 +818,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
 
     return (
         <div className="explorer-overview-stack">
-            {isInstanceConfig ? (
+            {isInstanceConfig && !embedded ? (
                 <SummaryStrip
                     items={[
                         {
@@ -801,7 +843,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                     ]}
                 />
             ) : null}
-            <div className="explorer-config-bar sticky">
+            <div className={`explorer-config-bar sticky${dirtyCount > 0 ? " is-dirty" : ""}`}>
                 <span className="explorer-muted">
                     {dirtyCount > 0
                         ? `${dirtyCount} unsaved change${dirtyCount === 1 ? "" : "s"} · Ctrl+S to save`
@@ -1047,18 +1089,26 @@ function KeyValueFieldInput({
         }
     };
     return (
-        <div className="explorer-chip-editor">
+        <div className="explorer-kv-editor">
             {entries.length > 0 ? (
-                <div className="explorer-chip-list">
+                <div className="explorer-kv-rows">
                     {entries.map(([k, v]) => (
-                        <span className="explorer-chip" key={k}>
-                            <span className="explorer-mono">
-                                {k}={v}
-                            </span>
+                        <div className="explorer-kv-row" key={k}>
+                            <code className="explorer-kv-key explorer-mono" title={k}>
+                                {k}
+                            </code>
+                            <input
+                                aria-label={`Value for ${k}`}
+                                className="explorer-compact-input explorer-kv-val"
+                                disabled={disabled}
+                                onChange={(e) => onChange({ ...values, [k]: e.target.value })}
+                                type="text"
+                                value={v}
+                            />
                             {!disabled ? (
                                 <button
                                     aria-label={`Remove ${k}`}
-                                    className="explorer-chip-remove"
+                                    className="explorer-tonal-btn sm danger"
                                     onClick={() => {
                                         const next = { ...values };
                                         delete next[k];
@@ -1066,10 +1116,10 @@ function KeyValueFieldInput({
                                     }}
                                     type="button"
                                 >
-                                    ×
+                                    Remove
                                 </button>
                             ) : null}
-                        </span>
+                        </div>
                     ))}
                 </div>
             ) : null}

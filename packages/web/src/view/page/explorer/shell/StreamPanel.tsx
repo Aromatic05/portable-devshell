@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Input, type JsonValue } from "@portable-devshell/shared";
 
 import type { ExplorerStreamEntry } from "../model/ViewModel.js";
-import { PaginatedTable } from "./Primitives.js";
+import { formatLocalTime, PaginatedTable } from "./Primitives.js";
 
 const LEVELS = ["all", "error", "warn", "info", "debug"] as const;
 const PAGE_SIZE = 25;
@@ -148,9 +148,18 @@ export function StreamPanel({
                                         type="button"
                                     >
                                         <span className="explorer-muted">{isOpen ? "▾" : "▸"}</span>
-                                        <span className="explorer-mono explorer-muted">
-                                            {entry.at}
-                                        </span>
+                                        {(() => {
+                                            const ts = formatLocalTime(entry.at, true);
+                                            return (
+                                                <time
+                                                    className="explorer-mono explorer-muted"
+                                                    dateTime={ts.full}
+                                                    title={ts.full ?? entry.at}
+                                                >
+                                                    {ts.short}
+                                                </time>
+                                            );
+                                        })()}
                                         <span
                                             className={`explorer-tag ${entry.level === "error" ? "deny" : entry.level === "warn" ? "warn" : "neutral"}`}
                                         >

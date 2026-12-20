@@ -180,10 +180,8 @@ export function relatedExplorerPaths(
     path: string,
 ): readonly { readonly label: string; readonly path: string }[] {
     const candidates: { readonly label: string; readonly path: string }[] = [];
-    const inst = /^\/instances\/([^/]+)$/u.exec(path);
-    if (inst) candidates.push({ label: "Config", path: `/config/instances/${inst[1]}` });
     const cfgInst = /^\/config\/instances\/([^/]+)$/u.exec(path);
-    if (cfgInst) candidates.push({ label: "Runtime", path: `/instances/${cfgInst[1]}` });
+    if (cfgInst) candidates.push({ label: "Instance", path: `/instances/${cfgInst[1]}` });
     const ext = /^\/extensions\/([^/]+)$/u.exec(path);
     if (ext) {
         candidates.push({ label: "Config", path: `/config/extensions/${ext[1]}` });
@@ -222,6 +220,23 @@ export function attachedStreamPath(root: ExplorerTreeNode, path: string): string
 export function attachedLogsPath(root: ExplorerTreeNode, path: string): string | undefined {
     const candidate = findExplorerNode(root, `${path}/logs`);
     return candidate?.header?.definitionId === "instance.logs" ? candidate.path : undefined;
+}
+
+export function parentInstanceLogsPath(root: ExplorerTreeNode, path: string): string | undefined {
+    const match = /^\/instances\/([^/]+)\/([^/]+)$/u.exec(path);
+    if (!match || match[2] === "logs") return undefined;
+    return attachedLogsPath(root, `/instances/${match[1]}`);
+}
+
+export function collectExplorerPaths(root: ExplorerTreeNode | undefined): readonly string[] {
+    if (!root) return [];
+    const out: string[] = [];
+    const walk = (node: ExplorerTreeNode) => {
+        if (node.header && !isSubsidiaryNode(node)) out.push(node.path);
+        for (const child of node.children) walk(child);
+    };
+    walk(root);
+    return out;
 }
 
 export function findMountedExtensionCapabilities(
