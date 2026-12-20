@@ -62,6 +62,7 @@ fn test_process(tty: bool, control: Control) -> Arc<ManagedProcess> {
             shell_generation: 0,
             input: None,
             completion: None,
+            on_exit: None,
         }),
         changed: Condvar::new(),
     })

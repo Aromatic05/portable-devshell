@@ -113,9 +113,13 @@ impl Host {
             }
             "process.v1.terminalLeaseUpdate" => {
                 let LeaseUpdate { lease, extend } = parse(request)?;
-                serialize(self.leases.update_terminal_lease(
-                    &lease.lease_id, lease.ttl_ms, lease.owner.as_ref(), extend,
-                )?)
+                let remaining_ms = self.leases.update_terminal_lease(
+                    &lease.lease_id,
+                    lease.ttl_ms,
+                    lease.owner.as_ref(),
+                    extend,
+                )?;
+                Ok(json!({ "remainingMs": remaining_ms }))
             }
             "process.v1.terminalLeaseRevoke" => {
                 let input: RevokeLease = parse(request)?;
@@ -165,6 +169,7 @@ impl Host {
             "process.v1.kill" => {
                 let input: Target = parse(request)?;
                 self.require(&input.id)?.kill()?;
+                self.unbind_terminal_lease(&input.id);
                 Ok(json!({ "accepted": true }))
             }
             "process.v1.retire" => {

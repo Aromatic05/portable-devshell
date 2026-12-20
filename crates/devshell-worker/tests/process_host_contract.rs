@@ -2245,3 +2245,82 @@ fn process_host_self_retires_when_socket_or_lock_is_deleted() {
         }
     }
 }
+
+#[test]
+fn process_kill_and_natural_exit_unbind_leased_terminals() {
+    let fixture = Fixture::start();
+
+    let spawned_kill = fixture.call(
+        "process.v1.spawnLeasedTerminal",
+        json!({
+            "spawn": {
+                "command": "",
+                "interactive": true,
+                "tty": true,
+                "cols": 80,
+                "rows": 24,
+                "cwd": fixture.env.protocol_workspace(),
+                "stdin": "sleep 60\r",
+            },
+            "lease": { "leaseId": "lease-kill", "ttlMs": 60_000, "owner": null },
+        }),
+    );
+    let kill_id = spawned_kill["id"].as_str().unwrap().to_string();
+    assert!(
+        fixture.call(
+            "process.v1.terminalLeaseUpdate",
+            json!({
+                "lease": { "leaseId": "lease-kill", "ttlMs": 60_000, "owner": null },
+                "extend": false,
+            }),
+        )["remainingMs"]
+            .is_u64()
+    );
+    fixture.call("process.v1.kill", json!({ "id": kill_id }));
+    assert!(
+        fixture.call(
+            "process.v1.terminalLeaseUpdate",
+            json!({
+                "lease": { "leaseId": "lease-kill", "ttlMs": 60_000, "owner": null },
+                "extend": false,
+            }),
+        )["remainingMs"]
+            .is_null()
+    );
+
+    let spawned_exit = fixture.call(
+        "process.v1.spawnLeasedTerminal",
+        json!({
+            "spawn": {
+                "command": "",
+                "interactive": true,
+                "tty": true,
+                "cols": 80,
+                "rows": 24,
+                "cwd": fixture.env.protocol_workspace(),
+                "stdin": "exit 0\r",
+            },
+            "lease": { "leaseId": "lease-exit", "ttlMs": 60_000, "owner": null },
+        }),
+    );
+    let exit_id = spawned_exit["id"].as_str().unwrap().to_string();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let described = fixture.call("process.v1.describe", json!({ "id": exit_id }));
+        if described["state"] != "running" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "leased terminal did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        fixture.call(
+            "process.v1.terminalLeaseUpdate",
+            json!({
+                "lease": { "leaseId": "lease-exit", "ttlMs": 60_000, "owner": null },
+                "extend": false,
+            }),
+        )["remainingMs"]
+            .is_null()
+    );
+}

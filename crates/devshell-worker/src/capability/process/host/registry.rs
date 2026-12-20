@@ -4,6 +4,7 @@ use super::super::protocol::{
 use super::super::resource::{ManagedProcess, SpawnSpec};
 use super::Host;
 use crate::capability::rpc::error::RpcError;
+use crate::capability::rpc::lease::{OperationLeaseRegistry, ResourceLeaseBindings};
 use crate::instance::sandbox::path::{
     FilesystemCapability, PathNamespace, normalize_requested_path, parse_requested_path,
     resolve_existing_target,
@@ -150,7 +151,8 @@ impl Host {
 
         // Reserve the process ID and slot under the registry lock, then release
         // the lock before spawning OS processes, PTYs, and reader/writer threads.
-        let mut reservation = {
+        let mut evicted_ids = Vec::new();
+        let reservation = (|| -> Result<SpawnReservation<'_>, RpcError> {
             let mut registry = self.registry.lock().map_err(lock_error)?;
             if registry.retiring {
                 return Err(RpcError::new(
@@ -186,13 +188,18 @@ impl Host {
                     .remove(index)
                     .expect("finished process index");
                 registry.processes.remove(&evicted);
+                evicted_ids.push(evicted);
             }
             registry.reserved.insert(id.clone());
-            SpawnReservation {
+            Ok(SpawnReservation {
                 host: self,
                 id: Some(id.clone()),
-            }
-        };
+            })
+        })();
+        for evicted in evicted_ids {
+            self.unbind_terminal_lease(&evicted);
+        }
+        let mut reservation = reservation?;
 
         let process = ManagedProcess::spawn(
             id.clone(),
@@ -215,6 +222,7 @@ impl Host {
             },
         )?;
         // Bind before publishing the PTY, even if the opening Worker disconnected.
+        let leased = lease.is_some();
         if let Some(lease) = lease {
             // A registration must not pin a finished process in the bounded registry.
             let weak = Arc::downgrade(&process);
@@ -235,13 +243,31 @@ impl Host {
                     let _ = process.kill();
                 },
             )?;
+            let (leases, bindings, term_id) = (
+                Arc::clone(&self.leases),
+                Arc::clone(&self.terminal_leases),
+                id.clone(),
+            );
+            process.set_on_exit(move || unbind_terminal_lease(&leases, &bindings, &term_id));
         }
-        let descriptor = process.descriptor();
+        let descriptor = match serialize(process.descriptor()) {
+            Ok(value) => value,
+            Err(error) => {
+                if leased {
+                    self.unbind_terminal_lease(&id);
+                }
+                let _ = process.kill();
+                return Err(error);
+            }
+        };
 
         let retired = {
             let mut registry = match self.registry.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => {
+                    if leased {
+                        self.unbind_terminal_lease(&id);
+                    }
                     let _ = process.kill();
                     return Err(lock_error(poisoned));
                 }
@@ -252,12 +278,15 @@ impl Host {
                 registry.reserved.remove(&id);
                 reservation.disarm();
                 registry.order.push_back(id.clone());
-                registry.processes.insert(id, Arc::clone(&process));
+                registry.processes.insert(id.clone(), Arc::clone(&process));
                 self.reserved_changed.notify_all();
                 false
             }
         };
         if retired {
+            if leased {
+                self.unbind_terminal_lease(&id);
+            }
             let _ = process.kill();
             let _ = process.wait_done(Duration::from_secs(5));
             drop(reservation);
@@ -266,7 +295,11 @@ impl Host {
                 "process host is retiring",
             ));
         }
-        Ok((serialize(descriptor)?, process))
+        Ok((descriptor, process))
+    }
+
+    pub(super) fn unbind_terminal_lease(&self, id: &str) {
+        unbind_terminal_lease(&self.leases, &self.terminal_leases, id);
     }
 
     pub(super) fn require(&self, id: &str) -> Result<Arc<ManagedProcess>, RpcError> {
@@ -355,4 +388,15 @@ pub(super) fn lock_error<T>(_: std::sync::PoisonError<T>) -> RpcError {
 
 pub(super) fn io_error(error: std::io::Error) -> RpcError {
     RpcError::new("process.ioFailed", error.to_string())
+}
+
+fn unbind_terminal_lease(
+    leases: &OperationLeaseRegistry,
+    bindings: &ResourceLeaseBindings,
+    id: &str,
+) {
+    let binding = bindings.lock().ok().and_then(|map| map.get(id).cloned());
+    if let Some(binding) = binding {
+        leases.unbind_resource(bindings, id, &binding);
+    }
 }

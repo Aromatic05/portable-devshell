@@ -132,6 +132,7 @@ pub(super) struct State {
     pub(super) shell_generation: u64,
     pub(super) input: Option<SyncSender<Vec<u8>>>,
     pub(super) completion: Option<Result<Exit, ProcessFailure>>,
+    pub(super) on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
 
 pub(super) struct ProcessFailure {
@@ -555,6 +556,23 @@ impl ManagedProcess {
             self.mark_closed_locked(&state);
         }
         self.kill_control("process.killFailed")
+    }
+
+    pub fn set_on_exit(&self, callback: impl FnOnce() + Send + 'static) {
+        let immediate: Option<Box<dyn FnOnce() + Send>> = match self.state.lock() {
+            Ok(mut state) => {
+                if state.completion.is_some() {
+                    Some(Box::new(callback))
+                } else {
+                    state.on_exit = Some(Box::new(callback));
+                    None
+                }
+            }
+            Err(_) => Some(Box::new(callback)),
+        };
+        if let Some(callback) = immediate {
+            callback();
+        }
     }
 }
 
