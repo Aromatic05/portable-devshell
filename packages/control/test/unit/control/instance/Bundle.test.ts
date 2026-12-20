@@ -73,3 +73,33 @@ test("instance bundle keeps get and routes owner lifecycle calls to the named pr
     assert.deepEqual(await dispatcher.invoke(OWNER, path, "refresh", {}), refreshed);
     assert.deepEqual(await dispatcher.invoke(OWNER, path, "stop", {}), stopped);
 });
+
+test("instance logs read returns process records for the mounted instance and query", async (t) => {
+    const { dispatcher, registry, port } = setup(t);
+    const logsPath = `${path}/logs`;
+    registry.upsertCapability({
+        capabilityId: "logs",
+        definitionId: "instance.logs",
+        instanceId: UUID_A,
+    });
+    const query = { fromSeq: 7, limit: 1, maxDecodedBytes: 512 };
+    const logs = [{
+        at: "2026-05-01T00:00:00Z",
+        instanceName: "alpha",
+        message: "worker ready",
+        seq: 7,
+        stream: "stdout",
+    }];
+    const rpc = new Rpc(port, {
+        readLogs: (payload) => {
+            assert.deepEqual(payload, query);
+            return logs;
+        },
+    });
+    t.after(() => rpc.close());
+
+    assert.deepEqual(dispatcher.describeObject(OWNER, logsPath)?.methods, [
+        { name: "read", visibility: "owner" },
+    ]);
+    assert.deepEqual(await dispatcher.invoke(OWNER, logsPath, "read", query), logs);
+});

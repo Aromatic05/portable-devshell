@@ -654,13 +654,6 @@ export class ExtensionHost {
                 this.#eventStreams.delete(id);
                 continue;
             }
-            const status =
-                this.#runtimeFailures.has(id) || this.#active.get(id)?.state === "faulted"
-                    ? "error"
-                    : entry.enabled
-                      ? "active"
-                      : "disabled";
-            registry.upsertControlObject(nodePath, "extension.node", status, "state");
             this.#ensureEventStream(id);
         }
         registry.notify("extension", { extensionIds: changed }, "/extensions");

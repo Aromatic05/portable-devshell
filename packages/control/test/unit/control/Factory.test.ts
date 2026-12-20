@@ -218,17 +218,6 @@ test("instance objects update configuration and retain owner maintenance after d
     assert.ok(instances.registry.get("dev-local"));
 });
 
-test("disabled extension nodes expose only owner maintenance operations", async (t) => {
-    const { dispatcher, registry } = await createFactory(t);
-    const path = "/extensions/example";
-    registry.upsertControlObject(path, "extension.node", "disabled", "state");
-    assert.deepEqual(
-        dispatcher.describeObject(OWNER, path)!.methods.map((m) => m.name),
-        ["get", "enable", "remove"],
-    );
-    assert.equal(dispatcher.explain(OWNER, path, "reload").allowed, false);
-});
-
 test("Factory isolates live worker catalogs and resolves the workspace from the calling space", async (t) => {
     const { state, instances, dispatcher, registry } = await createFactory(t, ["alpha", "beta"]);
     const worker = new Endpoint({ host: "alpha" });

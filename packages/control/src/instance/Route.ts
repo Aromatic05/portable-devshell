@@ -1,6 +1,7 @@
 import type {
     InstanceListEntry,
     JsonValue,
+    type InstanceLogQuery,
     ProcessTransport,
     WorkspaceEnvLookupInput,
     WorkspaceEnvSetInput,
@@ -73,6 +74,22 @@ export function createInstanceConfigControlObject(
                     if (method === "refresh")
                         return (await process.refresh(signal)).snapshot as unknown as JsonValue;
                     throw Errors.invalidTarget(`Unknown instance method: ${method}`);
+                },
+            },
+            {
+                definition: {
+                    id: "instance.logs",
+                    kind: "control",
+                    methods: [{ name: "read", visibility: "owner" }],
+                    scope: "instance",
+                },
+                handler: async (handle, method, input, { signal }) => {
+                    if (method !== "read")
+                        throw Errors.invalidTarget(`Unknown instance logs method: ${method}`);
+                    const match = /^\/instances\/([^/]+)\/logs$/u.exec(handle.path);
+                    if (!match) throw Errors.invalidTarget(`Invalid instance logs path: ${handle.path}`);
+                    const query = Input.isRecord(input) ? (input as unknown as InstanceLogQuery) : undefined;
+                    return (await processFor(match[1]!).readLogs(query, signal)) as never;
                 },
             },
         ],
