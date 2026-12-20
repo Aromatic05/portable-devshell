@@ -392,7 +392,7 @@ export async function attachStreamNode(
                         await sendEvent(entry, true);
                         cursor = entry.seq + 1;
                     }
-                    pending = (cursor ?? 1) <= page.headSeq;
+                    pending ||= (cursor ?? 1) <= source.headSeq;
                     continue;
                 }
                 const isSingleLiveEvent =

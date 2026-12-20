@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import {
     controlErrorCodes,
     type ControlPortContext,
@@ -7,12 +8,13 @@ import {
     type JsonValue,
 } from "@portable-devshell/shared";
 import {
+    attachStreamNode,
     createObjectCore,
     createObjectRouteModule,
     registerControlObjects,
     registerEventStreams,
 } from "../../../src/object/Public.js";
-import { OWNER } from "./ObjectTestHarness.js";
+import { OWNER, deferred } from "./ObjectTestHarness.js";
 import type { ConfigDomainSchemaProvider } from "../../../src/config/Api.js";
 import {
     createConfigControlObject,
@@ -290,6 +292,33 @@ test("stream replay detects eviction, rejects replaced UUID, and closes on revoc
     });
     core.registry.stream(path, "events", "replacement", quota);
     await assert.rejects(async () => await open(), /matching UUID/);
+});
+
+test("artifact stream drains an append made while the first live send is blocked", async (t) => {
+    const core = createObjectCore();
+    t.after(() => core.dispose());
+    const source = registerEventStreams(core)("/artifacts/events");
+    const gate = deferred();
+    const frames: (number | string)[] = [];
+    const ctrl = new AbortController();
+    const done = attachStreamNode({
+        async close() {},
+        onCancel() {},
+        onClose() {},
+        async send({ name, seq }: { name: string; seq?: number }) {
+            frames.push(seq ?? name);
+            if (seq === 1) await gate.promise;
+        },
+    } as never, source, { fromSeq: 1, perEventAfterSeed: true, signal: ctrl.signal });
+    await setImmediate();
+    source.append("change", "info", 1);
+    source.append("change", "info", 2);
+    assert.deepEqual(frames, ["seed", 1]);
+    gate.resolve();
+    await setImmediate();
+    ctrl.abort();
+    await done;
+    assert.deepEqual(frames, ["seed", 1, 2]);
 });
 
 test("stream pagination requires the seed UUID and returns the preceding page in order", async (t) => {
