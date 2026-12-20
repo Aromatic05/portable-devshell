@@ -247,11 +247,11 @@ export class ControlServer {
                 objectRegistry: state.extensions.objectRegistry,
                 snapshot: () =>
                     state.extensions.snapshot(() => ({
-                        tuiPages: [...tuiPages.list()],
-                        tuiSupported: true,
-                        webApplications: [...webApplications.list()],
-                        webPages: [...webPages.list()],
-                        webSupported: true,
+                        tuiPages: [],
+                        tuiSupported: false,
+                        webApplications: [],
+                        webPages: [],
+                        webSupported: false,
                     })),
             },
             instanceCreate: options.instanceCreate,

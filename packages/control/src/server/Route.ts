@@ -4,11 +4,13 @@ import v8 from "node:v8";
 import type { InstanceRegistry } from "../instance/Api.js";
 import {
     controlErrorCodes,
+    isOwnerControlSubject,
     createRemoteError,
     requirePort,
     routeModule,
     mergeControlPortsByName,
     type ControlHostDefinition,
+    type ControlPortContext,
     type ControlInstanceLoadFailure,
     type ControlPortDefinition,
     type ToolCallProvenanceApi,
@@ -163,6 +165,96 @@ function createServerControlObject(options: {
                 };
             }),
         },
+    });
+}
+
+function createExtensionPageRouteModule(options: {
+    tuiPages?: TuiPagePort;
+    webApplications?: WebApplicationCatalogPort;
+    webPages?: WebPagePort;
+}): ControlPortDefinition {
+    const invalid = Input.parser(controlErrorCodes.extensionInvalid);
+    const requirePeer = (context: ControlPortContext, peer: "tui" | "web"): void => {
+        if (context.peer === peer) return;
+        throw createRemoteError({
+            code: controlErrorCodes.extensionAccessDenied,
+            message: `${peer.toUpperCase()} page access is available only to ${peer.toUpperCase()} clients.`,
+            retryable: false,
+        });
+    };
+    const requireOwner = (context: ControlPortContext): void => {
+        if (isOwnerControlSubject(context.subject)) return;
+        throw createRemoteError({
+            code: controlErrorCodes.extensionAccessDenied,
+            message: "Extension page access requires Owner authority.",
+            retryable: false,
+        });
+    };
+    const readPageCall = (
+        payload: JsonValue | undefined,
+        idKey: "itemId" | "rowId",
+        label: string,
+    ) => {
+        const value = invalid.record(payload, label);
+        invalid.onlyKeys(
+            value,
+            value.kind === "read" ? ["kind", "pageId"] : ["actionId", idKey, "kind", "pageId"],
+            label,
+        );
+        const pageId = invalid.string(value.pageId, `${label} pageId`);
+        if (value.kind === "read") return { pageId, request: { kind: "read" as const } };
+        if (value.kind !== "action") throw invalid.fail(`${label} kind must be read or action.`);
+        const actionId = invalid.string(value.actionId, `${label} actionId`);
+        const targetId =
+            value[idKey] === undefined
+                ? undefined
+                : invalid.string(value[idKey], `${label} ${idKey}`);
+        return {
+            pageId,
+            request: {
+                actionId,
+                kind: "action" as const,
+                ...(targetId === undefined ? {} : { [idKey]: targetId }),
+            },
+        };
+    };
+    const read = (peer: "tui" | "web", action: () => JsonValue | Promise<JsonValue>) =>
+        async (_request: { payload?: JsonValue }, context: ControlPortContext) => {
+            requirePeer(context, peer);
+            requireOwner(context);
+            return await action();
+        };
+    const invoke = (
+        peer: "tui" | "web",
+        idKey: "itemId" | "rowId",
+        label: string,
+        service: TuiPagePort["invoke"] | WebPagePort["invoke"] | undefined,
+    ) =>
+        async (request: { payload?: JsonValue }, context: ControlPortContext) => {
+            requirePeer(context, peer);
+            requireOwner(context);
+            const call = readPageCall(request.payload, idKey, label);
+            const invokePage = requirePort(service, `${label} pages are not available.`);
+            return (
+                await invokePage(call.pageId, call.request as never, {
+                    localOwner: isOwnerControlSubject(context.subject),
+                    requestId: context.requestId,
+                    signal: context.signal,
+                })
+            ) as unknown as JsonValue;
+        };
+    return routeModule("extension", {
+        tuiPage: invoke("tui", "itemId", "TUI", options.tuiPages?.invoke.bind(options.tuiPages)),
+        tuiPages: read("tui", () =>
+            requirePort(options.tuiPages, "TUI pages are not available.").list() as unknown as JsonValue,
+        ),
+        webApplications: read("web", () =>
+            requirePort(options.webApplications, "Web applications are not available").list() as unknown as JsonValue,
+        ),
+        webPage: invoke("web", "rowId", "Web", options.webPages?.invoke.bind(options.webPages)),
+        webPages: read("web", () =>
+            requirePort(options.webPages, "Web pages are not available.").list() as unknown as JsonValue,
+        ),
     });
 }
 
@@ -491,6 +583,17 @@ export class ControlRouteRegistry {
                     ...(opt.code === undefined
                         ? []
                         : [createCodeRouteModule(opt.code, downgradeDeps)]),
+                    ...(opt.tuiPages === undefined &&
+                    opt.webApplications === undefined &&
+                    opt.webPages === undefined
+                        ? []
+                        : [
+                              createExtensionPageRouteModule({
+                                  tuiPages: opt.tuiPages,
+                                  webApplications: opt.webApplications,
+                                  webPages: opt.webPages,
+                              }),
+                          ]),
                     ...(opt.cliCommands === undefined
                         ? []
                         : [
