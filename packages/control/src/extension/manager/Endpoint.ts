@@ -233,56 +233,6 @@ export function createExtensionControlObject(
                 }),
             );
         },
-        extraDefinitions: [
-            {
-                definition: {
-                    id: "extension.node",
-                    kind: "control",
-                    methods: [
-                        { maintenanceWhenDisabled: true, name: "get", visibility: "owner" },
-                        {
-                            maintenanceWhenDisabled: true,
-                            mutating: true,
-                            name: "enable",
-                            visibility: "owner",
-                        },
-                        { mutating: true, name: "disable", visibility: "owner" },
-                        { mutating: true, name: "reload", visibility: "owner" },
-                        {
-                            maintenanceWhenDisabled: true,
-                            mutating: true,
-                            name: "remove",
-                            visibility: "owner",
-                        },
-                    ],
-                    scope: "control",
-                },
-                handler: async (handle, method, input, context) => {
-                    const id = handle.path.slice("/extensions/".length);
-                    if (method === "get")
-                        return (await requireRecord(port, id)) as unknown as JsonValue;
-                    requireLifecycleManagement(context);
-                    if (method === "enable") {
-                        await port.enable(id);
-                        return (await requireRecord(port, id)) as unknown as JsonValue;
-                    }
-                    if (method === "disable") {
-                        const cascade = Input.isRecord(input) && input.cascade === true;
-                        await port.disable(id, cascade ? { cascade: true } : undefined);
-                        return (await requireRecord(port, id)) as unknown as JsonValue;
-                    }
-                    if (method === "reload") {
-                        await port.reload(id);
-                        return (await requireRecord(port, id)) as unknown as JsonValue;
-                    }
-                    if (method === "remove") {
-                        const purge = Input.isRecord(input) && input.purge === true;
-                        return (await port.remove(id, purge)) as unknown as JsonValue;
-                    }
-                    throw invalid(`Unsupported extension node method: ${method}`);
-                },
-            },
-        ],
     });
 }
 
