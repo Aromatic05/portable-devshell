@@ -46,18 +46,18 @@ test("current Control composition creates, updates and retires instances over RP
     await server.start();
     await createServerTransport(endpoint, { clientKind: "cli" }).hello();
     const instances = createInstanceTransport(endpoint);
-    assert.deepEqual(await instances.listInstances(), []);
+    assert.deepEqual(await instances.list(), []);
 
-    const { revision } = await instances.snapshotInstances();
-    const live = await instances.subscribeInstances(revision);
-    await instances.createInstance({
+    const { revision } = await instances.snapshot();
+    const live = await instances.subscribe(revision);
+    await instances.create({
         name: "test-local",
         provider: "local",
         mcp: { enabled: false },
     });
     assert.equal(server.config!.instances[0]!.name, "test-local");
-    assert.equal((await instances.listInstances())[0]!.enabled, true);
-    const replay = await instances.subscribeInstances(revision);
+    assert.equal((await instances.list())[0]!.enabled, true);
+    const replay = await instances.subscribe(revision);
     const first = await live.next();
     const second = await live.next();
     assert.deepEqual([first, second], [await replay.next(), await replay.next()]);
@@ -67,15 +67,15 @@ test("current Control composition creates, updates and retires instances over RP
     assert.ok(first.event.revision < second.event.revision);
     live.close();
     replay.close();
-    await instances.updateInstance({
+    await instances.update({
         instanceName: "test-local",
         patch: { env: { LIFECYCLE_TEST: "updated" } },
     });
     assert.deepEqual(server.config!.instances[0]!.env, { LIFECYCLE_TEST: "updated" });
-    await instances.disableInstance("test-local");
-    assert.equal((await instances.listInstances())[0]!.enabled, false);
-    await instances.enableInstance("test-local");
-    assert.equal((await instances.listInstances())[0]!.enabled, true);
+    await instances.disable("test-local");
+    assert.equal((await instances.list())[0]!.enabled, false);
+    await instances.enable("test-local");
+    assert.equal((await instances.list())[0]!.enabled, true);
 
     endpoint.close();
     await server.stop();
@@ -87,17 +87,17 @@ test("current Control composition creates, updates and retires instances over RP
     t.after(() => reconnected.close());
     await createServerTransport(reconnected, { clientKind: "cli" }).hello();
     const afterRestart = createInstanceTransport(reconnected);
-    await afterRestart.deleteInstance("test-local");
-    const beforeDisabledCreate = await afterRestart.snapshotInstances();
-    await afterRestart.createInstance({
+    await afterRestart.delete("test-local");
+    const beforeDisabledCreate = await afterRestart.snapshot();
+    await afterRestart.create({
         name: "disabled-local",
         provider: "local",
         enabled: false,
     });
-    const disabledSnapshot = await afterRestart.snapshotInstances();
+    const disabledSnapshot = await afterRestart.snapshot();
     assert.ok(disabledSnapshot.revision > beforeDisabledCreate.revision);
     assert.equal(disabledSnapshot.instances[0]!.enabled, false);
-    await afterRestart.deleteInstance("disabled-local");
+    await afterRestart.delete("disabled-local");
     assert.deepEqual(server.config!.instances, []);
     assert.deepEqual((await store.readOrCreate(root)).instances, []);
 });

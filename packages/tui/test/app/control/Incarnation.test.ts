@@ -90,7 +90,7 @@ function harness() {
             return client;
         },
     });
-    domains.instanceTransport.snapshotInstances = async () => {
+    domains.instanceTransport.snapshot = async () => {
         await catalogGate?.promise;
         if (catalogError !== undefined) throw catalogError;
         const envelope: InstanceListEnvelope = {
@@ -112,7 +112,7 @@ function harness() {
         };
         return envelope;
     };
-    domains.instanceTransport.subscribeInstances = async () => ({
+    domains.instanceTransport.subscribe = async () => ({
         next: async () => await new Promise<never>(() => {}),
         close() {},
     });
@@ -457,8 +457,8 @@ test("global Audit keeps disabled instances in the catalog without opening their
     const h = harness();
     t.after(() => h.close());
     const domains = h.domains;
-    const snapshot = domains.instanceTransport.snapshotInstances;
-    domains.instanceTransport.snapshotInstances = async () => {
+    const snapshot = domains.instanceTransport.snapshot;
+    domains.instanceTransport.snapshot = async () => {
         const catalog = await snapshot();
         const beta = catalog.instances.find(({ name }) => name === "beta")!;
         beta.enabled = false;

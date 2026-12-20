@@ -106,8 +106,6 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
             getConfigView: () =>
                 ({ control: { logLevel: "info" }, instances: [] }) as unknown as JsonValue,
             updateConfig: async (p) => ({ updated: p ?? null }) as JsonValue,
-            updateMcpConfig: async (p) => ({ mcp: p ?? null }) as JsonValue,
-            updateWebConfig: async (p) => ({ web: p ?? null }) as JsonValue,
             validateConfigDraft: (p) => ({ valid: true, draft: p ?? null }) as JsonValue,
         },
         {

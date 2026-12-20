@@ -114,26 +114,26 @@ test("deletion removes unreachable providers and permits same-name recreation", 
     ] as const;
 
     for (const draft of drafts) {
-        await instances.createInstance(draft);
+        await instances.create(draft);
         if (draft.provider === "reverse") {
             const snapshot = (await createProcessTransport(endpoint, draft.name).refresh())
                 .snapshot;
             assert.equal(snapshot.daemonState, "unknown");
             assert.equal(snapshot.status, "offline");
         }
-        const deleted = await instances.deleteInstance(draft.name);
+        const deleted = await instances.delete(draft.name);
         assert.equal(
             deleted.cleanupPending,
             false,
             draft.provider + ": " + JSON.stringify(deleted.cleanupWarnings ?? []),
         );
         assert.equal(
-            (await instances.listInstances()).some((entry) => entry.name === draft.name),
+            (await instances.list()).some((entry) => entry.name === draft.name),
             false,
             draft.provider,
         );
-        await instances.createInstance(draft);
-        const deletedAgain = await instances.deleteInstance(draft.name);
+        await instances.create(draft);
+        const deletedAgain = await instances.delete(draft.name);
         assert.equal(
             deletedAgain.cleanupPending,
             false,
@@ -143,7 +143,7 @@ test("deletion removes unreachable providers and permits same-name recreation", 
 
     assert.ok(warnings.some((warning) => warning.includes("remote retirement incomplete")));
     assert.deepEqual(
-        (await instances.listInstances()).map((entry) => entry.name),
+        (await instances.list()).map((entry) => entry.name),
         [],
     );
 });
@@ -224,8 +224,8 @@ test("historical unreachable-provider cleanup debts no longer block same-name re
     await createServerTransport(endpoint, { clientKind: "cli" }).hello();
     const instances = createInstanceTransport(endpoint);
     for (const draft of drafts) {
-        await instances.createInstance(draft);
-        const result = await instances.deleteInstance(draft.name);
+        await instances.create(draft);
+        const result = await instances.delete(draft.name);
         assert.equal(result.cleanupPending, false, draft.name);
     }
     const inspectRegistry = new ObjectRegistry(

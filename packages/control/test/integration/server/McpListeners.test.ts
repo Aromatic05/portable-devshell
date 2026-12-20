@@ -267,9 +267,7 @@ test("enabling MCP hot-applies the listener without requiring Control restart", 
     });
 
     const { configEditor } = createEditors(owners, runtime, serverConfig.apply.bind(serverConfig));
-    const result = (await configEditor.updateMcpConfig({
-        patch: { enabled: true },
-    })) as { restartControlRequired: boolean };
+    const result = (await configEditor.updateConfig({ mcp: { enabled: true } })) as { restartControlRequired: boolean };
 
     assert.equal(result.restartControlRequired, false);
     assert.ok(runtime.host);
@@ -796,9 +794,7 @@ test("shared listener Web auth changes require an explicit control restart witho
 
     const { configEditor } = createEditors(owners, runtime, serverConfig.apply.bind(serverConfig));
     const previousHost = runtime.host;
-    const result = (await configEditor.updateWebConfig({
-        patch: { auth: "token", token: "a".repeat(48) },
-    })) as {
+    const result = (await configEditor.updateConfig({ web: { auth: "token", token: "a".repeat(48) } })) as {
         restartControlRequired: boolean;
     };
 
