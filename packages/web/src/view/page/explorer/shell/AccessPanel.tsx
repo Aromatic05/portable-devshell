@@ -11,6 +11,17 @@ function traceOutcome(step: string): "deny" | "pass" | "skip" {
     return "pass";
 }
 
+function compactSubjectId(subjectId: string): string {
+    if (subjectId.length <= 24) return subjectId;
+    const colon = subjectId.indexOf(":");
+    if (colon > 0 && colon < 12) {
+        const prefix = subjectId.slice(0, colon + 1);
+        const rest = subjectId.slice(colon + 1);
+        if (rest.length > 16) return `${prefix}${rest.slice(0, 8)}…${rest.slice(-6)}`;
+    }
+    return `${subjectId.slice(0, 12)}…${subjectId.slice(-6)}`;
+}
+
 export function AccessPanel({
     activeSpace,
     defaultMethod,
@@ -118,7 +129,17 @@ export function AccessPanel({
                                 <td className="explorer-table-key">Actor</td>
                                 <td>
                                     {result.actor.kind}
-                                    {result.actor.subjectId ? ` (${result.actor.subjectId})` : ""}
+                                    {result.actor.subjectId ? (
+                                        <>
+                                            {" "}
+                                            <code
+                                                className="explorer-mono explorer-muted"
+                                                title={result.actor.subjectId}
+                                            >
+                                                ({compactSubjectId(result.actor.subjectId)})
+                                            </code>
+                                        </>
+                                    ) : null}
                                 </td>
                             </tr>
                             {result.targetUuid ? (

@@ -182,18 +182,38 @@ function TreeBranch({
     const isOpen = forceExpand || expanded.has(node.path);
     const isSelected = selectedPath === node.path;
     const status = node.header?.status;
+    const level = node.path === "/" ? 1 : node.path.split("/").filter(Boolean).length + 1;
 
     return (
         <li
+            aria-level={level}
             aria-expanded={hasChildren ? isOpen : undefined}
             aria-selected={isSelected}
             className="explorer-tree-branch"
             role="treeitem"
         >
             <div
+                aria-label={node.path === "/" ? "Object root" : node.path}
                 className={`explorer-tree-row${isSelected ? " selected" : ""}${status === "error" ? " is-error" : ""}`}
+                onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        onSelect(node.path);
+                        return;
+                    }
+                    if (event.key === "ArrowRight" && hasChildren && !isOpen) {
+                        event.preventDefault();
+                        onToggle(node.path);
+                        return;
+                    }
+                    if (event.key === "ArrowLeft" && hasChildren && isOpen) {
+                        event.preventDefault();
+                        onToggle(node.path);
+                    }
+                }}
                 onClick={() => onSelect(node.path)}
                 onDoubleClick={hasChildren ? () => onToggle(node.path) : undefined}
+                tabIndex={isSelected || (!selectedPath && isRoot) ? 0 : -1}
                 title={node.path}
             >
                 {hasChildren ? (

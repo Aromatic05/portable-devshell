@@ -12,9 +12,7 @@ import type { WebStore } from "../state/Store.js";
 import type { WebAuthMode } from "./session/Session.js";
 import type { ApplicationBusy } from "./session/Hook.js";
 import { Audit } from "../view/page/activity/audit/Page.js";
-import { Instances } from "../view/page/Instances.js";
 import { Messages } from "../view/page/activity/messages/Page.js";
-import { Overview } from "../view/page/Overview.js";
 import { Goals } from "../view/page/Goals.js";
 import { ExtensionPage } from "../view/page/Extension.js";
 import { ExtensionsManagerPage } from "../view/page/Extensions.js";
@@ -148,6 +146,22 @@ function ApplicationBody({
     if (context.failure !== undefined) failures.context = context.failure.message;
 
     const androidHost = getAndroidHost() !== undefined;
+    const explorerRoute =
+        route.page === "explorer"
+            ? route
+            : route.page === "overview"
+              ? ({ page: "explorer" } as const)
+              : route.page === "instances"
+                ? ({
+                      page: "explorer",
+                      path:
+                          route.instance === undefined
+                              ? "/instances"
+                              : route.view === "config"
+                                ? `/config/instances/${route.instance}`
+                                : `/instances/${route.instance}`,
+                  } as const)
+                : undefined;
 
     return (
         <div className="app" data-android-host={androidHost ? "true" : undefined}>
@@ -394,7 +408,6 @@ function ApplicationBody({
                         </p>
                     )}
                 </div>
-                {route.page === "overview" ? <Overview /> : null}
                 {route.page === "extensions" ? (
                     <ExtensionsManagerPage disabled={interactionDisabled} navigate={navigate} />
                 ) : null}
@@ -402,14 +415,6 @@ function ApplicationBody({
                     <ExtensionPage
                         descriptor={extension.webPages.find((page) => page.id === route.id)}
                         disabled={interactionDisabled}
-                    />
-                ) : null}
-                {route.page === "instances" ? (
-                    <Instances
-                        disabled={interactionDisabled}
-                        navigate={navigate}
-                        route={route}
-                        store={store}
                     />
                 ) : null}
                 {route.page === "terminal" ? (
@@ -431,8 +436,19 @@ function ApplicationBody({
                     <Messages navigate={navigate} route={route} store={store} />
                 ) : null}
                 {route.page === "goals" ? <Goals /> : null}
-                {route.page === "explorer" ? (
-                    <ExplorerPage disabled={interactionDisabled} route={route} />
+                {explorerRoute !== undefined ? (
+                    <ExplorerPage
+                        disabled={interactionDisabled}
+                        navigate={navigate}
+                        instanceView={route.page === "instances" ? route.view : undefined}
+                        mode={
+                            route.page === "overview" || route.page === "instances"
+                                ? route.page
+                                : undefined
+                        }
+                        route={explorerRoute}
+                        store={store}
+                    />
                 ) : null}
                 {route.page === "device" ? (
                     <DevicePage

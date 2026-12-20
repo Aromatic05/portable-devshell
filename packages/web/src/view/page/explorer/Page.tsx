@@ -1,12 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createObjectClient } from "@portable-devshell/shared";
+import { createObjectClient, Format, type ObjectClient } from "@portable-devshell/shared";
 
 import "./explorer.css";
 
 import { copyToClipboard } from "../../../app/Clipboard.js";
 import { useDomainSnapshot, useWebDomains } from "../../../app/domain/Context.js";
 import type { WebRoute } from "../../../app/Route.js";
-import { overviewAlerts } from "../../ReadModel.js";
+import { overviewAlertRoute, overviewAlerts, overviewToolCalls } from "../../ReadModel.js";
+import { useNow } from "../../Clock.js";
+import { ChevronRightIcon } from "../../component/Icons.js";
+import { ConnectDevicePanel } from "../../component/ConnectDevicePanel.js";
+import { InstanceCreate } from "../InstancesCreate.js";
+import { SystemResources } from "../Overview.js";
+import type { WebStore } from "../../../state/Store.js";
 import {
     attachedStreamPath,
     buildExplorerSpaces,
@@ -28,28 +34,86 @@ type InspectorTab = "access" | "config" | "methods" | "overview" | "stream";
 
 const TREE_WIDTH_KEY = "portable-devshell.explorer.treeWidth";
 
+function createUnavailableObjectClient(
+    getInstances: () => readonly {
+        readonly name: string;
+        readonly snapshot: { readonly status: string };
+    }[],
+): ObjectClient {
+    const unavailable = async (): Promise<never> => {
+        throw new Error("Explorer object service is unavailable.");
+    };
+    return {
+        describe: unavailable,
+        invoke: unavailable,
+        list: async () => ({
+            objects: [
+                {
+                    definitionId: "instances",
+                    kind: "collection" as const,
+                    path: "/instances",
+                    revision: 0,
+                    status: "active" as const,
+                    uuid: "instances",
+                },
+                ...getInstances().map((instance) => ({
+                    definitionId: "instance.runtime",
+                    kind: "state" as const,
+                    path: `/instances/${instance.name}`,
+                    revision: 0,
+                    status:
+                        instance.snapshot.status === "ready"
+                            ? ("active" as const)
+                            : ("stopped" as const),
+                    uuid: instance.name,
+                })),
+            ],
+        }),
+        subscribe: unavailable,
+    };
+}
+
 function readTreeWidth(): number {
     try {
         const raw = Number(window.localStorage.getItem(TREE_WIDTH_KEY));
-        return Number.isFinite(raw) ? Math.min(520, Math.max(240, raw)) : 290;
+        return Number.isFinite(raw) ? Math.min(520, Math.max(260, raw)) : 304;
     } catch {
-        return 290;
+        return 304;
     }
+}
+
+function formatDefinitionId(id: string): string {
+    return id.replace(/\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu, "");
 }
 
 export function ExplorerPage({
     disabled,
+    instanceView,
+    mode,
+    navigate,
     route,
+    store,
 }: {
     disabled?: boolean;
+    instanceView?: "config" | "connections";
+    mode?: "overview" | "instances";
+    navigate(route: WebRoute): boolean | void;
     route?: Extract<WebRoute, { page: "explorer" }>;
+    store: WebStore;
 }) {
     const domains = useWebDomains();
     const overviewState = useDomainSnapshot(domains.overview);
     const instancesState = useDomainSnapshot(domains.instances);
     const contextState = useDomainSnapshot(domains.context);
+    const instancesRef = useRef(instancesState.instances);
+    instancesRef.current = instancesState.instances;
     const explorer = useMemo(
-        () => new ExplorerViewModel(createObjectClient(domains.endpoint)),
+        () =>
+            new ExplorerViewModel(
+                domains.endpoint === undefined
+                    ? createUnavailableObjectClient(() => instancesRef.current)
+                    : createObjectClient(domains.endpoint),
+            ),
         [domains.endpoint],
     );
     const state = useDomainSnapshot(explorer);
@@ -65,7 +129,12 @@ export function ExplorerPage({
     const [diffLoading, setDiffLoading] = useState(false);
     const [treeWidth, setTreeWidth] = useState(readTreeWidth);
     const [dragging, setDragging] = useState(false);
+    const [creating, setCreating] = useState(false);
+    const [connectingDevice, setConnectingDevice] = useState(false);
+    const [createNotice, setCreateNotice] = useState<string>();
+    const [copiedEnrollment, setCopiedEnrollment] = useState(false);
     const searchInputRef = useRef<HTMLInputElement>(null);
+    const now = useNow(30_000);
 
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
@@ -96,8 +165,13 @@ export function ExplorerPage({
     }, [contextState.contexts, explorer, instancesState.instances]);
 
     useEffect(() => {
-        if (route?.space !== undefined) void explorer.setSpace(route.space || undefined);
-        if (route?.path) void explorer.select(route.path);
+        let current = true;
+        void explorer.setSpace(route?.space || undefined).then(() => {
+            if (current) void explorer.select(route?.path);
+        });
+        return () => {
+            current = false;
+        };
     }, [explorer, route?.path, route?.space]);
 
     const selectedNode = state.selectedPath
@@ -132,10 +206,18 @@ export function ExplorerPage({
             setTab("overview");
             return;
         }
+        if (explainMethod !== undefined) {
+            setTab("access");
+            return;
+        }
+        setTab("overview");
+    }, [selectedNode?.path]);
+
+    useEffect(() => {
         if ((tab === "stream" && !hasStreamTab) || (tab === "config" && !hasConfig)) {
             setTab("overview");
         }
-    }, [selectedNode?.path, header?.kind, isInstanceFolder, hasConfig, hasStreamTab]);
+    }, [hasConfig, hasStreamTab, tab]);
 
     useEffect(() => {
         if (tab === "stream" && effectiveStreamPath) {
@@ -158,7 +240,7 @@ export function ExplorerPage({
         const startWidth = treeWidth;
         let latestWidth = startWidth;
         const onMove = (ev: PointerEvent) => {
-            const next = Math.min(520, Math.max(240, startWidth + ev.clientX - startX));
+            const next = Math.min(520, Math.max(260, startWidth + ev.clientX - startX));
             latestWidth = next;
             setTreeWidth(next);
         };
@@ -191,7 +273,7 @@ export function ExplorerPage({
     const jumpExplain = (targetPath: string, method: string) => {
         setExplainMethod(method);
         setTab("access");
-        void explorer.select(targetPath);
+        selectPath(targetPath);
     };
 
     const filters: readonly { count: number; id: ExplorerFilter; label: string }[] = [
@@ -214,13 +296,36 @@ export function ExplorerPage({
               }))
         : [];
 
+    const pageHeading =
+        mode === "instances" || route?.path === "/instances"
+            ? "Instances"
+            : mode === "overview"
+              ? "Overview"
+              : state.space.kind === "root"
+                ? "Explorer"
+                : state.space.label;
+
+    const treeRoot =
+        route?.path === "/instances" ? { ...state.filteredRoot, children: [] } : state.filteredRoot;
+
+    const selectPath = (path?: string, space = state.space.as) => {
+        const next: WebRoute = {
+            page: "explorer",
+            ...(space === undefined ? {} : { space }),
+            ...(path === undefined ? {} : { path }),
+        };
+        if (navigate(next) === false) return;
+        void explorer.select(path);
+    };
+
     return (
         <div className={`explorer-page${selectedNode ? " has-selection" : ""}`}>
             <div className="explorer-perspective-bar">
                 <div className="explorer-perspective-primary">
+                    <h1 className="explorer-page-title">{pageHeading}</h1>
                     <SpaceCombobox
                         active={state.space}
-                        onChange={(as) => void explorer.setSpace(as)}
+                        onChange={(as) => selectPath(undefined, as)}
                         spaces={state.spaces}
                     />
                     <input
@@ -270,8 +375,85 @@ export function ExplorerPage({
                     >
                         {state.loading ? "…" : "Refresh"}
                     </button>
+                    <button
+                        className="explorer-refresh-btn"
+                        disabled={disabled || creating || connectingDevice}
+                        onClick={() => {
+                            setConnectingDevice(true);
+                            setCreating(false);
+                        }}
+                        type="button"
+                    >
+                        Connect device
+                    </button>
+                    <button
+                        className="explorer-exec-btn"
+                        disabled={disabled || creating || connectingDevice}
+                        onClick={() => {
+                            setCreating(true);
+                            setConnectingDevice(false);
+                            setCreateNotice(undefined);
+                            setCopiedEnrollment(false);
+                        }}
+                        type="button"
+                    >
+                        New instance
+                    </button>
                 </div>
             </div>
+
+            {connectingDevice ? (
+                <ConnectDevicePanel
+                    disabled={Boolean(disabled)}
+                    onClose={() => setConnectingDevice(false)}
+                    store={store}
+                />
+            ) : null}
+            {creating ? (
+                <InstanceCreate
+                    disabled={Boolean(disabled)}
+                    onCancel={() => setCreating(false)}
+                    onCreated={(enrollment) => {
+                        setCreating(false);
+                        setCreateNotice(enrollment ?? "Instance created successfully.");
+                    }}
+                    store={store}
+                />
+            ) : null}
+            {createNotice === undefined ? null : (
+                <div className="card notice explorer-enrollment-notice" role="status">
+                    <div className="explorer-section-bar">
+                        <strong>Instance enrollment</strong>
+                        <div className="explorer-action-row">
+                            <button
+                                className="explorer-link-btn"
+                                onClick={() => {
+                                    const command = createNotice.split("\n", 1)[0] ?? createNotice;
+                                    void copyToClipboard(command).then((ok) => {
+                                        if (ok) setCopiedEnrollment(true);
+                                    });
+                                }}
+                                type="button"
+                            >
+                                {copiedEnrollment ? "Copied" : "Copy command"}
+                            </button>
+                            <button
+                                className="explorer-link-btn"
+                                onClick={() => {
+                                    setCreateNotice(undefined);
+                                    setCopiedEnrollment(false);
+                                }}
+                                type="button"
+                            >
+                                Dismiss
+                            </button>
+                        </div>
+                    </div>
+                    <pre>
+                        <code>{createNotice}</code>
+                    </pre>
+                </div>
+            )}
 
             {state.error ? (
                 <div className="explorer-banner deny" role="alert">
@@ -324,17 +506,17 @@ export function ExplorerPage({
                             <DiffList
                                 items={diffResult.onlyLeft}
                                 label={`Only left (${diffResult.onlyLeft.length})`}
-                                onPick={(p) => void explorer.select(p)}
+                                onPick={(p) => selectPath(p)}
                             />
                             <DiffList
                                 items={diffResult.onlyRight}
                                 label={`Only right (${diffResult.onlyRight.length})`}
-                                onPick={(p) => void explorer.select(p)}
+                                onPick={(p) => selectPath(p)}
                             />
                             <DiffList
                                 items={diffResult.common}
                                 label={`Common (${diffResult.common.length})`}
-                                onPick={(p) => void explorer.select(p)}
+                                onPick={(p) => selectPath(p)}
                             />
                         </div>
                     ) : null}
@@ -357,9 +539,9 @@ export function ExplorerPage({
                             forceExpand={state.filter !== "all" || state.query.trim().length > 0}
                             onSelect={(path) => {
                                 setExplainMethod(undefined);
-                                void explorer.select(path);
+                                selectPath(path);
                             }}
-                            root={state.filteredRoot}
+                            root={treeRoot}
                             selectedPath={state.selectedPath}
                         />
                     </div>
@@ -376,9 +558,14 @@ export function ExplorerPage({
                             <div className="explorer-inspector-body">
                                 <div className="explorer-inspector-title-bar">
                                     <div>
-                                        <h2 className="explorer-object-path">
-                                            {state.space.label}
-                                        </h2>
+                                        <div className="explorer-object-path">
+                                            {mode === "overview" ||
+                                            (mode === undefined && state.space.kind === "root")
+                                                ? "Overview"
+                                                : mode === "instances"
+                                                  ? "Instances"
+                                                  : state.space.label}
+                                        </div>
                                         <p className="explorer-muted">
                                             {state.root.totalCount} objects ·{" "}
                                             {state.root.errorCount} issues ·{" "}
@@ -401,103 +588,246 @@ export function ExplorerPage({
                                         (i) => i.snapshot.status === "ready",
                                     ).length;
                                     const alerts = ov ? overviewAlerts(ov) : [];
+                                    const calls = ov ? overviewToolCalls(ov) : [];
+                                    const pendingApprovals = new Map<string, number>(
+                                        (ov?.instances ?? []).map((instance) => [
+                                            String(instance.name),
+                                            instance.pendingApprovals,
+                                        ]),
+                                    );
                                     return (
-                                        <div className="explorer-summary-strip">
-                                            <div className="explorer-summary-item">
-                                                <span className="explorer-summary-label">
-                                                    Health
-                                                </span>
-                                                <span className="explorer-summary-value">
-                                                    {ov?.health ?? "unknown"}
-                                                </span>
-                                            </div>
-                                            <div className="explorer-summary-item">
-                                                <span className="explorer-summary-label">
-                                                    Instances
-                                                </span>
-                                                <span className="explorer-summary-value">
-                                                    {readyCount} / {instancesState.instances.length}{" "}
-                                                    ready
-                                                </span>
-                                            </div>
-                                            <div className="explorer-summary-item">
-                                                <span className="explorer-summary-label">
-                                                    Alerts
-                                                </span>
-                                                <span className="explorer-summary-value">
-                                                    {alerts.length}
-                                                </span>
-                                            </div>
-                                            <div className="explorer-summary-item">
-                                                <span className="explorer-summary-label">
-                                                    Quick Jump
-                                                </span>
-                                                <div className="explorer-action-row">
-                                                    <button
-                                                        className="explorer-link-btn"
-                                                        onClick={() =>
-                                                            void explorer.select(
-                                                                "/control/overview",
-                                                            )
-                                                        }
-                                                        type="button"
-                                                    >
-                                                        Overview →
-                                                    </button>
-                                                    <button
-                                                        className="explorer-link-btn"
-                                                        onClick={() =>
-                                                            void explorer.select("/instances")
-                                                        }
-                                                        type="button"
-                                                    >
-                                                        Instances →
-                                                    </button>
-                                                    <button
-                                                        className="explorer-link-btn"
-                                                        onClick={() =>
-                                                            void explorer.select("/config")
-                                                        }
-                                                        type="button"
-                                                    >
-                                                        Config →
-                                                    </button>
-                                                    <button
-                                                        className="explorer-link-btn"
-                                                        onClick={() =>
-                                                            void explorer.select("/extensions")
-                                                        }
-                                                        type="button"
-                                                    >
-                                                        Extensions →
-                                                    </button>
+                                        <>
+                                            <div className="explorer-summary-strip">
+                                                <div className="explorer-summary-item">
+                                                    <span className="explorer-summary-label">
+                                                        Health
+                                                    </span>
+                                                    <span className="explorer-summary-value">
+                                                        {ov?.health ?? "unknown"}
+                                                    </span>
+                                                </div>
+                                                <div className="explorer-summary-item">
+                                                    <span className="explorer-summary-label">
+                                                        Instances
+                                                    </span>
+                                                    <span className="explorer-summary-value">
+                                                        {readyCount} /{" "}
+                                                        {instancesState.instances.length} ready
+                                                    </span>
+                                                </div>
+                                                <div className="explorer-summary-item">
+                                                    <span className="explorer-summary-label">
+                                                        Pending approvals
+                                                    </span>
+                                                    <span className="explorer-summary-value">
+                                                        {ov?.counts.pendingApprovals ?? 0}
+                                                    </span>
+                                                </div>
+                                                <div className="explorer-summary-item">
+                                                    <span className="explorer-summary-label">
+                                                        Alerts
+                                                    </span>
+                                                    <span className="explorer-summary-value">
+                                                        {alerts.length}
+                                                    </span>
                                                 </div>
                                             </div>
-                                        </div>
+                                            <SystemResources
+                                                system={ov?.controller.system}
+                                                uptimeSeconds={ov?.controller.uptimeSeconds}
+                                            />
+                                            <div className="explorer-dashboard-actions">
+                                                <button
+                                                    className="explorer-btn primary"
+                                                    onClick={() => selectPath("/instances")}
+                                                    type="button"
+                                                >
+                                                    Manage instances
+                                                </button>
+                                                <button
+                                                    className="explorer-btn"
+                                                    onClick={() => selectPath("/extensions")}
+                                                    type="button"
+                                                >
+                                                    Manage extensions
+                                                </button>
+                                                <a className="explorer-btn" href="#/audit">
+                                                    Open audit
+                                                </a>
+                                            </div>
+                                            {alerts.length > 0 ? (
+                                                <section className="explorer-flat-section">
+                                                    <div className="explorer-section-bar">
+                                                        <h3 className="explorer-section-heading">
+                                                            Active alerts
+                                                        </h3>
+                                                        <span className="explorer-muted">
+                                                            {alerts.length} active
+                                                        </span>
+                                                    </div>
+                                                    <div className="explorer-alert-list">
+                                                        {alerts.map((alert) => (
+                                                            <a
+                                                                className={`explorer-banner ${alert.severity === "critical" ? "deny" : "warn"}`}
+                                                                href={overviewAlertRoute(
+                                                                    alert.kind,
+                                                                )}
+                                                                key={alert.id}
+                                                            >
+                                                                <strong>{alert.title}</strong>
+                                                                <span>{alert.detail}</span>
+                                                            </a>
+                                                        ))}
+                                                    </div>
+                                                </section>
+                                            ) : null}
+                                            <div className="explorer-dashboard-grid">
+                                                <section className="explorer-flat-section">
+                                                    <div className="explorer-section-bar">
+                                                        <a
+                                                            className="explorer-section-heading explorer-section-link"
+                                                            href="#/audit"
+                                                        >
+                                                            Recent tool calls
+                                                        </a>
+                                                        <a
+                                                            className="explorer-link-btn"
+                                                            href="#/audit"
+                                                        >
+                                                            Audit →
+                                                        </a>
+                                                    </div>
+                                                    {calls.length === 0 ? (
+                                                        <p className="explorer-empty-hint">
+                                                            No recent activity.
+                                                        </p>
+                                                    ) : (
+                                                        <div className="explorer-compact-list">
+                                                            {calls.map((call) => (
+                                                                <a
+                                                                    className="explorer-compact-row explorer-compact-link"
+                                                                    href={`#/audit/instance/${encodeURIComponent(call.instance)}/call/${encodeURIComponent(call.callId)}`}
+                                                                    key={call.callId}
+                                                                >
+                                                                    <span>
+                                                                        <span className="explorer-muted">
+                                                                            {Format.relativeTime(
+                                                                                call.completedAt ??
+                                                                                    call.startedAt,
+                                                                                now,
+                                                                            )}
+                                                                        </span>{" "}
+                                                                        <strong>
+                                                                            {call.instance}
+                                                                        </strong>{" "}
+                                                                        {call.toolName}
+                                                                    </span>
+                                                                    <span className="explorer-tag neutral">
+                                                                        {call.status}
+                                                                    </span>
+                                                                </a>
+                                                            ))}
+                                                        </div>
+                                                    )}
+                                                </section>
+                                                {mode === "instances" ? null : (
+                                                    <section className="explorer-flat-section">
+                                                        <div className="explorer-section-bar">
+                                                            <h3 className="explorer-section-heading">
+                                                                Instances
+                                                            </h3>
+                                                            <button
+                                                                className="explorer-link-btn"
+                                                                onClick={() =>
+                                                                    selectPath("/instances")
+                                                                }
+                                                                type="button"
+                                                            >
+                                                                All →
+                                                            </button>
+                                                        </div>
+                                                        {instancesState.instances.length === 0 ? (
+                                                            <p className="explorer-empty-hint">
+                                                                No instances configured yet.
+                                                            </p>
+                                                        ) : (
+                                                            <div className="explorer-compact-list">
+                                                                {instancesState.instances
+                                                                    .slice(0, 6)
+                                                                    .map((instance) => (
+                                                                        <button
+                                                                            className="explorer-compact-row explorer-compact-link"
+                                                                            key={instance.name}
+                                                                            onClick={() =>
+                                                                                selectPath(
+                                                                                    `/instances/${instance.name}`,
+                                                                                )
+                                                                            }
+                                                                            type="button"
+                                                                        >
+                                                                            <span>
+                                                                                <strong>
+                                                                                    {instance.name}
+                                                                                </strong>{" "}
+                                                                                <span className="explorer-muted">
+                                                                                    {
+                                                                                        instance
+                                                                                            .snapshot
+                                                                                            .status
+                                                                                    }{" "}
+                                                                                    ·{" "}
+                                                                                    {
+                                                                                        instance
+                                                                                            .snapshot
+                                                                                            .connectionState
+                                                                                    }
+                                                                                </span>
+                                                                                {(pendingApprovals.get(
+                                                                                    instance.name,
+                                                                                ) ?? 0) > 0 ? (
+                                                                                    <span className="summary-pending-pill">
+                                                                                        {pendingApprovals.get(
+                                                                                            instance.name,
+                                                                                        )}{" "}
+                                                                                        pending
+                                                                                    </span>
+                                                                                ) : null}
+                                                                            </span>
+                                                                            <ChevronRightIcon
+                                                                                size={16}
+                                                                            />
+                                                                        </button>
+                                                                    ))}
+                                                            </div>
+                                                        )}
+                                                    </section>
+                                                )}
+                                            </div>
+                                        </>
                                     );
                                 })()}
                                 <ChildrenTable
                                     nodes={state.root.children}
-                                    onSelect={(p) => void explorer.select(p)}
+                                    onSelect={(p) => selectPath(p)}
                                 />
                             </div>
                         ) : !header && !isInstanceFolder ? (
                             <div className="explorer-inspector-body">
                                 <Breadcrumbs
                                     crumbs={breadcrumbs}
-                                    onBack={() => void explorer.select(undefined)}
-                                    onSelect={(p) => void explorer.select(p)}
+                                    onBack={() => selectPath(undefined)}
+                                    onSelect={(p) => selectPath(p)}
                                     rootLabel={state.space.label}
                                 />
                                 <div className="explorer-inspector-title-bar">
-                                    <h2 className="explorer-object-path">{selectedNode.path}</h2>
+                                    <div className="explorer-object-path">{selectedNode.path}</div>
                                     <span className="explorer-tag neutral">
                                         {selectedNode.totalCount} objects
                                     </span>
                                 </div>
                                 <ChildrenTable
                                     nodes={selectedNode.children}
-                                    onSelect={(p) => void explorer.select(p)}
+                                    onSelect={(p) => selectPath(p)}
                                 />
                             </div>
                         ) : (
@@ -505,8 +835,8 @@ export function ExplorerPage({
                                 <header className="explorer-inspector-head">
                                     <Breadcrumbs
                                         crumbs={breadcrumbs}
-                                        onBack={() => void explorer.select(undefined)}
-                                        onSelect={(p) => void explorer.select(p)}
+                                        onBack={() => selectPath(undefined)}
+                                        onSelect={(p) => selectPath(p)}
                                         rootLabel={state.space.label}
                                     />
                                     <div className="explorer-inspector-title-bar">
@@ -515,13 +845,19 @@ export function ExplorerPage({
                                                 className={`explorer-dot lg ${header?.status ?? (selectedNode.errorCount > 0 ? "error" : "active")}`}
                                             />
                                             <div>
-                                                <h2 className="explorer-object-path">
-                                                    {header?.path ?? selectedNode.path}
-                                                </h2>
+                                                <div className="explorer-object-path">
+                                                    {selectedNode.path === "/instances"
+                                                        ? "Instances"
+                                                        : (header?.path ?? selectedNode.path)}
+                                                </div>
                                                 <div className="explorer-inspector-meta">
                                                     {header ? (
                                                         <>
-                                                            <span>{header.definitionId}</span>
+                                                            <span title={header.definitionId}>
+                                                                {formatDefinitionId(
+                                                                    header.definitionId,
+                                                                )}
+                                                            </span>
                                                             <span>·</span>
                                                             <span>rev {header.revision}</span>
                                                             <button
@@ -544,9 +880,7 @@ export function ExplorerPage({
                                                         <button
                                                             className="explorer-tonal-btn sm"
                                                             key={link.path}
-                                                            onClick={() =>
-                                                                void explorer.select(link.path)
-                                                            }
+                                                            onClick={() => selectPath(link.path)}
                                                             type="button"
                                                         >
                                                             {link.label} →
@@ -585,6 +919,7 @@ export function ExplorerPage({
                                     </div>
                                     <nav className="explorer-tabs" role="tablist">
                                         <button
+                                            aria-controls="explorer-inspector-panel"
                                             aria-selected={tab === "overview"}
                                             className={`explorer-tab${tab === "overview" ? " active" : ""}`}
                                             onClick={() => setTab("overview")}
@@ -595,6 +930,7 @@ export function ExplorerPage({
                                         </button>
                                         {hasConfig ? (
                                             <button
+                                                aria-controls="explorer-inspector-panel"
                                                 aria-selected={tab === "config"}
                                                 className={`explorer-tab${tab === "config" ? " active" : ""}`}
                                                 onClick={() => setTab("config")}
@@ -606,6 +942,7 @@ export function ExplorerPage({
                                         ) : null}
                                         {hasStreamTab && !isStream ? (
                                             <button
+                                                aria-controls="explorer-inspector-panel"
                                                 aria-selected={tab === "stream"}
                                                 className={`explorer-tab${tab === "stream" ? " active" : ""}`}
                                                 onClick={() => setTab("stream")}
@@ -621,6 +958,7 @@ export function ExplorerPage({
                                         {header ? (
                                             <>
                                                 <button
+                                                    aria-controls="explorer-inspector-panel"
                                                     aria-selected={tab === "methods"}
                                                     className={`explorer-tab${tab === "methods" ? " active" : ""}`}
                                                     onClick={() => setTab("methods")}
@@ -630,6 +968,7 @@ export function ExplorerPage({
                                                     Methods ({methods.length})
                                                 </button>
                                                 <button
+                                                    aria-controls="explorer-inspector-panel"
                                                     aria-selected={tab === "access"}
                                                     className={`explorer-tab${tab === "access" ? " active" : ""}`}
                                                     onClick={() => setTab("access")}
@@ -643,7 +982,11 @@ export function ExplorerPage({
                                     </nav>
                                 </header>
 
-                                <div className="explorer-inspector-body">
+                                <div
+                                    className="explorer-inspector-body"
+                                    id="explorer-inspector-panel"
+                                    role="tabpanel"
+                                >
                                     {state.detailLoading ? (
                                         <p className="explorer-muted">Loading object details…</p>
                                     ) : null}
@@ -690,6 +1033,10 @@ export function ExplorerPage({
                                                 disabled,
                                                 explain: (p, m, as) => explorer.explain(p, m, as),
                                                 explainMethod,
+                                                initialInstanceTab:
+                                                    instanceView === "connections"
+                                                        ? "connections"
+                                                        : undefined,
                                                 invoke: (p, m, input, ws) =>
                                                     explorer.invoke(p, m, input, ws),
                                                 navigate: (p, opts) => {
@@ -697,12 +1044,14 @@ export function ExplorerPage({
                                                         jumpExplain(p, opts.explainMethod);
                                                     } else {
                                                         setExplainMethod(undefined);
-                                                        void explorer.select(p);
+                                                        selectPath(p);
                                                     }
                                                 },
                                                 node: selectedNode,
                                                 refresh: () => explorer.refresh(),
+                                                root: state.root,
                                                 spaces: state.spaces,
+                                                store,
                                                 stateError: state.stateError,
                                                 stateSnapshot: state.stateSnapshot,
                                                 stream: {
@@ -980,7 +1329,13 @@ function ChildrenTable({
                             <tr
                                 className="explorer-table-clickable"
                                 key={child.path}
+                                onKeyDown={(event) => {
+                                    if (event.key !== "Enter" && event.key !== " ") return;
+                                    event.preventDefault();
+                                    onSelect(child.path);
+                                }}
                                 onClick={() => onSelect(child.path)}
+                                tabIndex={0}
                             >
                                 <td>
                                     <div className="explorer-cell-stack">

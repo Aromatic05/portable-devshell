@@ -8,6 +8,7 @@ interface SchemaProp {
     readonly enum?: readonly JsonValue[];
     readonly items?: SchemaProp;
     readonly properties?: Readonly<Record<string, SchemaProp>>;
+    readonly readOnly?: boolean;
     readonly type?: string | readonly string[];
 }
 
@@ -55,6 +56,31 @@ const LABEL_OVERRIDES: Readonly<Record<string, string>> = {
     ssh: "SSH Connection",
     wsl: "WSL",
 };
+
+const FIELD_HINTS: Readonly<Record<string, string>> = {
+    effectiveMode: "Computed from current mode and control policy.",
+    remote: "Allowed remote host patterns (* allows any).",
+};
+
+function isComputedReadOnlyField(name: string, prop?: SchemaProp): boolean {
+    if (prop?.readOnly === true) return true;
+    return name === "effectiveMode" || /^effective[A-Z]/u.test(name);
+}
+
+function ConfigChevron() {
+    return (
+        <svg aria-hidden="true" className="explorer-chevron-svg" viewBox="0 0 16 16">
+            <path
+                d="M6 3.5 10.5 8 6 12.5"
+                fill="none"
+                stroke="currentColor"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="1.6"
+            />
+        </svg>
+    );
+}
 
 function humanizeKey(key: string): string {
     if (LABEL_OVERRIDES[key]) return LABEL_OVERRIDES[key];
@@ -463,6 +489,44 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
     }
 
     if (ctx.stateSnapshot === undefined && Object.keys(draft).length === 0) {
+        if (ctx.node.header?.kind === "collection") {
+            const children = ctx.node.children.filter((c) => !c.path.endsWith("/events"));
+            return (
+                <div className="explorer-overview-stack">
+                    {children.length > 0 ? (
+                        <div className="explorer-cap-pills">
+                            {children.map((child) => (
+                                <button
+                                    className="explorer-cap-pill"
+                                    key={child.path}
+                                    onClick={() => ctx.navigate(child.path)}
+                                    type="button"
+                                >
+                                    <span>{child.name}</span>
+                                    <span className="explorer-muted">→</span>
+                                </button>
+                            ))}
+                        </div>
+                    ) : (
+                        <div className="explorer-banner warn">
+                            <span>
+                                No individual configuration entries are stored under{" "}
+                                <code>{ctx.node.path}</code> yet.
+                            </span>
+                            {ctx.node.path === "/config/extensions" ? (
+                                <button
+                                    className="explorer-tonal-btn sm"
+                                    onClick={() => ctx.navigate("/extensions")}
+                                    type="button"
+                                >
+                                    Manage Extensions →
+                                </button>
+                            ) : null}
+                        </div>
+                    )}
+                </div>
+            );
+        }
         return <p className="explorer-empty-hint">Loading configuration…</p>;
     }
 
@@ -547,44 +611,63 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
         const baseVal = getAtPath(base, fieldPath);
         const isDirty = JSON.stringify(baseVal) !== JSON.stringify(val);
         const dirtyClass = isDirty ? " is-dirty" : "";
+        const hint = prop?.description ?? FIELD_HINTS[name];
 
-        if (kind === "boolean") {
+        if (isComputedReadOnlyField(name, prop)) {
             return (
-                <label className={`explorer-config-toggle${dirtyClass}`} key={fieldKey}>
-                    <input
-                        checked={Boolean(val)}
-                        disabled={readOnly}
-                        onChange={(e) => setAtPath(fieldPath, e.target.checked)}
-                        type="checkbox"
-                    />
-                    <span className="explorer-config-toggle-text">
+                <div className="explorer-config-field" key={fieldKey}>
+                    <span className="explorer-config-label">
                         <span className="explorer-config-label-title">{label}</span>
-                        {prop?.description ? (
-                            <span className="explorer-muted">{prop.description}</span>
-                        ) : null}
+                        {hint ? <span className="explorer-muted">{hint}</span> : null}
                     </span>
-                </label>
+                    <div className="explorer-config-readonly-value">
+                        <span className="explorer-mono">
+                            {val === undefined || val === null ? "—" : String(val)}
+                        </span>
+                        <span className="explorer-tag neutral">Computed</span>
+                    </div>
+                </div>
             );
         }
 
-        if (kind === "array" && isStringArrayField(prop, val)) {
+        if (kind === "boolean") {
             return (
                 <div className={`explorer-config-field${dirtyClass}`} key={fieldKey}>
                     <span className="explorer-config-label">
                         <span className="explorer-config-label-title">{label}</span>
-                        {prop?.description ? (
-                            <span className="explorer-muted">{prop.description}</span>
-                        ) : null}
+                        {hint ? <span className="explorer-muted">{hint}</span> : null}
+                    </span>
+                    <label className="explorer-config-switch-row">
+                        <input
+                            checked={Boolean(val)}
+                            disabled={readOnly}
+                            onChange={(e) => setAtPath(fieldPath, e.target.checked)}
+                            type="checkbox"
+                        />
+                        <span>{val ? "Enabled" : "Disabled"}</span>
+                    </label>
+                </div>
+            );
+        }
+
+        if (kind === "array" && isStringArrayField(prop, val)) {
+            const items = Array.isArray(val) ? val.map((v) => String(v)) : [];
+            const wideClass = items.length > 0 || name === "remote" ? " wide" : "";
+            return (
+                <div className={`explorer-config-field${wideClass}${dirtyClass}`} key={fieldKey}>
+                    <span className="explorer-config-label">
+                        <span className="explorer-config-label-title">{label}</span>
+                        {hint ? <span className="explorer-muted">{hint}</span> : null}
                     </span>
                     <StringListFieldInput
                         disabled={readOnly}
-                        onChange={(items) => setAtPath(fieldPath, [...items])}
+                        onChange={(nextItems) => setAtPath(fieldPath, [...nextItems])}
                         placeholder={
                             name === "env"
                                 ? "Add KEY=VALUE and press Enter"
                                 : `Add ${label.toLowerCase()} item and press Enter`
                         }
-                        values={Array.isArray(val) ? val.map((v) => String(v)) : []}
+                        values={items}
                     />
                 </div>
             );
@@ -598,12 +681,10 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                 }
             }
             return (
-                <div className={`explorer-config-field${dirtyClass}`} key={fieldKey}>
+                <div className={`explorer-config-field wide${dirtyClass}`} key={fieldKey}>
                     <span className="explorer-config-label">
                         <span className="explorer-config-label-title">{label}</span>
-                        {prop?.description ? (
-                            <span className="explorer-muted">{prop.description}</span>
-                        ) : null}
+                        {hint ? <span className="explorer-muted">{hint}</span> : null}
                     </span>
                     <KeyValueFieldInput
                         disabled={readOnly}
@@ -618,9 +699,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
             <label className={`explorer-config-field${dirtyClass}`} key={fieldKey}>
                 <span className="explorer-config-label">
                     <span className="explorer-config-label-title">{label}</span>
-                    {prop?.description ? (
-                        <span className="explorer-muted">{prop.description}</span>
-                    ) : null}
+                    {hint ? <span className="explorer-muted">{hint}</span> : null}
                 </span>
                 {enumVals && enumVals.length > 0 ? (
                     <select
@@ -678,7 +757,7 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
         obj: Readonly<Record<string, JsonValue>>,
         props: Readonly<Record<string, SchemaProp>>,
         prefix: readonly string[],
-        expandSingleChild = true,
+        depth = 1,
     ) => {
         const fieldNames = Array.from(new Set([...Object.keys(obj), ...Object.keys(props)])).sort();
         const scalars: string[] = [];
@@ -702,9 +781,9 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                     const subProps = props[name]?.properties ?? {};
                     const subPath = [...prefix, name];
                     const fieldCount = countNestedFields(subObj, props[name]);
-                    if (expandSingleChild && scalars.length === 0 && groups.length === 1) {
+                    if (depth >= 1) {
                         return (
-                            <div className="explorer-config-subblock" key={subPath.join(".")}>
+                            <div className="explorer-config-nested-section" key={subPath.join(".")}>
                                 <div className="explorer-config-subhead">
                                     <span className="explorer-config-subhead-title">
                                         {humanizeKey(name)}
@@ -713,20 +792,23 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                                         {fieldCount} setting{fieldCount === 1 ? "" : "s"}
                                     </span>
                                 </div>
-                                {renderNestedFields(subObj, subProps, subPath, false)}
+                                {renderNestedFields(subObj, subProps, subPath, depth + 1)}
                             </div>
                         );
                     }
                     return (
                         <details className="explorer-config-group" key={subPath.join(".")}>
                             <summary className="explorer-config-group-title">
-                                <span>{humanizeKey(name)}</span>
+                                <span className="explorer-config-summary-left">
+                                    <ConfigChevron />
+                                    <span>{humanizeKey(name)}</span>
+                                </span>
                                 <span className="explorer-config-group-meta">
                                     {fieldCount} setting{fieldCount === 1 ? "" : "s"}
                                 </span>
                             </summary>
                             <div className="explorer-config-group-body">
-                                {renderNestedFields(subObj, subProps, subPath, true)}
+                                {renderNestedFields(subObj, subProps, subPath, depth + 1)}
                             </div>
                         </details>
                     );
@@ -764,20 +846,23 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                                         {fieldCount} setting{fieldCount === 1 ? "" : "s"}
                                     </span>
                                 </div>
-                                {renderNestedFields(subObj, subProps, [k], true)}
+                                {renderNestedFields(subObj, subProps, [k], 1)}
                             </div>
                         );
                     }
                     return (
                         <details className="explorer-config-group" key={k}>
                             <summary className="explorer-config-group-title">
-                                <span>{humanizeKey(k)}</span>
+                                <span className="explorer-config-summary-left">
+                                    <ConfigChevron />
+                                    <span>{humanizeKey(k)}</span>
+                                </span>
                                 <span className="explorer-config-group-meta">
                                     {fieldCount} setting{fieldCount === 1 ? "" : "s"}
                                 </span>
                             </summary>
                             <div className="explorer-config-group-body">
-                                {renderNestedFields(subObj, subProps, [k], true)}
+                                {renderNestedFields(subObj, subProps, [k], 1)}
                             </div>
                         </details>
                     );
@@ -934,14 +1019,21 @@ export function ConfigEditorView({ ctx }: { ctx: ExplorerNodeContext }) {
                             open={isOpen}
                         >
                             <summary className="explorer-config-tier-summary">
-                                <div className="explorer-config-tier-summary-text">
-                                    <span className="explorer-config-tier-title">{def.title}</span>
-                                    <span className="explorer-config-tier-desc">
-                                        {def.description}
+                                <span className="explorer-config-summary-left">
+                                    <ConfigChevron />
+                                    <span className="explorer-config-tier-summary-text">
+                                        <span className="explorer-config-tier-title">
+                                            {def.title}
+                                        </span>
+                                        <span className="explorer-config-tier-desc">
+                                            {def.description}
+                                        </span>
                                     </span>
-                                </div>
-                                <span className="explorer-tag neutral">
-                                    {def.tier === "advanced" ? "Advanced" : `${keys.length} items`}
+                                </span>
+                                <span className="explorer-config-summary-right">
+                                    <span className="explorer-tag neutral">
+                                        {keys.length} {keys.length === 1 ? "group" : "groups"}
+                                    </span>
                                 </span>
                             </summary>
                             <div className="explorer-config-card">{renderKeyList(keys, false)}</div>
@@ -1016,16 +1108,14 @@ function StringListFieldInput({
                     type="text"
                     value={draftItem}
                 />
-                {draftItem.trim() ? (
-                    <button
-                        className="explorer-tonal-btn"
-                        disabled={disabled}
-                        onClick={() => commitItem(draftItem)}
-                        type="button"
-                    >
-                        Add
-                    </button>
-                ) : null}
+                <button
+                    className="explorer-tonal-btn"
+                    disabled={disabled || !draftItem.trim()}
+                    onClick={() => commitItem(draftItem)}
+                    type="button"
+                >
+                    + Add
+                </button>
             </div>
         </div>
     );
@@ -1108,16 +1198,14 @@ function KeyValueFieldInput({
                     type="text"
                     value={newVal}
                 />
-                {newKey.trim() ? (
-                    <button
-                        className="explorer-tonal-btn"
-                        disabled={disabled}
-                        onClick={addPair}
-                        type="button"
-                    >
-                        Add
-                    </button>
-                ) : null}
+                <button
+                    className="explorer-tonal-btn"
+                    disabled={disabled || !newKey.trim()}
+                    onClick={addPair}
+                    type="button"
+                >
+                    + Add
+                </button>
             </div>
         </div>
     );

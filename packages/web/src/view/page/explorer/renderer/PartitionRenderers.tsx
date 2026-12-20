@@ -6,6 +6,8 @@ import { useDomainSnapshot, useWebDomains } from "../../../../app/domain/Context
 import { webRouteHref } from "../../../../app/Route.js";
 import { overviewAlerts } from "../../../ReadModel.js";
 import type { ExplorerNodeContext } from "./Registry.js";
+import type { ExplorerTreeNode } from "../model/Tree.js";
+import { configInstances } from "../../ConfigDraft.js";
 
 function str(v: unknown, fallback = "—"): string {
     if (typeof v === "string" && v.length > 0) return v;
@@ -433,6 +435,7 @@ export function ControlServerView({ ctx }: { ctx: ExplorerNodeContext }) {
 export function InstancesListView({ ctx }: { ctx: ExplorerNodeContext }) {
     const domains = useWebDomains();
     const { instances } = useDomainSnapshot(domains.instances);
+    const config = useDomainSnapshot(domains.config);
     const [busyKey, setBusyKey] = useState<string | undefined>(undefined);
     const [err, setErr] = useState<string | undefined>(undefined);
     const [notice, setNotice] = useState<string | undefined>(undefined);
@@ -445,6 +448,9 @@ export function InstancesListView({ ctx }: { ctx: ExplorerNodeContext }) {
     const isIssue = (status: string) =>
         status !== "ready" && status !== "stopped" && status !== "starting";
     const issues = instances.filter((i) => isIssue(i.snapshot.status)).length;
+    const enabledByName = new Map(
+        configInstances(config.view).map((item) => [item.name, item.enabled]),
+    );
 
     const filtered = useMemo(() => {
         const q = query.trim().toLowerCase();
@@ -467,6 +473,41 @@ export function InstancesListView({ ctx }: { ctx: ExplorerNodeContext }) {
             await runInstanceProcess(domains, name, op);
             const verb = op === "start" ? "Started" : op === "stop" ? "Stopped" : "Restarted";
             setNotice(`${verb} ${name}.`);
+            await ctx.refresh();
+        } catch (e) {
+            setErr(e instanceof Error ? e.message : String(e));
+        } finally {
+            setBusyKey(undefined);
+        }
+    };
+
+    const setEnabled = async (name: string, enabled: boolean) => {
+        setBusyKey(`${name}:${enabled ? "enable" : "disable"}`);
+        setErr(undefined);
+        try {
+            if (!(await ctx.store.setInstanceEnabled(name, enabled))) {
+                setErr(
+                    ctx.store.state.error ??
+                        `${name} could not be ${enabled ? "enabled" : "disabled"}.`,
+                );
+                return;
+            }
+            await ctx.refresh();
+        } catch (e) {
+            setErr(e instanceof Error ? e.message : String(e));
+        } finally {
+            setBusyKey(undefined);
+        }
+    };
+
+    const remove = async (name: string) => {
+        setBusyKey(`${name}:delete`);
+        setErr(undefined);
+        try {
+            if (!(await ctx.store.deleteInstance(name))) {
+                setErr(ctx.store.state.error ?? `${name} could not be deleted.`);
+                return;
+            }
             await ctx.refresh();
         } catch (e) {
             setErr(e instanceof Error ? e.message : String(e));
@@ -629,6 +670,37 @@ export function InstancesListView({ ctx }: { ctx: ExplorerNodeContext }) {
                                             >
                                                 Config
                                             </button>
+                                            {enabledByName.get(inst.name) === true ? (
+                                                <InlineConfirmButton
+                                                    busyLabel="Disabling…"
+                                                    confirmLabel="Confirm Disable"
+                                                    disabled={busyKey !== undefined || ctx.disabled}
+                                                    isBusy={busyKey === `${inst.name}:disable`}
+                                                    label="Disable"
+                                                    onConfirm={() =>
+                                                        void setEnabled(inst.name, false)
+                                                    }
+                                                />
+                                            ) : enabledByName.get(inst.name) === false ? (
+                                                <button
+                                                    className="explorer-tonal-btn sm"
+                                                    disabled={busyKey !== undefined || ctx.disabled}
+                                                    onClick={() => void setEnabled(inst.name, true)}
+                                                    type="button"
+                                                >
+                                                    {busyKey === `${inst.name}:enable`
+                                                        ? "Enabling…"
+                                                        : "Enable"}
+                                                </button>
+                                            ) : null}
+                                            <InlineConfirmButton
+                                                busyLabel="Deleting…"
+                                                confirmLabel="Confirm Delete"
+                                                disabled={busyKey !== undefined || ctx.disabled}
+                                                isBusy={busyKey === `${inst.name}:delete`}
+                                                label="Delete"
+                                                onConfirm={() => void remove(inst.name)}
+                                            />
                                         </div>
                                     </td>
                                 </tr>
@@ -868,28 +940,78 @@ function compactHash(value: string): string {
     return value.length > 30 ? `${value.slice(0, 16)}…${value.slice(-8)}` : value;
 }
 
+function findMountedExtensionCapabilities(
+    root: ExplorerTreeNode | undefined,
+    extId: string,
+): readonly { readonly label: string; readonly path: string; readonly scope: string }[] {
+    if (!root) return [];
+    const found: { label: string; path: string; scope: string }[] = [];
+    const seen = new Set<string>();
+    const walk = (node: ExplorerTreeNode) => {
+        const p = node.path;
+        if (p.startsWith(`/extensions/${extId}/capabilities/`) && node.header && !seen.has(p)) {
+            seen.add(p);
+            found.push({ label: node.name, path: p, scope: "Control" });
+        } else if (
+            /^\/instances\/[^/]+\/[^/]+$/u.test(p) &&
+            node.name === extId &&
+            node.header &&
+            !seen.has(p)
+        ) {
+            const inst = p.split("/")[2] ?? "";
+            seen.add(p);
+            found.push({ label: `${inst} / ${node.name}`, path: p, scope: "Instance" });
+        } else if (extId === "artifact" && p === "/artifacts" && node.header && !seen.has(p)) {
+            seen.add(p);
+            found.push({ label: "/artifacts", path: p, scope: "Control" });
+        }
+        for (const child of node.children) walk(child);
+    };
+    walk(root);
+    return found;
+}
+
 export function ExtensionDetailView({ ctx }: { ctx: ExplorerNodeContext }) {
     const [busy, setBusy] = useState<string | undefined>(undefined);
     const [err, setErr] = useState<string | undefined>(undefined);
     const [notice, setNotice] = useState<string | undefined>(undefined);
     const [copiedField, setCopiedField] = useState<string | undefined>(undefined);
+    const [cascadeDisable, setCascadeDisable] = useState(false);
+    const [purgeRemove, setPurgeRemove] = useState(false);
     const snap = Input.isRecord(ctx.stateSnapshot) ? ctx.stateSnapshot : undefined;
     const enabled = snap?.enabled !== false;
     const status = str(snap?.status, ctx.node.header?.status ?? "active");
     const configTarget = EXT_CONFIG_NAMES.has(ctx.node.name)
         ? `/config/${ctx.node.name}`
         : "/config/extensions";
+    const mountedCaps = useMemo(
+        () => findMountedExtensionCapabilities(ctx.root, ctx.node.name),
+        [ctx.root, ctx.node.name],
+    );
 
-    const act = async (method: "disable" | "enable" | "reload") => {
+    const act = async (method: "disable" | "enable" | "reload" | "remove") => {
         setBusy(method);
         setErr(undefined);
         setNotice(undefined);
         try {
-            await ctx.invoke(ctx.node.path, method, {});
+            const payload: JsonValue =
+                method === "disable" && cascadeDisable
+                    ? { cascade: true }
+                    : method === "remove" && purgeRemove
+                      ? { purge: true }
+                      : {};
+            await ctx.invoke(ctx.node.path, method, payload);
             const verb =
-                method === "enable" ? "Enabled" : method === "disable" ? "Disabled" : "Reloaded";
+                method === "enable"
+                    ? "Enabled"
+                    : method === "disable"
+                      ? "Disabled"
+                      : method === "remove"
+                        ? "Removed"
+                        : "Reloaded";
             setNotice(`${verb} ${ctx.node.name}.`);
             await ctx.refresh();
+            if (method === "remove") ctx.navigate("/extensions");
         } catch (e) {
             setErr(e instanceof Error ? e.message : String(e));
         } finally {
@@ -960,6 +1082,14 @@ export function ExtensionDetailView({ ctx }: { ctx: ExplorerNodeContext }) {
                 >
                     {busy === "reload" ? "Reloading…" : "Reload"}
                 </button>
+                <InlineConfirmButton
+                    busyLabel="Removing…"
+                    confirmLabel={purgeRemove ? "Confirm Remove + Purge" : "Confirm Remove"}
+                    disabled={busy !== undefined || ctx.disabled}
+                    isBusy={busy === "remove"}
+                    label="Remove"
+                    onConfirm={() => void act("remove")}
+                />
                 <button
                     className="explorer-link-btn"
                     onClick={() => ctx.navigate(configTarget)}
@@ -968,8 +1098,59 @@ export function ExtensionDetailView({ ctx }: { ctx: ExplorerNodeContext }) {
                     Edit Config →
                 </button>
             </div>
+            <div className="explorer-inline-form">
+                {enabled ? (
+                    <label className="explorer-config-switch-row">
+                        <input
+                            checked={cascadeDisable}
+                            onChange={(e) => setCascadeDisable(e.target.checked)}
+                            type="checkbox"
+                        />
+                        <span className="explorer-muted">Cascade disable dependents</span>
+                    </label>
+                ) : null}
+                <label className="explorer-config-switch-row">
+                    <input
+                        checked={purgeRemove}
+                        onChange={(e) => setPurgeRemove(e.target.checked)}
+                        type="checkbox"
+                    />
+                    <span className="explorer-muted">Purge data on remove</span>
+                </label>
+            </div>
             {err ? <div className="explorer-banner deny">{err}</div> : null}
             {notice ? <div className="explorer-banner allow">{notice}</div> : null}
+
+            <section className="explorer-section">
+                <div className="explorer-section-head">
+                    <h3>Mounted Capabilities</h3>
+                    <span className="explorer-muted">
+                        Extension lifecycle lives here; runtime operations live on mounted
+                        capability nodes.
+                    </span>
+                </div>
+                {mountedCaps.length === 0 ? (
+                    <p className="explorer-empty-hint">
+                        No runtime capability objects are currently mounted for {ctx.node.name}.
+                    </p>
+                ) : (
+                    <div className="explorer-cap-pills">
+                        {mountedCaps.map((cap) => (
+                            <button
+                                className="explorer-cap-pill"
+                                key={cap.path}
+                                onClick={() => ctx.navigate(cap.path)}
+                                title={`Open ${cap.path}`}
+                                type="button"
+                            >
+                                <span className="explorer-tag neutral">{cap.scope}</span>
+                                <span>{cap.label}</span>
+                                <span className="explorer-muted">→</span>
+                            </button>
+                        ))}
+                    </div>
+                )}
+            </section>
 
             {extraEntries.length > 0 ? (
                 <section className="explorer-section">

@@ -10,6 +10,9 @@ import {
 
 import { useDomainSnapshot, useWebDomains } from "../../../../app/domain/Context.js";
 import { webRouteHref } from "../../../../app/Route.js";
+import type { WebStore } from "../../../../state/Store.js";
+import { Connections } from "../../Connections.js";
+import { configInstances } from "../../ConfigDraft.js";
 import {
     ReverseDirectProbeDetails,
     ReverseLinkBadge,
@@ -46,8 +49,11 @@ export interface ExplorerNodeContext {
     readonly detail?: VisibleObjectSummary;
     readonly disabled?: boolean;
     readonly explainMethod?: string;
+    readonly initialInstanceTab?: "overview" | "connections";
     readonly node: ExplorerTreeNode;
+    readonly root?: ExplorerTreeNode;
     readonly spaces: readonly ExplorerSpaceOption[];
+    readonly store: WebStore;
     readonly stateError?: string;
     readonly stateSnapshot?: JsonValue;
     readonly stream: {
@@ -74,13 +80,22 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const overviewState = useDomainSnapshot(domains.overview);
     const instancesState = useDomainSnapshot(domains.instances);
     const artifactState = useDomainSnapshot(domains.artifact);
+    const configState = useDomainSnapshot(domains.config);
     const [busyId, setBusyId] = useState<string | undefined>(undefined);
     const [lifecycleBusy, setLifecycleBusy] = useState<"start" | "stop" | "restart" | undefined>(
         undefined,
     );
+    const [managementBusy, setManagementBusy] = useState<
+        "enable" | "disable" | "delete" | "refresh"
+    >();
+    const [detailTab, setDetailTab] = useState<"overview" | "connections">("overview");
     const [actionError, setActionError] = useState<string | undefined>(undefined);
 
     const instName = ctx.node.name;
+
+    useEffect(() => {
+        if (ctx.initialInstanceTab !== undefined) setDetailTab(ctx.initialInstanceTab);
+    }, [ctx.initialInstanceTab]);
     const overview = overviewState.overview;
     const overviewInst = overview?.instances.find((item) => item.name === instName);
     const listEntry = instancesState.instances.find((item) => item.name === instName);
@@ -97,6 +112,9 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
               .slice(0, 5)
         : [];
     const shares = artifactState.shares.filter((s) => s.source.instance === instName);
+    const enabled = configInstances(configState.view).find(
+        (item) => item.name === instName,
+    )?.enabled;
     const capabilities = ctx.node.children.filter((c) => !isSubsidiaryStreamNode(c));
     const selfManaged = snapshot?.reverse?.managementMode === "selfManaged";
     const isStopped = (snapshot?.status ?? ctx.node.header?.status) === "stopped";
@@ -146,8 +164,48 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
         }
     };
 
+    const runManagement = async (action: "enable" | "disable" | "delete" | "refresh") => {
+        setManagementBusy(action);
+        setActionError(undefined);
+        try {
+            const succeeded =
+                action === "enable"
+                    ? await ctx.store.setInstanceEnabled(instName, true)
+                    : action === "disable"
+                      ? await ctx.store.setInstanceEnabled(instName, false)
+                      : action === "delete"
+                        ? await ctx.store.deleteInstance(instName)
+                        : (await ctx.refresh(), true);
+            if (!succeeded) {
+                setActionError(ctx.store.state.error ?? `${instName} ${action} failed.`);
+                return;
+            }
+            await ctx.refresh();
+            if (action === "delete") ctx.navigate("/instances");
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setManagementBusy(undefined);
+        }
+    };
+
     return (
         <div className="explorer-overview-stack">
+            <h3 className="explorer-instance-title">{instName}</h3>
+            <nav aria-label="Instance sections" className="explorer-instance-sections">
+                <a href={webRouteHref({ page: "instances", instance: instName, view: "config" })}>
+                    Config
+                </a>
+                <a
+                    href={webRouteHref({
+                        page: "instances",
+                        instance: instName,
+                        view: "connections",
+                    })}
+                >
+                    Connections
+                </a>
+            </nav>
             <div className="explorer-summary-strip">
                 <div className="explorer-summary-cell">
                     <span className="explorer-summary-label">Status</span>
@@ -237,6 +295,75 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                     >
                         Edit Config →
                     </button>
+                    <button
+                        className="explorer-btn"
+                        disabled={ctx.disabled || managementBusy !== undefined}
+                        onClick={() => void runManagement("refresh")}
+                        type="button"
+                    >
+                        {managementBusy === "refresh" ? "Refreshing…" : "Refresh"}
+                    </button>
+                </div>
+            ) : null}
+
+            <div className="explorer-detail-tabs" role="tablist" aria-label="Instance details">
+                <button
+                    aria-selected={detailTab === "overview"}
+                    className={`explorer-tab${detailTab === "overview" ? " active" : ""}`}
+                    onClick={() => setDetailTab("overview")}
+                    role="tab"
+                    type="button"
+                >
+                    Overview
+                </button>
+                <button
+                    aria-selected={detailTab === "connections"}
+                    className={`explorer-tab${detailTab === "connections" ? " active" : ""}`}
+                    onClick={() => setDetailTab("connections")}
+                    role="tab"
+                    type="button"
+                >
+                    Connections
+                </button>
+            </div>
+
+            {detailTab === "connections" ? (
+                <Connections
+                    disabled={Boolean(ctx.disabled)}
+                    instance={instName}
+                    store={ctx.store}
+                />
+            ) : null}
+
+            {detailTab === "overview" && enabled !== undefined ? (
+                <div className="explorer-action-row">
+                    {enabled ? (
+                        <InlineConfirmButton
+                            className="explorer-tonal-btn sm danger"
+                            confirmLabel="Confirm Disable"
+                            disabled={ctx.disabled || managementBusy !== undefined}
+                            isBusy={managementBusy === "disable"}
+                            label="Disable"
+                            onConfirm={() => void runManagement("disable")}
+                        />
+                    ) : (
+                        <button
+                            className="explorer-tonal-btn sm"
+                            disabled={ctx.disabled || managementBusy !== undefined}
+                            onClick={() => void runManagement("enable")}
+                            type="button"
+                        >
+                            {managementBusy === "enable" ? "Enabling…" : "Enable"}
+                        </button>
+                    )}
+                    <InlineConfirmButton
+                        className="explorer-tonal-btn sm danger"
+                        confirmLabel="Confirm Delete"
+                        disabled={ctx.disabled || managementBusy !== undefined}
+                        isBusy={managementBusy === "delete"}
+                        label="Delete"
+                        onConfirm={() => void runManagement("delete")}
+                    />
                 </div>
             ) : null}
 
@@ -246,120 +373,134 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                 </div>
             ) : null}
 
-            {alerts.length > 0 ? (
-                <div className="explorer-flat-alerts">
-                    {alerts.map((a) => (
-                        <div
-                            className={`explorer-banner ${a.severity === "critical" ? "deny" : "warn"}`}
-                            key={a.id}
-                        >
-                            <strong>{a.title}</strong> — {a.detail}
+            {detailTab === "overview" ? (
+                <>
+                    {alerts.length > 0 ? (
+                        <div className="explorer-flat-alerts">
+                            {alerts.map((a) => (
+                                <div
+                                    className={`explorer-banner ${a.severity === "critical" ? "deny" : "warn"}`}
+                                    key={a.id}
+                                >
+                                    <strong>{a.title}</strong> — {a.detail}
+                                </div>
+                            ))}
                         </div>
-                    ))}
-                </div>
-            ) : null}
+                    ) : null}
 
-            {snapshot?.reverse?.lastProbe ? (
-                <section className="explorer-flat-section">
-                    <h3 className="explorer-section-heading">Reverse Link & Direct Probes</h3>
-                    <ReverseDirectProbeDetails probe={snapshot.reverse.lastProbe} />
-                </section>
-            ) : null}
+                    {snapshot?.reverse?.lastProbe ? (
+                        <section className="explorer-flat-section">
+                            <h3 className="explorer-section-heading">
+                                Reverse Link & Direct Probes
+                            </h3>
+                            <ReverseDirectProbeDetails probe={snapshot.reverse.lastProbe} />
+                        </section>
+                    ) : null}
 
-            <section className="explorer-flat-section">
-                <h3 className="explorer-section-heading">Mounted Capabilities</h3>
-                {capabilities.length === 0 ? (
-                    <p className="explorer-empty-hint">No capabilities mounted on this instance.</p>
-                ) : (
-                    <div className="explorer-cap-groups">
-                        {capabilityGroups.map((group) => (
-                            <div className="explorer-cap-group" key={group.title}>
-                                <span className="explorer-cap-group-label">{group.title}</span>
-                                <div className="explorer-cap-pills">
-                                    {group.items.map((cap) => (
-                                        <button
-                                            className="explorer-cap-pill"
-                                            key={cap.path}
-                                            onClick={() => ctx.navigate(cap.path)}
-                                            type="button"
-                                        >
+                    <section className="explorer-flat-section">
+                        <h3 className="explorer-section-heading">Mounted Capabilities</h3>
+                        {capabilities.length === 0 ? (
+                            <p className="explorer-empty-hint">
+                                No capabilities mounted on this instance.
+                            </p>
+                        ) : (
+                            <div className="explorer-cap-groups">
+                                {capabilityGroups.map((group) => (
+                                    <div className="explorer-cap-group" key={group.title}>
+                                        <span className="explorer-cap-group-label">
+                                            {group.title}
+                                        </span>
+                                        <div className="explorer-cap-pills">
+                                            {group.items.map((cap) => (
+                                                <button
+                                                    className="explorer-cap-pill"
+                                                    key={cap.path}
+                                                    onClick={() => ctx.navigate(cap.path)}
+                                                    type="button"
+                                                >
+                                                    <span
+                                                        className={`explorer-dot ${cap.header?.status ?? "active"}`}
+                                                    />
+                                                    <span className="explorer-mono">
+                                                        {cap.name}
+                                                    </span>
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </section>
+
+                    <div className="explorer-flat-grid">
+                        <section className="explorer-flat-section">
+                            <div className="explorer-section-bar">
+                                <h3 className="explorer-section-heading">Recent Tool Calls</h3>
+                                <button
+                                    className="explorer-link-btn"
+                                    onClick={() => ctx.navigate("/debug/audit")}
+                                    type="button"
+                                >
+                                    Audit →
+                                </button>
+                            </div>
+                            {recentCalls.length === 0 ? (
+                                <p className="explorer-empty-hint">
+                                    No recent calls for {instName}.
+                                </p>
+                            ) : (
+                                <div className="explorer-compact-list">
+                                    {recentCalls.map((call) => (
+                                        <div className="explorer-compact-row" key={call.callId}>
+                                            <span className="explorer-mono">{call.toolName}</span>
                                             <span
-                                                className={`explorer-dot ${cap.header?.status ?? "active"}`}
-                                            />
-                                            <span className="explorer-mono">{cap.name}</span>
-                                        </button>
+                                                className={`explorer-tag ${call.status === "failed" || call.status === "denied" ? "deny" : "neutral"}`}
+                                            >
+                                                {call.status}
+                                            </span>
+                                        </div>
                                     ))}
                                 </div>
+                            )}
+                        </section>
+
+                        <section className="explorer-flat-section">
+                            <div className="explorer-section-bar">
+                                <h3 className="explorer-section-heading">Instance Shares</h3>
+                                <button
+                                    className="explorer-link-btn"
+                                    onClick={() => ctx.navigate("/artifacts")}
+                                    type="button"
+                                >
+                                    All →
+                                </button>
                             </div>
-                        ))}
-                    </div>
-                )}
-            </section>
-
-            <div className="explorer-flat-grid">
-                <section className="explorer-flat-section">
-                    <div className="explorer-section-bar">
-                        <h3 className="explorer-section-heading">Recent Tool Calls</h3>
-                        <button
-                            className="explorer-link-btn"
-                            onClick={() => ctx.navigate("/debug/audit")}
-                            type="button"
-                        >
-                            Audit →
-                        </button>
-                    </div>
-                    {recentCalls.length === 0 ? (
-                        <p className="explorer-empty-hint">No recent calls for {instName}.</p>
-                    ) : (
-                        <div className="explorer-compact-list">
-                            {recentCalls.map((call) => (
-                                <div className="explorer-compact-row" key={call.callId}>
-                                    <span className="explorer-mono">{call.toolName}</span>
-                                    <span
-                                        className={`explorer-tag ${call.status === "failed" || call.status === "denied" ? "deny" : "neutral"}`}
-                                    >
-                                        {call.status}
-                                    </span>
+                            {shares.length === 0 ? (
+                                <p className="explorer-empty-hint">No active artifact shares.</p>
+                            ) : (
+                                <div className="explorer-compact-list">
+                                    {shares.map((share) => (
+                                        <div className="explorer-compact-row" key={share.shareId}>
+                                            <span className="explorer-mono">
+                                                {share.downloadName || share.shareId}
+                                            </span>
+                                            <button
+                                                className="explorer-link-btn danger"
+                                                disabled={busyId === share.shareId || ctx.disabled}
+                                                onClick={() => void revokeShare(share.shareId)}
+                                                type="button"
+                                            >
+                                                {busyId === share.shareId ? "…" : "Revoke"}
+                                            </button>
+                                        </div>
+                                    ))}
                                 </div>
-                            ))}
-                        </div>
-                    )}
-                </section>
-
-                <section className="explorer-flat-section">
-                    <div className="explorer-section-bar">
-                        <h3 className="explorer-section-heading">Instance Shares</h3>
-                        <button
-                            className="explorer-link-btn"
-                            onClick={() => ctx.navigate("/artifacts")}
-                            type="button"
-                        >
-                            All →
-                        </button>
+                            )}
+                        </section>
                     </div>
-                    {shares.length === 0 ? (
-                        <p className="explorer-empty-hint">No active artifact shares.</p>
-                    ) : (
-                        <div className="explorer-compact-list">
-                            {shares.map((share) => (
-                                <div className="explorer-compact-row" key={share.shareId}>
-                                    <span className="explorer-mono">
-                                        {share.downloadName || share.shareId}
-                                    </span>
-                                    <button
-                                        className="explorer-link-btn danger"
-                                        disabled={busyId === share.shareId || ctx.disabled}
-                                        onClick={() => void revokeShare(share.shareId)}
-                                        type="button"
-                                    >
-                                        {busyId === share.shareId ? "…" : "Revoke"}
-                                    </button>
-                                </div>
-                            ))}
-                        </div>
-                    )}
-                </section>
-            </div>
+                </>
+            ) : null}
         </div>
     );
 }
