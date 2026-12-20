@@ -250,3 +250,79 @@ test("DTS emitter, Lark CFG emitter, and schema validation enforce method contra
         /unexpected key "extra"/u,
     );
 });
+
+test("emitObjectDts preserves deeply nested primitive types instead of Record<string, unknown>", () => {
+    const desc: CodeObjectDescriptor = {
+        callable: false,
+        id: "deep",
+        methods: [
+            {
+                audiences: ["native", "model"],
+                inputSchema: { type: "object" },
+                name: "read",
+                outputSchema: {
+                    properties: {
+                        files: {
+                            items: {
+                                properties: {
+                                    images: {
+                                        anyOf: [
+                                            {
+                                                items: {
+                                                    properties: {
+                                                        blake3: {
+                                                            anyOf: [
+                                                                { type: "string" },
+                                                                { type: "null" },
+                                                            ],
+                                                        },
+                                                        bytes: { type: "integer" },
+                                                    },
+                                                    required: ["bytes"],
+                                                    type: "object",
+                                                },
+                                                type: "array",
+                                            },
+                                            { type: "null" },
+                                        ],
+                                    },
+                                    metadata: {
+                                        anyOf: [
+                                            {
+                                                properties: {
+                                                    height: { type: ["integer", "null"] },
+                                                    retryable: {
+                                                        anyOf: [
+                                                            { type: "boolean" },
+                                                            { type: "null" },
+                                                        ],
+                                                    },
+                                                },
+                                                type: "object",
+                                            },
+                                            { type: "null" },
+                                        ],
+                                    },
+                                },
+                                type: "object",
+                            },
+                            type: "array",
+                        },
+                    },
+                    required: ["files"],
+                    type: "object",
+                },
+                summary: "Read deeply nested response.",
+            },
+        ],
+        scopeLevel: "instance",
+        summary: "Deep schema fixture.",
+    };
+    const dts = emitObjectDts(desc);
+    const returnType = dts.slice(dts.indexOf("Promise<"));
+    assert.ok(!returnType.includes("Record<string, unknown>"), dts);
+    assert.match(dts, /blake3\?: string \| null/u);
+    assert.match(dts, /bytes: number/u);
+    assert.match(dts, /height\?: number \| null/u);
+    assert.match(dts, /retryable\?: boolean \| null/u);
+});

@@ -2,7 +2,7 @@ import { Input, type JsonValue } from "@portable-devshell/shared";
 import { Check, type XSchema } from "typebox/schema";
 import type { CodeMethodDescriptor, CodeObjectDescriptor } from "../Api.js";
 
-const MAX_TYPE_DEPTH = 6;
+const MAX_TYPE_DEPTH = 8;
 
 const resolveRef = (
     schema: Record<string, JsonValue>,
@@ -26,11 +26,20 @@ function schemaToTsType(
     if (schema === undefined || schema === null) return "unknown";
     if (typeof schema === "boolean") return schema ? "unknown" : "never";
     if (!Input.isRecord(schema)) return "unknown";
-    if (depth >= MAX_TYPE_DEPTH) return "Record<string, unknown>";
 
     const deref = resolveRef(schema, rootSchema, seenRefs);
     if (deref) return schemaToTsType(deref.resolved, depth, rootSchema, deref.nextSeen);
     if (typeof schema.$ref === "string") return "unknown";
+
+    if ("const" in schema) return JSON.stringify(schema.const);
+    if (Array.isArray(schema.enum) && schema.enum.length > 0) {
+        return schema.enum.map((v) => JSON.stringify(v)).join(" | ");
+    }
+    if (schema.type === "string") return "string";
+    if (schema.type === "number" || schema.type === "integer") return "number";
+    if (schema.type === "boolean") return "boolean";
+    if (schema.type === "null") return "null";
+    if (depth >= MAX_TYPE_DEPTH) return "unknown";
 
     const { allOf, anyOf, oneOf, ...base } = schema;
     if (Array.isArray(allOf) || Array.isArray(anyOf) || Array.isArray(oneOf)) {
@@ -47,19 +56,12 @@ function schemaToTsType(
         const parts = basePart ? [basePart, ...rendered] : rendered;
         return parts.length > 0 ? parts.join(sep) : "unknown";
     }
-    if ("const" in schema) return JSON.stringify(schema.const);
-    if (Array.isArray(schema.enum) && schema.enum.length > 0) {
-        return schema.enum.map((v) => JSON.stringify(v)).join(" | ");
-    }
     if (Array.isArray(schema.type)) {
         return schema.type
             .map((t) => schemaToTsType({ ...schema, type: t }, depth + 1, rootSchema, seenRefs))
+            .filter((part, idx, arr) => arr.indexOf(part) === idx)
             .join(" | ");
     }
-    if (schema.type === "string") return "string";
-    if (schema.type === "number" || schema.type === "integer") return "number";
-    if (schema.type === "boolean") return "boolean";
-    if (schema.type === "null") return "null";
     if (schema.type === "array") {
         const itemType =
             schema.items !== undefined

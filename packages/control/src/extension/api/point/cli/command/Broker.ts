@@ -330,7 +330,7 @@ export class ModelCommandBroker {
             })
         ).find((c) => c.callId === request.parentCallId);
         const wsOk = stateless
-            ? parent?.workspace === undefined
+            ? parent?.workspace === undefined || parent.workspace === request.workspace
             : parent?.workspace === request.workspace;
         const statusOk =
             parent?.toolName === "bash_run" &&

@@ -376,16 +376,24 @@ function createWorkerProcessCapability(
             const processId = await request("workerProcesses.start", input, { signal });
             return {
                 async read() {
-                    const result = await request("workerProcesses.read", { processId });
+                    const result = await request(
+                        "workerProcesses.read",
+                        { processId },
+                        { unscoped: true },
+                    );
                     return typeof result === "string" ? Buffer.from(result, "base64") : undefined;
                 },
                 write: (bytes) =>
-                    request("workerProcesses.write", {
-                        data: Buffer.from(bytes).toString("base64"),
-                        processId,
-                    }),
-                finish: () => request("workerProcesses.finish", { processId }),
-                close: () => request("workerProcesses.close", { processId }),
+                    request(
+                        "workerProcesses.write",
+                        {
+                            data: Buffer.from(bytes).toString("base64"),
+                            processId,
+                        },
+                        { unscoped: true },
+                    ),
+                finish: () => request("workerProcesses.finish", { processId }, { unscoped: true }),
+                close: () => request("workerProcesses.close", { processId }, { unscoped: true }),
             };
         },
     };

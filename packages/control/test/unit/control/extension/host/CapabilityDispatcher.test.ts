@@ -5,6 +5,8 @@ import {
     SandboxCapabilityDispatcher,
     type SandboxInstanceControlPolicy,
 } from "../../../../../src/extension/sandbox/bridge/CapabilityDispatcher.ts";
+import { createSandboxWorkerCapabilityClients } from "../../../../../src/extension/sandbox/worker/Capabilities.ts";
+import { SandboxProcessRuntimeManager } from "../../../../../src/extension/sandbox/worker/ProcessRuntime.ts";
 import type { ExtensionPointSandboxInvocationScope } from "../../../../../src/extension/registration/PointRegistry.ts";
 import type { ResolvedSandboxInvocationToken } from "../../../../../src/extension/sandbox/bridge/InvocationTracker.ts";
 import type { SandboxCapabilityOp } from "../../../../../src/extension/sandbox/bridge/Protocol.ts";
@@ -587,4 +589,39 @@ test("SandboxCapabilityDispatcher enforces scoped invocationToken on objects.inv
         signal,
         "tok-owner",
     );
+});
+
+test("workerProcesses handle I/O requests opt out of ambient invocation tokens", async () => {
+    const seen: Array<{ op: string; unscoped?: boolean }> = [];
+    const { capabilities } = createSandboxWorkerCapabilityClients({
+        declaredCapabilities: ["worker.process"],
+        hasConfig: false,
+        processRuntime: new SandboxProcessRuntimeManager(),
+        requestCapability: (async (
+            op: string,
+            _input?: unknown,
+            options?: { unscoped?: boolean },
+        ) => {
+            seen.push({
+                op,
+                ...(options?.unscoped === undefined ? {} : { unscoped: options.unscoped }),
+            });
+            return op === "workerProcesses.start" ? "proc-1" : null;
+        }) as never,
+    });
+    const proc = await capabilities.workerProcesses!.start({
+        executable: { collection: "runtime", key: "gen-1", path: "bin/node" },
+        instance: "worker-a",
+    });
+    await proc.read();
+    await proc.write(new Uint8Array([1, 2]));
+    await proc.finish();
+    await proc.close();
+    assert.deepEqual(seen, [
+        { op: "workerProcesses.start" },
+        { op: "workerProcesses.read", unscoped: true },
+        { op: "workerProcesses.write", unscoped: true },
+        { op: "workerProcesses.finish", unscoped: true },
+        { op: "workerProcesses.close", unscoped: true },
+    ]);
 });

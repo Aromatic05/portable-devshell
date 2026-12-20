@@ -113,7 +113,8 @@ export class SandboxWorkerTransport {
                 });
                 reject(error);
             };
-            const invocationToken = this.#invocationTokens.getStore();
+            const invocationToken =
+                options.unscoped === true ? undefined : this.#invocationTokens.getStore();
             this.#capabilityRequests.set(id, {
                 ...(invocationToken === undefined ? {} : { invocationToken }),
                 ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),

@@ -575,3 +575,81 @@ test("ModelCommandBroker enables disabled configured instances via includeDisabl
     broker.close();
     rpc.close();
 });
+
+test("Model command broker accepts stateless bash_run with matching workspace from code_eval", async () => {
+    const endpoint = new Endpoint({ host: "worker-a" });
+    const rpc = new Rpc(endpoint.bind("tool"), {
+        listCalls: async () => [
+            {
+                callId: "parent-stateless-code",
+                ctxId: statelessMcpContextId,
+                source: "mcp",
+                status: "running",
+                toolName: "bash_run",
+                workspace: "/tmp",
+            },
+        ],
+    });
+    const opened: ((value: typeof request) => void)[] = [];
+    const completions: Array<{ exitCode?: number; sessionId: string }> = [];
+    const broker = new ModelCommandBroker({
+        changes: { onChange: () => () => {} },
+        commands: {
+            list: () => [{ id: "instance", extensionId: "instance" }],
+            async command() {
+                return { kind: "text", text: "ok" };
+            },
+        } as never,
+        contexts: {
+            registry: {
+                async validateForInstance() {
+                    throw new Error("stateless must not query Context registry");
+                },
+            },
+        } as never,
+        endpoint,
+        instances: {
+            list: () => [
+                {
+                    commandSessions: {
+                        onOpen(listener: (value: typeof request) => void) {
+                            opened.push(listener);
+                            return () => {};
+                        },
+                        onClose() {
+                            return () => {};
+                        },
+                        async output() {},
+                        async complete(entry: { exitCode?: number; sessionId: string }) {
+                            completions.push(entry);
+                        },
+                    },
+                    config: { modelExtensions: ["instance"], name: "worker-a", remoteAcl: [] },
+                } as unknown as Instance,
+            ],
+        },
+    });
+
+    opened[0]!({
+        argv: ["--help"],
+        ctxId: statelessMcpContextId,
+        parentCallId: "parent-stateless-code",
+        sessionId: "sess-match",
+        taskId: "task-stateless",
+        workspace: "/tmp",
+    });
+    opened[0]!({
+        argv: ["--help"],
+        ctxId: statelessMcpContextId,
+        parentCallId: "parent-stateless-code",
+        sessionId: "sess-mismatch",
+        taskId: "task-stateless",
+        workspace: "/other",
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    assert.equal(completions.find((c) => c.sessionId === "sess-match")?.exitCode, 0);
+    assert.equal(completions.find((c) => c.sessionId === "sess-mismatch")?.exitCode, 1);
+
+    broker.close();
+    rpc.close();
+});

@@ -280,6 +280,8 @@ export type SandboxCapabilityOutput<Op extends SandboxCapabilityOp = SandboxCapa
 export interface SandboxCapabilityRequestOptions {
     onProgress?: (progress: ExtensionJsonValue) => void;
     signal?: AbortSignal;
+    /** Omit the ambient AsyncLocalStorage invocation token for handle-scoped I/O ops. */
+    unscoped?: boolean;
 }
 
 export type SandboxCapabilityRequester = <Op extends SandboxCapabilityOp>(

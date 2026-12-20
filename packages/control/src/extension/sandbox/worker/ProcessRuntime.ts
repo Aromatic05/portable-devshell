@@ -82,10 +82,14 @@ export class SandboxProcessRuntimeManager {
                             return () => runtime.stdoutListeners.delete(listener);
                         },
                         send: async (message) => {
-                            await requestCapability("processes.send", {
-                                message,
-                                processId: opened.processId,
-                            } satisfies SandboxProcessSendInput);
+                            await requestCapability(
+                                "processes.send",
+                                {
+                                    message,
+                                    processId: opened.processId,
+                                } satisfies SandboxProcessSendInput,
+                                { unscoped: true },
+                            );
                         },
                         terminate: async (signal) => {
                             if (
@@ -94,10 +98,14 @@ export class SandboxProcessRuntimeManager {
                             ) {
                                 return;
                             }
-                            await requestCapability("processes.terminate", {
-                                processId: opened.processId,
-                                ...(signal === undefined ? {} : { signal }),
-                            } satisfies SandboxProcessTerminateInput);
+                            await requestCapability(
+                                "processes.terminate",
+                                {
+                                    processId: opened.processId,
+                                    ...(signal === undefined ? {} : { signal }),
+                                } satisfies SandboxProcessTerminateInput,
+                                { unscoped: true },
+                            );
                         },
                     };
                     if (pending !== undefined) {
