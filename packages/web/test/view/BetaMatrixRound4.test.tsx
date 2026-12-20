@@ -1,16 +1,12 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { useSyncExternalStore } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Audit } from "../../src/view/page/activity/audit/Page.js";
-import { Instances } from "../../src/view/page/Instances.js";
-import { Goals } from "../../src/view/page/Goals.js";
-import type { WebRoute } from "../../src/app/Route.js";
 import { WebStore } from "../../src/state/Store.js";
 import { withWebDomains } from "../support/DomainHarness.js";
-import { deferred, setupAudit, setupConfig } from "../support/BetaMatrixHarness.js";
+import { deferred, setupAudit } from "../support/BetaMatrixHarness.js";
 import {
     round4Calls,
     round4Domains,
@@ -22,29 +18,6 @@ const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
     for (const dispose of cleanup.splice(0).reverse()) await dispose();
 });
-
-// Production Application subscribes to store updates; preserve that composition
-// when testing child views that read store.state rather than subscribing locally.
-function StoreInstances({
-    store,
-    instance,
-    navigate,
-    view,
-}: {
-    store: WebStore;
-    instance: string;
-    navigate: (route: WebRoute) => void;
-    view?: "config";
-}) {
-    useSyncExternalStore(store.subscribe, () => store.state);
-    return (
-        <Instances
-            store={store}
-            navigate={navigate}
-            route={{ page: "instances", instance, view }}
-        />
-    );
-}
 
 it("round4: SQLite-backed audit survives peer restart and paginates the same durable call identities", async () => {
     const directory = await mkdtemp(join(tmpdir(), "round4-web-"));
@@ -137,8 +110,10 @@ it("round4: Goal stream refreshes authoritative revisions over framed transport"
     const domains = round4Domains(peer);
     cleanup.push(() => domains.close());
     await peer.put("alpha", "goals", { goals: [round4Goal(7)], lastSeq: 0 });
-    render(withWebDomains(domains.harness, <Goals />));
-    expect(await screen.findByText("Verify round4 persistence")).toBeInTheDocument();
+    await domains.goals.load("alpha");
+    expect(domains.goals.state.instances.alpha?.goals[0]?.objective).toBe(
+        "Verify round4 persistence",
+    );
     await waitFor(async () => expect((await peer.subscribers())["alpha:task"]).toBe(1));
     await act(async () => {
         await peer.put(
@@ -149,10 +124,7 @@ it("round4: Goal stream refreshes authoritative revisions over framed transport"
         );
     });
     await waitFor(() =>
-        expect(screen.getByText("Verify round4 persistence").closest("article")).toHaveAttribute(
-            "data-goal-status",
-            "completed",
-        ),
+        expect(domains.goals.state.instances.alpha?.goals[0]?.status).toBe("completed"),
     );
 });
 
@@ -192,94 +164,6 @@ it("round4: Audit refresh coalesces reentrant callers and reenables its control 
     });
     expect(screen.getByRole("button", { name: "Refresh all" })).toBeEnabled();
     expect(refresh).toHaveBeenCalledOnce();
-});
-
-it("round4: Instance Delete stays pinned through route change, preserves exact failure, and permits retry", async () => {
-    const { domains, store, unmount } = setupConfig();
-    unmount();
-    const pending = deferred<void>();
-    const signals: AbortSignal[] = [];
-    const remove = vi
-        .spyOn(domains.instances, "delete")
-        .mockImplementationOnce((...args: unknown[]) => {
-            signals.push(args[1] as AbortSignal);
-            return pending.promise;
-        })
-        .mockImplementationOnce(async (...args: unknown[]) => {
-            signals.push(args[1] as AbortSignal);
-        });
-    const navigate = vi.fn();
-    const view = (instance: string) =>
-        withWebDomains(
-            domains,
-            <StoreInstances store={store} instance={instance} navigate={navigate} />,
-        );
-    const mounted = render(view("alpha"));
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
-    await waitFor(() =>
-        expect(remove).toHaveBeenCalledExactlyOnceWith("alpha", expect.any(AbortSignal)),
-    );
-    const signal = signals[0]!;
-    expect(signal.aborted).toBe(false);
-    mounted.rerender(view("beta"));
-    expect(signal.aborted).toBe(false);
-    expect(screen.getByRole("dialog")).toHaveTextContent("Delete alpha?");
-    expect(screen.getByRole("dialog")).toHaveAttribute("aria-busy", "true");
-    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
-    await act(async () => pending.reject(new Error("Delete alpha refused: resource lease 42")));
-    expect(within(screen.getByRole("dialog")).getByRole("alert")).toHaveTextContent(
-        "Delete alpha refused: resource lease 42",
-    );
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(remove.mock.calls).toEqual([
-        ["alpha", signal],
-        ["alpha", expect.any(AbortSignal)],
-    ]);
-    expect(signal.aborted).toBe(true);
-    expect(signals[1]!.aborted).toBe(false);
-    expect(signals[1]).not.toBe(signal);
-    expect(navigate).toHaveBeenCalledExactlyOnceWith({ page: "instances" });
-});
-
-it("round4: reconnect releases disabled Config controls and retains the user's dirty draft", () => {
-    const { domains } = setupConfig();
-    fireEvent.change(screen.getByRole("spinbutton", { name: "Log retention days" }), {
-        target: { value: "31" },
-    });
-    act(() => domains.server.patch({ status: "offline" }));
-    expect(screen.getByRole("button", { name: "Save & Restart" })).toBeDisabled();
-    act(() => domains.server.patch({ status: "online" }));
-    expect(screen.getByRole("button", { name: "Save & Restart" })).toBeEnabled();
-    expect(screen.getByRole("spinbutton", { name: "Log retention days" })).toHaveValue(31);
-});
-
-it("round4: switching instances during save cannot leave the replacement Config disabled after rejection", async () => {
-    const { domains, store, unmount } = setupConfig();
-    unmount();
-    const pending = deferred<unknown>();
-    const update = vi.spyOn(domains.config, "update").mockReturnValue(pending.promise);
-    const view = (instance: string) =>
-        withWebDomains(
-            domains,
-            <StoreInstances store={store} instance={instance} navigate={vi.fn()} view="config" />,
-        );
-    const mounted = render(view("alpha"));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Workspace enabled" }));
-    fireEvent.click(screen.getByRole("button", { name: "Save Only" }));
-    await waitFor(() => expect(update).toHaveBeenCalledOnce());
-    mounted.rerender(view("beta"));
-    expect(screen.getByRole("checkbox", { name: "Workspace enabled" })).toBeDisabled();
-    await act(async () =>
-        pending.reject(new Error("alpha config revision conflict: expected 7, got 8")),
-    );
-    expect(store.state.error).toBe("alpha config revision conflict: expected 7, got 8");
-    expect(screen.getByRole("checkbox", { name: "Workspace enabled" })).toBeEnabled();
-    expect(screen.getByRole("spinbutton", { name: "Log retention days" })).toHaveValue(14);
-    expect(screen.queryByText("Configuration saved.")).not.toBeInTheDocument();
-    expect(update.mock.calls[0]![0].instance.instanceName).toBe("alpha");
 });
 
 it("round4: detached approval completion cannot disable or clear a replacement instance review", async () => {

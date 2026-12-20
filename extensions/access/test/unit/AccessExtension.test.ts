@@ -30,19 +30,14 @@ test("Access Extension manifest is eager, process-managed, and declares Config o
     assert.equal(manifest.config?.coreAccess?.["mcp.publicBaseUrl"], "read-write");
     assert.equal(manifest.config?.coreAccess?.["web.listenPort"], "read");
     assert.equal(manifest.config?.coreAccess?.["web.publicBaseUrl"], "read-write");
-    assert.deepEqual(Object.keys(manifest.extensions).sort(), [
-        "capability.objects",
-        "tui.pages",
-        "web.applications",
-        "web.pages",
-    ]);
+    assert.deepEqual(Object.keys(manifest.extensions).sort(), ["capability.objects", "tui.pages"]);
     assert.deepEqual(manifest.extensions["capability.objects"], [{ id: "access" }]);
     assert.equal(accessCapabilityDescriptor.id, "access");
     assert.equal(accessCapabilityDescriptor.scopeLevel, "control");
     assert.equal(accessCapabilityDescriptor.requiresWorkspace, false);
 });
 
-test("Access capability CLI projects cloudflare url, show, web, set, enable/disable, remove, and reload", async () => {
+test("Access capability CLI projects cloudflare url, show, set, enable/disable, remove, and reload", async () => {
     const rec = {
         enabled: true,
         id: "demo",
@@ -83,10 +78,6 @@ test("Access capability CLI projects cloudflare url, show, web, set, enable/disa
     const owner = { localOwner: true, requestId: "r", signal: new AbortController().signal };
     const caller = { localOwner: false, requestId: "r", signal: new AbortController().signal };
 
-    assert.deepEqual(await cli(["web"], caller), {
-        kind: "json",
-        value: { available: true, webPath: "extensions/access/" },
-    });
     assert.deepEqual(await cli(["show", "demo"], caller), { kind: "json", value: rec });
     assert.deepEqual(await cli(["show", "missing"], caller), { kind: "json", value: null });
     const cf = await cli(["cloudflare", "url", "https://mcp.example.test"], owner);

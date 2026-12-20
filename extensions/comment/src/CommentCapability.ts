@@ -146,6 +146,13 @@ export const messageCapability = defineCapabilityObject({
             summary: "Update message preferences.",
             visibility: "owner",
         },
+        {
+            audiences: ["native"],
+            input: Type.Record(Type.String(), Type.Any()),
+            name: "subscribe",
+            summary: "Subscribe to live message events for an instance.",
+            visibility: "owner",
+        },
     ],
     requiresWorkspace: false,
     scopeLevel: "control",

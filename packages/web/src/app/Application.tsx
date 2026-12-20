@@ -12,12 +12,9 @@ import type { WebStore } from "../state/Store.js";
 import type { WebAuthMode } from "./session/Session.js";
 import type { ApplicationBusy } from "./session/Hook.js";
 import { Audit } from "../view/page/activity/audit/Page.js";
-import { Instances } from "../view/page/Instances.js";
 import { Messages } from "../view/page/activity/messages/Page.js";
-import { Overview } from "../view/page/Overview.js";
-import { Goals } from "../view/page/Goals.js";
 import { ExtensionPage } from "../view/page/Extension.js";
-import { ExtensionsManagerPage } from "../view/page/Extensions.js";
+import { ExplorerPage } from "../view/page/explorer/Page.js";
 import { TerminalPage } from "../view/page/terminal/Page.js";
 import { DevicePage } from "../view/page/Device.js";
 import { getAndroidHost, useAndroidBridgeController } from "./android/Bridge.js";
@@ -102,7 +99,7 @@ function ApplicationBody({
     const [copiedDiagnostics, setCopiedDiagnostics] = useState(false);
 
     useEffect(() => {
-        if (route.page === "overview" || route.page === "instances") {
+        if (route.page === "overview" || route.page === "instances" || route.page === "explorer") {
             domains.overview.start();
             domains.overview.scheduleRefresh(0);
         } else {
@@ -147,6 +144,24 @@ function ApplicationBody({
     if (context.failure !== undefined) failures.context = context.failure.message;
 
     const androidHost = getAndroidHost() !== undefined;
+    const explorerRoute =
+        route.page === "explorer"
+            ? route
+            : route.page === "overview"
+              ? ({ page: "explorer" } as const)
+              : route.page === "extensions"
+                ? ({ page: "explorer", path: "/extensions" } as const)
+                : route.page === "instances"
+                  ? ({
+                        page: "explorer",
+                        path:
+                            route.instance === undefined
+                                ? "/instances"
+                                : route.view === "config"
+                                  ? `/config/instances/${route.instance}`
+                                  : `/instances/${route.instance}`,
+                    } as const)
+                  : undefined;
 
     return (
         <div className="app" data-android-host={androidHost ? "true" : undefined}>
@@ -177,19 +192,23 @@ function ApplicationBody({
                             <div className="connection-link-wrap">
                                 <button
                                     aria-expanded={diagnosticsOpen}
-                                    className={`connection-link ${transportLink?.mode ?? "relay"}`}
+                                    className={`connection-link ${
+                                        server.status === "online"
+                                            ? (transportLink?.mode ?? "relay")
+                                            : "relay"
+                                    }`}
                                     onClick={() => {
                                         setDiagnosticsOpen((open) => !open);
                                         setCopiedDiagnostics(false);
                                     }}
                                     title={
-                                        transportLink !== undefined
+                                        server.status === "online" && transportLink !== undefined
                                             ? transportLinkTitle(transportLink)
                                             : `Browser → Control (${server.status})`
                                     }
                                     type="button"
                                 >
-                                    {transportLink !== undefined ? (
+                                    {server.status === "online" && transportLink !== undefined ? (
                                         <>
                                             <span className="connection-link-prefix">
                                                 Browser:{" "}
@@ -224,18 +243,21 @@ function ApplicationBody({
                                             <div>
                                                 <dt>Transport</dt>
                                                 <dd>
-                                                    {transportLink !== undefined
+                                                    {server.status === "online" &&
+                                                    transportLink !== undefined
                                                         ? transportLinkTitle(transportLink)
                                                         : "Not connected"}
                                                 </dd>
                                             </div>
-                                            {transportLink?.candidateType !== undefined ? (
+                                            {server.status === "online" &&
+                                            transportLink?.candidateType !== undefined ? (
                                                 <div>
                                                     <dt>Candidate</dt>
                                                     <dd>{transportLink.candidateType}</dd>
                                                 </div>
                                             ) : null}
-                                            {transportLink?.rttMs !== undefined ? (
+                                            {server.status === "online" &&
+                                            transportLink?.rttMs !== undefined ? (
                                                 <div>
                                                     <dt>RTT</dt>
                                                     <dd>{transportLink.rttMs} ms</dd>
@@ -360,7 +382,9 @@ function ApplicationBody({
                     )}
                 </div>
             </header>
-            <main className={`page page-${route.page}`}>
+            <main
+                className={`page page-${route.page}${explorerRoute !== undefined ? " page-explorer" : ""}`}
+            >
                 <PartialFailures failures={failures} />
                 <div aria-live="polite" className="global-feedback">
                     {state.notice === undefined ? null : (
@@ -393,22 +417,10 @@ function ApplicationBody({
                         </p>
                     )}
                 </div>
-                {route.page === "overview" ? <Overview /> : null}
-                {route.page === "extensions" ? (
-                    <ExtensionsManagerPage disabled={interactionDisabled} navigate={navigate} />
-                ) : null}
                 {route.page === "extension" ? (
                     <ExtensionPage
                         descriptor={extension.webPages.find((page) => page.id === route.id)}
                         disabled={interactionDisabled}
-                    />
-                ) : null}
-                {route.page === "instances" ? (
-                    <Instances
-                        disabled={interactionDisabled}
-                        navigate={navigate}
-                        route={route}
-                        store={store}
                     />
                 ) : null}
                 {route.page === "terminal" ? (
@@ -429,7 +441,15 @@ function ApplicationBody({
                 {route.page === "messages" ? (
                     <Messages navigate={navigate} route={route} store={store} />
                 ) : null}
-                {route.page === "goals" ? <Goals /> : null}
+                {explorerRoute !== undefined ? (
+                    <ExplorerPage
+                        disabled={interactionDisabled}
+                        navigate={navigate}
+                        instanceView={route.page === "instances" ? route.view : undefined}
+                        route={explorerRoute}
+                        store={store}
+                    />
+                ) : null}
                 {route.page === "device" ? (
                     <DevicePage
                         authMode={authMode}
@@ -480,13 +500,13 @@ function transportLinkTitle(link: BrowserTransportLinkInfo): string {
 const pageLabels: Record<WebRoute["page"], string> = {
     audit: "Audit",
     device: "Device",
+    explorer: "Explorer",
     extension: "Extension",
     extensions: "Extensions",
     instances: "Instances",
     messages: "Messages",
     overview: "Overview",
     terminal: "Terminal",
-    goals: "Goals",
 };
 
 function routeSubtitle(

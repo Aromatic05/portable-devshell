@@ -202,7 +202,8 @@ async function waitForProcessExit(process, timeoutMs) {
 }
 
 async function exerciseInstanceLifecycle(devtools, instanceName, timeoutMs) {
-    await clickButton(devtools, "Instances", { prefix: true });
+    await clickButton(devtools, "Explorer", { outsideDialog: true, prefix: true });
+    await clickButton(devtools, "Manage instances", { outsideDialog: true });
     await waitForCondition(
         devtools,
         `document.body?.innerText.includes(${JSON.stringify(instanceName)}) === true`,
@@ -212,26 +213,26 @@ async function exerciseInstanceLifecycle(devtools, instanceName, timeoutMs) {
     await evaluateRequired(
         devtools,
         `(() => {
-            const target = [...document.querySelectorAll('a[href]')]
-                .find((link) => link.textContent?.trim() === ${JSON.stringify(instanceName)});
-            if (!(target instanceof HTMLAnchorElement)) return false;
+            const target = [...document.querySelectorAll('table button, a[href]')]
+                .find((el) => el.textContent?.trim() === ${JSON.stringify(instanceName)});
+            if (!(target instanceof HTMLElement)) return false;
             target.click();
             return true;
         })()`,
-        "Target instance link is not clickable.",
+        "Target instance entry is not clickable.",
     );
     await waitForCondition(
         devtools,
-        `document.body?.innerText.includes('Runtime: ready') === true`,
+        `document.body?.innerText.includes('running · connected') === true`,
         timeoutMs,
         "Instance detail did not reach ready state before Stop.",
     );
 
     await clickButton(devtools, "Stop", { outsideDialog: true });
-    await clickButton(devtools, "Stop", { insideDialog: true });
+    await clickButton(devtools, "Confirm Stop", { outsideDialog: true });
     await waitForCondition(
         devtools,
-        `document.body?.innerText.includes('Runtime: stopped') === true`,
+        `document.body?.innerText.includes('running · connected') === false && [...document.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Start' && !b.hasAttribute('disabled'))`,
         timeoutMs,
         "Web Stop action did not reach stopped state.",
     );
@@ -239,7 +240,7 @@ async function exerciseInstanceLifecycle(devtools, instanceName, timeoutMs) {
     await clickButton(devtools, "Start", { outsideDialog: true });
     await waitForCondition(
         devtools,
-        `document.body?.innerText.includes('Runtime: ready') === true`,
+        `document.body?.innerText.includes('running · connected') === true`,
         timeoutMs,
         "Web Start action did not return the instance to ready state.",
     );

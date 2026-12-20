@@ -196,7 +196,7 @@ try {
                 cursor ? { cursor } : query,
             );
             assert.equal(result.error, undefined, JSON.stringify(result));
-            const text = responseText(result);
+            const text = stripCommentHeader(responseText(result));
             const lines = text.split("\n");
             let nextCursor;
             for (const line of lines) {
@@ -247,7 +247,7 @@ try {
         const result = await statelessCall(id, tool, args);
         assert.equal(result.error, undefined, JSON.stringify(result));
         assert.equal(result.result?.structuredContent, undefined);
-        return JSON.parse(responseText(result));
+        return JSON.parse(stripCommentHeader(responseText(result)));
     };
     const noTask = await statelessCall("input-empty", "task_input", {
         task: "missing",
@@ -365,7 +365,7 @@ try {
         });
         assert.equal(result.body.error, undefined, JSON.stringify(result.body));
         assert.equal(result.body.result?.structuredContent, undefined);
-        return JSON.parse(responseText(result.body));
+        return JSON.parse(stripCommentHeader(responseText(result.body)));
     };
     const ordinaryTerminal = (
         await explicitTerminal("create-workspace-terminal", {
@@ -577,6 +577,16 @@ function responseText(body) {
         .filter((entry) => entry.type === "text" && typeof entry.text === "string")
         .map((entry) => entry.text)
         .join("\n");
+}
+
+function stripCommentHeader(text) {
+    if (!text.startsWith("comment:\n")) return text;
+    const lines = text.split("\n");
+    let index = 1;
+    while (index < lines.length && /^\[[a-z]+\.[a-zA-Z0-9_]+\]\s/u.test(lines[index])) {
+        index++;
+    }
+    return lines.slice(index).join("\n");
 }
 
 function readField(text, pattern, label) {

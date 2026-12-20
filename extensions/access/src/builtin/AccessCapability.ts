@@ -37,12 +37,6 @@ export const accessCapability = defineCapabilityObject({
         },
         {
             audiences: NATIVE,
-            name: "web",
-            summary: "Show the Access Web gateway path.",
-            visibility: "caller",
-        },
-        {
-            audiences: NATIVE,
             mutating: true,
             name: "cloudflare",
             summary: "Configure a Cloudflare tunnel interactively.",
@@ -171,10 +165,6 @@ export function createAccessCapabilityBinding(runtime: AccessRuntime): CodeObjec
         ssh: async (_args, ctx) => {
             assertOwner(ctx, "ssh");
             return await configureSsh(runtime, ctx);
-        },
-        web: (_args, ctx) => {
-            ctx.signal.throwIfAborted();
-            return { available: true, webPath: "extensions/access/" };
         },
     });
 }

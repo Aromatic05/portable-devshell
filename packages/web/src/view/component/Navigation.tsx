@@ -7,14 +7,18 @@ import { isAndroidHost } from "../../app/android/Bridge.js";
 import { ChevronDownIcon, ExtensionIcon, PageIcon } from "./Icons.js";
 
 const basePages: Array<{ page: WebPage; label: string }> = [
-    { page: "overview", label: "Overview" },
-    { page: "instances", label: "Instances" },
+    { page: "explorer", label: "Explorer" },
     { page: "terminal", label: "Terminal" },
     { page: "messages", label: "Messages" },
     { page: "audit", label: "Audit" },
-    { page: "goals", label: "Goals" },
-    { page: "extensions", label: "Extensions" },
 ];
+
+function resolvedNavPage(active: WebRoute): WebPage | "extension" {
+    if (active.page === "overview" || active.page === "instances" || active.page === "extensions") {
+        return "explorer";
+    }
+    return active.page;
+}
 
 export function PageSwitcher({
     active,
@@ -35,7 +39,8 @@ export function PageSwitcher({
     const pages = isAndroidHost()
         ? [...basePages, { page: "device" as const, label: "Device" }]
         : basePages;
-    const current = pages.find((item) => item.page === active.page) ?? pages[0]!;
+    const activePage = resolvedNavPage(active);
+    const current = pages.find((item) => item.page === activePage) ?? pages[0]!;
     const extensionPage =
         active.page === "extension"
             ? extensionPages.find((item) => item.id === active.id)
@@ -72,8 +77,8 @@ export function PageSwitcher({
                     return (
                         <button
                             aria-label={item.label}
-                            aria-current={active.page === item.page ? "page" : undefined}
-                            className={active.page === item.page ? "selected" : ""}
+                            aria-current={activePage === item.page ? "page" : undefined}
+                            className={activePage === item.page ? "selected" : ""}
                             data-page={item.page}
                             key={item.page}
                             onClick={() => navigate(pageRoute(item.page))}
@@ -135,8 +140,8 @@ export function PageSwitcher({
                             const badge = pageBadge(item.page, counts);
                             return (
                                 <button
-                                    aria-current={active.page === item.page ? "page" : undefined}
-                                    className={active.page === item.page ? "selected" : ""}
+                                    aria-current={activePage === item.page ? "page" : undefined}
+                                    className={activePage === item.page ? "selected" : ""}
                                     key={item.page}
                                     onClick={() => {
                                         setOpen(false);
@@ -206,8 +211,10 @@ function pageBadge(
     page: WebPage,
     counts: { extensionsFailed?: number; instances: number },
 ): number | undefined {
-    if (page === "instances") return counts.instances;
-    if (page === "extensions") return counts.extensionsFailed;
+    if (page === "explorer") {
+        const total = counts.instances + (counts.extensionsFailed ?? 0);
+        return total > 0 ? total : undefined;
+    }
     return undefined;
 }
 

@@ -1,18 +1,10 @@
-import { render, screen, within } from "@testing-library/react";
-import { asInstanceName, Format } from "@portable-devshell/shared";
+import { render, screen } from "@testing-library/react";
+import { Format } from "@portable-devshell/shared";
 import { expect, it } from "vitest";
 
-import { WorkerDiagnostics } from "../../../src/view/page/Instances.js";
-import { Overview } from "../../../src/view/page/Overview.js";
+import { SystemResources } from "../../../src/view/component/SystemResources.js";
+import { presentWorker, WorkerDiagnostics } from "../../../src/view/component/WorkerDiagnostics.js";
 import { overviewAlertRoute } from "../../../src/view/ReadModel.js";
-import { presentWorker } from "../../../src/view/page/Instances.js";
-import { WebTestDomains, withWebDomains } from "../../support/DomainHarness.js";
-
-function renderOverview(overview?: unknown) {
-    const domains = new WebTestDomains();
-    if (overview !== undefined) domains.setOverview(overview);
-    return render(withWebDomains(domains, <Overview />));
-}
 
 it("formats resource boundaries without representing unavailable values as zero", () => {
     expect(Format.bytes(0)).toBe("0 B");
@@ -54,176 +46,27 @@ it("presents worker handshake metadata only when the server supplied it", () => 
     expect(screen.queryByText(/not connected/u)).not.toBeInTheDocument();
 });
 
-it("shows an Overview failure instead of an endless loading message", () => {
-    const domains = new WebTestDomains();
-    Object.assign(domains.overview.state, {
-        failure: new Error("overview timed out"),
-    });
+it("renders controller system resource bars and unavailable fallbacks", () => {
+    const { rerender } = render(<SystemResources system={undefined} uptimeSeconds={undefined} />);
+    expect(screen.getAllByText("Unavailable").length).toBeGreaterThanOrEqual(2);
 
-    render(withWebDomains(domains, <Overview />));
-
-    expect(screen.getByText(/overview timed out/)).toBeInTheDocument();
-});
-
-it("links an Overview instance directly to its bookmarkable detail route", () => {
-    const demo = asInstanceName("demo");
-
-    renderOverview({
-        activity: [],
-        alerts: [],
-        controller: { pid: 1, uptimeSeconds: 1 },
-        counts: {
-            failedCalls24h: 0,
-            instancesAttention: 0,
-            instancesCritical: 0,
-            instancesReady: 1,
-            instancesTotal: 1,
-            pendingApprovals: 0,
-        },
-        generatedAt: "2026-09-16T00:00:00Z",
-        health: "healthy",
-        instances: [
-            {
-                mcpEnabled: true,
-                name: demo,
-                pendingApprovals: 0,
-                provider: "local",
-                snapshot: {
-                    connectionState: "connected",
-                    daemonState: "running",
-                    lastSeq: 1,
-                    name: demo,
-                    ready: true,
-                    status: "ready",
-                },
-            },
-        ],
-    });
-
-    expect(screen.getByRole("link", { name: "demo" })).toHaveAttribute("href", "#/instances/demo");
-});
-
-function overviewState(counts: {
-    instancesAttention: number;
-    instancesCritical: number;
-    instancesTotal: number;
-}) {
-    return {
-        activity: [],
-        alerts: [],
-        controller: { pid: 1, uptimeSeconds: 1 },
-        counts: {
-            failedCalls24h: 0,
-            instancesAttention: counts.instancesAttention,
-            instancesCritical: counts.instancesCritical,
-            instancesReady: 0,
-            instancesTotal: counts.instancesTotal,
-            pendingApprovals: 0,
-        },
-        generatedAt: "2026-09-16T00:00:00Z",
-        health: "healthy",
-        instances: [],
-    };
-}
-
-it("separates the Instances total from attention and critical annotations", () => {
-    renderOverview(
-        overviewState({
-            instancesAttention: 2,
-            instancesCritical: 1,
-            instancesTotal: 5,
-        }),
+    rerender(
+        <SystemResources
+            system={{
+                cpuCount: 8,
+                cpuPercent: 12.5,
+                diskAvailableBytes: 50 * 1024 ** 3,
+                diskPercent: 80,
+                diskTotalBytes: 250 * 1024 ** 3,
+                load1m: 0.75,
+                memoryAvailableBytes: 8 * 1024 ** 3,
+                memoryPercent: 50,
+                memoryTotalBytes: 16 * 1024 ** 3,
+            }}
+            uptimeSeconds={3660}
+        />,
     );
-
-    const metrics = screen.getByLabelText("Operational summary");
-    expect(within(metrics).getByText("5")).toBeInTheDocument();
-    expect(within(metrics).getByText("2 attention")).toHaveClass("tone-warning");
-    expect(within(metrics).getByText("1 critical")).toHaveClass("tone-danger");
-});
-
-it("omits zero instance attention and critical annotations", () => {
-    renderOverview(
-        overviewState({
-            instancesAttention: 0,
-            instancesCritical: 0,
-            instancesTotal: 5,
-        }),
-    );
-
-    const metrics = screen.getByLabelText("Operational summary");
-    expect(within(metrics).queryByText(/attention/u)).not.toBeInTheDocument();
-    expect(within(metrics).queryByText(/critical/u)).not.toBeInTheDocument();
-});
-
-it("renders the Alerts heading as plain text instead of a self-referential link", () => {
-    renderOverview(
-        overviewState({
-            instancesAttention: 0,
-            instancesCritical: 0,
-            instancesTotal: 0,
-        }),
-    );
-
-    expect(screen.getByRole("heading", { name: "Alerts" })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Alerts" })).not.toBeInTheDocument();
-});
-
-it("ends loading when Overview is unsupported and offers working destinations", () => {
-    const domains = new WebTestDomains();
-    Object.assign(domains.overview.state, { status: "unsupported" });
-    render(withWebDomains(domains, <Overview />));
-    expect(
-        screen.getByText("This Control does not support the operational overview."),
-    ).toBeInTheDocument();
-    expect(screen.queryByText("Loading operational overview…")).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Instances" })).toHaveAttribute("href", "#/instances");
-    expect(screen.getByRole("link", { name: "Audit" })).toHaveAttribute("href", "#/audit");
-});
-
-it("displays the reverse link badge next to reverse instances on Overview", () => {
-    const remote = asInstanceName("chrome-windows");
-    renderOverview({
-        activity: [],
-        alerts: [],
-        controller: { pid: 1, uptimeSeconds: 10 },
-        counts: {
-            failedCalls24h: 0,
-            instancesAttention: 0,
-            instancesCritical: 0,
-            instancesReady: 1,
-            instancesTotal: 1,
-            pendingApprovals: 0,
-        },
-        generatedAt: "2026-12-15T11:00:00.000Z",
-        health: "healthy",
-        instances: [
-            {
-                mcpEnabled: true,
-                name: remote,
-                pendingApprovals: 0,
-                provider: "reverse",
-                snapshot: {
-                    connectionState: "connected",
-                    daemonState: "running",
-                    lastSeq: 10,
-                    name: remote,
-                    ready: true,
-                    reverse: {
-                        availability: "online",
-                        directEndpoint: "192.168.50.200:17890",
-                        endpointScope: "lan",
-                        enrollmentState: "enrolled",
-                        linkMode: "direct",
-                        managementMode: "selfManaged",
-                        rttMs: 3.5,
-                        transport: "wss",
-                    },
-                    status: "ready",
-                },
-            },
-        ],
-    });
-
-    const pill = screen.getByText("Direct (lan) · 3.5ms");
-    expect(pill).toHaveClass("reverse-link-pill", "direct");
+    expect(screen.getByText("8 cores")).toBeInTheDocument();
+    expect(screen.getByText("0.75")).toBeInTheDocument();
+    expect(screen.getByText("1h 1m")).toBeInTheDocument();
 });

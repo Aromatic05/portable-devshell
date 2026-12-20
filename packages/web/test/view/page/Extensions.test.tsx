@@ -1,11 +1,60 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
+import type { JsonValue } from "@portable-devshell/shared";
 
-import { readHashRoute } from "../../../src/app/Route.js";
-import { ExtensionsManagerPage } from "../../../src/view/page/Extensions.js";
+import { readHashRoute, type WebRoute } from "../../../src/app/Route.js";
+import { WebStore } from "../../../src/state/Store.js";
+import { buildExplorerTree, findExplorerNode } from "../../../src/view/page/explorer/model/Tree.js";
+import { ExtensionsListView } from "../../../src/view/page/explorer/renderer/PartitionRenderers.js";
+import type { ExplorerNodeContext } from "../../../src/view/page/explorer/renderer/Registry.js";
 import { WebTestDomains, withWebDomains } from "../../support/DomainHarness.js";
 
-it("routes #/extensions to the manager page and #/extensions/<id> to extension subpages", () => {
+function makeExtensionsContext(
+    domains: WebTestDomains,
+    navigateRoute: (route: WebRoute) => void = () => undefined,
+): ExplorerNodeContext {
+    const root = buildExplorerTree([
+        {
+            definitionId: "control.extensions",
+            kind: "collection",
+            path: "/extensions",
+            revision: 1,
+            status: "active",
+            uuid: "ext-root",
+        },
+    ]);
+    const node = findExplorerNode(root, "/extensions")!;
+    return {
+        activeSpace: { id: "root", kind: "root", label: "root" },
+        explain: vi.fn(async () => ({
+            allowed: true,
+            decision: "allow",
+            reason: "ok",
+            rules: [],
+        })),
+        invoke: vi.fn(async () => ({ ok: true }) as JsonValue),
+        navigate: vi.fn(),
+        navigateRoute,
+        node,
+        refresh: vi.fn(async () => undefined),
+        root,
+        spaces: [{ id: "root", kind: "root", label: "root" }],
+        store: new WebStore(domains.domains),
+        stream: {
+            clear: vi.fn(),
+            connected: false,
+            events: [],
+            gap: false,
+            hasMore: false,
+            loadOlder: vi.fn(),
+            loadingMore: false,
+            paused: false,
+            togglePause: vi.fn(),
+        },
+    };
+}
+
+it("routes #/extensions to the Explorer extensions object and #/extensions/<id> to extension subpages", () => {
     expect(readHashRoute("#/extensions")).toEqual({ page: "extensions" });
     expect(readHashRoute("#/extensions/access")).toEqual({
         id: "access",
@@ -13,7 +62,7 @@ it("routes #/extensions to the manager page and #/extensions/<id> to extension s
     });
 });
 
-it("displays installed optional extensions, failure banners, available official catalog, and lifecycle actions", async () => {
+it("displays installed optional extensions, failure banners, available official catalog, and lifecycle actions in /extensions", async () => {
     const domains = new WebTestDomains();
     domains.extension.patch({
         extensions: [
@@ -96,13 +145,9 @@ it("displays installed optional extensions, failure banners, available official 
         remove,
     });
 
-    const navigated: unknown[] = [];
-    render(
-        withWebDomains(
-            domains,
-            <ExtensionsManagerPage navigate={(route) => navigated.push(route)} />,
-        ),
-    );
+    const navigated: WebRoute[] = [];
+    const ctx = makeExtensionsContext(domains, (route) => navigated.push(route));
+    render(withWebDomains(domains, <ExtensionsListView ctx={ctx} />));
 
     // Failure banner appears for failed extension with quick Reload action.
     expect(screen.getByText(/1 extension needs attention/u)).toBeInTheDocument();
@@ -159,9 +204,9 @@ it("keeps a third-party alias out of Browser metadata, search and removal labels
     domains.extension.patch({
         extensions: [{ enabled: true, id: "playwright", state: "installed" }],
     });
-    render(withWebDomains(domains, <ExtensionsManagerPage navigate={() => {}} />));
-    const local = document.querySelector<HTMLElement>('[data-extension-id="playwright"]')!;
-    expect(within(local).getByRole("heading")).toHaveTextContent("playwright");
+    render(withWebDomains(domains, <ExtensionsListView ctx={makeExtensionsContext(domains)} />));
+    const local = document.querySelector<HTMLElement>('tr[data-extension-id="playwright"]')!;
+    expect(within(local).getByRole("button", { name: "playwright" })).toBeInTheDocument();
     expect(local).not.toHaveTextContent(/browser runtime prepare|persistent profiles/iu);
     fireEvent.click(within(local).getByRole("button", { name: "Remove" }));
     const dialog = screen.getByRole("dialog");

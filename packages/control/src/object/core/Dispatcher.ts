@@ -303,7 +303,21 @@ export class ObjectDispatcher {
                       : this.#registry.getCapability(handle.instanceId!, handle.objectId));
             const kind =
                 control?.nodeKind ?? (handle.kind === "capability" ? "capability" : "state");
-            return node ? [{ definitionId, kind, path, revision, status: node.status, uuid }] : [];
+            return node
+                ? [
+                      {
+                          definitionId,
+                          ...(definition.extensionId
+                              ? { extensionId: definition.extensionId }
+                              : {}),
+                          kind,
+                          path,
+                          revision,
+                          status: node.status,
+                          uuid,
+                      },
+                  ]
+                : [];
         });
     }
 

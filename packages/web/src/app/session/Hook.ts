@@ -228,9 +228,19 @@ export function useWebApplicationSession(
                 await target.reconnect();
                 if (lifecycle.current === generation && storeRef.current === target)
                     setError(undefined);
-            } catch {
+            } catch (reconnectError) {
                 if (lifecycle.current === generation) {
-                    setError("Unable to verify the session.");
+                    const unreachable =
+                        reconnectError instanceof TypeError ||
+                        (reconnectError instanceof Error &&
+                            /failed to fetch|networkerror|load failed|econnrefused|unreachable/iu.test(
+                                reconnectError.message,
+                            ));
+                    setError(
+                        unreachable
+                            ? "Unable to reach the Control server."
+                            : "Unable to verify the session.",
+                    );
                     if (storeRef.current === undefined) setSessionState("login");
                 }
             } finally {

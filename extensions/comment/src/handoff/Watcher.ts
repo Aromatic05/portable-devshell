@@ -1,4 +1,3 @@
-import { readStreamGap } from "@portable-devshell/shared";
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import type {
     ExtensionContextObserveCapability,
@@ -10,7 +9,26 @@ import type {
 } from "@portable-devshell/extension/instance";
 
 const TERMINAL_CONTROL_RELEASED_EVENT = "terminal.controlReleased";
+const STREAM_GAP_CODE = "stream.gap";
 const RECONNECT_DELAY_MS = 2_000;
+
+function readStreamGap(
+    error: unknown,
+): { readonly fromSeq: number; readonly lastSeq: number; readonly nextSeq: number } | undefined {
+    if (typeof error !== "object" || error === null) return undefined;
+    const candidate = error as { code?: unknown; details?: unknown };
+    if (candidate.code !== STREAM_GAP_CODE) return undefined;
+    const details = candidate.details;
+    if (typeof details !== "object" || details === null || Array.isArray(details)) return undefined;
+    const record = details as Record<string, unknown>;
+    const fromSeq = record.requestedFromSeq;
+    const lastSeq = record.latestSeq;
+    const nextSeq = record.oldestAvailableSeq;
+    if (typeof fromSeq !== "number" || typeof lastSeq !== "number" || typeof nextSeq !== "number") {
+        return undefined;
+    }
+    return { fromSeq, lastSeq, nextSeq };
+}
 
 export interface TerminalHandoffWatcherOptions {
     readonly contextObserve?: ExtensionContextObserveCapability;

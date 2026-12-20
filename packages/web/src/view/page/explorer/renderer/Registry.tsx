@@ -1,0 +1,1514 @@
+import { useMemo, useState, type ReactNode } from "react";
+import {
+    Format,
+    Input,
+    type AuthExplainResult,
+    type JsonValue,
+    type VisibleObjectSummary,
+} from "@portable-devshell/shared";
+
+import { useDomainSnapshot, useWebDomains } from "../../../../app/domain/Context.js";
+import { webRouteHref, type WebRoute } from "../../../../app/Route.js";
+import type { WebStore } from "../../../../state/Store.js";
+import { useNow } from "../../../Clock.js";
+import { configInstances } from "../../ConfigDraft.js";
+import { MobilePairCard } from "../../../component/MobilePairCard.js";
+import {
+    ReverseDirectProbeDetails,
+    ReverseLinkBadge,
+} from "../../../component/ReverseLinkBadge.js";
+import { WorkerDiagnostics } from "../../../component/WorkerDiagnostics.js";
+import { overviewAlerts, overviewToolCalls } from "../../../ReadModel.js";
+import {
+    collectExplorerPaths,
+    isSubsidiaryNode,
+    type ExplorerSpaceOption,
+    type ExplorerTreeNode,
+} from "../model/Tree.js";
+import type { ExplorerStreamEntry } from "../model/ViewModel.js";
+import { AccessPanel } from "../shell/AccessPanel.js";
+import {
+    CopyButton,
+    encodeUtf8Base64,
+    formatLocalTime,
+    InlineConfirmButton,
+    PaginatedTable,
+    StatusTag,
+    str,
+    StructuredJson,
+    SummaryStrip,
+    useAsyncAction,
+    useRpcQuery,
+} from "../shell/Primitives.js";
+import { StreamPanel } from "../shell/StreamPanel.js";
+import { ConfigEditorView } from "./ConfigEditor.js";
+import {
+    AccessEndpointsView,
+    ContextsListView,
+    ControlOverviewView,
+    ControlServerView,
+    DebugLeasesView,
+    DebugPatchesView,
+    DebugRuntimeView,
+    ExtensionDetailView,
+    ExtensionsListView,
+    InstanceActionControls,
+    InstanceConfigActions,
+    InstanceLogsView,
+    InstancesListView,
+    NetworkDirectView,
+    NetworkPeersView,
+    NetworkReverseView,
+    useInstanceActions,
+} from "./PartitionRenderers.js";
+
+export interface ExplorerNodeContext {
+    readonly activeSpace: ExplorerSpaceOption;
+    readonly detail?: VisibleObjectSummary;
+    readonly disabled?: boolean;
+    readonly explainMethod?: string;
+    readonly node: ExplorerTreeNode;
+    readonly onConnectDevice?: () => void;
+    readonly onNewInstance?: () => void;
+    readonly root?: ExplorerTreeNode;
+    readonly spaces: readonly ExplorerSpaceOption[];
+    readonly stateError?: string;
+    readonly stateSnapshot?: JsonValue;
+    readonly store: WebStore;
+    readonly stream: {
+        readonly connected: boolean;
+        readonly events: readonly ExplorerStreamEntry[];
+        readonly gap: boolean;
+        readonly hasMore: boolean;
+        readonly loadingMore: boolean;
+        readonly paused: boolean;
+        clear(): void;
+        loadOlder(): void;
+        togglePause(): void;
+    };
+    explain(path: string, method: string, as?: string): Promise<AuthExplainResult>;
+    invoke(path: string, method: string, input?: JsonValue, workspace?: string): Promise<JsonValue>;
+    navigate(path: string, options?: { explainMethod?: string }): void;
+    navigateRoute?(route: WebRoute): void;
+    refresh(): Promise<void>;
+}
+
+export type ExplorerNodeRenderer = (ctx: ExplorerNodeContext) => ReactNode;
+
+const ARTIFACT_PATH = "/extensions/artifact";
+
+function useArtifactActions(ctx: ExplorerNodeContext) {
+    const domains = useWebDomains();
+    const action = useAsyncAction();
+
+    const revokeShare = (shareId: string) =>
+        action.run(
+            `revoke:${shareId}`,
+            async () => {
+                await ctx.invoke(ARTIFACT_PATH, "revoke", { shareId });
+                void domains.artifact.refresh().catch(() => undefined);
+                await ctx.refresh();
+            },
+            "Share revoked.",
+        );
+
+    const resolveShareUrl = async (shareId: string): Promise<string> => {
+        const res = await ctx.invoke(ARTIFACT_PATH, "shareUrl", { shareId });
+        if (Input.isRecord(res) && typeof res.url === "string" && res.url.length > 0) {
+            return res.url;
+        }
+        throw new Error(`Download URL for share ${shareId} is unavailable.`);
+    };
+
+    const cancelTransfer = (transferId: string) =>
+        action.run(
+            `cancel:${transferId}`,
+            async () => {
+                await ctx.invoke(ARTIFACT_PATH, "cancelTransfer", { transferId });
+                void domains.artifact.refresh().catch(() => undefined);
+                await ctx.refresh();
+            },
+            "Transfer cancelled.",
+        );
+
+    return { ...action, cancelTransfer, resolveShareUrl, revokeShare };
+}
+
+function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
+    const domains = useWebDomains();
+    const overviewState = useDomainSnapshot(domains.overview);
+    const instancesState = useDomainSnapshot(domains.instances);
+    const artifactState = useDomainSnapshot(domains.artifact);
+    const configState = useDomainSnapshot(domains.config);
+    const instActions = useInstanceActions(ctx);
+    const shareActions = useArtifactActions(ctx);
+    const now = useNow(30_000);
+
+    const instName = ctx.node.name;
+    const overview = overviewState.overview;
+    const overviewInst = overview?.instances.find((item) => item.name === instName);
+    const listEntry = instancesState.instances.find((item) => item.name === instName);
+    const snapshot = overviewInst?.snapshot ?? listEntry?.snapshot;
+    const worker = overviewInst?.worker;
+    const pendingCount = overviewInst?.pendingApprovals ?? 0;
+    const alerts = overview
+        ? overviewAlerts(overview).filter(
+              (a) => a.title.includes(instName) || a.detail.includes(instName),
+          )
+        : [];
+    const recentCalls = overview
+        ? overviewToolCalls(overview)
+              .filter((c) => c.instance === instName)
+              .slice(0, 5)
+        : [];
+    const shares = artifactState.shares.filter((s) => s.source.instance === instName);
+    const cfgRecord = configInstances(configState.view).find((item) => item.name === instName);
+    const cfgEnabled = cfgRecord?.enabled;
+    const workspaceRoot =
+        cfgRecord &&
+        Input.isRecord(cfgRecord.workspace) &&
+        typeof cfgRecord.workspace.root === "string"
+            ? cfgRecord.workspace.root
+            : undefined;
+    const enabled =
+        typeof cfgEnabled === "boolean"
+            ? cfgEnabled
+            : typeof listEntry?.enabled === "boolean"
+              ? listEntry.enabled
+              : undefined;
+    const isDisabled = enabled === false || ctx.node.header?.status === "disabled";
+    const configStatus = ctx.node.header?.status ?? (isDisabled ? "disabled" : "active");
+    const runtimeStatus = snapshot?.status ?? "stopped";
+    const isRunning = snapshot?.daemonState === "running" || runtimeStatus === "ready";
+    const selfManaged = snapshot?.reverse?.managementMode === "selfManaged";
+
+    const capabilities = ctx.node.children.filter((c) => !isSubsidiaryNode(c));
+    const execCaps = capabilities.filter((c) =>
+        /^(bash|code|environ|exec|file|fs|git|pty|shell|task|terminal|workspace)/iu.test(c.name),
+    );
+    const toolCaps = capabilities.filter(
+        (c) =>
+            !execCaps.includes(c) &&
+            /^(artifact|direnv|mcp|recall|scheduler|secret|skill|storage|tool)/iu.test(c.name),
+    );
+    const otherCaps = capabilities.filter((c) => !execCaps.includes(c) && !toolCaps.includes(c));
+    const capabilityGroups = [
+        { items: execCaps, title: "Execution & Files" },
+        { items: toolCaps, title: "Tools & Integrations" },
+        { items: otherCaps, title: "Other" },
+    ].filter((g) => g.items.length > 0);
+
+    const busy = instActions.busyKey !== undefined || Boolean(ctx.disabled);
+    const errorMsg = instActions.error ?? shareActions.error;
+    const noticeMsg = instActions.notice ?? shareActions.notice;
+
+    return (
+        <div className="explorer-overview-stack">
+            <SummaryStrip
+                items={[
+                    {
+                        label: "Config State",
+                        sub: enabled === false ? "maintenance only" : "enabled",
+                        value: <StatusTag status={configStatus} />,
+                    },
+                    {
+                        label: "Runtime State",
+                        sub: `${snapshot?.daemonState ?? "stopped"} · ${snapshot?.connectionState ?? "disconnected"}`,
+                        value: <StatusTag status={runtimeStatus} />,
+                    },
+                    {
+                        label: "Transport",
+                        value: snapshot?.reverse ? (
+                            <ReverseLinkBadge reverse={snapshot.reverse} />
+                        ) : (
+                            (listEntry?.provider ?? snapshot?.daemonState ?? "local")
+                        ),
+                    },
+                    {
+                        label: "Worker",
+                        sub: worker
+                            ? `v${worker.version}`
+                            : overview?.controller.uptimeSeconds !== undefined
+                              ? `ctrl up ${Format.duration(overview.controller.uptimeSeconds)}`
+                              : "idle",
+                        value: worker ? `${worker.platform.os}/${worker.platform.arch}` : "—",
+                    },
+                    ...(pendingCount > 0
+                        ? [
+                              {
+                                  label: "Pending",
+                                  sub: "approvals",
+                                  value: (
+                                      <a
+                                          className="explorer-link-btn"
+                                          href={webRouteHref({
+                                              page: "audit",
+                                              scope: { instance: instName, kind: "instance" },
+                                              view: "timeline",
+                                          })}
+                                      >
+                                          {pendingCount}
+                                      </a>
+                                  ),
+                              },
+                          ]
+                        : [{ label: "Capabilities", sub: "mounted", value: capabilities.length }]),
+                ]}
+            />
+            {workspaceRoot ? (
+                <div className="explorer-instance-workspace">
+                    <span className="explorer-metric-label">Workspace</span>
+                    <code className="explorer-mono" title={workspaceRoot}>
+                        {workspaceRoot}
+                    </code>
+                    <CopyButton
+                        className="explorer-meta-copy"
+                        copiedLabel="Copied"
+                        label="Copy"
+                        value={workspaceRoot}
+                    />
+                </div>
+            ) : null}
+
+            {isDisabled ? (
+                <div className="explorer-banner warn" role="status">
+                    This instance is disabled in configuration; enable it before starting the
+                    managed worker process.
+                </div>
+            ) : null}
+
+            <div className="explorer-action-bar">
+                {!selfManaged ? (
+                    <InstanceActionControls
+                        actions={instActions}
+                        disabled={ctx.disabled}
+                        enabled={enabled}
+                        isRunning={isRunning}
+                        name={instName}
+                    />
+                ) : isRunning ? (
+                    <a
+                        className="explorer-btn primary"
+                        href={webRouteHref({
+                            instance: instName,
+                            page: "terminal",
+                            tab: "instances",
+                        })}
+                    >
+                        Open Terminal
+                    </a>
+                ) : null}
+                <button
+                    className="explorer-btn"
+                    disabled={busy}
+                    onClick={() => void instActions.refreshInstance(instName)}
+                    type="button"
+                >
+                    {instActions.busyKey === `${instName}:refresh` ? "Refreshing…" : "Refresh"}
+                </button>
+                {enabled !== undefined ? (
+                    <span className="explorer-action-spacer">
+                        <InstanceConfigActions
+                            actions={instActions}
+                            disabled={ctx.disabled}
+                            enabled={enabled}
+                            name={instName}
+                            onDeleted={() => ctx.navigate("/instances")}
+                        />
+                    </span>
+                ) : null}
+            </div>
+
+            {errorMsg ? (
+                <div className="explorer-banner deny" role="alert">
+                    {errorMsg}
+                </div>
+            ) : null}
+            {noticeMsg ? (
+                <div className="explorer-banner allow" role="status">
+                    {noticeMsg}
+                </div>
+            ) : null}
+
+            {alerts.length > 0 ? (
+                <div className="explorer-alert-list">
+                    {alerts.map((a) => (
+                        <div
+                            className={`explorer-banner ${a.severity === "critical" ? "deny" : "warn"}`}
+                            key={a.id}
+                        >
+                            <strong>{a.title}</strong> — {a.detail}
+                        </div>
+                    ))}
+                </div>
+            ) : null}
+
+            {snapshot?.reverse?.lastProbe ? (
+                <section className="explorer-flat-section">
+                    <h3 className="explorer-section-heading">Reverse Link & Direct Probes</h3>
+                    <ReverseDirectProbeDetails probe={snapshot.reverse.lastProbe} />
+                </section>
+            ) : null}
+
+            <section className="explorer-flat-section">
+                <h3 className="explorer-section-heading">Mounted Capabilities</h3>
+                {capabilities.length === 0 ? (
+                    <p className="explorer-empty-hint">No capabilities mounted on this instance.</p>
+                ) : (
+                    <div className="explorer-cap-groups">
+                        {capabilityGroups.map((group) => (
+                            <div className="explorer-cap-group" key={group.title}>
+                                <span className="explorer-cap-group-label">{group.title}</span>
+                                <div className="explorer-cap-pills">
+                                    {group.items.map((cap) => (
+                                        <button
+                                            className="explorer-cap-pill"
+                                            key={cap.path}
+                                            onClick={() => ctx.navigate(cap.path)}
+                                            type="button"
+                                        >
+                                            <span
+                                                className={`explorer-dot ${cap.header?.status ?? "active"}`}
+                                            />
+                                            <span className="explorer-mono">{cap.name}</span>
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                )}
+            </section>
+
+            <div className="explorer-dashboard-grid">
+                <section className="explorer-flat-section">
+                    <div className="explorer-section-bar">
+                        <h3 className="explorer-section-heading">Recent Tool Calls</h3>
+                        <a
+                            className="explorer-link-btn"
+                            href={webRouteHref({
+                                page: "audit",
+                                scope: { instance: instName, kind: "instance" },
+                                view: "timeline",
+                            })}
+                        >
+                            Audit →
+                        </a>
+                    </div>
+                    {recentCalls.length === 0 ? (
+                        <p className="explorer-empty-hint">No recent calls for {instName}.</p>
+                    ) : (
+                        <div className="explorer-compact-list">
+                            {recentCalls.map((call) => (
+                                <a
+                                    className="explorer-compact-row explorer-compact-link"
+                                    href={webRouteHref({
+                                        callId: call.callId,
+                                        instance: instName,
+                                        page: "audit",
+                                        view: "call",
+                                    })}
+                                    key={call.callId}
+                                >
+                                    <span className="explorer-call-row-main">
+                                        <span className="explorer-muted">
+                                            {Format.relativeTime(
+                                                call.completedAt ?? call.startedAt,
+                                                now,
+                                            )}
+                                        </span>{" "}
+                                        <span className="explorer-mono">{call.toolName}</span>
+                                    </span>
+                                    <span
+                                        className={`explorer-tag ${call.status === "failed" || call.status === "denied" ? "deny" : "neutral"}`}
+                                    >
+                                        {call.status}
+                                    </span>
+                                </a>
+                            ))}
+                        </div>
+                    )}
+                </section>
+
+                <section className="explorer-flat-section">
+                    <div className="explorer-section-bar">
+                        <h3 className="explorer-section-heading">Instance Shares</h3>
+                        <button
+                            className="explorer-link-btn"
+                            onClick={() => ctx.navigate(ARTIFACT_PATH)}
+                            type="button"
+                        >
+                            All →
+                        </button>
+                    </div>
+                    {shares.length === 0 ? (
+                        <p className="explorer-empty-hint">No active artifact shares.</p>
+                    ) : (
+                        <div className="explorer-compact-list">
+                            {shares.map((share) => {
+                                const isActive = share.state === "active";
+                                return (
+                                    <div className="explorer-compact-row" key={share.shareId}>
+                                        <span className="explorer-mono">
+                                            {share.downloadName || share.shareId}
+                                        </span>
+                                        <div className="explorer-inline-form">
+                                            {isActive ? (
+                                                <CopyButton
+                                                    copiedLabel="Copied link"
+                                                    disabled={ctx.disabled}
+                                                    label="Copy link"
+                                                    onError={shareActions.setError}
+                                                    resolveValue={() =>
+                                                        shareActions.resolveShareUrl(share.shareId)
+                                                    }
+                                                />
+                                            ) : null}
+                                            <button
+                                                className="explorer-link-btn danger"
+                                                disabled={
+                                                    !isActive ||
+                                                    shareActions.busyKey ===
+                                                        `revoke:${share.shareId}` ||
+                                                    ctx.disabled
+                                                }
+                                                onClick={() =>
+                                                    void shareActions.revokeShare(share.shareId)
+                                                }
+                                                type="button"
+                                            >
+                                                {shareActions.busyKey === `revoke:${share.shareId}`
+                                                    ? "…"
+                                                    : "Revoke"}
+                                            </button>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+                </section>
+            </div>
+            {worker !== undefined ? <WorkerDiagnostics worker={worker} /> : null}
+        </div>
+    );
+}
+
+function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
+    const domains = useWebDomains();
+    const config = useDomainSnapshot(domains.config);
+    const action = useAsyncAction();
+
+    const statusQuery = useRpcQuery(async () => {
+        const res = await ctx.invoke(ctx.node.path, "status", {});
+        return Input.isRecord(res) ? res : undefined;
+    }, [ctx.node.path, ctx.activeSpace.id]);
+
+    const approvalsQuery = useRpcQuery(async () => {
+        try {
+            const res = await ctx.invoke(ctx.node.path, "listApprovals", {});
+            const arr = Array.isArray(res)
+                ? res
+                : Input.isRecord(res) && Array.isArray(res.approvals)
+                  ? res.approvals
+                  : [];
+            return {
+                available: true as const,
+                items: arr.filter((x): x is Record<string, JsonValue> => Input.isRecord(x)),
+            };
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (/not available|disabled/iu.test(msg)) {
+                return { available: false as const, items: [] as Record<string, JsonValue>[] };
+            }
+            throw err;
+        }
+    }, [ctx.node.path, ctx.activeSpace.id]);
+
+    const status = statusQuery.data;
+    const approvals = approvalsQuery.data?.items ?? [];
+    const approvalsAvailable = approvalsQuery.data?.available !== false;
+    const pendingApprovals = approvals.filter((a) => str(a.status, "pending") === "pending");
+    const webAuthMode =
+        Input.isRecord(config.view?.web) && typeof config.view.web.auth === "string"
+            ? config.view.web.auth
+            : "—";
+    const mcpRunning = status?.running === true || status?.appReady === true;
+    const mcpAuthMode = typeof status?.authMode === "string" ? status.authMode : undefined;
+    const oauthReady = status?.oauthReady === true;
+    const availablePaths = useMemo(() => collectExplorerPaths(ctx.root), [ctx.root]);
+
+    const decide = (approvalId: string, decision: "approve" | "deny") =>
+        action.run(
+            `${approvalId}:${decision}`,
+            async () => {
+                await ctx.invoke(ctx.node.path, "decideApproval", { approvalId, decision });
+                await approvalsQuery.reload();
+            },
+            decision === "approve" ? "Approval granted." : "Approval denied.",
+        );
+
+    return (
+        <div className="explorer-overview-stack">
+            <SummaryStrip
+                items={[
+                    { label: "Web Auth", value: <StatusTag status={webAuthMode} /> },
+                    {
+                        label: "MCP Runtime",
+                        sub:
+                            typeof status?.reason === "string"
+                                ? status.reason
+                                : mcpAuthMode !== undefined
+                                  ? `auth: ${mcpAuthMode}${oauthReady ? " · OAuth ready" : ""}`
+                                  : undefined,
+                        value: (
+                            <StatusTag
+                                label={mcpRunning ? "running" : "inactive"}
+                                status={mcpRunning ? "running" : "disabled"}
+                            />
+                        ),
+                    },
+                    {
+                        label: "Pending Approvals",
+                        value: approvalsAvailable ? pendingApprovals.length : "N/A",
+                    },
+                ]}
+            />
+
+            {action.error || statusQuery.error || approvalsQuery.error ? (
+                <div className="explorer-banner deny" role="alert">
+                    {action.error ?? statusQuery.error ?? approvalsQuery.error}
+                </div>
+            ) : null}
+            {action.notice ? (
+                <div className="explorer-banner allow" role="status">
+                    {action.notice}
+                </div>
+            ) : null}
+
+            <section className="explorer-section">
+                <div className="explorer-section-head">
+                    <h3>MCP OAuth Approvals ({pendingApprovals.length} pending)</h3>
+                    <button
+                        className="explorer-link-btn"
+                        disabled={approvalsQuery.loading}
+                        onClick={() => {
+                            void statusQuery.reload();
+                            void approvalsQuery.reload();
+                        }}
+                        type="button"
+                    >
+                        {approvalsQuery.loading ? "Refreshing…" : "Refresh"}
+                    </button>
+                </div>
+                {!approvalsAvailable ? (
+                    <p className="explorer-empty-hint">
+                        MCP OAuth approval flow is not enabled on this controller. Configure OAuth
+                        in{" "}
+                        <button
+                            className="explorer-link-btn"
+                            onClick={() => ctx.navigate("/config/mcp")}
+                            type="button"
+                        >
+                            /config/mcp
+                        </button>{" "}
+                        when exposing remote HTTPS clients.
+                    </p>
+                ) : approvals.length === 0 ? (
+                    <p className="explorer-empty-hint">No pending or recent OAuth approvals.</p>
+                ) : (
+                    <table className="explorer-table">
+                        <thead>
+                            <tr>
+                                <th>Client / ID</th>
+                                <th>Scope / Instance</th>
+                                <th>Status</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {approvals.map((item, idx) => {
+                                const id = str(item.approvalId ?? item.id, String(idx));
+                                const st = str(item.status, "pending");
+                                const isPending = st === "pending";
+                                return (
+                                    <tr key={id}>
+                                        <td>
+                                            <div className="explorer-cell-stack">
+                                                <span className="explorer-mono">
+                                                    {str(item.clientName ?? item.clientId, id)}
+                                                </span>
+                                                <span className="explorer-muted explorer-mono">
+                                                    {id}
+                                                </span>
+                                            </div>
+                                        </td>
+                                        <td className="explorer-muted">
+                                            {str(item.instance ?? item.scope)}
+                                        </td>
+                                        <td>
+                                            <StatusTag status={st} />
+                                        </td>
+                                        <td>
+                                            {isPending ? (
+                                                <div className="explorer-inline-form">
+                                                    <button
+                                                        className="explorer-tonal-btn sm active"
+                                                        disabled={
+                                                            action.busyKey !== undefined ||
+                                                            ctx.disabled
+                                                        }
+                                                        onClick={() => void decide(id, "approve")}
+                                                        type="button"
+                                                    >
+                                                        Approve
+                                                    </button>
+                                                    <button
+                                                        className="explorer-tonal-btn sm danger"
+                                                        disabled={
+                                                            action.busyKey !== undefined ||
+                                                            ctx.disabled
+                                                        }
+                                                        onClick={() => void decide(id, "deny")}
+                                                        type="button"
+                                                    >
+                                                        Deny
+                                                    </button>
+                                                </div>
+                                            ) : (
+                                                <span className="explorer-muted">—</span>
+                                            )}
+                                        </td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                )}
+            </section>
+
+            <MobilePairCard />
+
+            <details className="explorer-collapsible-section">
+                <summary className="explorer-collapsible-summary">
+                    <span>Policy Diagnostics & Revocation Leases</span>
+                    <span className="explorer-muted">
+                        Test authorization rules across any object path
+                    </span>
+                </summary>
+                <div className="explorer-collapsible-body">
+                    <AccessPanel
+                        activeSpace={ctx.activeSpace}
+                        allowPathEdit
+                        availablePaths={availablePaths}
+                        defaultMethod={ctx.explainMethod}
+                        methods={[]}
+                        onExplain={ctx.explain}
+                        path={availablePaths[0] ?? ctx.node.path}
+                        spaces={ctx.spaces}
+                    />
+                    <div className="explorer-section-bar">
+                        <span className="explorer-muted">
+                            Inspect or revoke active capability leases.
+                        </span>
+                        <button
+                            className="explorer-link-btn"
+                            onClick={() => ctx.navigate("/debug/leases")}
+                            type="button"
+                        >
+                            Open Revocation Leases →
+                        </button>
+                    </div>
+                </div>
+            </details>
+        </div>
+    );
+}
+
+function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
+    const domains = useWebDomains();
+    const { instances } = useDomainSnapshot(domains.instances);
+    const [secretQuery, setSecretQuery] = useState("");
+    const [secretPage, setSecretPage] = useState(0);
+    const [scopeFilter, setScopeFilter] = useState("");
+    const [adding, setAdding] = useState(false);
+    const [newScope, setNewScope] = useState("control");
+    const [newKey, setNewKey] = useState("");
+    const [newValue, setNewValue] = useState("");
+    const [visibility, setVisibility] = useState("model-hidden");
+    const action = useAsyncAction();
+
+    const secretsQuery = useRpcQuery(async () => {
+        const res = await ctx.invoke(ctx.node.path, "persistentList", {});
+        const raw =
+            Input.isRecord(res) && Array.isArray(res.secrets)
+                ? res.secrets
+                : Input.isRecord(res) && Array.isArray(res.entries)
+                  ? res.entries
+                  : Array.isArray(res)
+                    ? res
+                    : [];
+        return raw.filter((v): v is Record<string, JsonValue> => Input.isRecord(v));
+    }, [ctx.node.path, ctx.activeSpace.id]);
+
+    const slotsQuery = useRpcQuery(async () => {
+        try {
+            const res = await ctx.invoke(ctx.node.path, "slots", {});
+            const raw = Input.isRecord(res) && Array.isArray(res.slots) ? res.slots : [];
+            return raw.filter((v): v is Record<string, JsonValue> => Input.isRecord(v));
+        } catch {
+            return [] as Record<string, JsonValue>[];
+        }
+    }, [ctx.node.path, ctx.activeSpace.id]);
+
+    const entries = secretsQuery.data ?? [];
+    const slots = slotsQuery.data ?? [];
+    const configuredSlots = slots.filter((s) => s.configured === true).length;
+    const busy = action.busyKey !== undefined;
+
+    const knownScopes = Array.from(
+        new Set([
+            "control",
+            ...instances.map((i) => `instance:${i.name}`),
+            ...slots.map((s) => str(s.scope, "")).filter(Boolean),
+            ...entries.map((e) => str(e.scope, "")).filter(Boolean),
+        ]),
+    ).sort();
+
+    const filteredEntries = entries.filter((item) => {
+        const itemScope = str(item.scope, "");
+        if (scopeFilter && itemScope !== scopeFilter) return false;
+        const q = secretQuery.trim().toLowerCase();
+        if (!q) return true;
+        return `${str(item.key, "")} ${itemScope}`.toLowerCase().includes(q);
+    });
+
+    const openPrefilledForm = (scope: string, key: string, vis: string) => {
+        setNewScope(scope);
+        setNewKey(key);
+        setNewValue("");
+        setVisibility(vis);
+        setAdding(true);
+    };
+
+    const reloadAll = async () => {
+        await Promise.all([secretsQuery.reload(), slotsQuery.reload()]);
+    };
+
+    return (
+        <div className="explorer-overview-stack">
+            <SummaryStrip
+                items={[
+                    { label: "Stored Secrets", value: entries.length },
+                    {
+                        label: "Scopes in Use",
+                        value: new Set(entries.map((e) => str(e.scope, "")).filter(Boolean)).size,
+                    },
+                    {
+                        label: "Extension Slots",
+                        sub: slots.length > 0 ? "configured" : "none declared",
+                        value: slots.length > 0 ? `${configuredSlots} / ${slots.length}` : 0,
+                    },
+                ]}
+            />
+
+            <div className="explorer-section-bar">
+                <div className="explorer-inline-form">
+                    <select
+                        aria-label="Filter by secret scope"
+                        className="explorer-compact-input"
+                        onChange={(e) => {
+                            setScopeFilter(e.target.value);
+                            setSecretPage(0);
+                        }}
+                        value={scopeFilter}
+                    >
+                        <option value="">All scopes ({entries.length})</option>
+                        {knownScopes.map((sc) => (
+                            <option key={sc} value={sc}>
+                                {sc}
+                            </option>
+                        ))}
+                    </select>
+                    <input
+                        aria-label="Filter secrets"
+                        className="explorer-compact-input"
+                        onChange={(e) => {
+                            setSecretQuery(e.target.value);
+                            setSecretPage(0);
+                        }}
+                        placeholder="Search key or scope…"
+                        type="search"
+                        value={secretQuery}
+                    />
+                    <button
+                        className="explorer-tonal-btn"
+                        disabled={secretsQuery.loading}
+                        onClick={() => void reloadAll()}
+                        type="button"
+                    >
+                        {secretsQuery.loading ? "Loading…" : "Refresh"}
+                    </button>
+                </div>
+                <button
+                    className="explorer-exec-btn"
+                    disabled={ctx.disabled}
+                    onClick={() => setAdding((v) => !v)}
+                    type="button"
+                >
+                    {adding ? "Cancel" : "+ Add Secret"}
+                </button>
+            </div>
+
+            {secretsQuery.error || action.error ? (
+                <div className="explorer-banner deny" role="alert">
+                    {action.error ?? secretsQuery.error}
+                </div>
+            ) : null}
+            {action.notice ? (
+                <div className="explorer-banner allow" role="status">
+                    {action.notice}
+                </div>
+            ) : null}
+
+            {adding ? (
+                <div className="explorer-card-panel">
+                    <div className="explorer-inline-form">
+                        <input
+                            aria-label="Secret scope"
+                            className="explorer-compact-input"
+                            list="explorer-secret-scopes"
+                            onChange={(e) => setNewScope(e.target.value)}
+                            placeholder="Scope (e.g. control, extension:web)"
+                            type="text"
+                            value={newScope}
+                        />
+                        <datalist id="explorer-secret-scopes">
+                            {knownScopes.map((sc) => (
+                                <option key={sc} value={sc} />
+                            ))}
+                        </datalist>
+                        <input
+                            aria-label="Secret key"
+                            className="explorer-compact-input"
+                            onChange={(e) => setNewKey(e.target.value)}
+                            placeholder="KEY_NAME"
+                            type="text"
+                            value={newKey}
+                        />
+                        <input
+                            aria-label="Secret value"
+                            className="explorer-compact-input"
+                            onChange={(e) => setNewValue(e.target.value)}
+                            placeholder="Secret value (write-only)"
+                            type="password"
+                            value={newValue}
+                        />
+                        <select
+                            aria-label="Secret visibility"
+                            className="explorer-compact-input"
+                            onChange={(e) => setVisibility(e.target.value)}
+                            value={visibility}
+                        >
+                            <option value="model-hidden">model-hidden</option>
+                            <option value="model-blind">model-blind</option>
+                            <option value="user-only">user-only</option>
+                        </select>
+                        <button
+                            className="explorer-exec-btn"
+                            disabled={busy || !newScope.trim() || !newKey.trim() || !newValue}
+                            onClick={() =>
+                                void action.run(
+                                    "save",
+                                    async () => {
+                                        await ctx.invoke(ctx.node.path, "persistentSet", {
+                                            bytesBase64: encodeUtf8Base64(newValue),
+                                            key: newKey.trim(),
+                                            scope: newScope.trim(),
+                                            visibility,
+                                        });
+                                        setNewKey("");
+                                        setNewValue("");
+                                        setAdding(false);
+                                        await reloadAll();
+                                    },
+                                    `Saved secret ${newKey.trim()}.`,
+                                )
+                            }
+                            type="button"
+                        >
+                            {action.busyKey === "save" ? "Saving…" : "Save"}
+                        </button>
+                    </div>
+                </div>
+            ) : null}
+
+            <section className="explorer-flat-section">
+                <h3 className="explorer-section-heading">
+                    Stored Secrets ({filteredEntries.length})
+                </h3>
+                {entries.length === 0 ? (
+                    <p className="explorer-empty-hint">
+                        No persistent secrets stored yet. Click <strong>+ Add Secret</strong> or
+                        configure an extension slot below.
+                    </p>
+                ) : (
+                    <PaginatedTable
+                        emptyMessage={`No secrets match scope "${scopeFilter || "all"}" and filter.`}
+                        items={filteredEntries}
+                        onPageChange={setSecretPage}
+                        page={secretPage}
+                        pageSize={10}
+                        renderTable={(rows) => (
+                            <table className="explorer-table">
+                                <thead>
+                                    <tr>
+                                        <th>Key</th>
+                                        <th>Scope</th>
+                                        <th>Visibility</th>
+                                        <th>Size</th>
+                                        <th>Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {rows.map((item) => {
+                                        const key = str(item.key, "");
+                                        const itemScope = str(item.scope, "control");
+                                        const rowId = `${itemScope}:${key}`;
+                                        return (
+                                            <tr key={rowId}>
+                                                <td className="explorer-mono">{key}</td>
+                                                <td className="explorer-mono explorer-muted">
+                                                    {itemScope}
+                                                </td>
+                                                <td>
+                                                    <span className="explorer-tag neutral">
+                                                        {str(item.visibility, "model-hidden")}
+                                                    </span>
+                                                </td>
+                                                <td className="explorer-muted">
+                                                    {typeof item.bytes === "number"
+                                                        ? `${item.bytes} B`
+                                                        : "—"}
+                                                </td>
+                                                <td>
+                                                    <InlineConfirmButton
+                                                        busyLabel="Deleting…"
+                                                        confirmLabel="Confirm Delete"
+                                                        disabled={busy || ctx.disabled}
+                                                        isBusy={action.busyKey === `del:${rowId}`}
+                                                        label="Delete"
+                                                        onConfirm={() =>
+                                                            void action.run(
+                                                                `del:${rowId}`,
+                                                                async () => {
+                                                                    await ctx.invoke(
+                                                                        ctx.node.path,
+                                                                        "persistentDelete",
+                                                                        { key, scope: itemScope },
+                                                                    );
+                                                                    await reloadAll();
+                                                                },
+                                                                `Deleted secret ${key}.`,
+                                                            )
+                                                        }
+                                                    />
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        )}
+                    />
+                )}
+            </section>
+
+            {slots.length > 0 ? (
+                <section className="explorer-flat-section">
+                    <h3 className="explorer-section-heading">
+                        Extension Secret Slots ({configuredSlots} / {slots.length} configured)
+                    </h3>
+                    <table className="explorer-table">
+                        <thead>
+                            <tr>
+                                <th>Extension / Key</th>
+                                <th>Purpose</th>
+                                <th>Status</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {slots.map((slot) => {
+                                const extId = str(slot.extensionId, "");
+                                const key = str(slot.key, "");
+                                const scope = str(slot.scope, `extension:${extId}`);
+                                const vis = str(slot.visibility, "model-hidden");
+                                const configured = slot.configured === true;
+                                return (
+                                    <tr key={`${scope}:${key}`}>
+                                        <td>
+                                            <div className="explorer-cell-stack">
+                                                <span className="explorer-mono">{key}</span>
+                                                <span className="explorer-muted explorer-mono">
+                                                    {scope}
+                                                </span>
+                                            </div>
+                                        </td>
+                                        <td className="explorer-muted">
+                                            {str(slot.summary)}
+                                            {slot.optional === true ? " (optional)" : ""}
+                                        </td>
+                                        <td>
+                                            <StatusTag
+                                                label={configured ? "configured" : "missing"}
+                                                status={
+                                                    configured
+                                                        ? "active"
+                                                        : slot.optional === true
+                                                          ? "neutral"
+                                                          : "warn"
+                                                }
+                                            />
+                                        </td>
+                                        <td>
+                                            <button
+                                                className="explorer-tonal-btn sm"
+                                                disabled={ctx.disabled}
+                                                onClick={() => openPrefilledForm(scope, key, vis)}
+                                                type="button"
+                                            >
+                                                {configured ? "Update" : "Configure"}
+                                            </button>
+                                        </td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                </section>
+            ) : null}
+        </div>
+    );
+}
+
+function ArtifactsOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
+    const domains = useWebDomains();
+    const artifact = useDomainSnapshot(domains.artifact);
+    const shareActions = useArtifactActions(ctx);
+    const [sharePage, setSharePage] = useState(0);
+    const [transferPage, setTransferPage] = useState(0);
+
+    const activeShares = artifact.shares.filter((s) => s.state === "active").length;
+
+    return (
+        <div className="explorer-overview-stack">
+            <SummaryStrip
+                items={[
+                    { label: "Active Shares", value: activeShares },
+                    { label: "Total Shares", value: artifact.shares.length },
+                    { label: "Transfers", value: artifact.transfers.length },
+                ]}
+            />
+            {shareActions.error ? (
+                <div className="explorer-banner deny" role="alert">
+                    {shareActions.error}
+                </div>
+            ) : null}
+            {shareActions.notice ? (
+                <div className="explorer-banner allow" role="status">
+                    {shareActions.notice}
+                </div>
+            ) : null}
+            <section className="explorer-flat-section">
+                <h3 className="explorer-section-heading">Shares ({artifact.shares.length})</h3>
+                {artifact.shares.length === 0 ? (
+                    <p className="explorer-empty-hint">
+                        No artifact shares yet. Create shares from an agent session, CLI (
+                        <code>devshell artifact share</code>), or the Methods tab.
+                    </p>
+                ) : (
+                    <PaginatedTable
+                        items={artifact.shares}
+                        onPageChange={setSharePage}
+                        page={sharePage}
+                        pageSize={10}
+                        renderTable={(rows) => (
+                            <table className="explorer-table">
+                                <thead>
+                                    <tr>
+                                        <th>Artifact</th>
+                                        <th>Instance</th>
+                                        <th>Expires</th>
+                                        <th>State</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {rows.map((share) => {
+                                        const isActive = share.state === "active";
+                                        const downloads =
+                                            share.maxDownloads !== undefined
+                                                ? `${share.downloadCount ?? 0}/${share.maxDownloads}`
+                                                : `${share.downloadCount ?? 0}`;
+                                        const exp = formatLocalTime(share.expiresAtMs);
+                                        return (
+                                            <tr key={share.shareId}>
+                                                <td>
+                                                    <div className="explorer-cell-stack">
+                                                        <span className="explorer-mono">
+                                                            {share.downloadName || share.shareId}
+                                                        </span>
+                                                        <span className="explorer-muted">
+                                                            downloads: {downloads}
+                                                        </span>
+                                                    </div>
+                                                </td>
+                                                <td className="explorer-muted">
+                                                    {share.source.instance}
+                                                </td>
+                                                <td className="explorer-mono explorer-muted">
+                                                    <time dateTime={exp.full} title={exp.full}>
+                                                        {exp.short}
+                                                    </time>
+                                                </td>
+                                                <td>
+                                                    <StatusTag status={share.state} />
+                                                </td>
+                                                <td>
+                                                    <div className="explorer-inline-form">
+                                                        {isActive ? (
+                                                            <CopyButton
+                                                                copiedLabel="Copied link"
+                                                                disabled={ctx.disabled}
+                                                                label="Copy link"
+                                                                onError={shareActions.setError}
+                                                                resolveValue={() =>
+                                                                    shareActions.resolveShareUrl(
+                                                                        share.shareId,
+                                                                    )
+                                                                }
+                                                            />
+                                                        ) : null}
+                                                        {isActive ? (
+                                                            <InlineConfirmButton
+                                                                busyLabel="Revoking…"
+                                                                confirmLabel="Confirm Revoke"
+                                                                disabled={
+                                                                    shareActions.busyKey !==
+                                                                        undefined || ctx.disabled
+                                                                }
+                                                                isBusy={
+                                                                    shareActions.busyKey ===
+                                                                    `revoke:${share.shareId}`
+                                                                }
+                                                                label="Revoke"
+                                                                onConfirm={() =>
+                                                                    void shareActions.revokeShare(
+                                                                        share.shareId,
+                                                                    )
+                                                                }
+                                                            />
+                                                        ) : (
+                                                            <span className="explorer-muted">
+                                                                —
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        )}
+                    />
+                )}
+            </section>
+            <section className="explorer-flat-section">
+                <h3 className="explorer-section-heading">
+                    Transfers ({artifact.transfers.length})
+                </h3>
+                {artifact.transfers.length === 0 ? (
+                    <p className="explorer-empty-hint">No active or recent transfers.</p>
+                ) : (
+                    <PaginatedTable
+                        items={artifact.transfers}
+                        onPageChange={setTransferPage}
+                        page={transferPage}
+                        pageSize={10}
+                        renderTable={(rows) => (
+                            <table className="explorer-table">
+                                <thead>
+                                    <tr>
+                                        <th>Transfer</th>
+                                        <th>Route</th>
+                                        <th>State</th>
+                                        <th>Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {rows.map((tr) => {
+                                        const cancellable =
+                                            tr.status === "queued" ||
+                                            tr.status === "preparing" ||
+                                            tr.status === "transferring" ||
+                                            tr.status === "verifying" ||
+                                            tr.status === "committing";
+                                        return (
+                                            <tr key={tr.transferId}>
+                                                <td>
+                                                    <div className="explorer-cell-stack">
+                                                        <span className="explorer-mono">
+                                                            {tr.transferId}
+                                                        </span>
+                                                        {tr.target.path ? (
+                                                            <span className="explorer-muted explorer-mono">
+                                                                {tr.target.path}
+                                                            </span>
+                                                        ) : null}
+                                                    </div>
+                                                </td>
+                                                <td className="explorer-muted">
+                                                    {tr.source.instance} → {tr.target.instance}
+                                                </td>
+                                                <td>
+                                                    <StatusTag status={tr.status} />
+                                                </td>
+                                                <td>
+                                                    {cancellable ? (
+                                                        <InlineConfirmButton
+                                                            busyLabel="Cancelling…"
+                                                            confirmLabel="Confirm Cancel"
+                                                            disabled={
+                                                                shareActions.busyKey !==
+                                                                    undefined || ctx.disabled
+                                                            }
+                                                            isBusy={
+                                                                shareActions.busyKey ===
+                                                                `cancel:${tr.transferId}`
+                                                            }
+                                                            label="Cancel"
+                                                            onConfirm={() =>
+                                                                void shareActions.cancelTransfer(
+                                                                    tr.transferId,
+                                                                )
+                                                            }
+                                                        />
+                                                    ) : (
+                                                        <span className="explorer-muted">—</span>
+                                                    )}
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        )}
+                    />
+                )}
+            </section>
+        </div>
+    );
+}
+
+function GenericOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
+    const visibleChildren = ctx.node.children.filter((c) => !isSubsidiaryNode(c));
+    return (
+        <div className="explorer-overview-stack">
+            {ctx.stateError ? (
+                <div className="explorer-banner deny" role="alert">
+                    {ctx.stateError}
+                </div>
+            ) : null}
+            {ctx.stateSnapshot !== undefined && Input.isRecord(ctx.stateSnapshot) ? (
+                <table className="explorer-table">
+                    <thead>
+                        <tr>
+                            <th>Field</th>
+                            <th>Value</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {Object.entries(ctx.stateSnapshot).map(([key, value]) => (
+                            <tr key={key}>
+                                <td className="explorer-mono">{key}</td>
+                                <td>
+                                    <StructuredJson value={value} />
+                                </td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            ) : null}
+            {visibleChildren.length > 0 ? (
+                <section className="explorer-flat-section">
+                    <h3 className="explorer-section-heading">
+                        Children ({visibleChildren.length})
+                    </h3>
+                    <table className="explorer-table">
+                        <thead>
+                            <tr>
+                                <th>Name</th>
+                                <th>Definition</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {visibleChildren.map((child) => (
+                                <tr key={child.path}>
+                                    <td>
+                                        <button
+                                            className="explorer-link-btn"
+                                            onClick={() => ctx.navigate(child.path)}
+                                            type="button"
+                                        >
+                                            {child.name}
+                                        </button>
+                                    </td>
+                                    <td className="explorer-mono explorer-muted">
+                                        {child.header?.definitionId ?? "folder"}
+                                    </td>
+                                    <td>
+                                        <span
+                                            className={`explorer-tag ${child.header?.status === "error" ? "deny" : "neutral"}`}
+                                        >
+                                            {child.header?.status ?? `${child.totalCount} items`}
+                                        </span>
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </section>
+            ) : null}
+            {ctx.stateSnapshot === undefined && visibleChildren.length === 0 ? (
+                <p className="explorer-empty-hint">
+                    Use the Methods tab to invoke operations on this object, or open Raw to inspect
+                    metadata.
+                </p>
+            ) : null}
+        </div>
+    );
+}
+
+interface RegisteredRenderer {
+    readonly match: (node: ExplorerTreeNode) => boolean;
+    readonly render: ExplorerNodeRenderer;
+}
+
+const RENDERER_REGISTRY: readonly RegisteredRenderer[] = [
+    {
+        match: (node) => node.header?.kind === "stream",
+        render: (ctx) => (
+            <StreamPanel
+                connected={ctx.stream.connected}
+                events={ctx.stream.events}
+                gap={ctx.stream.gap}
+                hasMore={ctx.stream.hasMore}
+                loadingMore={ctx.stream.loadingMore}
+                onClear={ctx.stream.clear}
+                onExplainAudit={(p, m) => ctx.navigate(p, { explainMethod: m })}
+                onLoadOlder={ctx.stream.loadOlder}
+                onTogglePause={ctx.stream.togglePause}
+                paused={ctx.stream.paused}
+            />
+        ),
+    },
+    {
+        match: (node) => node.header?.definitionId === "instance.logs",
+        render: (ctx) => <InstanceLogsView ctx={ctx} />,
+    },
+    {
+        match: (node) => /^\/instances\/[^/]+$/u.test(node.path),
+        render: (ctx) => <InstanceOverviewView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/instances",
+        render: (ctx) => <InstancesListView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/control/overview",
+        render: (ctx) => <ControlOverviewView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/control/server",
+        render: (ctx) => <ControlServerView ctx={ctx} />,
+    },
+    {
+        match: (node) =>
+            node.path === "/control/auth" || node.header?.definitionId === "control.auth",
+        render: (ctx) => <AccessOverviewView ctx={ctx} />,
+    },
+    {
+        match: (node) =>
+            node.path === "/control/secret" || node.header?.definitionId === "control.secret",
+        render: (ctx) => <SecretOverviewView ctx={ctx} />,
+    },
+    {
+        match: (node) =>
+            node.path === "/extensions/access" ||
+            node.header?.definitionId === "control.extensions.access" ||
+            node.header?.definitionId === "access",
+        render: (ctx) => <AccessEndpointsView ctx={ctx} />,
+    },
+    {
+        match: (node) =>
+            node.path === ARTIFACT_PATH ||
+            node.header?.definitionId === "control.extensions.artifact",
+        render: (ctx) => <ArtifactsOverviewView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/extensions",
+        render: (ctx) => <ExtensionsListView ctx={ctx} />,
+    },
+    {
+        match: (node) => /^\/extensions\/[^/]+$/u.test(node.path),
+        render: (ctx) => <ExtensionDetailView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/contexts",
+        render: (ctx) => <ContextsListView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/network/reverse",
+        render: (ctx) => <NetworkReverseView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/network/peers",
+        render: (ctx) => <NetworkPeersView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/network/direct",
+        render: (ctx) => <NetworkDirectView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/debug/leases",
+        render: (ctx) => <DebugLeasesView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/debug/patches",
+        render: (ctx) => <DebugPatchesView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/debug/runtime",
+        render: (ctx) => <DebugRuntimeView ctx={ctx} />,
+    },
+    {
+        match: (node) =>
+            node.path.startsWith("/config/") ||
+            (node.header?.definitionId.startsWith("config.") ?? false),
+        render: (ctx) => <ConfigEditorView ctx={ctx} />,
+    },
+];
+
+export function hasCustomOverviewRenderer(node: ExplorerTreeNode): boolean {
+    return RENDERER_REGISTRY.some((entry) => entry.match(node));
+}
+
+export function resolveExplorerOverviewRenderer(node: ExplorerTreeNode): ExplorerNodeRenderer {
+    return (
+        RENDERER_REGISTRY.find((entry) => entry.match(node))?.render ??
+        ((ctx) => <GenericOverviewView ctx={ctx} />)
+    );
+}

@@ -89,8 +89,6 @@
   },
   "extensions": {
     "capability.objects": [{ "id": "access" }],
-    "tui.pages": [{ "id": "access", "title": "Access" }],
-    "web.applications": [{ "id": "access", "title": "Access" }],
-    "web.pages": [{ "id": "access", "title": "Access" }]
+    "tui.pages": [{ "id": "access", "title": "Access" }]
   }
 }

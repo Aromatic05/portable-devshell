@@ -1,13 +1,9 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { useSyncExternalStore } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it } from "vitest";
 import { Audit } from "../../src/view/page/activity/audit/Page.js";
-import { Goals } from "../../src/view/page/Goals.js";
-import { Instances } from "../../src/view/page/Instances.js";
-import type { WebRoute } from "../../src/app/Route.js";
 import { WebStore } from "../../src/state/Store.js";
 import {
     round4Calls,
@@ -15,8 +11,7 @@ import {
     round4Goal,
     startRound4Peer,
 } from "../support/Round4Harness.js";
-import { WebTestDomains, withWebDomains } from "../support/DomainHarness.js";
-import { configView, deferred } from "../support/BetaMatrixHarness.js";
+import { withWebDomains } from "../support/DomainHarness.js";
 
 const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -41,32 +36,6 @@ async function restartDomains(database: string, previous: ReturnType<typeof roun
     const domains = round4Domains(peer);
     cleanup.push(() => domains.close());
     return { peer, domains };
-}
-
-function StoreInstances({
-    store,
-    instance,
-    navigate,
-}: {
-    store: WebStore;
-    instance: string;
-    navigate(route: WebRoute): void;
-}) {
-    useSyncExternalStore(store.subscribe, () => store.state);
-    return <Instances store={store} navigate={navigate} route={{ page: "instances", instance }} />;
-}
-
-function lifecycleFixture() {
-    const domains = new WebTestDomains();
-    domains.setConfig(configView());
-    domains.setInstances(
-        ["alpha", "beta"].map((name) => ({
-            name,
-            mcpEnabled: true,
-            snapshot: { name, daemonState: "running", ready: true },
-        })),
-    );
-    return { domains, store: new WebStore(domains.domains) };
 }
 
 it("round5: durable completed activity reappears after the Audit component remounts", async () => {
@@ -203,32 +172,28 @@ it("round5: persisted records stay instance scoped when another instance reloads
     expect(await peer.read("beta", "calls")).toHaveLength(1);
 });
 
-it("round5: crash-recovered goal completion renders its final Note", async () => {
-    const { peer, domains, store, database } = await fixture();
+it("round5: crash-recovered goal completion preserves its final Note", async () => {
+    const { peer, domains } = await fixture();
     await peer.put("alpha", "goals", {
         goals: [{ ...round4Goal(12, "completed"), note: "Recovered completion" }],
         lastSeq: 12,
     });
     await domains.goals.load("alpha");
-    render(withWebDomains(domains.harness, <Goals />));
-    expect(await screen.findByText("Verify round4 persistence")).toBeInTheDocument();
-    expect(screen.getByText("Verify round4 persistence").closest("article")).toHaveAttribute(
-        "data-goal-status",
-        "completed",
-    );
-    expect(screen.getByText("Recovered completion")).toBeInTheDocument();
+    const goal = domains.goals.state.instances.alpha?.goals[0];
+    expect(goal?.objective).toBe("Verify round4 persistence");
+    expect(goal?.status).toBe("completed");
+    expect(goal?.note).toBe("Recovered completion");
 });
 
-it("round5: goal stream revision supersedes stale mounted snapshot and remains after remount", async () => {
-    const { peer, domains, store, database } = await fixture();
+it("round5: goal stream revision supersedes stale snapshot and remains after restart", async () => {
+    const { peer, domains, database } = await fixture();
     await peer.put("alpha", "goals", {
         goals: [{ ...round4Goal(2), note: "Work in progress" }],
         lastSeq: 2,
     });
     await domains.goals.load("alpha");
     await waitFor(async () => expect((await peer.subscribers())["alpha:task"]).toBe(1));
-    const first = render(withWebDomains(domains.harness, <Goals />));
-    expect(await screen.findByText("Verify round4 persistence")).toBeInTheDocument();
+    expect(domains.goals.state.instances.alpha?.goals[0]?.note).toBe("Work in progress");
     await act(async () =>
         peer.put(
             "alpha",
@@ -238,65 +203,13 @@ it("round5: goal stream revision supersedes stale mounted snapshot and remains a
         ),
     );
     await waitFor(() =>
-        expect(screen.getByText("Verify round4 persistence").closest("article")).toHaveAttribute(
-            "data-goal-status",
-            "completed",
-        ),
+        expect(domains.goals.state.instances.alpha?.goals[0]?.status).toBe("completed"),
     );
-    expect(screen.getByText("Verified complete")).toBeInTheDocument();
-    expect(screen.queryByText("Work in progress")).not.toBeInTheDocument();
-    first.unmount();
+    expect(domains.goals.state.instances.alpha?.goals[0]?.note).toBe("Verified complete");
     const restarted = await restartDomains(database, domains);
     await restarted.domains.goals.load("alpha");
-    render(withWebDomains(restarted.domains.harness, <Goals />));
-    expect(await screen.findByText("Verify round4 persistence")).toBeInTheDocument();
-    expect(screen.getByText("Verify round4 persistence").closest("article")).toHaveAttribute(
-        "data-goal-status",
-        "completed",
-    );
-    expect(screen.getByText("Verified complete")).toBeInTheDocument();
-});
-
-it("round5: instance deletion cleanup debt is shown after successful deregistration", async () => {
-    const { domains, store } = lifecycleFixture();
-    domains.instances.delete = async () => ({ cleanupPending: true });
-    const navigate = vi.fn();
-    render(
-        withWebDomains(
-            domains,
-            <StoreInstances store={store} instance="alpha" navigate={navigate} />,
-        ),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
-    await waitFor(() =>
-        expect(store.state.notice).toBe(
-            "alpha deregistered, but lifecycle cleanup is still pending. Review Control logs before reusing this name.",
-        ),
-    );
-    expect(navigate).toHaveBeenCalledWith({ page: "instances" });
-});
-
-it("round5: a delayed deletion for alpha cannot replace beta selection or beta feedback", async () => {
-    const { domains, store } = lifecycleFixture();
-    const pending = deferred<unknown>();
-    domains.instances.delete = () => pending.promise;
-    const navigate = vi.fn();
-    const view = (instance: string) =>
-        withWebDomains(
-            domains,
-            <StoreInstances store={store} instance={instance} navigate={navigate} />,
-        );
-    const mounted = render(view("alpha"));
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
-    mounted.rerender(view("beta"));
-    expect(screen.getByRole("dialog")).toHaveTextContent("Delete alpha?");
-    expect(screen.getByRole("dialog")).toHaveAttribute("aria-busy", "true");
-    await act(async () => pending.reject(new Error("alpha cleanup handoff is still unresolved")));
-    expect(screen.getByRole("dialog")).toHaveTextContent(
-        "alpha cleanup handoff is still unresolved",
-    );
-    expect(screen.getByRole("link", { name: /beta/u })).toHaveAttribute("aria-current", "page");
-    expect(domains.instances.state.instances).toHaveLength(2);
+    const restored = restarted.domains.goals.state.instances.alpha?.goals[0];
+    expect(restored?.objective).toBe("Verify round4 persistence");
+    expect(restored?.status).toBe("completed");
+    expect(restored?.note).toBe("Verified complete");
 });
