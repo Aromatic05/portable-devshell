@@ -148,8 +148,8 @@ it("a catalog with a new same-name incarnation releases every old domain owner a
     let catalogStream!: MessageStream;
     const catalog = bindObject(
         server,
-        ({ method }) =>
-            method === "snapshotInstances"
+        ({ method, path }) =>
+            path === "/instances" && method === "snapshot"
                 ? {
                       revision: replacement ? 2 : 0,
                       instances: [{ name: "alpha", incarnation: replacement ? "new" : "old" }],
@@ -371,8 +371,8 @@ for (const operation of ["start", "stop", "restart", "approval"] as const) {
         const entered = deferred<void>(),
             response = deferred<unknown>();
         const writes: string[] = [];
-        const catalog = bindObject(server, ({ method }) =>
-            method === "snapshotInstances"
+        const catalog = bindObject(server, ({ method, path }) =>
+            path === "/instances" && method === "snapshot"
                 ? {
                       revision: replacement ? 2 : 1,
                       instances: [{ name: "alpha", incarnation: replacement ? "new" : "old" }],
@@ -449,8 +449,8 @@ it("restart does not send start after an already sent stop crosses replacement",
         starts = 0;
     const entered = deferred<void>(),
         stopped = deferred<unknown>();
-    const catalog = bindObject(server, ({ method }) =>
-        method === "snapshotInstances"
+    const catalog = bindObject(server, ({ method, path }) =>
+        path === "/instances" && method === "snapshot"
             ? {
                   revision: replacement ? 2 : 1,
                   instances: [{ name: "alpha", incarnation: replacement ? "new" : "old" }],
@@ -501,7 +501,7 @@ it("mounted Messages restores both views with one new stream after replacement",
     const catalog = bindObject(
         server,
         ({ method, path, input }) => {
-            if (path === "/instances" && method === "snapshotInstances")
+            if (path === "/instances" && method === "snapshot")
                 return {
                     revision: replacement ? 2 : 1,
                     instances: [{ name: "alpha", incarnation: replacement ? "new" : "old" }],
@@ -586,8 +586,8 @@ it("replacing another instance does not invalidate alpha's pending operation", a
         stops = 0;
     const entered = deferred<void>(),
         response = deferred<unknown>();
-    const catalog = bindObject(server, ({ method }) =>
-        method === "snapshotInstances"
+    const catalog = bindObject(server, ({ method, path }) =>
+        path === "/instances" && method === "snapshot"
             ? {
                   revision: replacement ? 2 : 1,
                   instances: [

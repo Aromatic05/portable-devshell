@@ -787,7 +787,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                         ok: true,
                         pid: process.pid,
                     }),
-                    "/artifacts:snapshot": () => ({
+                    "/extensions/artifact:snapshot": () => ({
                         lastSeq: worker.snapshot().lastSeq,
                         shares: [],
                         transfers: [],
@@ -806,7 +806,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                     "/control/server:shutdown": () => ({ shuttingDown: true }),
                     "/config:snapshot": () =>
                         toJson({ revision: getConfigVersion(), view: configView }),
-                    "/instances:snapshotInstances": () =>
+                    "/instances:snapshot": () =>
                         toJson({
                             instances: [
                                 {

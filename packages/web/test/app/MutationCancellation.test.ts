@@ -199,8 +199,8 @@ for (const replacement of [false, true]) {
             reply = deferred<unknown>();
         const catalog = new Rpc(server.bind("object", "@control"), {
             invoke: async (payload) => {
-                const { method } = payload as { method: string };
-                if (method === "snapshotInstances") {
+                const { method, path } = payload as { method: string; path: string };
+                if (path === "/instances" && method === "snapshot") {
                     return {
                         revision,
                         instances: [
@@ -209,7 +209,7 @@ for (const replacement of [false, true]) {
                         ],
                     };
                 }
-                if (method === "deleteInstance") {
+                if (path === "/instances" && method === "delete") {
                     entered.resolve();
                     return (await reply.promise) as never;
                 }
@@ -289,8 +289,8 @@ it("normal delete releases all old projections through the catalog and leaves be
     let deleted = false;
     const rpc = new Rpc(server.bind("object", "@control"), {
         invoke: (payload) => {
-            const { method } = payload as { method: string };
-            if (method === "snapshotInstances") {
+            const { method, path } = payload as { method: string; path: string };
+            if (path === "/instances" && method === "snapshot") {
                 return {
                     revision: deleted ? 2 : 1,
                     instances: [
@@ -299,7 +299,7 @@ it("normal delete releases all old projections through the catalog and leaves be
                     ],
                 };
             }
-            if (method === "deleteInstance") {
+            if (path === "/instances" && method === "delete") {
                 deleted = true;
                 return {};
             }

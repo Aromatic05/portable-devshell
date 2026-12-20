@@ -660,7 +660,7 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                                 routeCalls.contextQueue += 1;
                                 return messages.queue(input as { ctxId: string; text: string });
                             },
-                            "/artifacts:snapshot": () => ({
+                            "/extensions/artifact:snapshot": () => ({
                                 lastSeq: 1,
                                 shares: [],
                                 transfers: [],
@@ -668,7 +668,7 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                             "/control/server:ping": () => ({ pong: true }),
                             "/control/server:status": () => ({ instanceCount: 1, ok: true }),
                             "/config:snapshot": () => ({ revision: 1, view: configView }),
-                            "/instances:snapshotInstances": () => ({
+                            "/instances:snapshot": () => ({
                                 instances: [
                                     {
                                         enabled: true,

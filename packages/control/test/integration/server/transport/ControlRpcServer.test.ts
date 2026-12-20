@@ -945,7 +945,7 @@ interface RequestResult {
 }
 
 const CONTROL_OBJECT_PATHS: Readonly<Record<string, string>> = {
-    artifact: "/artifacts",
+    artifact: "/extensions/artifact",
     auth: "/control/auth",
     config: "/config",
     connection: "/network/reverse",

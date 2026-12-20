@@ -22,15 +22,15 @@ test("instance list renders one Control catalog without crossing runtime incarna
             snapshot: { name: "disabled", status: "stopped", ready: false },
         },
     ];
-    const listInstances = t.mock.fn(async () => entries);
+    const list = t.mock.fn(async () => entries);
     const runtime = t.mock.fn(() => assert.fail("a name lookup could read a replacement runtime"));
     const writeRecords = t.mock.fn();
     await executeInstanceLifecycle({ kind: "instance.list" }, {
-        clients: { instance: { listInstances }, runtime },
+        clients: { instance: { list }, runtime },
         writeRecords,
     } as never);
 
-    assert.equal(listInstances.mock.callCount(), 1);
+    assert.equal(list.mock.callCount(), 1);
     assert.equal(runtime.mock.callCount(), 0);
     assert.deepEqual(writeRecords.mock.calls[0].arguments, [
         entries,

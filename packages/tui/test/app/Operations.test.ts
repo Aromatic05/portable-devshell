@@ -59,22 +59,16 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
                         restartControlRequired: options.restartControlRequired ?? false,
                     };
                 },
-                async updateMcpEndpoint() {
-                    calls.push("config.mcp");
-                },
-                async updateWeb() {
-                    calls.push("config.web");
-                },
                 async validate() {
                     calls.push("config.validate");
                 },
             },
             instance: {
-                async createInstance(draft: InstanceCreateDraft) {
+                async create(draft: InstanceCreateDraft) {
                     calls.push(`instance.create:${draft.name}`);
                     return { name: draft.name };
                 },
-                async createInstanceSchema() {
+                async createSchema() {
                     return {
                         container: {
                             defaultMode: "preset" as const,
@@ -95,15 +89,15 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
                         providers: ["local" as const],
                     };
                 },
-                async deleteInstance(instance: string) {
+                async delete(instance: string) {
                     calls.push(`instance.delete:${instance}`);
                 },
-                async updateInstance(input: { instanceName: string }) {
+                async update(input: { instanceName: string }) {
                     calls.push(`config.instance:${input.instanceName}`);
                     if (options.failConfigUpdate) throw new Error("config update failed");
                     return { cleanupPending: options.cleanupPending ?? false };
                 },
-                async validateInstanceCreate(draft: InstanceCreateDraft) {
+                async validateCreate(draft: InstanceCreateDraft) {
                     calls.push("instance.validate");
                     return {
                         enabled: true,

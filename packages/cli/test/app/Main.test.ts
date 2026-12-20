@@ -1773,7 +1773,7 @@ test("CliMain rejects an incompatible protocol before a business request", async
                     },
                 },
                 instance: {
-                    async listInstances() {
+                    async list() {
                         listCalls += 1;
                         return [];
                     },
@@ -2024,13 +2024,13 @@ function testClients(client: Record<string, unknown>) {
             remove: (...args: unknown[]) => invoke("extensionRemove", args),
         },
         instance: {
-            createInstance: (...args: unknown[]) => invoke("createInstance", args),
-            createInstanceSchema: (...args: unknown[]) => invoke("getInstanceCreateSchema", args),
-            deleteInstance: (...args: unknown[]) => invoke("deleteInstance", args),
-            disableInstance: (...args: unknown[]) => invoke("disableInstance", args),
-            enableInstance: (...args: unknown[]) => invoke("enableInstance", args),
-            listInstances: (...args: unknown[]) => invoke("listInstances", args),
-            validateInstanceCreate: (...args: unknown[]) =>
+            create: (...args: unknown[]) => invoke("createInstance", args),
+            createSchema: (...args: unknown[]) => invoke("getInstanceCreateSchema", args),
+            delete: (...args: unknown[]) => invoke("deleteInstance", args),
+            disable: (...args: unknown[]) => invoke("disableInstance", args),
+            enable: (...args: unknown[]) => invoke("enableInstance", args),
+            list: (...args: unknown[]) => invoke("listInstances", args),
+            validateCreate: (...args: unknown[]) =>
                 invoke("validateInstanceCreateDraft", args),
         },
         mcp: {

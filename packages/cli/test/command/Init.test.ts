@@ -36,7 +36,7 @@ test("init starts stopped Control before reconciling first-run state through RPC
                 calls.push("reconnect");
             },
             instance: {
-                async createInstance(draft: unknown) {
+                async create(draft: unknown) {
                     calls.push("instance.create");
                     assert.deepEqual(draft, {
                         mcp: {
@@ -119,7 +119,7 @@ test("init reconciles a running fresh-like Control through RPC without restartin
                 },
             },
             instance: {
-                async createInstance(draft: unknown) {
+                async create(draft: unknown) {
                     calls.push("instance.create");
                     assert.deepEqual(draft, {
                         mcp: {
@@ -192,7 +192,7 @@ test("init preserves TUI approval and reuses an existing local instance", async 
                 },
             },
             instance: {
-                async createInstance() {
+                async create() {
                     throw new Error("existing local instance must be reused");
                 },
             },
@@ -256,7 +256,7 @@ test("fresh interactive init offers Access choices through the optional Access c
                 },
             },
             instance: {
-                async createInstance() {
+                async create() {
                     view = configView({ token: "********" });
                     return { enabled: true, name: "local-pc" };
                 },
@@ -322,7 +322,7 @@ test("fresh interactive init silently skips Access when the Access command is ab
                 },
             },
             instance: {
-                async createInstance() {
+                async create() {
                     view = configView({ token: "********" });
                     return { enabled: true, name: "local-pc" };
                 },
@@ -379,7 +379,7 @@ for (const failure of ["read", "collision", "create", "start"] as const) {
                     },
                 },
                 instance: {
-                    async createInstance() {
+                    async create() {
                         throw new Error("instance create failed");
                     },
                 },
@@ -706,7 +706,7 @@ test("init --preset local-coding keeps OS sandbox disabled by default unless --s
                 },
             },
             instance: {
-                async createInstance(draft: Record<string, unknown>) {
+                async create(draft: Record<string, unknown>) {
                     createdDraft = draft;
                     view = configView({ token: "********" });
                     return { enabled: true, name: "local-pc" };
@@ -822,7 +822,7 @@ test("interactive init validates a public base URL and displays the complete end
                 },
             },
             instance: {
-                async createInstance() {
+                async create() {
                     view = configView({ token: "masked" });
                 },
             },

@@ -163,7 +163,7 @@ test("executeTerminalCommand handles list, create --detach, inspect, and close",
     const context = {
         clients: {
             instance: {
-                listInstances: async () => [{ homeDirectory: "/home/alpha", name: "alpha" }],
+                list: async () => [{ homeDirectory: "/home/alpha", name: "alpha" }],
             },
             terminal: () => transport,
         },
@@ -489,7 +489,7 @@ test("terminal.attach requires an interactive TTY", async () => {
     };
     const context = {
         clients: {
-            instance: { listInstances: async () => [] },
+            instance: { list: async () => [] },
             terminal: () => transport,
         },
         controlNegotiated: true,
@@ -547,7 +547,7 @@ test("terminal.create and terminal.attach print workspace and shortcut banners t
     const createContext = {
         clients: {
             instance: {
-                listInstances: async () => [{ homeDirectory: "/home/alpha", name: "alpha" }],
+                list: async () => [{ homeDirectory: "/home/alpha", name: "alpha" }],
             },
             terminal: () => ({
                 ...createHarness.transport,
@@ -590,7 +590,7 @@ test("terminal.create and terminal.attach print workspace and shortcut banners t
     const attachHarness = makeAttachHarness(session);
     const attachContext = {
         clients: {
-            instance: { listInstances: async () => [] },
+            instance: { list: async () => [] },
             terminal: () => attachHarness.transport,
         },
         controlNegotiated: true,
@@ -653,7 +653,7 @@ test("terminal create parses --shell and forwards it to transport.open", async (
     const context = {
         clients: {
             instance: {
-                listInstances: async () => [{ homeDirectory: "/home/alpha", name: "alpha" }],
+                list: async () => [{ homeDirectory: "/home/alpha", name: "alpha" }],
             },
             terminal: () => transport,
         },
@@ -690,7 +690,7 @@ test("pipe tasks render pipe/read-only in table, reject takeover/inspect, ignore
     const h = makeAttachHarness(pipeSession);
     const context = {
         clients: {
-            instance: { listInstances: async () => [] },
+            instance: { list: async () => [] },
             terminal: () => ({
                 ...h.transport,
                 inspect: async () => {

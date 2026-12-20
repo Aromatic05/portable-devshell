@@ -453,12 +453,6 @@ export class TuiDomainHarness {
                     this.#configUpdates.push(request);
                     return (this.#options.configUpdate?.(request) ?? {}) as ConfigView;
                 },
-                updateInstance: async (request: unknown) => {
-                    this.#configUpdates.push(request);
-                    return {} as ConfigView;
-                },
-                updateMcpEndpoint: async () => ({}) as ConfigView,
-                updateWeb: async () => ({}) as ConfigView,
                 validate: async () => ({}) as ConfigView,
             },
         );
@@ -651,12 +645,12 @@ export class TuiDomainHarness {
             },
         };
         const instanceTransport = {
-            createInstance: async (draft: { name: string }) =>
+            create: async (draft: { name: string }) =>
                 ({
                     enabled: true,
                     name: draft.name,
                 }) as any,
-            createInstanceSchema: async () => {
+            createSchema: async () => {
                 this.#createSchemaCalls += 1;
                 return {
                     container: {
@@ -678,19 +672,22 @@ export class TuiDomainHarness {
                     providers: ["local", "ssh", "docker", "podman"] as const,
                 };
             },
-            deleteInstance: async () => ({}) as Record<string, JsonValue>,
-            disableInstance: async () => ({}) as Record<string, JsonValue>,
-            enableInstance: async () => ({}) as Record<string, JsonValue>,
-            listInstances: async () => this.#normalizedInstances(),
-            snapshotInstances: async () => ({
+            delete: async () => ({}) as Record<string, JsonValue>,
+            disable: async () => ({}) as Record<string, JsonValue>,
+            enable: async () => ({}) as Record<string, JsonValue>,
+            list: async () => this.#normalizedInstances(),
+            snapshot: async () => ({
                 instances: this.#normalizedInstances(),
                 revision: 0,
             }),
-            subscribeInstances: async () => {
+            subscribe: async () => {
                 throw new Error("Instance subscription is not supported.");
             },
-            updateInstance: config.updateInstance,
-            validateInstanceCreate: async (draft: { name: string; provider: string }) =>
+            update: async (request: unknown) => {
+                this.#configUpdates.push(request);
+                return {} as ConfigView;
+            },
+            validateCreate: async (draft: { name: string; provider: string }) =>
                 ({
                     enabled: true,
                     extensions: {},
@@ -718,8 +715,6 @@ export class TuiDomainHarness {
             update: config.update,
             updateMessagePreferences: async (patch: Record<string, unknown>) =>
                 await messagePreferences.update(patch),
-            updateMcpEndpoint: config.updateMcpEndpoint,
-            updateWeb: config.updateWeb,
             validate: config.validate,
         };
         const reverse = {
