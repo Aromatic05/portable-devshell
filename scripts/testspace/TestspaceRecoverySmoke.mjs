@@ -389,9 +389,7 @@ export async function runTestspaceRecoverySmoke({ endpoint, runtimeDirectory, wo
         created = false;
         await assert.rejects(readFile(configPath), { code: "ENOENT" });
         assert.deepEqual(
-            (await instances((transport) => transport.list()))
-                .map((entry) => entry.name)
-                .sort(),
+            (await instances((transport) => transport.list())).map((entry) => entry.name).sort(),
             baseline,
         );
         assert.equal(

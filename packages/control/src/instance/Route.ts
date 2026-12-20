@@ -170,7 +170,8 @@ export function createInstanceConfigControlObject(
                         const start = await process.start({ signal });
                         return (await start.snapshot) as unknown as JsonValue;
                     }
-                    if (method === "stop") return (await process.stop(signal)) as unknown as JsonValue;
+                    if (method === "stop")
+                        return (await process.stop(signal)) as unknown as JsonValue;
                     if (method === "refresh")
                         return (await process.refresh(signal)).snapshot as unknown as JsonValue;
                     throw Errors.invalidTarget(`Unknown instance method: ${method}`);
@@ -187,7 +188,8 @@ export function createInstanceConfigControlObject(
                     if (method !== "read")
                         throw Errors.invalidTarget(`Unknown instance logs method: ${method}`);
                     const match = /^\/instances\/([^/]+)\/logs$/u.exec(handle.path);
-                    if (!match) throw Errors.invalidTarget(`Invalid instance logs path: ${handle.path}`);
+                    if (!match)
+                        throw Errors.invalidTarget(`Invalid instance logs path: ${handle.path}`);
                     const query = Input.isRecord(input)
                         ? (input as Parameters<ProcessTransport["readLogs"]>[0])
                         : undefined;

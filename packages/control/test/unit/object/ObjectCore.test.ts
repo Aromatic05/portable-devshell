@@ -99,8 +99,14 @@ test("context maskedInstanceIds hides target instance and rejects with mask laye
 test("Owner parity across channels and /control /contexts isolation from Context space", () =>
     withCore(async (core) => {
         const internal = core.registry.ensureStatelessContext(UUID_A);
-        assert.equal(core.dispatcher.headers(ownerRoot()).some((h) => h.uuid === internal.uuid), false);
-        assert.throws(() => core.dispatcher.resolve(ownerRoot(), `/contexts/${internal.ctxId}`), NOT_FOUND);
+        assert.equal(
+            core.dispatcher.headers(ownerRoot()).some((h) => h.uuid === internal.uuid),
+            false,
+        );
+        assert.throws(
+            () => core.dispatcher.resolve(ownerRoot(), `/contexts/${internal.ctxId}`),
+            NOT_FOUND,
+        );
         for (const owner of [
             ownerRoot("local-socket"),
             ownerRoot("oauth2"),
@@ -293,12 +299,7 @@ test("control-scoped extension capabilities mount under /extensions/<id>/<cap>",
         );
         core.dispatcher.registerHandler("ext-ctrl-cap", (_h, method) => ({ method, ok: true }));
         assert.deepEqual(
-            await core.dispatcher.invoke(
-                owner,
-                "/extensions/ext-ctrl/ext-ctrl-cap",
-                "admin",
-                {},
-            ),
+            await core.dispatcher.invoke(owner, "/extensions/ext-ctrl/ext-ctrl-cap", "admin", {}),
             { method: "admin", ok: true },
         );
         checkExplain(core, model, "/extensions/ext-ctrl/ext-ctrl-cap", "ping", {

@@ -299,15 +299,19 @@ test("artifact stream drains an append made while the first live send is blocked
     const gate = deferred();
     const frames: (number | string)[] = [];
     const ctrl = new AbortController();
-    const done = attachStreamNode({
-        async close() {},
-        onCancel() {},
-        onClose() {},
-        async send({ name, seq }: { name: string; seq?: number }) {
-            frames.push(seq ?? name);
-            if (seq === 1) await gate.promise;
-        },
-    } as never, source, { fromSeq: 1, perEventAfterSeed: true, signal: ctrl.signal });
+    const done = attachStreamNode(
+        {
+            async close() {},
+            onCancel() {},
+            onClose() {},
+            async send({ name, seq }: { name: string; seq?: number }) {
+                frames.push(seq ?? name);
+                if (seq === 1) await gate.promise;
+            },
+        } as never,
+        source,
+        { fromSeq: 1, perEventAfterSeed: true, signal: ctrl.signal },
+    );
     await setImmediate();
     source.append("change", "info", 1);
     source.append("change", "info", 2);
@@ -324,7 +328,10 @@ test("stream pagination requires the seed UUID and returns the preceding page in
     t.after(() => core.dispose());
     const path = "/debug/events";
     const stream = registerEventStreams(core)(path);
-    assert.deepEqual(core.dispatcher.describeObject(OWNER, path)!.methods.map((m) => m.name), ["read"]);
+    assert.deepEqual(
+        core.dispatcher.describeObject(OWNER, path)!.methods.map((m) => m.name),
+        ["read"],
+    );
     for (const type of ["first", "second", "third"]) stream.append(type, "info", null);
     const { uuid, events } = stream.read({ limit: 1 });
     const cursor = { beforeSeq: events[0]!.seq, limit: 2 };
@@ -348,7 +355,8 @@ test("owner custom subscription takes precedence over StreamNode when uuid is om
             },
         },
     });
-    const subscribe = port.streams?.find((entry) => entry.name === "subscribe")!;
+    const subscribe = port.streams?.find((entry) => entry.name === "subscribe");
+    assert.ok(subscribe);
     await subscribe.handle(
         { async close() {}, onCancel() {}, onClose() {}, async send() {} } as never,
         { id: "sub-1", name: "subscribe", payload: { fromSeq: 0, path: `${path}/` } },

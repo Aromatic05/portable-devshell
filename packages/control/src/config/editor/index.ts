@@ -91,7 +91,10 @@ export class ConfigEditorCoordinator {
                 validated,
                 changes,
                 coupledRuntimeChanges(previous, validated, {
-                    instanceAuth: false, mcp: mcpChanged, network: networkChanged, web: webChanged,
+                    instanceAuth: false,
+                    mcp: mcpChanged,
+                    network: networkChanged,
+                    web: webChanged,
                 }),
                 mcpChanged || webChanged || networkChanged,
             );

@@ -829,8 +829,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                         return toJson([]);
                     },
                     "/control/auth:status": () => toJson({ running: false }),
-                    "/extensions/comment/message:preferences": () =>
-                        emptyPreferences(),
+                    "/extensions/comment/message:preferences": () => emptyPreferences(),
                     "/extensions/comment/message:updatePreferences": (input) =>
                         input ?? emptyPreferences(),
                     "/extensions/comment/message:listContextMessages": () =>

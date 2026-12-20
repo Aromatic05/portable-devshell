@@ -79,7 +79,9 @@ test("Artifact and Reverse routes outlive MCP Host generations and migrate with 
     assert.equal((await postReverse("/old")).status, 404);
     assert.equal((await postReverse("/new")).status, 400);
 
-    const changed = await remote.update({ mcp: { oauth2: { approval: "token", token: "t".repeat(48) } } });
+    const changed = await remote.update({
+        mcp: { oauth2: { approval: "token", token: "t".repeat(48) } },
+    });
     assert.equal(changed.restartControlRequired, false);
     assert.match(await getArtifact("/new"), /Artifact share was not found/u);
     assert.equal((await postReverse("/new")).status, 400);

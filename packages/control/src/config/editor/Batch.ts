@@ -47,9 +47,7 @@ export class ConfigBatchEditor {
     }
 
     async updateConfig(request: ConfigBatchUpdateRequest): Promise<JsonValue> {
-        const committed = await this.#engine.runExclusive(
-            () => this.#updateConfig(request),
-        );
+        const committed = await this.#engine.runExclusive(() => this.#updateConfig(request));
         if (committed.cleanup === undefined) return committed.result;
         const cleanup = await committed.cleanup();
         return { ...(committed.result as Record<string, JsonValue>), ...cleanup };

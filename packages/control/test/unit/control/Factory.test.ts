@@ -151,9 +151,12 @@ test("Web and MCP section updates persist the flat fields advertised by their sc
         assert.partialDeepStrictEqual(await dispatcher.invoke(OWNER, path, "schema", {}), {
             schema: { properties: { listenPort: { type: "integer" } } },
         });
-        assert.partialDeepStrictEqual(await dispatcher.invoke(OWNER, path, "update", { listenPort }), {
-            appliedChanges: [{ kind, target: domain }],
-        });
+        assert.partialDeepStrictEqual(
+            await dispatcher.invoke(OWNER, path, "update", { listenPort }),
+            {
+                appliedChanges: [{ kind, target: domain }],
+            },
+        );
         await assert.rejects(
             dispatcher.invoke(OWNER, path, "update", { patch: { listenPort: 17893 } }),
             /patch/u,
@@ -190,10 +193,9 @@ test("instance authorization operations are not advertised as RPC handlers", asy
     assert.equal(dispatcher.explain(OWNER, "/instances", "list").allowed, true);
     assert.equal(methods.includes("list"), true);
     assert.equal(methods.includes("listInstances"), false);
-    assert.partialDeepStrictEqual(
-        await dispatcher.invoke(OWNER, "/instances", "list", {}),
-        [{ name: "dev-local" }],
-    );
+    assert.partialDeepStrictEqual(await dispatcher.invoke(OWNER, "/instances", "list", {}), [
+        { name: "dev-local" },
+    ]);
     const entry = registry.getInstanceByName("dev-local")!;
     const ctx = registry.upsertContext({ ctxId: "ctx-delegated", entryInstanceId: entry.id });
     const model = modelInContext(ctx.ctxId, entry.id, entry.name);

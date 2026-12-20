@@ -145,7 +145,10 @@ test("ObjectRegistry delivers nested changes in replay order", (t) => {
     registry.onChange((change) => live.push(change.revision));
     registry.notify("config", { paths: ["instances"] });
     assert.deepEqual(live, [1, 2]);
-    assert.deepEqual(live, registry.readChangesSince(1).changes.map((change) => change.revision));
+    assert.deepEqual(
+        live,
+        registry.readChangesSince(1).changes.map((change) => change.revision),
+    );
 });
 
 test("ObjectRegistry gap-recovers future cursors after process restart", () => {

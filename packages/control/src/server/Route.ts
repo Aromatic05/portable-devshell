@@ -219,42 +219,57 @@ export function createExtensionPageRouteModule(options: {
             },
         };
     };
-    const read = (peer: "tui" | "web", action: () => JsonValue | Promise<JsonValue>) =>
+    const read =
+        (peer: "tui" | "web", action: () => JsonValue | Promise<JsonValue>) =>
         async (_request: { payload?: JsonValue }, context: ControlPortContext) => {
             requirePeer(context, peer);
             requireOwner(context);
             return await action();
         };
-    const invoke = (
-        peer: "tui" | "web",
-        idKey: "itemId" | "rowId",
-        label: string,
-        service: TuiPagePort["invoke"] | WebPagePort["invoke"] | undefined,
-    ) =>
+    const invoke =
+        (
+            peer: "tui" | "web",
+            idKey: "itemId" | "rowId",
+            label: string,
+            service: TuiPagePort["invoke"] | WebPagePort["invoke"] | undefined,
+        ) =>
         async (request: { payload?: JsonValue }, context: ControlPortContext) => {
             requirePeer(context, peer);
             requireOwner(context);
             const call = readPageCall(request.payload, idKey, label);
             const invokePage = requirePort(service, `${label} pages are not available.`);
-            return (
-                await invokePage(call.pageId, call.request as never, {
-                    localOwner: isOwnerControlSubject(context.subject),
-                    requestId: context.requestId,
-                    signal: context.signal,
-                })
-            ) as unknown as JsonValue;
+            return (await invokePage(call.pageId, call.request as never, {
+                localOwner: isOwnerControlSubject(context.subject),
+                requestId: context.requestId,
+                signal: context.signal,
+            })) as unknown as JsonValue;
         };
     return routeModule("extension", {
         tuiPage: invoke("tui", "itemId", "TUI", options.tuiPages?.invoke.bind(options.tuiPages)),
-        tuiPages: read("tui", () =>
-            requirePort(options.tuiPages, "TUI pages are not available.").list() as unknown as JsonValue,
+        tuiPages: read(
+            "tui",
+            () =>
+                requirePort(
+                    options.tuiPages,
+                    "TUI pages are not available.",
+                ).list() as unknown as JsonValue,
         ),
-        webApplications: read("web", () =>
-            requirePort(options.webApplications, "Web applications are not available").list() as unknown as JsonValue,
+        webApplications: read(
+            "web",
+            () =>
+                requirePort(
+                    options.webApplications,
+                    "Web applications are not available",
+                ).list() as unknown as JsonValue,
         ),
         webPage: invoke("web", "rowId", "Web", options.webPages?.invoke.bind(options.webPages)),
-        webPages: read("web", () =>
-            requirePort(options.webPages, "Web pages are not available.").list() as unknown as JsonValue,
+        webPages: read(
+            "web",
+            () =>
+                requirePort(
+                    options.webPages,
+                    "Web pages are not available.",
+                ).list() as unknown as JsonValue,
         ),
     });
 }

@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { readFile, rm, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { createArtifactTransport, createObjectClient, Endpoint, Rpc } from "@portable-devshell/shared";
+import {
+    createArtifactTransport,
+    createObjectClient,
+    Endpoint,
+    Rpc,
+} from "@portable-devshell/shared";
 import type {
     ArtifactPayloadDescriptor,
     ArtifactTransferRecord,
@@ -346,22 +351,19 @@ test("owner artifact transport uses the extension methods and reveals only a req
     const path = "/extensions/artifact";
     assert.equal(spec.objectId, path);
     assert.equal(spec.subscribePath, "/extensions/artifact/events");
-    assert.deepEqual(
-        spec.definition.methods.map((method) => method.name).sort(),
-        [
-            "cancelTransfer",
-            "readImage",
-            "revoke",
-            "share",
-            "shareUrl",
-            "shares",
-            "snapshot",
-            "transfer",
-            "transferStatus",
-            "transfers",
-            "viewImage",
-        ],
-    );
+    assert.deepEqual(spec.definition.methods.map((method) => method.name).sort(), [
+        "cancelTransfer",
+        "readImage",
+        "revoke",
+        "share",
+        "shareUrl",
+        "shares",
+        "snapshot",
+        "transfer",
+        "transferStatus",
+        "transfers",
+        "viewImage",
+    ]);
     assert.ok(spec.definition.methods.every((method) => method.visibility === "owner"));
     const endpoint = new Endpoint({ host: "owner" });
     endpoint.connect = async (host, port) => endpoint.bind(`client-${port}`).connect(host, port);
@@ -396,7 +398,10 @@ test("owner artifact transport uses the extension methods and reveals only a req
     const { transfer } = await transport.startTransfer("source-a", xferReq());
     assert.deepEqual(await objects.invoke(path, "transfers"), [transfer]);
     assert.deepEqual(await transport.getTransfer(transfer.transferId), transfer);
-    assert.equal((await transport.cancelTransfer(transfer.transferId)).transfer.status, "cancelled");
+    assert.equal(
+        (await transport.cancelTransfer(transfer.transferId)).transfer.status,
+        "cancelled",
+    );
 });
 
 test("artifact transfer queues immediately, completes asynchronously, and records event sequence", async (t) => {

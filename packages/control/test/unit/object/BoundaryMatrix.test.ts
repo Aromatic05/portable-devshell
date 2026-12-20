@@ -77,7 +77,9 @@ function mountTestInstancesControl(core: ReturnType<typeof createObjectCore>) {
         scope: "control",
     });
     core.registry.upsertControlObject("/instances", "control.instances");
-    core.dispatcher.registerHandler("control.instances", (_handle, method) => ({ controlMethod: method }));
+    core.dispatcher.registerHandler("control.instances", (_handle, method) => ({
+        controlMethod: method,
+    }));
 }
 
 async function createTempCtxRegistry(

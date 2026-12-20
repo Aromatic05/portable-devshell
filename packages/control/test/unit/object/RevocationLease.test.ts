@@ -631,16 +631,21 @@ async function setupDirectSwitch(t: TestContext) {
     const revalidate = t.mock.fn(() => true);
     const lease = core.leases.create({ dependencies: { policyScope: true }, revalidate });
     const beginCalls: Array<{ operationLeaseId?: string }> = [];
-    const source = makeEndpoint(), target = makeEndpoint({ beginCalls });
+    const source = makeEndpoint(),
+        target = makeEndpoint({ beginCalls });
     target.openArtifactDirectReceive = async ({ expiresAtMs }) => ({
-        expiresAtMs, nextOffsetBytes: 0, receiverId: "direct", urls: ["https://target.test"],
+        expiresAtMs,
+        nextOffsetBytes: 0,
+        receiverId: "direct",
+        urls: ["https://target.test"],
     });
     target.closeArtifactDirectReceive = async () => {};
     source.pushArtifactPayloadDirect = async () => {
         throw new Error("direct path unavailable");
     };
     const { svc } = await setupTransferSvc(t, source, target, {
-        directTransfer: true, leaseRenewIntervalMs: 10,
+        directTransfer: true,
+        leaseRenewIntervalMs: 10,
     });
     const run = async () => {
         const { transfer } = await svc.startTransfer(START_REQ, "box-a", { lease });
@@ -654,7 +659,11 @@ test("direct switch renews locally between abort and begin and resumes worker re
     const { abortArtifactReceive, renewOperationLease, writeArtifactReceive } = target;
     target.renewOperationLease = async (id, ttl) => {
         if (beginCalls.length === target.aborted.length)
-            throw createRemoteError({ code: "worker.leaseExpired", message: "no receive", retryable: false });
+            throw createRemoteError({
+                code: "worker.leaseExpired",
+                message: "no receive",
+                retryable: false,
+            });
         await renewOperationLease!(id, ttl);
     };
     target.abortArtifactReceive = async (id) => {
@@ -668,8 +677,14 @@ test("direct switch renews locally between abort and begin and resumes worker re
     assert.equal((await run()).status, "completed");
     assert.equal(revalidate.mock.callCount(), 2);
     assert.deepEqual(target.aborted, ["rcv-1"]);
-    assert.deepEqual(beginCalls.map((i) => i.operationLeaseId), [lease.id, lease.id]);
-    assert.deepEqual(target.renewCalls.map((i) => i.leaseId), [lease.id]);
+    assert.deepEqual(
+        beginCalls.map((i) => i.operationLeaseId),
+        [lease.id, lease.id],
+    );
+    assert.deepEqual(
+        target.renewCalls.map((i) => i.leaseId),
+        [lease.id],
+    );
     assert.deepEqual(target.revokeCalls, []);
 });
 
@@ -678,7 +693,11 @@ test("direct switch waits for an in-flight renewal and cancels on actual expiry"
     const renewal = deferred();
     target.renewOperationLease = async () => {
         await renewal.promise;
-        throw createRemoteError({ code: "worker.leaseExpired", message: "expired", retryable: false });
+        throw createRemoteError({
+            code: "worker.leaseExpired",
+            message: "expired",
+            retryable: false,
+        });
     };
     source.pushArtifactPayloadDirect = async () => {
         t.mock.timers.tick(10);
@@ -699,7 +718,11 @@ test("direct switch waits for an in-flight renewal and cancels on actual expiry"
 test("direct lease expiry is not retried as a relay transfer", async (t) => {
     const { beginCalls, run, source, target } = await setupDirectSwitch(t);
     source.pushArtifactPayloadDirect = async () => {
-        throw createRemoteError({ code: "artifact.leaseExpired", message: "expired", retryable: false });
+        throw createRemoteError({
+            code: "artifact.leaseExpired",
+            message: "expired",
+            retryable: false,
+        });
     };
     assert.equal((await run()).failure?.code, "artifact.leaseExpired");
     assert.equal(beginCalls.length, 1);

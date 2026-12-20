@@ -2,11 +2,7 @@ import { createObjectTransport, openObjectEventStream } from "../../client/Objec
 import type { EventStreamPort } from "../../client/Stream.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import type { JsonValue } from "../../types/Json.js";
-import type {
-    ConfigBatchUpdateRequest,
-    ConfigDraft,
-    ConfigView,
-} from "./Model.js";
+import type { ConfigBatchUpdateRequest, ConfigDraft, ConfigView } from "./Model.js";
 
 export interface ConfigSnapshot {
     revision: number;

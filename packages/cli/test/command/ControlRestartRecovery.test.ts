@@ -29,8 +29,7 @@ function makeLifecycleContext(o: LifecycleOpts = {}) {
     const context = {
         clients: {
             instance: {
-                list: async () =>
-                    o.listInstances ? o.listInstances() : (o.instances ?? []),
+                list: async () => (o.listInstances ? o.listInstances() : (o.instances ?? [])),
             },
             reconnect: async () => {
                 o.onReconnect?.();

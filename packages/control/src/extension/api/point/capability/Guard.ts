@@ -344,7 +344,9 @@ export function syncCapabilityObjectHandlers(options: {
                         ctx.signal.throwIfAborted();
                         checkAccess(ctx.audience, ctx.localOwner, instance);
                         if (!binding.openHandle)
-                            throw new TypeError(`Code object ${objectId} does not support handles.`);
+                            throw new TypeError(
+                                `Code object ${objectId} does not support handles.`,
+                            );
                         const id = await binding.openHandle(
                             target as ExtensionJsonValue,
                             withResolvedInstanceId(ctx, services.resolveInstanceId),
@@ -388,75 +390,71 @@ export function syncCapabilityObjectHandlers(options: {
         }
         const hasSubscribeMethod = decl.methods.some((m) => m.name === "subscribe");
         if (
-            (decl as { readonly supportsSubscribe?: boolean }).supportsSubscribe !==
-                true &&
+            (decl as { readonly supportsSubscribe?: boolean }).supportsSubscribe !== true &&
             !hasSubscribeMethod
         )
             continue;
         cleanups.push(
-            dispatcher.registerStreamHandler(
-                objectId,
-                async (handle, stream, input, context) => {
-                    const isOwner = isOwnerPrincipal(context.principal);
-                    const controller = new AbortController();
-                    const invocationCtx = buildInvocationContext(
-                        handle,
-                        "subscribe",
-                        context,
-                        controller.signal,
-                    );
-                    checkAccess(
-                        isOwner ? "native" : "model",
-                        isOwner,
-                        invocationCtx.instance,
-                        hasSubscribeMethod ? "subscribe" : undefined,
-                    );
-                    const acquired = await services.extensions.acquireRegistration(
-                        capabilityObjects.id,
-                        objectId,
-                    );
+            dispatcher.registerStreamHandler(objectId, async (handle, stream, input, context) => {
+                const isOwner = isOwnerPrincipal(context.principal);
+                const controller = new AbortController();
+                const invocationCtx = buildInvocationContext(
+                    handle,
+                    "subscribe",
+                    context,
+                    controller.signal,
+                );
+                checkAccess(
+                    isOwner ? "native" : "model",
+                    isOwner,
+                    invocationCtx.instance,
+                    hasSubscribeMethod ? "subscribe" : undefined,
+                );
+                const acquired = await services.extensions.acquireRegistration(
+                    capabilityObjects.id,
+                    objectId,
+                );
+                try {
+                    const binding = acquired.registration.binding as CodeObjectBinding;
+                    if (typeof binding.subscribe !== "function")
+                        throw new Error(
+                            `Capability object "${objectId}" does not support subscriptions.`,
+                        );
+                    const abort = () => controller.abort();
+                    const offCancel = stream.onCancel(abort);
+                    const offClose = stream.onClose(abort);
+                    context.signal.addEventListener("abort", abort, { once: true });
                     try {
-                        const binding = acquired.registration.binding as CodeObjectBinding;
-                        if (typeof binding.subscribe !== "function")
-                            throw new Error(
-                                `Capability object "${objectId}" does not support subscriptions.`,
-                            );
-                        const abort = () => controller.abort();
-                        const offCancel = stream.onCancel(abort);
-                        const offClose = stream.onClose(abort);
-                        context.signal.addEventListener("abort", abort, { once: true });
-                        try {
-                            await binding.subscribe(
-                                {
-                                    close: async (payload) => {
-                                        await stream.close(
-                                            payload as
-                                                | import("@portable-devshell/shared").JsonValue
-                                                | undefined,
-                                        );
-                                    },
-                                    send: async (message) => {
-                                        await stream.send(
-                                            message as unknown as import("@portable-devshell/shared").ControlStreamMessage,
-                                        );
-                                    },
-                                    write: async (bytes) => {
-                                        await stream.write(bytes);
-                                    },
+                        await binding.subscribe(
+                            {
+                                close: async (payload) => {
+                                    await stream.close(
+                                        payload as
+                                            | import("@portable-devshell/shared").JsonValue
+                                            | undefined,
+                                    );
                                 },
-                                (input ?? {}) as ExtensionJsonValue,
-                                withResolvedInstanceId(invocationCtx, services.resolveInstanceId),
-                            );
-                        } finally {
-                            offCancel();
-                            offClose();
-                            context.signal.removeEventListener("abort", abort);
-                        }
+                                send: async (message) => {
+                                    await stream.send(
+                                        message as unknown as import("@portable-devshell/shared").ControlStreamMessage,
+                                    );
+                                },
+                                write: async (bytes) => {
+                                    await stream.write(bytes);
+                                },
+                            },
+                            (input ?? {}) as ExtensionJsonValue,
+                            withResolvedInstanceId(invocationCtx, services.resolveInstanceId),
+                        );
                     } finally {
-                        acquired.lease.release();
+                        offCancel();
+                        offClose();
+                        context.signal.removeEventListener("abort", abort);
                     }
-                },
-            ),
+                } finally {
+                    acquired.lease.release();
+                }
+            }),
         );
     }
     return () => {

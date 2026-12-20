@@ -202,7 +202,8 @@ export class ObjectDispatcher {
             "handler",
         );
         const workspace =
-            options.resolvedWorkspace ?? (isOwnerPrincipal(principal) ? options.workspace : undefined);
+            options.resolvedWorkspace ??
+            (isOwnerPrincipal(principal) ? options.workspace : undefined);
         const targetHandle = workspace ? Object.freeze({ ...handle, workspace }) : handle;
         return await handler(
             targetHandle,

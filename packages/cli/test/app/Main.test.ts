@@ -2030,8 +2030,7 @@ function testClients(client: Record<string, unknown>) {
             disable: (...args: unknown[]) => invoke("disableInstance", args),
             enable: (...args: unknown[]) => invoke("enableInstance", args),
             list: (...args: unknown[]) => invoke("listInstances", args),
-            validateCreate: (...args: unknown[]) =>
-                invoke("validateInstanceCreateDraft", args),
+            validateCreate: (...args: unknown[]) => invoke("validateInstanceCreateDraft", args),
         },
         mcp: {
             decideApproval: (...args: unknown[]) => invoke("decideMcpApproval", args),

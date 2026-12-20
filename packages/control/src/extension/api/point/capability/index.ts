@@ -521,7 +521,9 @@ function createInterfacePort(
 }
 
 type CapabilityHostInterface = "secret.store";
-export type CapabilityHostInterfaceGrants = Readonly<Record<string, readonly CapabilityHostInterface[]>>;
+export type CapabilityHostInterfaceGrants = Readonly<
+    Record<string, readonly CapabilityHostInterface[]>
+>;
 const DEFAULT_CAPABILITY_HOST_INTERFACE_GRANTS: CapabilityHostInterfaceGrants = Object.freeze({
     secret: Object.freeze(["secret.store"] as const),
 });

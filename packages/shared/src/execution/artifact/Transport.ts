@@ -1,4 +1,8 @@
-import { bindObjectPath, createObjectTransport, openObjectEventStream } from "../../client/Object.js";
+import {
+    bindObjectPath,
+    createObjectTransport,
+    openObjectEventStream,
+} from "../../client/Object.js";
 import type { EventStreamPort } from "../../client/Stream.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import type { JsonValue } from "../../types/Json.js";

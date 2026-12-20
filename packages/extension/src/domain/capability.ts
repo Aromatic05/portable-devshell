@@ -1063,7 +1063,12 @@ function parseRawCapabilityCliArgs(
             const itemType = readArrayItemType(schema);
             out[field] = posVals.slice(i).map((value) => coerceCliValue(value, itemType));
         } else {
-            assignParsedCliField(out, field, rest ? posVals.slice(i).join(" ") : posVals[i]!, schema);
+            assignParsedCliField(
+                out,
+                field,
+                rest ? posVals.slice(i).join(" ") : posVals[i]!,
+                schema,
+            );
         }
     }
     return out;
@@ -1144,7 +1149,9 @@ function renderMethodHelp(
 }
 
 function readArrayItemType(schema: ExtensionJsonValue | undefined): string | undefined {
-    return readExpectedType(isPlainObject(schema) ? schema.items as ExtensionJsonValue : undefined);
+    return readExpectedType(
+        isPlainObject(schema) ? (schema.items as ExtensionJsonValue) : undefined,
+    );
 }
 
 function assignParsedCliField(

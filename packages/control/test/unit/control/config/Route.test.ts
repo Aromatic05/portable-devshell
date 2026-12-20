@@ -54,10 +54,9 @@ test("MCP and Web section updates share the root batch editor and strict validat
     const port = createObjectRouteModule({ objectCore: core });
     const invoke = port.operations.find((op) => op.name === "invoke")!;
     const update = async (path: string, input: JsonValue) =>
-        invoke.handle(
-            { id: path, name: "invoke", payload: { input, method: "update", path } },
-            { subject: { id: "owner", kind: "local-owner" } } as never,
-        );
+        invoke.handle({ id: path, name: "invoke", payload: { input, method: "update", path } }, {
+            subject: { id: "owner", kind: "local-owner" },
+        } as never);
 
     await assert.rejects(update("/config", { patch: { enabled: true } }), {
         code: "control.configInvalid",
@@ -67,10 +66,17 @@ test("MCP and Web section updates share the root batch editor and strict validat
         code: "control.configInvalid",
         details: { fieldPath: "mcp.patch", issueCode: "config.field.unknown", phase: "parse" },
     });
-    await assert.rejects(update("/config", { mcp: { enabled: false }, web: { listenPort: "bad" } }), {
-        code: "control.configInvalid",
-        details: { fieldPath: "web.listenPort", issueCode: "config.type.integer", phase: "parse" },
-    });
+    await assert.rejects(
+        update("/config", { mcp: { enabled: false }, web: { listenPort: "bad" } }),
+        {
+            code: "control.configInvalid",
+            details: {
+                fieldPath: "web.listenPort",
+                issueCode: "config.type.integer",
+                phase: "parse",
+            },
+        },
+    );
     assert.equal(h.writes.length, 0);
     assert.equal(h.config.mcp.enabled, true);
 

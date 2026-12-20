@@ -33,18 +33,14 @@ export async function runTestspaceRetirementSmoke({ runtimeDirectory }) {
         control((shared, endpoint) => operation(shared.createInstanceTransport(endpoint)));
     const worker = (operation) =>
         control((shared, endpoint) => operation(shared.createProcessTransport(endpoint, name)));
-    const baseline = (await instances((client) => client.list()))
-        .map((entry) => entry.name)
-        .sort();
+    const baseline = (await instances((client) => client.list())).map((entry) => entry.name).sort();
     const phases = [];
     let exists = false;
     async function create() {
         await instances((client) => client.create(draft));
         exists = true;
         assert.ok(
-            (await instances((client) => client.list())).some(
-                (entry) => entry.name === name,
-            ),
+            (await instances((client) => client.list())).some((entry) => entry.name === name),
         );
         assert.match(await readFile(configPath, "utf8"), /provider = "local"/u);
     }

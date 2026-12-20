@@ -648,15 +648,22 @@ test("Code Mode requiresWorkspace overrides (direct + instance handle), async ho
             );
     }
 
-    for (const principal of [withWs, { ...withWs, audience: "model" as const, localOwner: false }]) {
+    for (const principal of [
+        withWs,
+        { ...withWs, audience: "model" as const, localOwner: false },
+    ]) {
         const result = await code.eval(
-            { source: "return [await devshell.wshandle.status(), (await devshell.wshandle({}).wsOp()).workspace];" },
+            {
+                source: "return [await devshell.wshandle.status(), (await devshell.wshandle({}).wsOp()).workspace];",
+            },
             { principal },
         );
         assert.deepEqual(result.value, ["/ws", "/ws"]);
     }
     const selected = await code.eval(
-        { source: 'return await devshell.instance({ name: "box-b", workspace: "/selected" }).wshandle.status();' },
+        {
+            source: 'return await devshell.instance({ name: "box-b", workspace: "/selected" }).wshandle.status();',
+        },
         { principal: withWs },
     );
     assert.equal(selected.value, "/selected");
@@ -882,7 +889,13 @@ test("losing callability during open revokes invocation but still closes the ori
     };
     const host = createMockHost(
         () => [
-            { binding, declaration, extensionId: "sessions", id: base.id, pointId: capabilityObjects.id },
+            {
+                binding,
+                declaration,
+                extensionId: "sessions",
+                id: base.id,
+                pointId: capabilityObjects.id,
+            },
         ],
         { onLeaseRelease: () => events.push("release") },
     );

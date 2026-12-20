@@ -101,11 +101,7 @@ export function Audit({
         () => store.state,
         () => store.state,
     );
-    const approvalSnapshots = useApprovalSnapshots(
-        domains,
-        runtimes,
-        server.status === "online",
-    );
+    const approvalSnapshots = useApprovalSnapshots(domains, runtimes, server.status === "online");
     const allApprovals = approvalSnapshots.approvals;
     const [review, setReview] = useState<ApprovalReviewSelection>();
     const routeKey = JSON.stringify(route);
@@ -185,9 +181,7 @@ export function Audit({
         return () => domains.toolCalls.clearContext(contextInstance, contextId);
     }, [domains, server.status, contextInstance, contextId]);
     const scopedInstanceNames =
-        scope.kind === "all"
-            ? runtimes.map((entry) => entry.name)
-            : [scope.instance];
+        scope.kind === "all" ? runtimes.map((entry) => entry.name) : [scope.instance];
     const failingInstances = (scope.kind === "context" ? [] : scopedInstanceNames).filter(
         (instance) => toolCallsState.instances[instance]?.failure !== undefined,
     );

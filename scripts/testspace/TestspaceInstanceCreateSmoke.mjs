@@ -177,9 +177,7 @@ export async function runTestspaceInstanceCreateSmoke({ endpoint, runtimeDirecto
     } finally {
         try {
             await instances(async (transport) => {
-                const existing = new Set(
-                    (await transport.list()).map((entry) => entry.name),
-                );
+                const existing = new Set((await transport.list()).map((entry) => entry.name));
                 for (const name of [...names].reverse()) {
                     if (existing.has(name)) await transport.delete(name);
                 }

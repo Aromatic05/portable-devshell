@@ -42,29 +42,29 @@ export function createArtifactControlObject(service?: ArtifactRouteApi): Control
                         readDefaultInstance(input),
                     )) as unknown as JsonValue,
             ),
-            shareUrl: ControlObject.ownerRead(
-                (input) => {
-                    const shareId = readShareId(input);
-                    const share = artifact().listShares().find((item) => item.shareId === shareId);
-                    if (
-                        share === undefined ||
-                        share.state !== "active" ||
-                        share.expiresAtMs <= Date.now() ||
-                        (share.maxDownloads !== undefined &&
-                            (share.downloadCount ?? 0) >= share.maxDownloads) ||
-                        share.url.length === 0 ||
-                        share.url === "[redacted]"
-                    ) {
-                        throw createRemoteError({
-                            code: artifactErrorCodes.shareNotFound,
-                            message: `Artifact share ${shareId} is unavailable or no longer valid.`,
-                            retryable: false,
-                            details: { shareId },
-                        });
-                    }
-                    return { shareId, url: share.url };
-                },
-            ),
+            shareUrl: ControlObject.ownerRead((input) => {
+                const shareId = readShareId(input);
+                const share = artifact()
+                    .listShares()
+                    .find((item) => item.shareId === shareId);
+                if (
+                    share === undefined ||
+                    share.state !== "active" ||
+                    share.expiresAtMs <= Date.now() ||
+                    (share.maxDownloads !== undefined &&
+                        (share.downloadCount ?? 0) >= share.maxDownloads) ||
+                    share.url.length === 0 ||
+                    share.url === "[redacted]"
+                ) {
+                    throw createRemoteError({
+                        code: artifactErrorCodes.shareNotFound,
+                        message: `Artifact share ${shareId} is unavailable or no longer valid.`,
+                        retryable: false,
+                        details: { shareId },
+                    });
+                }
+                return { shareId, url: share.url };
+            }),
             shares: ControlObject.ownerRead(
                 () =>
                     artifact()

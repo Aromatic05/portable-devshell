@@ -42,8 +42,7 @@ function harness() {
                 if (path === "/control/server" && method === "status") {
                     return { instanceCount: 2, ok: true };
                 }
-                if (path !== "/extensions/comment/message")
-                    throw new Error(`Unexpected ${path}`);
+                if (path !== "/extensions/comment/message") throw new Error(`Unexpected ${path}`);
                 const { instance } = (payload as { input: { instance: string } }).input;
                 const key = `${instance}:message:${method}`;
                 started.add(key);
@@ -468,9 +467,15 @@ test("global Audit keeps disabled instances in the catalog without opening their
     t.mock.method(domains.context, "refresh", async () => {});
     const loader = new TuiRouteDataLoader({ domains, store: new TuiAppStore() });
     await loader.enter({ route: { page: "audit", view: "contexts" }, signal: t.signal });
-    assert.deepEqual(domains.instances.state.instances.map(({ name }) => name), ["alpha", "beta"]);
+    assert.deepEqual(
+        domains.instances.state.instances.map(({ name }) => name),
+        ["alpha", "beta"],
+    );
     assert.equal(h.started.has("alpha:process:readLogs"), true);
-    assert.deepEqual([...h.started].filter((key) => key.startsWith("beta:")), []);
+    assert.deepEqual(
+        [...h.started].filter((key) => key.startsWith("beta:")),
+        [],
+    );
 });
 
 test("Audit load released by catalog replacement cannot revive old logs", async (t) => {

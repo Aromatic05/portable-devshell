@@ -255,13 +255,9 @@ export function createControlCodeObjectProvider(options: {
                 { operation: `instance.${method}` },
             );
         }
-        return await options.objectCore.dispatcher.invoke(
-            principal,
-            "/instances",
-            method,
-            input,
-            { signal: ctx.signal },
-        );
+        return await options.objectCore.dispatcher.invoke(principal, "/instances", method, input, {
+            signal: ctx.signal,
+        });
     };
 
     const assertAdminOp = (ctx: CodeMethodInvocationContext, op: ControlInstanceAdminOperation) => {
@@ -1010,8 +1006,7 @@ export function createObjectCoreCapabilityProvider(
         if (!view.contextActive) return [];
         const instanceName = targetInstance ?? principal.instance;
         const isOwner = principal.audience === "native" && principal.localOwner === true;
-        const allowedExt =
-            principal.audience === "model" ? principal.allowedExtensions : undefined;
+        const allowedExt = principal.audience === "model" ? principal.allowedExtensions : undefined;
         const out: CodeObjectDescriptor[] = [];
         const seen = new Set<string>();
         const collect = (path: string, defId: string, disabled: boolean) => {
@@ -1040,7 +1035,11 @@ export function createObjectCoreCapabilityProvider(
         if (instanceName) {
             const instMount = view.instancesByName.get(instanceName);
             for (const capMount of instMount?.capabilities.values() ?? []) {
-                collect(capMount.path, capMount.capability.definitionId, capMount.disabledMaintenanceFacet);
+                collect(
+                    capMount.path,
+                    capMount.capability.definitionId,
+                    capMount.disabledMaintenanceFacet,
+                );
             }
         }
         for (const ctrlMount of view.controlObjects.values()) {
@@ -1119,7 +1118,8 @@ export function createObjectCoreCapabilityProvider(
         },
         openHandle: async (objectId, target, context) => {
             const open = objectCore.dispatcher.getHandleOpener(objectId);
-            if (!open) throw new TypeError(`devshell.${objectId} does not support opening handles.`);
+            if (!open)
+                throw new TypeError(`devshell.${objectId} does not support opening handles.`);
             const { def, path, principal } = resolveCapabilityTarget(
                 objectId,
                 `${objectId}()`,

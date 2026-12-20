@@ -340,7 +340,11 @@ describe("WebStore", () => {
         expect(disabled).not.toHaveBeenCalled();
         expect(unregistered).not.toHaveBeenCalled();
         expect(contextRefresh).toHaveBeenCalledOnce();
-        expect(loadToolCalls).toHaveBeenCalledExactlyOnceWith("demo", undefined, expect.any(AbortSignal));
+        expect(loadToolCalls).toHaveBeenCalledExactlyOnceWith(
+            "demo",
+            undefined,
+            expect.any(AbortSignal),
+        );
         expect(messagesRefresh).toHaveBeenCalledWith("demo", expect.any(AbortSignal));
         expect(runtimeLoad).toHaveBeenCalledOnce();
         expect(readLogs).toHaveBeenCalledOnce();

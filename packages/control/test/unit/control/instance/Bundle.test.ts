@@ -83,13 +83,15 @@ test("instance logs read returns process records for the mounted instance and qu
         instanceId: UUID_A,
     });
     const query = { fromSeq: 7, limit: 1, maxDecodedBytes: 512 };
-    const logs = [{
-        at: "2026-05-01T00:00:00Z",
-        instanceName: "alpha",
-        message: "worker ready",
-        seq: 7,
-        stream: "stdout",
-    }];
+    const logs = [
+        {
+            at: "2026-05-01T00:00:00Z",
+            instanceName: "alpha",
+            message: "worker ready",
+            seq: 7,
+            stream: "stdout",
+        },
+    ];
     const rpc = new Rpc(port, {
         readLogs: (payload) => {
             assert.deepEqual(payload, query);

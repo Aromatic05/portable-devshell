@@ -161,10 +161,7 @@ export function createConfigSectionControlObjects(
                                 const patch = Input.record(input, "config.network.update");
                                 await service.updateCorePaths!(
                                     Object.fromEntries(
-                                        Object.entries(patch).map(([k, v]) => [
-                                            `network.${k}`,
-                                            v,
-                                        ]),
+                                        Object.entries(patch).map(([k, v]) => [`network.${k}`, v]),
                                     ),
                                 );
                                 const view = service.getConfigView();

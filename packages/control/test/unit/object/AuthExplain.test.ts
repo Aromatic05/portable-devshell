@@ -124,9 +124,15 @@ test("downgradeOwnerPrincipal enforces Owner root boundary and ObjectDispatcher 
     assert.ok(await core.dispatcher.invoke(root, "/instances/box-a/secret", "set", {}));
     core.dispatcher.registerHandler("file", (handle) => handle.workspace ?? null);
     assert.equal(
-        await core.dispatcher.invoke(downgraded, "/instances/box-a/file", "read", {}, {
-            workspace: "/override",
-        }),
+        await core.dispatcher.invoke(
+            downgraded,
+            "/instances/box-a/file",
+            "read",
+            {},
+            {
+                workspace: "/override",
+            },
+        ),
         null,
     );
     await assert.rejects(
@@ -917,7 +923,11 @@ test("shouldLogAuthAuditEvent suppresses only allowed owner-root polling status 
         ["/instances", "list"],
         ["/instances", "snapshot"],
     ]) {
-        assert.equal(shouldLogAuthAuditEvent({ ...base, method, path }), false, `${path}#${method}`);
+        assert.equal(
+            shouldLogAuthAuditEvent({ ...base, method, path }),
+            false,
+            `${path}#${method}`,
+        );
     }
     assert.equal(shouldLogAuthAuditEvent({ ...base, method: "decideApproval" }), true);
     assert.equal(shouldLogAuthAuditEvent({ ...base, decision: "deny", layer: "space" }), true);

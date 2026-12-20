@@ -1,9 +1,5 @@
 import { SnapshotProjection } from "../../client/Snapshot.js";
-import type {
-    ConfigBatchUpdateRequest,
-    ConfigDraft,
-    ConfigView,
-} from "./Model.js";
+import type { ConfigBatchUpdateRequest, ConfigDraft, ConfigView } from "./Model.js";
 import type { ConfigChangeEvent, ConfigSnapshot, ConfigTransport } from "./Transport.js";
 
 export interface ConfigViewModelState {
