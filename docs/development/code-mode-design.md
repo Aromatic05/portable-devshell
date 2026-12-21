@@ -1,5 +1,7 @@
 # DevShell Code Mode 设计与实施方案
 
+> **演进说明（`v1.4.0`）**：Code Mode 运行时已合并至 `packages/control/src/object/`，对象授权、空间投影与 `capability.objects` 统一投影机制请以 [Object-Capability 架构设计](./object-capability-design.md) 为最新基线；本文保留 QuickJS-NG 沙箱与程序化编排的核心设计脉络。
+
 本文档记录 `portable-devshell` 的 **Code Mode**（CLI 命令：`devshell code`）的架构设计与实施路线。1.1.0 已实现 QuickJS-NG runtime、CLI、MCP `code_eval` 与 Extension 原生对象；现行调用示例、权限和交付边界以 [Code Mode 用户文档](../tools/code.md) 及运行时声明为准。关于插件（含 `mcp`、`browser`、`computer` 等）统一的注入对象契约与 `code.objects` 演进规范，详见 [插件 Code Mode 统一模式设计](./extension-code-mode-unified-design.md)。
 
 Code Mode 与 CLI、MCP 并列作为 Control 之上的三大交互接口，分别承担**命令式、工具式、程序化**交互职责，共享同一套 Control 业务实现、权限边界、Hook、审批、Secret Rewrite 与审计体系。

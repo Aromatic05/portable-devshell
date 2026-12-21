@@ -1,5 +1,7 @@
 # 端点 Remote 支持、多租户 ACL 与默认 Code Mode 设计方案
 
+> **演进说明（`v1.4.0`）**：跨实例 ACL、Context `mask` 与控制面权限裁决已在 `v1.4.0` 统一收口到 `ObjectCore` 空间投影模型，且 `/mcp/stateless` 已支持无状态 `code_eval`；最新授权与投影规范请以 [Object-Capability 架构设计](./object-capability-design.md) 为准。
+
 本文档定义 `portable-devshell` 跨所有模型端点统一 **Remote 跨机执行**、**多租户跨 Instance ACL**、**默认 Code Mode** 与 **Pi Freeform 适配** 的架构规范与实施清单。
 
 ---

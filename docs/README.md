@@ -1,6 +1,6 @@
 # portable-devshell 文档中心
 
-面向 `1.3.x` 运行模型整理的使用指南与参考文档。已发布版本与二进制资产以 GitHub Release 为准。
+面向 `1.4.0` 运行模型整理的使用指南与参考文档。已发布版本与二进制资产以 GitHub Release 为准。
 
 ## 1. 快速上手
 
@@ -36,10 +36,14 @@
 ## 4. 核心概念
 
 - [系统架构](concepts/architecture.md)：Control、Core、Worker、Provider 与扩展边界。
+- [Object-Capability 与空间投影](concepts/object-capability.md)：统一对象树、`EffectiveSpace` 隔离、无信息泄漏、`RevocationLease` 与 `install = trust`。
+- [分层安全与信任模型](concepts/security-model.md)：四层纵深防护、Secret 隔离以及 Worker 工具与扩展对象的调用分流。
+- [进程托管、终端与长任务模型](concepts/process-and-runtime.md)：自研 Process Host、Pipe/PTY 统一四原语、`cursor` 续读、180 秒 Durable Wait 与人机接管。
+- [网络拓扑、Provider 与传输协议](concepts/network-and-transport.md)：五种 Provider、Protobuf Envelope、统一 `[network]`、Reverse 直连与 WebRTC 穿透。
 - [MCP 协议与路由](concepts/mcp.md)：Endpoint 模式、工具目录、认证与长调用 SSE keepalive。
 - [Context](concepts/context.md)：上下文绑定、跨实例附着（`environ_remote`）与生命周期。
 - [Workspace](concepts/workspace.md)：MCP App、Goal、Agent Memory、Wait 与审批协作。
-- [Extensions 扩展体系](concepts/extensions.md)：扩展安装、依赖 DAG 与类型化服务（`services.provides`）。
+- [Extensions 扩展体系](concepts/extensions.md)：扩展安装与沙箱隔离、依赖 DAG、`capability.objects` 统一投影与 `objects` 跨扩展调用。
 
 ## 5. 贡献者与内部架构设计
 
