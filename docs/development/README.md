@@ -9,10 +9,12 @@
 - [安全点对点直连与 Peer 路由](secure-peer-delivery.md)：中心协调 Peer Route、TUI/Worker 直连与 Z3 形式化验证。
 - [TUI-Worker 直连设计](tui-worker-direct-design.md)：TUI 终端直连拨号与 Control Gateway 回退。
 - [ToolCall 执行边界](toolcall-boundary.md)：Review / Rewrite / Target / Execute / Audit 统一管线。
+- [Object-Capability 权限与空间投影设计](object-capability-design.md)：Root Namespace、非传递 `bind mount`、两层权限裁决、`ObjectCore`、`capability.objects` IR 与 `RevocationLease`。
+- [Object & Space Explorer 前端架构设计](object-explorer-design.md)：内核/用户态边界、函数式渲染器注册表、8 大管理分区映射与交互规范。
 - [Extension 架构与 ABI 设计](extension-design.md)：Capability、Extension Point、依赖 DAG 与 generation 生命周期。
 - [Extension Database Capability](extension-database.md)：Host 托管 SQLite、事务租约与路径隔离。
 - [DevShell Code Mode 设计](code-mode-design.md)：QuickJS-NG 对象模型与程序化编排。
-- [Extension Code Mode 统一 ABI 设计](extension-code-mode-unified-design.md)：`code.objects` 声明与动态 Lark CFG。
+- [Extension Code Mode 统一 ABI 设计](extension-code-mode-unified-design.md)：注入对象规范与动态 Lark CFG（原 `code.objects` 已在 `v1.4.0` 收敛至 `capability.objects`）。
 - [Computer Use 设计方案](computer-use-design.md)：跨平台 `DesktopBackend`、观测循环与控制权仲裁。
 - [端点 Remote 与多租户 ACL 设计](endpoint-remote-design.md)：`environ_info`/`environ_remote` 与 `security.remote` 非传递性 ACL。
 - [Secret 传输与作用域设计](secret-transfer-design.md)：Context 内存账本、Secret Vault 投影与 Audit 脱敏。

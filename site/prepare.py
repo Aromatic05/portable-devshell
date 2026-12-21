@@ -54,6 +54,34 @@ ARTICLE_METADATA = {
         "tags": ["架构", "Control", "Worker"],
         "star": True,
     },
+    "docs/concepts/object-capability.md": {
+        "title": "Object-Capability 与空间投影",
+        "description": "理解统一对象树、EffectiveSpace 空间隔离、无信息泄漏、RevocationLease 与 install = trust 模型。",
+        "category": ["核心概念"],
+        "tags": ["Object-Capability", "权限", "架构"],
+        "star": True,
+    },
+    "docs/concepts/security-model.md": {
+        "title": "分层安全与信任模型",
+        "description": "拆解认证通道、ObjectCore 空间隔离、ToolCall 审批脱敏与 OS 进程沙箱四层纵深防护体系。",
+        "category": ["核心概念"],
+        "tags": ["安全", "权限", "沙箱", "架构"],
+        "star": False,
+    },
+    "docs/concepts/process-and-runtime.md": {
+        "title": "进程托管、终端与长任务模型",
+        "description": "了解自研 Rust Process Host、Pipe/PTY 统一四原语、增量游标、180 秒 Durable Wait 与人机接管。",
+        "category": ["核心概念"],
+        "tags": ["终端", "PTY", "架构"],
+        "star": False,
+    },
+    "docs/concepts/network-and-transport.md": {
+        "title": "网络拓扑、Provider 与传输协议",
+        "description": "梳理五种 Provider、Protobuf Envelope、统一 [network] TLS、Reverse 直连升级与 WebRTC 穿透。",
+        "category": ["核心概念"],
+        "tags": ["网络", "Reverse", "传输协议"],
+        "star": False,
+    },
     "docs/tools/code.md": {
         "title": "Code Mode",
         "description": "基于 QuickJS-NG 的 devshell code 与 code_eval，用一段 JavaScript 组合多次工具调用降低延迟与上下文开销。",
@@ -203,7 +231,7 @@ ARTICLE_METADATA = {
     },
     "docs/concepts/extensions.md": {
         "title": "Extension ABI 与扩展体系",
-        "description": "扩展安装与隔离模型、依赖 DAG、类型化服务提供（services.provides）与 ABI 约束。",
+        "description": "扩展安装与隔离模型、依赖 DAG、capability.objects 统一投影、objects 跨扩展调用与 ABI 约束。",
         "category": ["核心概念"],
         "tags": ["扩展", "ABI", "架构"],
         "star": False,

@@ -1,5 +1,7 @@
 # DevShell 插件 Code Mode 统一模式设计（注入对象规范与 API 修正）
 
+> **演进说明（`v1.4.0`）**：本文档中的 `code.objects` 及分离式 CLI/MCP 扩展点已在 `v1.4.0` 统一收敛至 `capability.objects`（见 [Extension ABI](../concepts/extensions.md) 与 [Object-Capability 架构设计](./object-capability-design.md)），本文保留“禁止 CLI/JS 套娃、统一注入对象与 Lark CFG 约束”的核心原则供历史参考。
+
 本文档定义 `portable-devshell` 各类 Extension（包括既有 `mcp`、`browser`、`artifact`、`skill`、`secret`、`recall` 与后续 `computer` 等）在 **CLI** 与 **Code Mode** 之间的统一接口契约，并记录本分支对 `@portable-devshell/extension/code`、`packages/control/src/code/` 及内置扩展的对应修正。
 
 ---
