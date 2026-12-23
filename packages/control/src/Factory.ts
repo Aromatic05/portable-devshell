@@ -436,6 +436,8 @@ export class ControlFactory {
             };
             const extensions = createExtensionRuntime({
                 isExtensionEnabled: isExtensionEnabledOnInstance,
+                listExtensionSecrets: (id) =>
+                    persistentSecrets.list({ extensionId: id, kind: "extension" }),
                 objectDispatcher: objectCore.dispatcher,
                 objectRegistry: objectCore.registry,
                 onPurgeExtension: (id) => {
@@ -795,9 +797,11 @@ export class ControlFactory {
                             registration.extensionId,
                             decl.id,
                         );
+                        const existingCtrl = objectCore.registry.getControlObject(objectId);
                         if (
                             mountedCtrlCaps.has(objectId) ||
-                            objectCore.registry.getControlObject(objectId) === undefined
+                            existingCtrl === undefined ||
+                            existingCtrl.definitionId === "extension.item"
                         ) {
                             nextCtrl.set(objectId, def.id);
                             objectCore.registry.upsertControlObject(
@@ -835,6 +839,8 @@ export class ControlFactory {
                         objectCore.registry.getControlObject(id)?.definitionId === defId
                     ) {
                         objectCore.registry.removeControlObject(id);
+                        const match = /^\/extensions\/([^/]+)$/u.exec(id);
+                        if (match !== null) extensions.ensureExtensionNode?.(match[1]!);
                     }
                 }
                 const activeDefs = new Set([...nextInst.values(), ...nextCtrl.values()]);

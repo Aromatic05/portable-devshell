@@ -87,7 +87,7 @@ export class ExtensionHost {
     constructor(options: ExtensionHostOptions) {
         this.#objectRegistry = options.objectRegistry;
         this.#catalog = new ExtensionCatalog(options.loader.points);
-        this.#config = new ExtensionConfigPublisher(options.configRegistry);
+        this.#config = new ExtensionConfigPublisher(options.configRegistry, options.objectRegistry);
         this.#loader = options.loader;
         this.#registry = options.registry;
         this.#shouldActivateEager = options.shouldActivateEager;
@@ -650,6 +650,42 @@ export class ExtensionHost {
         return stream;
     }
 
+    ensureExtensionNode(id: string): void {
+        const registry = this.#objectRegistry;
+        if (registry === undefined) return;
+        const entry = this.#registrySnapshot?.extensions[id];
+        const nodePath = `/extensions/${id}`;
+        const existing = registry.getControlObject(nodePath);
+        if (entry === undefined) {
+            if (existing?.definitionId === "extension.item") {
+                registry.removeControlObject(nodePath);
+            }
+            return;
+        }
+        if (existing === undefined || existing.definitionId === "extension.item") {
+            registry.upsertControlObject(
+                nodePath,
+                "extension.item",
+                entry.enabled ? "active" : "disabled",
+                "state",
+            );
+        }
+    }
+
+    async readManifestForExtension(id: string): Promise<ExtensionManifest | undefined> {
+        const active = this.#active.get(id)?.manifest;
+        if (active !== undefined) return active;
+        const catalog = this.#catalog.getExtension(id)?.manifest;
+        if (catalog !== undefined) return catalog;
+        const entry = this.#registrySnapshot?.extensions[id];
+        if (entry === undefined) return undefined;
+        return (await this.#readStartupManifest(id, entry))?.manifest;
+    }
+
+    hasOwnedConfigDomain(id: string): boolean {
+        return this.#config.hasPublished(id);
+    }
+
     #syncExtensionObjects(): void {
         const registry = this.#objectRegistry;
         if (registry === undefined || this.#dirtyIds.size === 0) return;
@@ -669,9 +705,11 @@ export class ExtensionHost {
                     registry.removeControlObject(eventsPath);
                 }
                 this.#eventStreams.delete(id);
+                this.ensureExtensionNode(id);
                 continue;
             }
             this.#ensureEventStream(id);
+            this.ensureExtensionNode(id);
         }
         registry.notify("extension", { extensionIds: changed }, "/extensions");
     }
@@ -1255,11 +1293,24 @@ interface ExtensionFailureRecord {
 }
 
 class ExtensionConfigPublisher {
+    readonly #objectRegistry?: ObjectRegistry;
     readonly #published = new Set<string>();
     readonly #registry: ConfigRegistry;
 
-    constructor(registry: ConfigRegistry = createCoreConfigRegistry()) {
+    constructor(
+        registry: ConfigRegistry = createCoreConfigRegistry(),
+        objectRegistry?: ObjectRegistry,
+    ) {
         this.#registry = registry;
+        this.#objectRegistry = objectRegistry;
+    }
+
+    hasPublished(id: string): boolean {
+        const def = this.#registry.get(id);
+        return (
+            this.#published.has(id) ||
+            (def?.owner.kind === "extension" && def.owner.extensionId === id)
+        );
     }
 
     assertCanReplace(id: string, generation: string, manifest: ExtensionManifest): void {
@@ -1286,6 +1337,12 @@ class ExtensionConfigPublisher {
         }
         this.#registry.replace(definition);
         this.#published.add(id);
+        this.#objectRegistry?.ensureState<Record<string, JsonValue> | null>(
+            `/config/extensions/${id}`,
+            "config.extension",
+            null,
+            "sqlite",
+        );
     }
 
     remove(id: string): void {

@@ -288,11 +288,14 @@ export function createConfigSectionControlObjects(
                     const def = schemaRegistry?.get(id);
                     if (!schemaRegistry || def?.owner.kind !== "extension")
                         throw Errors.invalidTarget(`Unknown extension config domain "${id}".`);
-                    const state = objectRegistry?.getState<Record<string, JsonValue> | null>(
-                        handle.path,
-                    );
-                    if (!state || !objectRegistry || !service.mutationRunner)
+                    if (!objectRegistry || !service.mutationRunner)
                         throw Errors.invalidTarget(`Extension config state is unavailable: ${id}`);
+                    const state = objectRegistry.ensureState<Record<string, JsonValue> | null>(
+                        handle.path,
+                        "config.extension",
+                        null,
+                        "sqlite",
+                    );
                     const controller = new ConfigDomainController({
                         definition: def,
                         registry: schemaRegistry,
