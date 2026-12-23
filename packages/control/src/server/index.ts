@@ -325,8 +325,27 @@ export class ControlServer {
                 ? {}
                 : { instanceLoadFailures: options.instanceLoadFailures }),
             instances: options.instances,
+            internalEndpoint: state.internalEndpoint,
             toolCallProvenance: options.mcp.toolProvenance,
             controlIngressHost: state.internalEndpoint.host,
+            authAdmin: {
+                listOAuthClients: async () =>
+                    (await options.mcp.listOAuthClients()) as unknown as import("@portable-devshell/shared").JsonValue,
+                listOAuthGrants: async () =>
+                    (await options.mcp.listOAuthGrants()) as unknown as import("@portable-devshell/shared").JsonValue,
+                listPairCodes: () =>
+                    options.web.listPairCodes() as unknown as import("@portable-devshell/shared").JsonValue,
+                listSessions: () =>
+                    options.web.listSessions() as unknown as import("@portable-devshell/shared").JsonValue,
+                revokeOAuthGrant: (grantId) => options.mcp.revokeOAuthGrant(grantId),
+                revokePairCode: (codeId) => options.web.revokePairCode(codeId),
+                revokeSession: (sessionId) => options.web.revokeSession(sessionId),
+            },
+            mcpAppLeases: {
+                list: async () =>
+                    (await options.mcp.listMcpAppLeases()) as unknown as import("@portable-devshell/shared").JsonValue,
+                revoke: (target) => options.mcp.revokeMcpAppLease(target),
+            },
             mcpStatus: () => options.mcp.status(),
             modelCommands: state.modelCommands,
             oauthApprovals: () => options.mcp.oauthApprovals,

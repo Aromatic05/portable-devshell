@@ -3,7 +3,11 @@ import { constants } from "node:fs";
 import { chmod, lstat, mkdir, open, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { isMcpOAuthStorageMissing } from "../Storage.js";
+import {
+    createMcpOAuthStorageSecurity,
+    isMcpOAuthStorageMissing,
+    type McpOAuthStorageSecurity,
+} from "../Storage.js";
 import { migrateOidcJsonState, McpOAuthModelMigrationError } from "./Migration.js";
 
 export interface OidcRecord {
@@ -14,6 +18,24 @@ export interface OidcRecord {
 export interface OidcRevocation {
     sequence: number;
     grantId: string;
+}
+
+export interface McpOAuthClientSummary {
+    readonly clientId: string;
+    readonly clientName?: string;
+    readonly expiresAt?: string;
+    readonly grantTypes?: readonly string[];
+    readonly redirectUris?: readonly string[];
+    readonly tokenEndpointAuthMethod?: string;
+}
+
+export interface McpOAuthGrantSummary {
+    readonly accountId?: string;
+    readonly clientId?: string;
+    readonly expiresAt?: string;
+    readonly grantId: string;
+    readonly resources?: readonly string[];
+    readonly scope?: string;
 }
 
 interface RequestTransaction {
@@ -30,8 +52,24 @@ interface SharedStore {
 }
 
 const stores = new Map<string, SharedStore>();
+export const MCP_OAUTH_ADAPTER_SUBDIR = "adapter";
 export const MCP_OAUTH_OIDC_DATABASE = "oidc.sqlite3";
 const SCHEMA_VERSION = 1;
+
+export function mcpOAuthAdapterDirectory(oauthStorageDir: string): string {
+    return join(oauthStorageDir, MCP_OAUTH_ADAPTER_SUBDIR);
+}
+
+export function createMcpOAuthOidcDatabase(
+    oauthStorageDir: string,
+    security: McpOAuthStorageSecurity = createMcpOAuthStorageSecurity(),
+): McpOAuthOidcDatabase {
+    return new McpOAuthOidcDatabase(
+        mcpOAuthAdapterDirectory(oauthStorageDir),
+        async (path) => await security.secureStorage(path),
+        async (path) => await security.secureFile(path),
+    );
+}
 
 export class McpOAuthOidcDatabase {
     #preparation?: Promise<void>;
@@ -152,6 +190,126 @@ export class McpOAuthOidcDatabase {
         } finally {
             database.close();
         }
+    }
+
+    async listClients(): Promise<readonly McpOAuthClientSummary[]> {
+        const exists = await lstat(this.#path).then(
+            (st) => st.isFile() && !st.isSymbolicLink(),
+            () => false,
+        );
+        if (!exists) return [];
+        return await this.run("Client", (database) => {
+            const nowSec = Math.floor(Date.now() / 1000);
+            const rows = database
+                .prepare(
+                    `SELECT id, payload, expires_at FROM oidc_records
+                     WHERE model = 'Client' AND (expires_at IS NULL OR expires_at > ?)
+                     ORDER BY id`,
+                )
+                .all(nowSec) as Array<{ expires_at: number | null; id: string; payload: string }>;
+            return rows.map((row) => {
+                const parsed = JSON.parse(row.payload) as Record<string, unknown>;
+                return {
+                    clientId: row.id,
+                    ...(typeof parsed.client_name === "string"
+                        ? { clientName: parsed.client_name }
+                        : {}),
+                    ...(row.expires_at === null
+                        ? {}
+                        : { expiresAt: new Date(row.expires_at * 1000).toISOString() }),
+                    ...(Array.isArray(parsed.grant_types)
+                        ? {
+                              grantTypes: parsed.grant_types.filter(
+                                  (v): v is string => typeof v === "string",
+                              ),
+                          }
+                        : {}),
+                    ...(Array.isArray(parsed.redirect_uris)
+                        ? {
+                              redirectUris: parsed.redirect_uris.filter(
+                                  (v): v is string => typeof v === "string",
+                              ),
+                          }
+                        : {}),
+                    ...(typeof parsed.token_endpoint_auth_method === "string"
+                        ? { tokenEndpointAuthMethod: parsed.token_endpoint_auth_method }
+                        : {}),
+                };
+            });
+        });
+    }
+
+    async listGrants(): Promise<readonly McpOAuthGrantSummary[]> {
+        const exists = await lstat(this.#path).then(
+            (st) => st.isFile() && !st.isSymbolicLink(),
+            () => false,
+        );
+        if (!exists) return [];
+        return await this.run("Grant", (database) => {
+            const nowSec = Math.floor(Date.now() / 1000);
+            const rows = database
+                .prepare(
+                    `SELECT id, payload, expires_at FROM oidc_records
+                     WHERE model = 'Grant'
+                       AND (expires_at IS NULL OR expires_at > ?)
+                       AND id NOT IN (SELECT id FROM revoked_grants)
+                     ORDER BY id`,
+                )
+                .all(nowSec) as Array<{ expires_at: number | null; id: string; payload: string }>;
+            return rows.map((row) => {
+                const parsed = JSON.parse(row.payload) as Record<string, unknown>;
+                const openid =
+                    typeof parsed.openid === "object" && parsed.openid !== null
+                        ? (parsed.openid as Record<string, unknown>)
+                        : undefined;
+                const resourcesObj =
+                    typeof parsed.resources === "object" &&
+                    parsed.resources !== null &&
+                    !Array.isArray(parsed.resources)
+                        ? (parsed.resources as Record<string, unknown>)
+                        : undefined;
+                return {
+                    ...(typeof parsed.accountId === "string"
+                        ? { accountId: parsed.accountId }
+                        : {}),
+                    ...(typeof parsed.clientId === "string" ? { clientId: parsed.clientId } : {}),
+                    ...(row.expires_at === null
+                        ? {}
+                        : { expiresAt: new Date(row.expires_at * 1000).toISOString() }),
+                    grantId: row.id,
+                    ...(resourcesObj !== undefined
+                        ? { resources: Object.keys(resourcesObj).sort() }
+                        : {}),
+                    ...(typeof openid?.scope === "string" ? { scope: openid.scope } : {}),
+                };
+            });
+        });
+    }
+
+    async revokeGrant(grantId: string): Promise<boolean> {
+        const trimmed = grantId.trim();
+        if (trimmed.length === 0) return false;
+        const exists = await lstat(this.#path).then(
+            (st) => st.isFile() && !st.isSymbolicLink(),
+            () => false,
+        );
+        if (!exists) return false;
+        return await this.run("Grant", (database) => {
+            const existing = database
+                .prepare(
+                    "SELECT 1 FROM oidc_records WHERE grant_id = ? OR (model = 'Grant' AND id = ?) LIMIT 1",
+                )
+                .get(trimmed, trimmed);
+            if (existing === undefined) return false;
+            database.prepare("INSERT OR IGNORE INTO revoked_grants (id) VALUES (?)").run(trimmed);
+            database
+                .prepare(
+                    "DELETE FROM oidc_records WHERE grant_id = ? OR (model = 'Grant' AND id = ?)",
+                )
+                .run(trimmed, trimmed);
+            this.markRevoked();
+            return true;
+        });
     }
 
     async #begin(request: RequestTransaction): Promise<DatabaseSync> {

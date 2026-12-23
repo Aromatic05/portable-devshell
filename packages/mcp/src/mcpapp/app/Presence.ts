@@ -106,6 +106,11 @@ export class McpAppPresenceStore {
         for (const key of this.#waiters.keys()) this.#notify(key);
     }
 
+    revoke(instance: string, ctxId: string): void {
+        const key = presenceKey(instance, ctxId);
+        this.#remove((candidate) => candidate === key);
+    }
+
     revokeContext(ctxId: string): void {
         this.#remove((key) => key.endsWith(`\0${ctxId}`));
     }

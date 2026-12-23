@@ -40,7 +40,18 @@ interface ResolveDowngradeSpaceOptions {
     readonly resolveContextEntryInstance?: (ctxId: string) => string | undefined;
 }
 
+export interface AuthAdminPorts {
+    listOAuthClients?(): Promise<JsonValue> | JsonValue;
+    listOAuthGrants?(): Promise<JsonValue> | JsonValue;
+    listPairCodes?(): Promise<JsonValue> | JsonValue;
+    listSessions?(): Promise<JsonValue> | JsonValue;
+    revokeOAuthGrant?(grantId: string): Promise<boolean> | boolean;
+    revokePairCode?(codeId: string): Promise<boolean> | boolean;
+    revokeSession?(sessionId: string): Promise<boolean> | boolean;
+}
+
 export function createAuthControlObject(options: {
+    admin?: AuthAdminPorts;
     approvals(): McpOAuthApprovalService | undefined;
     contexts?: Pick<ContextApi, "registry">;
     objectCore?: ObjectCoreRuntime;
@@ -100,6 +111,51 @@ export function createAuthControlObject(options: {
                 return res as unknown as JsonValue;
             }),
             listApprovals: ControlObject.ownerRead(async () => (await approvals().list()) as never),
+            listOAuthClients: ControlObject.ownerRead(async () =>
+                options.admin?.listOAuthClients === undefined
+                    ? []
+                    : await options.admin.listOAuthClients(),
+            ),
+            listOAuthGrants: ControlObject.ownerRead(async () =>
+                options.admin?.listOAuthGrants === undefined
+                    ? []
+                    : await options.admin.listOAuthGrants(),
+            ),
+            listPairCodes: ControlObject.ownerRead(async () =>
+                options.admin?.listPairCodes === undefined
+                    ? []
+                    : await options.admin.listPairCodes(),
+            ),
+            listSessions: ControlObject.ownerRead(async () =>
+                options.admin?.listSessions === undefined ? [] : await options.admin.listSessions(),
+            ),
+            revokeOAuthGrant: ControlObject.ownerWrite(async (input) => {
+                const rec = Input.record(input, "auth.revokeOAuthGrant");
+                const grantId = Input.string(rec.grantId ?? rec.id, "grantId", { trim: true });
+                const revoked =
+                    options.admin?.revokeOAuthGrant === undefined
+                        ? false
+                        : await options.admin.revokeOAuthGrant(grantId);
+                return { grantId, revoked };
+            }),
+            revokePairCode: ControlObject.ownerWrite(async (input) => {
+                const rec = Input.record(input, "auth.revokePairCode");
+                const codeId = Input.string(rec.id ?? rec.codeId, "id", { trim: true });
+                const revoked =
+                    options.admin?.revokePairCode === undefined
+                        ? false
+                        : await options.admin.revokePairCode(codeId);
+                return { id: codeId, revoked };
+            }),
+            revokeSession: ControlObject.ownerWrite(async (input) => {
+                const rec = Input.record(input, "auth.revokeSession");
+                const sessionId = Input.string(rec.id ?? rec.sessionId, "id", { trim: true });
+                const revoked =
+                    options.admin?.revokeSession === undefined
+                        ? false
+                        : await options.admin.revokeSession(sessionId);
+                return { id: sessionId, revoked };
+            }),
             status: ControlObject.ownerRead(() => options.status()),
         },
     });
