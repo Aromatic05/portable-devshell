@@ -508,3 +508,23 @@ test("Extension host dependency ranges use the frozen exact caret and tilde rule
     assert.equal(satisfiesExtensionVersionRange("0.0.4", "^0.0.4"), true);
     assert.equal(satisfiesExtensionVersionRange("0.0.5", "^0.0.4"), false);
 });
+
+test("Extension manifest validates strict x.y.z semver for version", () => {
+    assert.equal(parseExtensionManifest({ ...base, version: "0.0.0" }).version, "0.0.0");
+    assert.equal(parseExtensionManifest({ ...base, version: "2.14.3" }).version, "2.14.3");
+    for (const version of [
+        "",
+        "1.0",
+        "v1.0.0",
+        "1.0.0-alpha.1",
+        "1.0.0+build.1",
+        "01.0.0",
+        "1.0.0 ",
+        100,
+    ]) {
+        assert.throws(
+            () => parseExtensionManifest({ ...base, version }),
+            /Extension manifest version must be an x\.y\.z version string/u,
+        );
+    }
+});
