@@ -129,3 +129,16 @@ fn outlines_c_and_go_files() {
         go_out.content
     );
 }
+
+#[test]
+fn outlines_typescript_getters_with_extra_or_unicode_whitespace_without_panic() {
+    let src = "class Box {\n    get \u{00A0}a() {\n        return 1;\n    }\n    get  foo() {\n        return 2;\n    }\n}\n";
+    let out = outline(Path::new("box.ts"), src).unwrap().unwrap();
+    assert_eq!(out.language, "typescript");
+    assert!(out.content.contains("  2-4 method a ::"), "{}", out.content);
+    assert!(
+        out.content.contains("  5-7 method foo ::"),
+        "{}",
+        out.content
+    );
+}

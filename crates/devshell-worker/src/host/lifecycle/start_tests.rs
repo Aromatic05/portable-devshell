@@ -101,3 +101,58 @@ fn progress_formatting_includes_probe_and_direct_details() {
         "Reverse Worker chrome-windows: connected via wss · direct (lan) 192.168.50.200:17890 3ms"
     );
 }
+
+#[test]
+fn fast_direct_probe_allocating_next_generation_before_first_poll_does_not_hang() {
+    let budget = DirectSettleBudget {
+        announce_wait: Duration::from_millis(1_500),
+        probe_wait: Duration::from_secs(8),
+    };
+    let t0 = Instant::now();
+    let mut tracker = RelaySettleTracker::default();
+
+    // Relay connected at G=10 (> previous_generation=9), then a fast Direct probe
+    // allocated G+1=11 in `reverse-generation` and failed before the first poll.
+    let settled_relay = state_fixture(10, "connected", Some("relay"), Some("no_winner"));
+    assert!(matches_reverse_connection(
+        &settled_relay,
+        42,
+        11,
+        9,
+        true,
+        tracker.relay_generation,
+    ));
+    assert!(tracker.evaluate(&settled_relay, 9, t0, budget));
+
+    // Pre-reconnect stale connected state (G == previous_generation) must still be ignored.
+    let stale_connected = state_fixture(9, "connected", Some("relay"), Some("no_winner"));
+    assert!(!matches_reverse_connection(
+        &stale_connected,
+        42,
+        10,
+        9,
+        false,
+        None,
+    ));
+
+    // Stale failed state from an earlier generation while G+1 is dialing must be ignored.
+    let stale_failed = state_fixture(10, "failed", Some("relay"), None);
+    assert!(!matches_reverse_connection(
+        &stale_failed,
+        42,
+        11,
+        9,
+        true,
+        None,
+    ));
+
+    // Mismatched PID must always be ignored.
+    assert!(!matches_reverse_connection(
+        &settled_relay,
+        99,
+        11,
+        9,
+        true,
+        None,
+    ));
+}
