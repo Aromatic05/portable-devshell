@@ -22,7 +22,6 @@ import { ObjectRegistry, type StateNode } from "./core/Registry.js";
 import {
     createControlCodeObjectProvider,
     createObjectCoreCapabilityProvider,
-    ToolCallCodeObjectProvider,
 } from "./route/Providers.js";
 import { CodeService } from "./sandbox/Eval.js";
 import { createCodeTargetRouting } from "./sandbox/TargetRouting.js";
@@ -53,7 +52,11 @@ export {
 } from "./route/ObjectRoute.js";
 export { createCodeRouteModule } from "./route/CodeRoute.js";
 export { installCodeTools } from "./sandbox/Tool.js";
-export { buildCapabilityObjectDefinition, parseWorkerMethod } from "./route/Providers.js";
+export {
+    buildCapabilityObjectDefinition,
+    parseWorkerMethod,
+    syncWorkerCapabilities,
+} from "./route/Providers.js";
 
 export const extensionCapabilityObjectPath = (extensionId: string, capabilityId: string): string =>
     capabilityId === extensionId
@@ -147,10 +150,6 @@ export function createCodeRuntime(options: {
         }),
     );
     const providers: CodeObjectProvider[] = [
-        new ToolCallCodeObjectProvider({
-            endpoint: options.endpoint,
-            toolRegistry: options.toolRegistry,
-        }),
         createControlCodeObjectProvider({
             config: options.config,
             contexts: options.contexts,
@@ -162,7 +161,11 @@ export function createCodeRuntime(options: {
         }),
         ...(options.objectCore === undefined
             ? []
-            : [createObjectCoreCapabilityProvider(options.objectCore)]),
+            : [
+                  createObjectCoreCapabilityProvider(options.objectCore, {
+                      toolRegistry: options.toolRegistry,
+                  }),
+              ]),
         ...(options.providers ?? []),
     ];
     return new CodeService({

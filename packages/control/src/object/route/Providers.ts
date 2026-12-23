@@ -10,6 +10,7 @@ import {
     type ControlInstanceAdminOperation,
     type Endpoint,
     type JsonValue,
+    type ToolDefinition,
 } from "@portable-devshell/shared";
 import type { ContextApi } from "../../context/Api.js";
 import type { ExtensionControlPort } from "../../extension/Api.js";
@@ -34,6 +35,7 @@ import type {
     ObjectCoreRuntime,
     ObjectDefinition,
     ObjectMethodDescriptor,
+    ObjectMethodHandler,
     Principal,
 } from "../Api.js";
 import { evaluateCapabilityMethodAccess } from "../core/Dispatcher.js";
@@ -769,66 +771,106 @@ export function parseWorkerMethod(name: string) {
 }
 
 const OPEN_OBJECT_SCHEMA: JsonValue = { additionalProperties: true, type: "object" };
-type ToolBucketMap = Map<
-    string,
-    { descriptor: CodeObjectDescriptor; toolNames: Map<string, string> }
->;
 
-export class ToolCallCodeObjectProvider implements CodeObjectProvider {
-    readonly #endpoint: Endpoint;
-    readonly #toolRegistry: ToolCallRegistry;
+function workerNamespaceFromDefId(defId: string): string | undefined {
+    if (!defId.startsWith("worker.")) return undefined;
+    const rest = defId.slice("worker.".length);
+    const dot = rest.indexOf(".");
+    return dot > 0 ? rest.slice(0, dot) : undefined;
+}
 
-    constructor(options: { readonly endpoint: Endpoint; readonly toolRegistry: ToolCallRegistry }) {
-        this.#endpoint = options.endpoint;
-        this.#toolRegistry = options.toolRegistry;
-    }
+function summarizeToolDescription(description?: string): {
+    readonly description?: string;
+    readonly summary: string;
+} {
+    const desc = description?.trim() ?? "";
+    const firstLine = (desc.split("\n", 1)[0] ?? "").trim();
+    return Input.compact({
+        description: desc || undefined,
+        summary: firstLine.length <= 160 ? firstLine : `${firstLine.slice(0, 157)}...`,
+    }) as { readonly description?: string; readonly summary: string };
+}
 
-    describe(
-        principal: CodeExecutionPrincipal,
-        instance?: string,
-    ): readonly CodeObjectDescriptor[] {
-        return [...this.#collect(instance, principal.audience).values()].map((e) => e.descriptor);
-    }
+function buildWorkerCapabilityDefinition(
+    instanceId: string,
+    namespace: string,
+    items: readonly { readonly method: string; readonly tool: ToolDefinition }[],
+    modelVisibleNames: ReadonlySet<string>,
+): ObjectDefinition {
+    return {
+        id: `worker.${namespace}.${instanceId}`,
+        kind: "capability",
+        methods: items.map(({ method, tool }) => ({
+            ...summarizeToolDescription(tool.description),
+            audiences: modelVisibleNames.has(tool.name)
+                ? (["native", "model"] as const)
+                : (["native"] as const),
+            inputSchema: (tool.inputSchema ?? OPEN_OBJECT_SCHEMA) as JsonValue,
+            ...(tool.requiredCapabilities?.some(
+                (c) => c === "write" || c === "execute" || c === "manage",
+            )
+                ? { mutating: true }
+                : {}),
+            name: method,
+            ...(tool.outputSchema === undefined
+                ? {}
+                : { outputSchema: tool.outputSchema as JsonValue }),
+            requiresWorkspace: true,
+            visibility: "caller" as const,
+        })),
+        scope: "instance",
+        summary: `Worker ${namespace} operations.`,
+    };
+}
 
-    describeGlobal(): readonly CodeObjectDescriptor[] {
-        return [...this.#group(this.#toolRegistry.listAll(), false).values()].map(
-            (e) => e.descriptor,
-        );
-    }
-
-    async invoke(
-        objectId: string,
-        method: string,
-        input: JsonValue,
-        context: CodeMethodInvocationContext,
-    ): Promise<JsonValue | undefined> {
-        if (!context.instance || !context.workspace) {
-            throw new Error(
-                `devshell.${objectId}.${method}() requires an active instance and workspace.`,
-            );
+function createWorkerCapabilityHandler(options: {
+    readonly definition: ObjectDefinition;
+    readonly endpoint: Endpoint;
+    readonly instanceName: string;
+    readonly namespace: string;
+    readonly resolveWorkspace?: (
+        ctxId: string,
+        instanceName: string,
+    ) => Promise<string | undefined>;
+}): ObjectMethodHandler {
+    const tools = createToolTransport(options.endpoint, options.instanceName);
+    return async (node, method, input, ctx) => {
+        const space = ctx.principal.effectiveSpace;
+        const spaceCtxId = space.kind === "context" && !space.stateless ? space.ctxId : undefined;
+        const effectiveCtxId = ctx.invocation?.toolCtxId ?? spaceCtxId;
+        const workspace =
+            node.workspace ??
+            (spaceCtxId && options.resolveWorkspace
+                ? await options.resolveWorkspace(spaceCtxId, options.instanceName)
+                : undefined);
+        const toolName = `${options.namespace}_${method}`;
+        if (!workspace) {
+            throw createRemoteError({
+                code: controlErrorCodes.invalidTarget,
+                message: `Worker tool ${toolName} requires a workspace.`,
+                retryable: false,
+            });
         }
-        const entry = this.#collect(context.instance, context.audience).get(objectId);
-        const toolName = entry?.toolNames.get(method);
-        if (!toolName)
-            throw new TypeError(`Worker method devshell.${objectId}.${method} is unavailable.`);
-        const effectiveCtxId = context.toolCtxId ?? context.ctxId;
-        const rawOutput = await createToolTransport(this.#endpoint, context.instance).callStreaming(
+        const rawOutput = await tools.callStreaming(
             toolName,
-            clampToolWaitInputForDeadline(toolName, input, context.deadlineMs),
-            context.workspace,
+            clampToolWaitInputForDeadline(toolName, input ?? {}, ctx.invocation?.deadlineMs),
+            workspace,
             {
                 ...Input.compact({
-                    autoRemote: context.autoRemote === true ? true : undefined,
+                    autoRemote: ctx.invocation?.autoRemote === true ? true : undefined,
                     ctxId: effectiveCtxId,
+                    operationId: ctx.invocation?.parentCallId,
                     source:
-                        context.audience === "model" && effectiveCtxId !== undefined
+                        ctx.invocation?.unwrapToolResult === true &&
+                        ctx.principal.audience === "model" &&
+                        effectiveCtxId !== undefined
                             ? ("mcp" as const)
                             : undefined,
                 }),
-                operationId: context.parentCallId,
-                signal: context.signal,
+                signal: ctx.signal,
             },
         );
+        if (ctx.invocation?.unwrapToolResult !== true) return rawOutput;
         const output = extractToolResultPresentation(rawOutput).structured;
         if (
             Input.isRecord(output) &&
@@ -837,67 +879,92 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
             typeof output.error.message === "string"
         ) {
             const code = typeof output.error.code === "string" ? output.error.code : "tool.failed";
-            const base = `devshell.${objectId}.${method} failed [${code}]: ${output.error.message}`;
-            const methodDesc = entry?.descriptor.methods.find((item) => item.name === method);
-            if (code === "tool.invalidArguments" && methodDesc) {
+            const base = `devshell.${options.namespace}.${method} failed [${code}]: ${output.error.message}`;
+            const methodDef = options.definition.methods.find((item) => item.name === method);
+            if (code === "tool.invalidArguments" && methodDef) {
                 throw new TypeError(
-                    `${base}\nSignature:\n  ${formatMethodSignature(methodDesc, `devshell.${objectId}`)}`,
+                    `${base}\nSignature:\n  ${formatMethodSignature(
+                        {
+                            audiences: (methodDef.audiences ?? [
+                                "native",
+                                "model",
+                            ]) as readonly CodeAudience[],
+                            inputSchema: (methodDef.inputSchema ?? OPEN_OBJECT_SCHEMA) as JsonValue,
+                            name: methodDef.name,
+                            summary: methodDef.summary ?? "",
+                        },
+                        `devshell.${options.namespace}`,
+                    )}`,
                 );
             }
             throw new Error(base);
         }
         return output;
-    }
+    };
+}
 
-    #collect(instance: string | undefined, audience: CodeAudience): ToolBucketMap {
-        const inc = audience === "native";
-        return instance
-            ? this.#group(
-                  this.#toolRegistry.list(instance, inc ? { includeDisabledMcp: true } : {}),
-                  inc,
-              )
-            : new Map();
-    }
-
-    #group(
-        entries: ReturnType<ToolCallRegistry["list"]>,
-        includeDisabledMcp: boolean,
-    ): ToolBucketMap {
-        const result: ToolBucketMap = new Map();
-        for (const { definition } of entries) {
+/** Syncs worker tool namespaces from ToolCallRegistry onto ObjectCore as instance capabilities. */
+export function syncWorkerCapabilities(options: {
+    readonly endpoint: Endpoint;
+    readonly instances: readonly { readonly id: string; readonly name: string }[];
+    readonly objectCore: ObjectCoreRuntime;
+    readonly resolveWorkspace?: (
+        ctxId: string,
+        instanceName: string,
+    ) => Promise<string | undefined>;
+    readonly toolRegistry: ToolCallRegistry;
+}): { readonly disposers: (() => void)[]; readonly mounted: Map<string, string> } {
+    const disposers: (() => void)[] = [];
+    const mounted = new Map<string, string>();
+    for (const inst of options.instances) {
+        if (!options.objectCore.registry.getInstanceById(inst.id)) continue;
+        const modelVisible = new Set(
+            options.toolRegistry.list(inst.name, {}).map(({ definition }) => definition.name),
+        );
+        const grouped = new Map<string, Array<{ method: string; tool: ToolDefinition }>>();
+        const seenTools = new Set<string>();
+        for (const { definition } of options.toolRegistry.list(inst.name, {
+            includeDisabledMcp: true,
+        })) {
             const parsed = parseWorkerMethod(definition.name);
             if (!parsed) continue;
-            const { namespace, method } = parsed;
-            let bucket = result.get(namespace);
-            if (!bucket) {
-                bucket = {
-                    descriptor: {
-                        id: namespace,
-                        methods: [],
-                        scopeLevel: "instance",
-                        summary: `Worker ${namespace} operations.`,
-                    },
-                    toolNames: new Map(),
-                };
-                result.set(namespace, bucket);
-            }
-            if (bucket.toolNames.has(method)) continue;
-            bucket.toolNames.set(method, definition.name);
-            const desc = definition.description?.trim() ?? "";
-            const firstLine = (desc.split("\n", 1)[0] ?? "").trim();
-            (bucket.descriptor.methods as CodeMethodDescriptor[]).push(
-                Input.compact({
-                    audiences: includeDisabledMcp ? ["native"] : ["native", "model"],
-                    description: desc || undefined,
-                    inputSchema: (definition.inputSchema ?? OPEN_OBJECT_SCHEMA) as JsonValue,
-                    name: method,
-                    outputSchema: definition.outputSchema as JsonValue | undefined,
-                    summary: firstLine.length <= 160 ? firstLine : `${firstLine.slice(0, 157)}...`,
-                }) as CodeMethodDescriptor,
-            );
+            const key = `${parsed.namespace}:${parsed.method}`;
+            if (seenTools.has(key)) continue;
+            seenTools.add(key);
+            const list = grouped.get(parsed.namespace) ?? [];
+            list.push({ method: parsed.method, tool: definition });
+            grouped.set(parsed.namespace, list);
         }
-        return result;
+        for (const [ns, items] of grouped) {
+            const def = buildWorkerCapabilityDefinition(inst.id, ns, items, modelVisible);
+            const curDef = options.objectCore.registry.getDefinition(def.id);
+            if (!curDef || JSON.stringify(curDef) !== JSON.stringify(def)) {
+                options.objectCore.registry.registerDefinition(def);
+            }
+            disposers.push(
+                options.objectCore.dispatcher.registerHandler(
+                    def.id,
+                    createWorkerCapabilityHandler({
+                        definition: def,
+                        endpoint: options.endpoint,
+                        instanceName: inst.name,
+                        namespace: ns,
+                        ...(options.resolveWorkspace === undefined
+                            ? {}
+                            : { resolveWorkspace: options.resolveWorkspace }),
+                    }),
+                ),
+            );
+            mounted.set(`${inst.id}:${ns}`, def.id);
+            options.objectCore.registry.upsertCapability({
+                capabilityId: ns,
+                definitionId: def.id,
+                instanceId: inst.id,
+                status: "active",
+            });
+        }
     }
+    return { disposers, mounted };
 }
 
 function clampToolWaitInputForDeadline(
@@ -929,6 +996,7 @@ function toCodeDescriptorFromObjectDef(
     methods: readonly ObjectMethodDescriptor[] = def.methods,
     handleMethods: readonly ObjectMethodDescriptor[] | undefined = def.handleMethods,
     callable: boolean | undefined = def.callable,
+    publicId: string = def.id,
 ): CodeObjectDescriptor {
     const mapMethod = (m: ObjectMethodDescriptor): CodeMethodDescriptor =>
         Input.compact({
@@ -952,7 +1020,7 @@ function toCodeDescriptorFromObjectDef(
             : {}),
         extensionId: def.extensionId,
         handleMethods: handleMethods?.map(mapMethod),
-        id: def.id,
+        id: publicId,
         methods: methods.map(mapMethod),
         requiresWorkspace: def.requiresWorkspace,
         scopeLevel: def.scope === "control" ? "control" : "instance",
@@ -990,11 +1058,11 @@ export function buildCapabilityObjectDefinition(
 }
 
 const isCapDef = (def: ObjectDefinition): boolean =>
-    (def.kind === "capability" && !def.id.startsWith("worker.")) ||
-    (def.kind === "control" && def.extensionId !== undefined);
+    def.kind === "capability" || (def.kind === "control" && def.extensionId !== undefined);
 
 export function createObjectCoreCapabilityProvider(
     objectCore: ObjectCoreRuntime,
+    options?: { readonly toolRegistry?: ToolCallRegistry },
 ): CodeObjectProvider {
     const describe = (
         principal: CodeExecutionPrincipal,
@@ -1009,9 +1077,11 @@ export function createObjectCoreCapabilityProvider(
         const allowedExt = principal.audience === "model" ? principal.allowedExtensions : undefined;
         const out: CodeObjectDescriptor[] = [];
         const seen = new Set<string>();
-        const collect = (path: string, defId: string, disabled: boolean) => {
+        const collect = (path: string, defId: string, disabled: boolean, overrideId?: string) => {
             const def = objectCore.registry.getDefinition(defId);
-            if (!def || !isCapDef(def) || seen.has(def.id)) return;
+            if (!def || !isCapDef(def)) return;
+            const publicId = overrideId ?? workerNamespaceFromDefId(def.id) ?? def.id;
+            if (seen.has(publicId)) return;
             if (allowedExt && def.extensionId && !allowedExt.includes(def.extensionId)) return;
             const visible = objectCore.dispatcher.describeObject(corePrincipal, path);
             if (!visible) return;
@@ -1028,8 +1098,10 @@ export function createObjectCoreCapabilityProvider(
                     : undefined;
             const callable = enabled ? def.callable : undefined;
             if (methods.length > 0 || callable === true) {
-                seen.add(def.id);
-                out.push(toCodeDescriptorFromObjectDef(def, methods, handleMethods, callable));
+                seen.add(publicId);
+                out.push(
+                    toCodeDescriptorFromObjectDef(def, methods, handleMethods, callable, publicId),
+                );
             }
         };
         if (instanceName) {
@@ -1039,6 +1111,7 @@ export function createObjectCoreCapabilityProvider(
                     capMount.path,
                     capMount.capability.definitionId,
                     capMount.disabledMaintenanceFacet,
+                    capMount.capability.objectId,
                 );
             }
         }
@@ -1058,7 +1131,13 @@ export function createObjectCoreCapabilityProvider(
         operation: string,
         context: CodeMethodInvocationContext,
     ) => {
-        const def = objectCore.registry.getDefinition(objectId);
+        let def = objectCore.registry.getDefinition(objectId);
+        const targetInstance = context.instance ?? context.entryInstance;
+        if (!def && targetInstance) {
+            const inst = objectCore.registry.getInstanceByName(targetInstance);
+            const cap = inst ? objectCore.registry.getCapability(inst.id, objectId) : undefined;
+            if (cap) def = objectCore.registry.getDefinition(cap.definitionId);
+        }
         if (!def || !isCapDef(def)) {
             throw new TypeError(`Unknown capability namespace: devshell.${objectId}`);
         }
@@ -1088,18 +1167,76 @@ export function createObjectCoreCapabilityProvider(
                 ? objectId === extId
                     ? `/extensions/${extId}`
                     : `/extensions/${extId}/${objectId}`
-                : `/instances/${context.instance ?? context.entryInstance ?? ""}/${objectId}`;
+                : `/instances/${targetInstance ?? ""}/${objectId}`;
         return { def, path, principal };
+    };
+    const describeGlobal = (): readonly CodeObjectDescriptor[] => {
+        const byId = new Map<string, CodeObjectDescriptor>();
+        if (options?.toolRegistry) {
+            const buckets = new Map<string, { desc: CodeObjectDescriptor; seen: Set<string> }>();
+            for (const { definition } of options.toolRegistry.listAll()) {
+                const parsed = parseWorkerMethod(definition.name);
+                if (!parsed) continue;
+                let bucket = buckets.get(parsed.namespace);
+                if (!bucket) {
+                    bucket = {
+                        desc: {
+                            id: parsed.namespace,
+                            methods: [],
+                            scopeLevel: "instance",
+                            summary: `Worker ${parsed.namespace} operations.`,
+                        },
+                        seen: new Set(),
+                    };
+                    buckets.set(parsed.namespace, bucket);
+                }
+                if (bucket.seen.has(parsed.method)) continue;
+                bucket.seen.add(parsed.method);
+                (bucket.desc.methods as CodeMethodDescriptor[]).push({
+                    ...summarizeToolDescription(definition.description),
+                    audiences: ["native", "model"],
+                    inputSchema: (definition.inputSchema ?? OPEN_OBJECT_SCHEMA) as JsonValue,
+                    name: parsed.method,
+                    ...(definition.outputSchema === undefined
+                        ? {}
+                        : { outputSchema: definition.outputSchema as JsonValue }),
+                });
+            }
+            for (const [id, bucket] of buckets) byId.set(id, bucket.desc);
+        }
+        for (const def of objectCore.registry.listDefinitions()) {
+            if (!isCapDef(def) || (def.methods.length === 0 && def.callable !== true)) continue;
+            const workerNs = workerNamespaceFromDefId(def.id);
+            const publicId = workerNs ?? def.id;
+            const next = toCodeDescriptorFromObjectDef(
+                def,
+                def.methods,
+                def.handleMethods,
+                def.callable,
+                publicId,
+            );
+            const prev = byId.get(publicId);
+            if (!prev) {
+                byId.set(publicId, next);
+            } else if (workerNs !== undefined) {
+                const seen = new Set(prev.methods.map((m) => m.name));
+                const merged = [...prev.methods];
+                for (const m of next.methods) {
+                    if (!seen.has(m.name)) {
+                        seen.add(m.name);
+                        merged.push(m);
+                    }
+                }
+                byId.set(publicId, { ...prev, methods: merged });
+            }
+        }
+        return [...byId.values()];
     };
     return {
         describe,
-        describeGlobal: () =>
-            objectCore.registry
-                .listDefinitions()
-                .filter((def) => isCapDef(def) && (def.methods.length > 0 || def.callable === true))
-                .map((def) => toCodeDescriptorFromObjectDef(def)),
+        describeGlobal,
         invoke: async (objectId, method, input, context) => {
-            const { path, principal } = resolveCapabilityTarget(
+            const { def, path, principal } = resolveCapabilityTarget(
                 objectId,
                 `${objectId}.${method}`,
                 context,
@@ -1108,8 +1245,12 @@ export function createObjectCoreCapabilityProvider(
                 invocation: Input.compact({
                     allowedExtensions: context.allowedExtensions,
                     autoRemote: context.autoRemote,
+                    deadlineMs: context.deadlineMs,
+                    parentCallId: context.parentCallId,
                     remoteAccess: context.remoteAccess,
                     resolveInstanceTarget: context.resolveInstanceTarget,
+                    toolCtxId: context.toolCtxId,
+                    unwrapToolResult: def.id.startsWith("worker.") ? true : undefined,
                     workingDirectory: context.workingDirectory,
                 }),
                 resolvedWorkspace: context.workspace,
