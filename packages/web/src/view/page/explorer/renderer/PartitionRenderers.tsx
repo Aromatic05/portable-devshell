@@ -53,6 +53,7 @@ export function useInstanceActions(ctx: ExplorerNodeContext) {
             `${name}:${op}`,
             async () => {
                 await runInstanceProcess(domains, name, op);
+                await domains.instances.refresh();
                 domains.overview.scheduleRefresh(0);
                 await ctx.refresh();
             },
@@ -91,6 +92,7 @@ export function useInstanceActions(ctx: ExplorerNodeContext) {
             } catch {
                 // Fallback to tree refresh when instance process isn't directly refreshable.
             }
+            await domains.instances.refresh();
             domains.overview.scheduleRefresh(0);
             await ctx.refresh();
         });
@@ -223,14 +225,17 @@ export function InstanceConfigActions({
 
 export function ControlOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const domains = useWebDomains();
-    const overview = useDomainSnapshot(domains.overview);
     const instances = useDomainSnapshot(domains.instances);
     const extension = useDomainSnapshot(domains.extension);
 
     const snap = Input.isRecord(ctx.stateSnapshot) ? ctx.stateSnapshot : undefined;
     const counts = snap && Input.isRecord(snap.counts) ? snap.counts : undefined;
-    const health = str(snap?.health, overview.overview?.health ?? "unknown");
-    const alerts = overview.overview ? overviewAlerts(overview.overview) : [];
+    const health = str(snap?.health, "unknown");
+    const alerts = Array.isArray(snap?.alerts)
+        ? overviewAlerts({
+              alerts: snap.alerts,
+          } as unknown as Parameters<typeof overviewAlerts>[0])
+        : [];
     const readyInst = instances.instances.filter((i) => i.snapshot.status === "ready").length;
     const totalInst = instances.instances.length;
     const extTotal =
@@ -357,11 +362,20 @@ export function ControlOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
 
 export function ControlServerView({ ctx }: { ctx: ExplorerNodeContext }) {
     const domains = useWebDomains();
-    const overview = useDomainSnapshot(domains.overview);
     const config = useDomainSnapshot(domains.config);
-    const query = useRpcQuery(async () => {
-        const res = await ctx.invoke(ctx.node.path, "status", { includeMemory: true });
-        return Input.isRecord(res) ? res : undefined;
+    const query = useRpcQuery(async (): Promise<Record<string, JsonValue> | undefined> => {
+        const [statusRes, runtimeRes] = await Promise.all([
+            ctx.invoke(ctx.node.path, "status", { includeMemory: true }),
+            ctx.invoke("/debug/runtime", "get", {}).catch(() => undefined),
+        ]);
+        const status = Input.isRecord(statusRes) ? statusRes : undefined;
+        const uptimeSeconds =
+            Input.isRecord(runtimeRes) && typeof runtimeRes.uptimeSeconds === "number"
+                ? runtimeRes.uptimeSeconds
+                : undefined;
+        return status
+            ? { ...status, ...(uptimeSeconds !== undefined ? { uptimeSeconds } : {}) }
+            : undefined;
     }, [ctx.node.path, ctx.activeSpace.id]);
     const action = useAsyncAction();
     const status = query.data;
@@ -387,7 +401,7 @@ export function ControlServerView({ ctx }: { ctx: ExplorerNodeContext }) {
               : query.loading
                 ? "starting"
                 : "degraded";
-    const uptime = overview.overview?.controller.uptimeSeconds;
+    const uptime = typeof status?.uptimeSeconds === "number" ? status.uptimeSeconds : undefined;
     const webUrl =
         Input.isRecord(config.view?.web) && typeof config.view.web.publicBaseUrl === "string"
             ? config.view.web.publicBaseUrl

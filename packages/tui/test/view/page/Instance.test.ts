@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { type JsonValue } from "@portable-devshell/shared";
+import { normalizeConfigDraft, toConfigView, type JsonValue } from "@portable-devshell/shared";
 import { TuiTestDomains } from "../../support/DomainHarness.ts";
 import { TuiAppStore } from "../../../src/state/store/App.ts";
+import { readConfigInstance } from "../../../src/view/page/Support.ts";
 import { buildConfigPageBoxes } from "../../../src/view/page/instance/Config.ts";
 import { buildConnectorPageBoxes } from "../../../src/view/page/instance/Connector.ts";
 
@@ -232,5 +233,44 @@ import { buildConnectorPageBoxes } from "../../../src/view/page/instance/Connect
             ),
             true,
         );
+    });
+
+    test("readConfigInstance returns string mcp.auth mode from toConfigView", () => {
+        const domains = new TuiTestDomains();
+        const config = normalizeConfigDraft({
+            instances: [
+                {
+                    mcp: {
+                        auth: "token",
+                        enabled: true,
+                        token: "0123456789abcdef0123456789abcdef",
+                    },
+                    name: "alpha-one",
+                    provider: "local",
+                },
+                {
+                    mcp: {
+                        auth: "none",
+                        enabled: true,
+                    },
+                    name: "beta-two",
+                    provider: "local",
+                },
+            ],
+            mcp: {
+                enabled: true,
+                publicBaseUrl: "https://mcp.example.test",
+            },
+        });
+        domains.setConfig(toConfigView(config) as unknown as Record<string, unknown>);
+
+        assert.deepEqual(readConfigInstance(domains.reader, "alpha-one"), {
+            authMode: "token",
+            publicBaseUrl: "https://mcp.example.test",
+        });
+        assert.deepEqual(readConfigInstance(domains.reader, "beta-two"), {
+            authMode: "none",
+            publicBaseUrl: "https://mcp.example.test",
+        });
     });
 }

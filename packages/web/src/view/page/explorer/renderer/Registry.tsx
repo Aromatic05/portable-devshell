@@ -157,7 +157,7 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const overview = overviewState.overview;
     const overviewInst = overview?.instances.find((item) => item.name === instName);
     const listEntry = instancesState.instances.find((item) => item.name === instName);
-    const snapshot = overviewInst?.snapshot ?? listEntry?.snapshot;
+    const snapshot = listEntry?.snapshot ?? overviewInst?.snapshot;
     const worker = overviewInst?.worker;
     const pendingCount = overviewInst?.pendingApprovals ?? 0;
     const alerts = overview

@@ -17,8 +17,8 @@ import {
     selectDefaultInstanceName,
     type AgentToolDefinitionLike,
     type CliCommandTransport,
+    type ConfigInstanceView,
     type ContextTransport,
-    type ControlInstanceConfig,
     type ServerTransport,
     type ToolTransport,
 } from "@portable-devshell/shared";
@@ -52,7 +52,7 @@ export interface ControlWorkerSession {
     readonly autoSession: AutoContextSession;
     readonly cliCommands: CliCommandTransport;
     readonly context: ContextTransport;
-    readonly entryConfig?: ControlInstanceConfig;
+    readonly entryConfig?: ConfigInstanceView;
     readonly homeDirectory?: string;
     readonly instance: string;
     readonly primaryTool: ToolTransport;
