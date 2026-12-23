@@ -272,12 +272,14 @@ test("stream replay detects eviction, rejects replaced UUID, and closes on revoc
             { id: "watch", name: "subscribe", payload: { fromSeq: 1, path, uuid: source.uuid } },
             makeContext("local-owner"),
         );
-    await open();
-    await Promise.resolve();
+    const watching = open();
+    await setImmediate();
     source.append("third", "info", null);
+    await setImmediate();
     assert.deepEqual(frames, ["gap", "seed", "event"]);
 
     core.registry.unregisterDefinition("events");
+    await watching;
     source.append("private", "info", null);
     assert.deepEqual(frames, ["gap", "seed", "event", "closed"]);
 
@@ -369,4 +371,95 @@ test("owner custom subscription takes precedence over StreamNode when uuid is om
     for (const bad of ["/context/extra", "/contexts/a/b", "/instances/a/b/c", "/instances/ a "]) {
         assert.equal(core.dispatcher.explain(OWNER, bad, "get").code, "object.invalidPath");
     }
+});
+
+test("ObjectDispatcher uses hasOwnerRootAuthority for native audience, Registry cleans up removed secret nodes, and watchRoot holds stream lifecycle and closes stream", async (t) => {
+    const core = createObjectCore();
+    t.after(() => core.dispose());
+
+    core.registry.registerDefinition({
+        id: "native-only",
+        kind: "control",
+        methods: [{ audiences: ["native"], name: "inspect", visibility: "owner" }],
+        scope: "control",
+    });
+    core.registry.upsertControlObject("/control/native-only", "native-only");
+
+    const delegatedRootExt = {
+        actor: {
+            extensionId: "admin-ext",
+            kind: "extension" as const,
+            parentActor: OWNER.actor,
+        },
+        audience: "human" as const,
+        effectiveSpace: { kind: "root" as const },
+    };
+    const explained = core.dispatcher.explain(delegatedRootExt, "/control/native-only", "inspect");
+    assert.equal(explained.allowed, true);
+    const described = core.dispatcher.describeObject(delegatedRootExt, "/control/native-only");
+    assert.deepEqual(
+        described?.methods.map((m) => m.name),
+        ["inspect"],
+    );
+
+    // Registry cleans up #secretNodesByContext when removeControlObject removes a secret node.
+    const inst = core.registry.upsertInstance({
+        enabled: true,
+        id: "00000000-0000-4000-8000-0000000000aa",
+        name: "sec-box",
+        provider: "local",
+        remoteAcl: [],
+        status: "active",
+    });
+    core.registry.upsertContext({ ctxId: "ctx-sec", entryInstanceId: inst.id });
+    core.registry.state("/secrets/ctx-sec/KEY_A", "secret.entry", { k: "a" }, "secret-ephemeral", {
+        ownerCtxId: "ctx-sec",
+    });
+    assert.equal(core.registry.removeControlObject("/secrets/ctx-sec/KEY_A"), true);
+    // Re-registering same secret path under a different context must not be removed by old context removal.
+    core.registry.upsertContext({ ctxId: "ctx-sec-2", entryInstanceId: inst.id });
+    core.registry.state("/secrets/ctx-sec/KEY_A", "secret.entry", { k: "b" }, "secret-ephemeral", {
+        ownerCtxId: "ctx-sec-2",
+    });
+    core.registry.removeContext("ctx-sec");
+    assert.ok(core.registry.getControlObject("/secrets/ctx-sec/KEY_A") !== undefined);
+
+    // watchRoot stays pending until aborted and closes the stream on close().
+    const port = createObjectRouteModule({ objectCore: core });
+    const subscribe = port.streams!.find((op) => op.name === "subscribe")!.handle;
+    const abort = new AbortController();
+    const frames: string[] = [];
+    let closedCount = 0;
+    let settled = false;
+    const watching = Promise.resolve(
+        subscribe(
+            {
+                async close() {
+                    closedCount += 1;
+                },
+                onCancel: () => () => undefined,
+                onClose: () => () => undefined,
+                async send({ name }: { name: string }) {
+                    frames.push(name);
+                },
+            } as never,
+            { id: "root-watch", name: "subscribe", payload: { path: "/" } },
+            {
+                ...makeContext("local-owner"),
+                signal: abort.signal,
+            },
+        ),
+    ).then(() => {
+        settled = true;
+    });
+
+    await setImmediate();
+    assert.deepEqual(frames, ["seed"]);
+    assert.equal(settled, false);
+    assert.equal(closedCount, 0);
+
+    abort.abort();
+    await watching;
+    assert.equal(settled, true);
+    assert.equal(closedCount, 1);
 });

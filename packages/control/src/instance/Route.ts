@@ -307,9 +307,9 @@ export function createInstanceConfigControlObject(
                     )) as never,
             ),
         },
-        subscribe: (stream, request) => {
+        subscribe: (stream, request, context) => {
             const fromRevision = Input.revision(request.payload, "instance.subscribe");
-            attachObjectChangeStream(
+            return attachObjectChangeStream(
                 stream,
                 options.objectRegistry,
                 fromRevision,
@@ -320,6 +320,7 @@ export function createInstanceConfigControlObject(
                     kind: change.detail === "config" ? "config" : "registry",
                     revision: change.revision,
                 }),
+                context.signal,
             );
         },
     });
