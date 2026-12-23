@@ -181,6 +181,52 @@ export class ControlWebSessionService {
         return () => this.#revocationListeners.delete(listener);
     }
 
+    listSessions(): readonly { readonly expiresAt: string; readonly id: string }[] {
+        this.#prune();
+        return [...this.#sessions.entries()]
+            .map(([token, expiresAt]) => ({
+                expiresAt: new Date(expiresAt).toISOString(),
+                id: sessionFingerprint(token),
+            }))
+            .sort((a, b) => a.expiresAt.localeCompare(b.expiresAt) || a.id.localeCompare(b.id));
+    }
+
+    revokeSession(sessionId: string): boolean {
+        this.#prune();
+        const trimmed = sessionId.trim();
+        if (trimmed.length === 0) return false;
+        for (const token of [...this.#sessions.keys()]) {
+            if (sessionFingerprint(token) === trimmed) {
+                this.#deleteSession(token);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    listPairCodes(): readonly { readonly expiresAt: string; readonly id: string }[] {
+        this.#prunePairCodes();
+        return [...this.#pairCodes.entries()]
+            .map(([code, expiresAt]) => ({
+                expiresAt: new Date(expiresAt).toISOString(),
+                id: sessionFingerprint(code),
+            }))
+            .sort((a, b) => a.expiresAt.localeCompare(b.expiresAt) || a.id.localeCompare(b.id));
+    }
+
+    revokePairCode(codeId: string): boolean {
+        this.#prunePairCodes();
+        const trimmed = codeId.trim();
+        if (trimmed.length === 0) return false;
+        for (const code of [...this.#pairCodes.keys()]) {
+            if (sessionFingerprint(code) === trimmed) {
+                this.#pairCodes.delete(code);
+                return true;
+            }
+        }
+        return false;
+    }
+
     clear(): void {
         for (const token of [...this.#sessions.keys()]) {
             this.#deleteSession(token);
@@ -394,6 +440,10 @@ export class ControlWebSessionService {
             ...(this.#secureCookie ? ["Secure"] : []),
         ].join("; ");
     }
+}
+
+function sessionFingerprint(secret: string): string {
+    return createHash("sha256").update(secret).digest("hex").slice(0, 16);
 }
 
 function computeAuthFingerprint(auth: ControlWebAuthConfig): string {

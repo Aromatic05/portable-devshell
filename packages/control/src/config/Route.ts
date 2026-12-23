@@ -19,6 +19,12 @@ import { assertConfigDomainValue, type ConfigRegistry } from "./domain/Registry.
 import { diffConfigPaths } from "./Path.js";
 
 export interface ExtensionConfigStateStore {
+    ensureState<T = JsonValue>(
+        path: string,
+        definitionId: string,
+        initial: T,
+        backing?: "ephemeral" | "secret-ephemeral" | "sqlite",
+    ): { get(): T; update(change: (value: T) => T): Promise<number> };
     getState<T = JsonValue>(
         path: string,
     ): { get(): T; update(change: (value: T) => T): Promise<number> } | undefined;
@@ -288,11 +294,14 @@ export function createConfigSectionControlObjects(
                     const def = schemaRegistry?.get(id);
                     if (!schemaRegistry || def?.owner.kind !== "extension")
                         throw Errors.invalidTarget(`Unknown extension config domain "${id}".`);
-                    const state = objectRegistry?.getState<Record<string, JsonValue> | null>(
-                        handle.path,
-                    );
-                    if (!state || !objectRegistry || !service.mutationRunner)
+                    if (!objectRegistry || !service.mutationRunner)
                         throw Errors.invalidTarget(`Extension config state is unavailable: ${id}`);
+                    const state = objectRegistry.ensureState<Record<string, JsonValue> | null>(
+                        handle.path,
+                        "config.extension",
+                        null,
+                        "sqlite",
+                    );
                     const controller = new ConfigDomainController({
                         definition: def,
                         registry: schemaRegistry,

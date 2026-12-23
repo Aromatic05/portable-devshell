@@ -1,8 +1,13 @@
 import {
+    createMcpOAuthOidcDatabase,
     McpServer,
     McpHost,
+    type McpAppLeaseSummary,
     type McpHttpAccess,
     type McpOAuthApprovalService,
+    type McpOAuthClientSummary,
+    type McpOAuthGrantSummary,
+    type McpOAuthOidcDatabase,
     type McpOAuth2Config,
     type McpOAuthApprovalConfig,
     type McpOAuthProtectedResource,
@@ -49,12 +54,14 @@ export class McpControlModule {
     #host?: McpHost;
     readonly #options: McpControlModuleOptions;
     readonly #factory: McpRuntimeFactory;
+    readonly #oauthDb: McpOAuthOidcDatabase;
     readonly #runtimeState: McpServer;
     #unsubscribeContexts?: () => void;
 
     constructor(options: McpControlModuleOptions) {
         this.#options = options;
         this.#factory = options.factory ?? new McpRuntimeFactory();
+        this.#oauthDb = createMcpOAuthOidcDatabase(options.controlPaths.oauthDir);
         this.#runtimeState = new McpServer({
             context: options.context,
             endpoint: options.endpoint,
@@ -98,6 +105,29 @@ export class McpControlModule {
 
     get publicBaseUrl(): string | undefined {
         return this.#publicBaseUrl;
+    }
+
+    async listMcpAppLeases(): Promise<readonly McpAppLeaseSummary[]> {
+        return await this.#runtimeState.app.listLeases();
+    }
+
+    async revokeMcpAppLease(target: {
+        readonly ctxId?: string;
+        readonly instance?: string;
+    }): Promise<{ readonly count: number; readonly revoked: boolean }> {
+        return await this.#runtimeState.app.revokeLease(target);
+    }
+
+    async listOAuthClients(): Promise<readonly McpOAuthClientSummary[]> {
+        return await this.#oauthDb.listClients();
+    }
+
+    async listOAuthGrants(): Promise<readonly McpOAuthGrantSummary[]> {
+        return await this.#oauthDb.listGrants();
+    }
+
+    async revokeOAuthGrant(grantId: string): Promise<boolean> {
+        return await this.#oauthDb.revokeGrant(grantId);
     }
 
     async replaceMcpHost(

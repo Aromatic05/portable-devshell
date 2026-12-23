@@ -5,6 +5,7 @@ import type { ToolCallRecord } from "./Model.js";
 import type {
     ToolCallContext,
     ToolCallHookContext,
+    ToolCallHookKind,
     ToolCallHookValue,
     ToolCallPresentation,
     ToolDefinition,
@@ -148,10 +149,70 @@ export type ToolCallHookContributor = (
     runtime: ToolCallHookRuntime,
 ) => Promise<ToolCallHookContribution> | ToolCallHookContribution;
 
+export interface ToolCallPipelineHookDescriptor {
+    readonly hook: string;
+    readonly id: string;
+    readonly owner?: string;
+}
+
+export interface ToolCallPipelineDescription {
+    readonly executors: readonly string[];
+    readonly inboundReview: readonly ToolCallPipelineHookDescriptor[];
+    readonly inboundRewrite: readonly ToolCallPipelineHookDescriptor[];
+    readonly outboundReview: readonly ToolCallPipelineHookDescriptor[];
+    readonly outboundRewrite: readonly ToolCallPipelineHookDescriptor[];
+}
+
+export interface ToolCallHookContributorMetadata {
+    readonly reviews?: readonly ToolCallPipelineHookDescriptor[];
+    readonly rewrites?: readonly ToolCallPipelineHookDescriptor[];
+}
+
+export type ToolCallTraceStep =
+    | {
+          readonly decision: "continue" | "reject";
+          readonly durationMs: number;
+          readonly hook: string;
+          readonly id: string;
+          readonly owner?: string;
+          readonly reason?: string;
+          readonly stage: "inbound-review" | "outbound-review";
+      }
+    | {
+          readonly changed: boolean;
+          readonly changedPaths: readonly string[];
+          readonly durationMs: number;
+          readonly hook: string;
+          readonly id: string;
+          readonly kindAfter: ToolCallHookKind;
+          readonly kindBefore: ToolCallHookKind;
+          readonly owner?: string;
+          readonly stage: "inbound-rewrite" | "outbound-rewrite";
+      };
+
+export interface ToolCallExecutionTrace {
+    readonly callId: string;
+    readonly ctxId?: string;
+    readonly finishedAtMs?: number;
+    readonly instance: string;
+    readonly source?: string;
+    readonly startedAtMs: number;
+    readonly status: "completed" | "failed" | "rejected" | "running";
+    readonly steps: readonly ToolCallTraceStep[];
+    readonly toolName: string;
+}
+
+export type ToolCallTraceObserver = (trace: ToolCallExecutionTrace) => void;
+
 export interface ToolCallHooks {
-    registerContributor(contributor: ToolCallHookContributor): () => void;
+    describePipeline?(): ToolCallPipelineDescription;
+    registerContributor(
+        contributor: ToolCallHookContributor,
+        metadata?: ToolCallHookContributorMetadata | (() => ToolCallHookContributorMetadata),
+    ): () => void;
     registerExecute(toolName: string, execute: ToolCallExecutor): () => void;
     registerReview(review: ToolCallReviewHook): () => void;
+    registerTraceObserver?(observer: ToolCallTraceObserver): () => void;
 }
 
 export interface ToolCallRegistration extends ToolCallHooks {
@@ -161,7 +222,9 @@ export interface ToolCallRegistration extends ToolCallHooks {
 export interface ToolCallRuntime {
     readonly api: ToolCallApi;
     readonly hooks: ToolCallHooks;
+    describePipeline(): ToolCallPipelineDescription;
     lookupExecute(toolName: string): ToolCallExecutor | undefined;
+    onTrace(observer: ToolCallTraceObserver): () => void;
     close(): void;
 }
 

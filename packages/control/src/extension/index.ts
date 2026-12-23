@@ -1,8 +1,13 @@
 import { Errors } from "@portable-devshell/shared";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import type { ExtensionControlPort, ExtensionRuntime } from "./Api.js";
+import type {
+    ExtensionContributionSummary,
+    ExtensionControlPort,
+    ExtensionMetadataView,
+    ExtensionRuntime,
+} from "./Api.js";
 import type { ConfigRegistry } from "../config/Api.js";
 import type { ExtensionCatalogSnapshot } from "@portable-devshell/shared";
 import { ExtensionObjectCapabilityControl } from "./api/cap/object/index.js";
@@ -10,7 +15,7 @@ import type { InstanceExtensionEnableCheck } from "./api/point/capability/Guard.
 import { ExtensionLoader, type ExtensionLoaderOptions } from "./discovery/Loader.js";
 import { ExtensionHost } from "./host/index.js";
 import { ExtensionInstallService } from "./install/index.js";
-import { ObjectRegistry } from "../object/Public.js";
+import { ObjectDispatcher, ObjectRegistry, SpaceProjection } from "../object/Public.js";
 import { ExtensionControlService } from "./manager/index.js";
 import { createControlExtensionPointRegistry } from "./registration/Points.js";
 import { ExtensionPathLayout, type ExtensionPathLayoutOptions } from "./state/Layout.js";
@@ -19,21 +24,40 @@ import { createExtensionRegistryPort } from "./state/Model.js";
 type ExtensionRuntimeOptions = Omit<ExtensionLoaderOptions, "paths" | "points"> & {
     configRegistry?: ConfigRegistry;
     isExtensionEnabled?: InstanceExtensionEnableCheck;
+    listExtensionSecrets?: (
+        extensionId: string,
+    ) => readonly { readonly key: string }[] | Promise<readonly { readonly key: string }[]>;
+    objectDispatcher?: ObjectDispatcher;
     objectRegistry?: ObjectRegistry;
     onPurgeExtension?: (id: string) => void | Promise<void>;
     pathOptions?: ExtensionPathLayoutOptions;
 };
 
+const EXTENSION_POINT_IDS = [
+    "capability.objects",
+    "toolcall.review",
+    "toolcall.rewrite",
+    "execution.environment",
+    "execution.sandbox",
+    "skill.entries",
+    "web.applications",
+    "web.pages",
+    "tui.pages",
+] as const;
+
 class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
     readonly objectRegistry: ObjectRegistry;
     readonly control: ExtensionControlPort;
     readonly #installer: ExtensionInstallService;
+    readonly #listExtensionSecrets?: ExtensionRuntimeOptions["listExtensionSecrets"];
     readonly #paths: ExtensionPathLayout;
 
     constructor(options: ExtensionRuntimeOptions, hostBox: { current?: ExtensionHost }) {
         const {
             configRegistry,
-            isExtensionEnabled,
+            isExtensionEnabled: _isExtensionEnabled,
+            listExtensionSecrets,
+            objectDispatcher,
             objectRegistry,
             onPurgeExtension,
             pathOptions,
@@ -42,14 +66,21 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
         const paths = new ExtensionPathLayout(pathOptions);
         const registry =
             objectRegistry ?? new ObjectRegistry(join(dirname(paths.stateRoot), "control.sqlite3"));
+        const dispatcher =
+            objectDispatcher ??
+            new ObjectDispatcher({
+                projection: new SpaceProjection(registry),
+                registry,
+            });
         const loader = new ExtensionLoader({
             objectsFactory: ({ allowed, extensionId, manifest }) =>
                 new ExtensionObjectCapabilityControl({
                     allowed,
                     callerExtensionId: extensionId,
+                    dispatcher: () => dispatcher,
                     host: () => hostBox.current,
-                    isExtensionEnabled,
                     manifest,
+                    registry: () => registry,
                 }),
             ...loaderOptions,
             paths,
@@ -65,6 +96,7 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
                 (await hasEnabledAccessEndpoints(registry, paths.stateDirectory(id))),
         });
         this.objectRegistry = registry;
+        this.#listExtensionSecrets = listExtensionSecrets;
         this.#paths = paths;
         this.#installer = new ExtensionInstallService({
             host: this,
@@ -87,6 +119,67 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
 
     generationDirectory(id: string, generation: string): string {
         return this.#paths.generationDirectory(id, generation);
+    }
+
+    async inspectExtension(id: string): Promise<ExtensionMetadataView | undefined> {
+        const manifest = await this.readManifestForExtension(id);
+        if (manifest === undefined) return undefined;
+        const contributions: Record<string, ExtensionContributionSummary[]> = {};
+        for (const pointId of EXTENSION_POINT_IDS) {
+            const raw = manifest.extensions[pointId] ?? [];
+            contributions[pointId] = raw.map((item) => {
+                const record = item as Readonly<Record<string, unknown>>;
+                const scopeLevel =
+                    typeof record.scopeLevel === "string" ? record.scopeLevel : undefined;
+                const summary =
+                    typeof record.summary === "string"
+                        ? record.summary
+                        : typeof record.title === "string"
+                          ? record.title
+                          : typeof record.description === "string"
+                            ? record.description
+                            : undefined;
+                return {
+                    id: item.id,
+                    ...(scopeLevel === undefined ? {} : { scopeLevel }),
+                    ...(summary === undefined ? {} : { summary }),
+                };
+            });
+        }
+        const configuredSecrets = new Set(
+            ((await this.#listExtensionSecrets?.(id)) ?? []).map((entry) => entry.key),
+        );
+        const secretSlots = (manifest.secrets?.slots ?? []).map((slot) => ({
+            configured: configuredSecrets.has(slot.key),
+            key: slot.key,
+            optional: slot.optional === true,
+            summary: slot.summary,
+            visibility: slot.visibility ?? "extension",
+        }));
+        const assetsDeclared = manifest.capabilities.includes("assets");
+        let bundles: { generation: string }[] = [];
+        if (assetsDeclared) {
+            try {
+                const entries = await readdir(join(this.#paths.dataDirectory(id), "bundles"), {
+                    withFileTypes: true,
+                });
+                bundles = entries
+                    .filter((entry) => entry.isDirectory() && entry.name.startsWith("sha256-"))
+                    .map((entry) => ({ generation: entry.name }))
+                    .sort((left, right) => left.generation.localeCompare(right.generation));
+            } catch {
+                bundles = [];
+            }
+        }
+        const hasConfig = this.hasOwnedConfigDomain(id) || manifest.config?.schema !== undefined;
+        return {
+            assets: { bundles, declared: assetsDeclared },
+            capabilities: [...manifest.capabilities],
+            ...(hasConfig ? { configPath: `/config/extensions/${id}` } : {}),
+            contributions,
+            hasConfig,
+            secretSlots,
+        };
     }
 
     async installBuiltin(id: string, sourcePath: string) {

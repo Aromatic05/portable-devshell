@@ -13,6 +13,7 @@ import {
     type ControlPortContext,
     type ControlInstanceLoadFailure,
     type ControlPortDefinition,
+    type Endpoint,
     type ToolCallProvenanceApi,
     type JsonValue,
     type ProcessTransport,
@@ -27,12 +28,17 @@ import type { McpOAuthApprovalService } from "@portable-devshell/mcp";
 import { createInstanceConfigControlObject } from "../instance/Public.js";
 import type { ArtifactRouteApi } from "../artifact/Api.js";
 import { createArtifactControlObject } from "../artifact/Public.js";
-import { createCliRouteModule, createExtensionControlObject } from "../extension/Public.js";
+import {
+    createCliRouteModule,
+    createExtensionControlObject,
+    createSkillHubControlObject,
+} from "../extension/Public.js";
 import type { ContextAdminPort, ContextApi } from "../context/Api.js";
 import { createContextControlObject } from "../context/Public.js";
 import type {
     CliCommandPort,
     DowngradedCliCommandExecutor,
+    SkillHubOptions,
     TuiPagePort,
     ExtensionControlPort,
     WebApplicationCatalogPort,
@@ -43,6 +49,8 @@ import { createConfigControlObject, createConfigSectionControlObjects } from "..
 import { createDebugControlObject } from "../debug/Public.js";
 import type { DebugApi } from "../debug/Api.js";
 import { createSecretControlObject } from "../secret/Public.js";
+import type { ToolCallControlObjectsOptions } from "../toolcall/Api.js";
+import { createToolCallControlObjects } from "../toolcall/Public.js";
 import type { SecretServiceApi } from "../secret/Api.js";
 import type {
     InstanceCreatePort,
@@ -60,8 +68,15 @@ import {
     ownerPrincipalFromControlSubject,
     registerControlObjects,
 } from "../object/Public.js";
-import { createAuthControlObject, resolveDowngradeSpace } from "./auth/Route.js";
-import { createOperationalOverviewControlObject } from "../overview/Public.js";
+import {
+    createAuthControlObject,
+    resolveDowngradeSpace,
+    type AuthAdminPorts,
+} from "./auth/Route.js";
+import {
+    createOperationalOverviewControlObject,
+    OperationalOverviewSystemCollector,
+} from "../overview/Public.js";
 import type { OperationalOverviewApi } from "../overview/Api.js";
 import type { ReverseCredentials } from "../instance/Api.js";
 import type { ReverseDirectHost } from "./reverse/DirectHost.js";
@@ -279,6 +294,7 @@ interface ControlRouteRegistryOptions {
     code?: CodePort;
     toolCallProvenance?: ToolCallProvenanceApi;
     controlIngressHost?: string;
+    authAdmin?: AuthAdminPorts;
     cliCommands?: CliCommandPort;
     config?: ConfigEditorPort;
     configRegistry?: ConfigDomainSchemaProvider;
@@ -295,6 +311,8 @@ interface ControlRouteRegistryOptions {
     activeExtensions?: () => readonly string[] | Promise<readonly string[]>;
     debug?: DebugApi;
     secret?: SecretServiceApi;
+    skills?: SkillHubOptions;
+    toolCalls?: ToolCallControlObjectsOptions;
     extension?: ExtensionControlPort;
     extensionState?: Parameters<typeof createExtensionControlObject>[1];
     instanceCreate?: InstanceCreatePort;
@@ -304,7 +322,15 @@ interface ControlRouteRegistryOptions {
     configuredDefaultInstance?: () => string | undefined;
     configuredInstances?: InstanceConfigControlObjectOptions["configuredInstances"];
     instances: InstanceRegistry;
+    internalEndpoint?: Endpoint;
     isRuntimeStale?: () => boolean;
+    mcpAppLeases?: {
+        list(): Promise<JsonValue>;
+        revoke(target: {
+            readonly ctxId?: string;
+            readonly instance?: string;
+        }): Promise<{ readonly count: number; readonly revoked: boolean }>;
+    };
     mcpStatus?: () => JsonValue;
     modelCommands?: DowngradedCliCommandExecutor;
     oauthApprovals?: () => McpOAuthApprovalService | undefined;
@@ -346,6 +372,7 @@ export class ControlRouteRegistry {
         }
         this.#overview = options.overview;
         const objectCore = this.#objectCore;
+        const systemCollector = new OperationalOverviewSystemCollector();
         const downgradeDeps = {
             objectCore,
             ...Input.compact({
@@ -368,6 +395,7 @@ export class ControlRouteRegistry {
             }),
             createAuthControlObject({
                 ...downgradeDeps,
+                ...(options.authAdmin === undefined ? {} : { admin: options.authAdmin }),
                 approvals: options.oauthApprovals ?? (() => undefined),
                 status:
                     options.mcpStatus ??
@@ -409,6 +437,7 @@ export class ControlRouteRegistry {
                 create: options.instanceCreate,
                 editor: options.instanceEditor,
                 ...Input.compact({
+                    endpoint: options.internalEndpoint,
                     envStore: options.instanceEnvStore,
                     process: options.process,
                 }),
@@ -426,6 +455,9 @@ export class ControlRouteRegistry {
                     list: ControlObject.ownerRead(
                         () => objectCore.leases.list() as unknown as JsonValue,
                     ),
+                    mcpAppLeases: ControlObject.ownerRead(async () =>
+                        options.mcpAppLeases === undefined ? [] : await options.mcpAppLeases.list(),
+                    ),
                     revoke: ControlObject.ownerWrite(async (input) => {
                         const rec = Input.isRecord(input) ? input : {};
                         const leaseId = Input.string(
@@ -434,6 +466,26 @@ export class ControlRouteRegistry {
                         );
                         const reason = typeof rec.reason === "string" ? rec.reason : undefined;
                         return { revoked: await objectCore.leases.revoke(leaseId, reason) };
+                    }),
+                    revokeMcpAppLease: ControlObject.ownerWrite(async (input) => {
+                        if (options.mcpAppLeases === undefined) return { count: 0, revoked: false };
+                        const rec = Input.record(input, "debug.leases.revokeMcpAppLease");
+                        const ctxId =
+                            typeof rec.ctxId === "string" && rec.ctxId.trim().length > 0
+                                ? rec.ctxId.trim()
+                                : undefined;
+                        const instance =
+                            typeof rec.instance === "string" && rec.instance.trim().length > 0
+                                ? rec.instance.trim()
+                                : undefined;
+                        if (ctxId === undefined && instance === undefined) {
+                            throw Errors.invalidTarget(
+                                "revokeMcpAppLease requires ctxId and/or instance.",
+                            );
+                        }
+                        return await options.mcpAppLeases.revoke(
+                            Input.compact({ ctxId, instance }),
+                        );
                     }),
                 },
                 subscribe: (stream, request, context) =>
@@ -453,13 +505,23 @@ export class ControlRouteRegistry {
             ControlObject.define({
                 objectId: "/debug/runtime",
                 methods: {
-                    get: ControlObject.ownerRead(async () => ({
-                        memory: await collectServerMemory(options.activeExtensions),
-                        pid: process.pid,
-                        ready: (options.controlReady ?? (() => true))(),
-                        runtimeStale: (options.isRuntimeStale ?? defaultIsRuntimeStale)(),
-                        uptimeSeconds: Math.floor(process.uptime()),
-                    })),
+                    get: ControlObject.ownerRead(async () => {
+                        const [memory, systemResult] = await Promise.all([
+                            collectServerMemory(options.activeExtensions),
+                            systemCollector.collect().catch(() => undefined),
+                        ]);
+                        return {
+                            arch: process.arch,
+                            memory,
+                            nodeVersion: process.version,
+                            pid: process.pid,
+                            platform: process.platform,
+                            ready: (options.controlReady ?? (() => true))(),
+                            runtimeStale: (options.isRuntimeStale ?? defaultIsRuntimeStale)(),
+                            system: (systemResult?.system ?? null) as unknown as JsonValue,
+                            uptimeSeconds: Math.floor(process.uptime()),
+                        };
+                    }),
                 },
             }),
             ControlObject.define({
@@ -540,6 +602,10 @@ export class ControlRouteRegistry {
             options.peer === undefined ? undefined : createPeerControlObject(options.peer),
             createArtifactControlObject(options.artifact),
             options.secret === undefined ? undefined : createSecretControlObject(options.secret),
+            options.skills === undefined ? undefined : createSkillHubControlObject(options.skills),
+            options.toolCalls === undefined
+                ? undefined
+                : createToolCallControlObjects(options.toolCalls),
             options.extension === undefined
                 ? undefined
                 : createExtensionControlObject(options.extension, {
@@ -629,11 +695,7 @@ export class ControlRouteRegistry {
 
         for (const descriptor of descriptors) {
             definitions.push(
-                descriptor.host(
-                    [],
-                    this.#options.toolCallProvenance,
-                    this.#options.controlIngressHost,
-                ),
+                descriptor.host(this.#options.toolCallProvenance, this.#options.controlIngressHost),
             );
         }
 

@@ -454,14 +454,18 @@ export {
 export type {
     ToolCallApi,
     ToolCallDispatchRequest,
+    ToolCallExecutionTrace,
     ToolCallExecutor,
     ToolCallHookContribution,
     ToolCallHookContributor,
+    ToolCallHookContributorMetadata,
     ToolCallHookDirection,
     ToolCallHookRuntime,
     ToolCallHookSequenceApi,
     ToolCallHooks,
     ToolCallIngressPort,
+    ToolCallPipelineDescription,
+    ToolCallPipelineHookDescriptor,
     ToolCallPresentedResult,
     ToolCallProvenanceApi,
     ToolCallProvenanceOptions,
@@ -476,6 +480,8 @@ export type {
     ToolCallRuntime,
     ToolCallTarget,
     ToolCallTargetResolver,
+    ToolCallTraceObserver,
+    ToolCallTraceStep,
     ToolNameHandle,
 } from "./execution/toolcall/Api.js";
 export { createToolCallRuntime, presentToolCallResult } from "./execution/toolcall/Runtime.js";

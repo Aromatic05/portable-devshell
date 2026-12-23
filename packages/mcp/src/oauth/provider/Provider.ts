@@ -26,6 +26,7 @@ const REVOCATION_POLL_INTERVAL_MS = 1_000;
 
 import type { McpOAuth2Config } from "../Config.js";
 import { McpOAuthApprovalService } from "../interaction/Approval.js";
+import { mcpOAuthAdapterDirectory } from "./Database.js";
 import { fetchPublicOAuthDocument } from "./SafeFetch.js";
 import {
     createMcpOAuthStorageSecurity,
@@ -189,7 +190,7 @@ export class McpOAuthProviderRuntime {
         };
         const { createMcpOAuthOidcAdapterFactory } = await import("./Adapter.js");
         const adapter = createMcpOAuthOidcAdapterFactory(
-            join(this.#storageDir, "adapter"),
+            mcpOAuthAdapterDirectory(this.#storageDir),
             async (path) => await this.#storageSecurity.secureStorage(path),
             async (path) => await this.#storageSecurity.secureFile(path),
         )("Client");
@@ -243,7 +244,7 @@ export class McpOAuthProviderRuntime {
         const jwks = await readOrCreateJwks(this.#storageDir);
         await this.#storageSecurity.secureStorage(this.#storageDir);
         const adapter = createMcpOAuthOidcAdapterFactory(
-            join(this.#storageDir, "adapter"),
+            mcpOAuthAdapterDirectory(this.#storageDir),
             async (path) => await this.#storageSecurity.secureStorage(path),
             async (path) => await this.#storageSecurity.secureFile(path),
         );

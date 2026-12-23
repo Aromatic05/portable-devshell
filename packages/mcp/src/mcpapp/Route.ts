@@ -113,8 +113,16 @@ export class McpAppRoute {
         if (errors.length > 0) throw new AggregateError(errors, "MCP App route cleanup failed");
     }
 
-    revokeContext(ctxId: string): void {
+    revokeContext(ctxId: string, instance?: string): void {
+        if (instance !== undefined) {
+            this.#live.get(instance)?.revokeContext(ctxId);
+            return;
+        }
         for (const route of this.#live.values()) route.revokeContext(ctxId);
+    }
+
+    revokeInstance(instance: string): void {
+        this.#live.get(instance)?.revokeAll();
     }
 
     has(instance: string): boolean {

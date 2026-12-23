@@ -31,7 +31,7 @@ import { createInstanceAccessors, isEntryInstanceAllowedTarget } from "./instanc
 import type { CodePort, ObjectCoreRuntime } from "./object/Api.js";
 import { installCodeTools } from "./object/Public.js";
 import type { ToolCallRegistry } from "./toolcall/Api.js";
-import { installInstanceToolDefinitions } from "./toolcall/index.js";
+import { installInstanceToolDefinitions, ToolCallTraceHub } from "./toolcall/index.js";
 
 interface ControlStateOptions {
     artifact: ArtifactRuntime;
@@ -47,6 +47,7 @@ interface ControlStateOptions {
     objectCore?: ObjectCoreRuntime;
     onClose?: () => void;
     persistentSecrets?: PersistentSecretStoreApi;
+    toolCallTraces?: ToolCallTraceHub;
     toolRegistry: ToolCallRegistry;
 }
 
@@ -56,13 +57,15 @@ export class ControlState {
     readonly contexts: ContextRuntime;
     readonly debug: DebugRuntime;
     readonly extensions: ExtensionRuntime;
+    readonly homeDirectory?: string;
     readonly instanceEnvStore?: WorkspaceEnvStore;
     readonly internalEndpoint: Endpoint;
     readonly objectCore?: ObjectCoreRuntime;
     readonly secrets: ContextSecretStore;
     readonly secretService: SecretService;
+    readonly toolCallTraces: ToolCallTraceHub;
+    readonly toolRegistry: ToolCallRegistry;
     readonly #builtinExtensionSources: readonly BuiltinExtensionSource[];
-    readonly #homeDirectory?: string;
     readonly #onClose?: () => void;
     readonly #toolCallHookUnregister: Array<() => void>;
     readonly #modelCommands: ModelCommandBroker;
@@ -87,6 +90,8 @@ export class ControlState {
         if (options.objectCore !== undefined) {
             this.objectCore = options.objectCore;
         }
+        this.toolRegistry = options.toolRegistry;
+        this.toolCallTraces = options.toolCallTraces ?? new ToolCallTraceHub();
         this.#onClose = options.onClose;
         this.secrets = new ContextSecretStore({
             objectRegistry: this.contexts.api.registry.objectRegistry,
@@ -101,7 +106,7 @@ export class ControlState {
             store: this.secrets,
         });
         this.#builtinExtensionSources = Object.freeze([...(options.builtinExtensionSources ?? [])]);
-        this.#homeDirectory = options.homeDirectory;
+        if (options.homeDirectory !== undefined) this.homeDirectory = options.homeDirectory;
 
         const extensionToolCalls = new ToolCallExtensionBinding(
             this.extensions,
@@ -190,6 +195,13 @@ export class ControlState {
         });
 
         this.#toolCallHookUnregister = [
+            ...(options.toolRegistry.registerTraceObserver !== undefined
+                ? [
+                      options.toolRegistry.registerTraceObserver((trace) => {
+                          this.toolCallTraces.record(trace);
+                      }),
+                  ]
+                : []),
             extensionToolCalls.install(options.toolRegistry),
             extensionMcpTools.install(options.toolRegistry),
             installContextTools(this.contexts.api, options.toolRegistry, {
@@ -285,9 +297,9 @@ export class ControlState {
             if (this.#closed) return;
             try {
                 await syncExtensionBuiltinSkills(this.extensions, {
-                    ...(this.#homeDirectory === undefined
+                    ...(this.homeDirectory === undefined
                         ? {}
-                        : { homeDirectory: this.#homeDirectory }),
+                        : { homeDirectory: this.homeDirectory }),
                 });
             } catch (error) {
                 console.warn("Builtin Skill sync unavailable:", error);

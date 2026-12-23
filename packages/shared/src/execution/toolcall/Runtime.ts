@@ -7,11 +7,15 @@ import type { JsonValue } from "../../types/Json.js";
 import { snapshotJson } from "../../types/JsonSnapshot.js";
 import type {
     ToolCallApi,
+    ToolCallExecutionTrace,
     ToolCallExecutor,
     ToolCallHookContributor,
+    ToolCallHookContributorMetadata,
     ToolCallHookRuntime,
     ToolCallHookSequenceApi,
     ToolCallHooks,
+    ToolCallPipelineDescription,
+    ToolCallPipelineHookDescriptor,
     ToolCallPresentedResult,
     ToolCallReviewHook,
     ToolCallReviewInput,
@@ -20,6 +24,8 @@ import type {
     ToolCallRewriteInput,
     ToolCallRuntime,
     ToolCallTargetResolver,
+    ToolCallTraceObserver,
+    ToolCallTraceStep,
 } from "./Api.js";
 import {
     attachToolCallErrorPayload,
@@ -30,13 +36,21 @@ import {
     type ToolCallPresentation,
 } from "./Type.js";
 
-type ToolCallReview = (
-    input: ToolCallReviewInput,
-) => Promise<ToolCallReviewResult> | ToolCallReviewResult;
+interface BoundReview {
+    readonly hook: string;
+    readonly id: string;
+    readonly owner?: string;
+    readonly run: (
+        input: ToolCallReviewInput,
+    ) => Promise<ToolCallReviewResult> | ToolCallReviewResult;
+}
 
-type ToolCallRewrite = (
-    input: ToolCallRewriteInput,
-) => Promise<ToolCallHookValue> | ToolCallHookValue;
+interface BoundRewrite {
+    readonly hook: string;
+    readonly id: string;
+    readonly owner?: string;
+    readonly run: (input: ToolCallRewriteInput) => Promise<ToolCallHookValue> | ToolCallHookValue;
+}
 
 interface ToolCallHookLease {
     readonly sequence: ToolCallHookSequenceApi;
@@ -47,26 +61,49 @@ type ToolCallHookProvider = (
     context: ToolCallHookContext,
     signal: AbortSignal,
     recording: "caller" | "host",
+    onStep?: (step: ToolCallTraceStep) => void,
 ) => Promise<ToolCallHookLease> | ToolCallHookLease;
 
 class ToolCallHookSequence implements ToolCallHookSequenceApi {
-    readonly #reviews: readonly ToolCallReview[];
-    readonly #rewrites: readonly ToolCallRewrite[];
+    readonly #onStep?: (step: ToolCallTraceStep) => void;
+    readonly #reviews: readonly BoundReview[];
+    readonly #rewrites: readonly BoundRewrite[];
 
     constructor(
         options: {
-            readonly reviews?: readonly ToolCallReview[];
-            readonly rewrites?: readonly ToolCallRewrite[];
+            readonly onStep?: (step: ToolCallTraceStep) => void;
+            readonly reviews?: readonly BoundReview[];
+            readonly rewrites?: readonly BoundRewrite[];
         } = {},
     ) {
+        this.#onStep = options.onStep;
         this.#reviews = options.reviews ?? [];
         this.#rewrites = options.rewrites ?? [];
     }
 
     async review(input: ToolCallReviewInput): Promise<ToolCallReviewResult> {
         const value = snapshotToolCallValue(input.value);
+        const stage = input.direction === "inbound" ? "inbound-review" : "outbound-review";
         for (const review of this.#reviews) {
-            const result = await review(Object.freeze({ ...input, value }));
+            const startedMs = Date.now();
+            const result = await review.run(Object.freeze({ ...input, value }));
+            if (this.#onStep !== undefined) {
+                try {
+                    this.#onStep(
+                        Object.freeze({
+                            decision: result.decision,
+                            durationMs: Math.max(0, Date.now() - startedMs),
+                            hook: review.hook,
+                            id: review.id,
+                            ...(review.owner === undefined ? {} : { owner: review.owner }),
+                            ...(result.reason === undefined ? {} : { reason: result.reason }),
+                            stage,
+                        }),
+                    );
+                } catch {
+                    /* isolate trace observation failures from tool execution */
+                }
+            }
             if (result.decision === "reject") return result;
         }
         return { decision: "continue" };
@@ -74,16 +111,46 @@ class ToolCallHookSequence implements ToolCallHookSequenceApi {
 
     async rewrite(input: ToolCallRewriteInput): Promise<ToolCallHookValue> {
         let value = input.value;
-        for (const rewrite of this.#rewrites)
-            value = await rewrite(Object.freeze({ ...input, value }));
+        const stage = input.direction === "inbound" ? "inbound-rewrite" : "outbound-rewrite";
+        for (const rewrite of this.#rewrites) {
+            const before = this.#onStep === undefined ? undefined : value;
+            const startedMs = Date.now();
+            value = await rewrite.run(Object.freeze({ ...input, value }));
+            if (this.#onStep !== undefined && before !== undefined) {
+                try {
+                    const changedPaths = diffHookValuePaths(before, value);
+                    this.#onStep(
+                        Object.freeze({
+                            changed: changedPaths.length > 0,
+                            changedPaths: Object.freeze(changedPaths),
+                            durationMs: Math.max(0, Date.now() - startedMs),
+                            hook: rewrite.hook,
+                            id: rewrite.id,
+                            kindAfter: value.kind,
+                            kindBefore: before.kind,
+                            ...(rewrite.owner === undefined ? {} : { owner: rewrite.owner }),
+                            stage,
+                        }),
+                    );
+                } catch {
+                    /* isolate trace observation failures from tool execution */
+                }
+            }
+        }
         return value;
     }
 }
 
+interface RegisteredContributor {
+    readonly contributor: ToolCallHookContributor;
+    readonly metadata?: ToolCallHookContributorMetadata | (() => ToolCallHookContributorMetadata);
+}
+
 class ToolCallHookRegistry implements ToolCallHooks {
-    readonly #contributors: ToolCallHookContributor[] = [];
+    readonly #contributors: RegisteredContributor[] = [];
     readonly #executes = new Map<string, ToolCallExecutor>();
     readonly #reviews: ToolCallReviewHook[] = [];
+    readonly #traceObservers = new Set<ToolCallTraceObserver>();
 
     registerExecute(toolName: string, execute: ToolCallExecutor): () => void {
         if (this.#executes.has(toolName))
@@ -102,17 +169,66 @@ class ToolCallHookRegistry implements ToolCallHooks {
         };
     }
 
-    registerContributor(contributor: ToolCallHookContributor): () => void {
-        this.#contributors.push(contributor);
+    registerContributor(
+        contributor: ToolCallHookContributor,
+        metadata?: ToolCallHookContributorMetadata | (() => ToolCallHookContributorMetadata),
+    ): () => void {
+        const entry: RegisteredContributor =
+            metadata === undefined ? { contributor } : { contributor, metadata };
+        this.#contributors.push(entry);
         return () => {
-            const index = this.#contributors.indexOf(contributor);
+            const index = this.#contributors.indexOf(entry);
             if (index >= 0) this.#contributors.splice(index, 1);
         };
     }
 
+    registerTraceObserver(observer: ToolCallTraceObserver): () => void {
+        this.#traceObservers.add(observer);
+        return () => {
+            this.#traceObservers.delete(observer);
+        };
+    }
+
+    hasTraceObservers(): boolean {
+        return this.#traceObservers.size > 0;
+    }
+
+    emitTrace(trace: ToolCallExecutionTrace): void {
+        for (const observer of [...this.#traceObservers]) {
+            try {
+                observer(trace);
+            } catch {
+                /* isolate trace observer failures */
+            }
+        }
+    }
+
+    describePipeline(): ToolCallPipelineDescription {
+        const reviews: ToolCallPipelineHookDescriptor[] = this.#reviews.map(toHookDescriptor);
+        const rewrites: ToolCallPipelineHookDescriptor[] = [];
+        for (const entry of this.#contributors) {
+            const meta = typeof entry.metadata === "function" ? entry.metadata() : entry.metadata;
+            if (meta?.reviews !== undefined) {
+                for (const item of meta.reviews) reviews.push(toHookDescriptor(item));
+            }
+            if (meta?.rewrites !== undefined) {
+                for (const item of meta.rewrites) rewrites.push(toHookDescriptor(item));
+            }
+        }
+        const orderedReviews = Object.freeze(orderHooks(reviews));
+        const orderedRewrites = Object.freeze(orderHooks(rewrites));
+        return Object.freeze({
+            executors: Object.freeze([...this.#executes.keys()].sort()),
+            inboundReview: orderedReviews,
+            inboundRewrite: orderedRewrites,
+            outboundReview: orderedReviews,
+            outboundRewrite: orderedRewrites,
+        });
+    }
+
     provider(): ToolCallHookProvider {
-        return async (context, signal, recording) =>
-            await this.#acquire(context, Object.freeze({ recording, signal }));
+        return async (context, signal, recording, onStep) =>
+            await this.#acquire(context, Object.freeze({ recording, signal }), onStep);
     }
 
     lookupExecute(toolName: string): ToolCallExecutor | undefined {
@@ -123,18 +239,20 @@ class ToolCallHookRegistry implements ToolCallHooks {
         this.#contributors.length = 0;
         this.#executes.clear();
         this.#reviews.length = 0;
+        this.#traceObservers.clear();
     }
 
     async #acquire(
         context: ToolCallHookContext,
         runtime: ToolCallHookRuntime,
+        onStep?: (step: ToolCallTraceStep) => void,
     ): Promise<ToolCallHookLease> {
         const releases: Array<() => void> = [];
         const reviews = [...this.#reviews];
         const rewrites: ToolCallRewriteHook[] = [];
         try {
-            for (const contributor of this.#contributors) {
-                const contribution = await contributor(context, runtime);
+            for (const entry of this.#contributors) {
+                const contribution = await entry.contributor(context, runtime);
                 releases.push(() => contribution.release());
                 if (contribution.reviews !== undefined) reviews.push(...contribution.reviews);
                 if (contribution.rewrites !== undefined) rewrites.push(...contribution.rewrites);
@@ -145,12 +263,19 @@ class ToolCallHookRegistry implements ToolCallHooks {
         }
         return {
             sequence: new ToolCallHookSequence({
-                reviews: orderHooks(reviews).map(
-                    (entry) => (input) => entry.review(input, runtime),
-                ),
-                rewrites: orderHooks(rewrites).map(
-                    (entry) => (input) => entry.rewrite(input, runtime),
-                ),
+                ...(onStep === undefined ? {} : { onStep }),
+                reviews: orderHooks(reviews).map((entry) => ({
+                    hook: entry.hook,
+                    id: entry.id,
+                    ...(entry.owner === undefined ? {} : { owner: entry.owner }),
+                    run: (input) => entry.review(input, runtime),
+                })),
+                rewrites: orderHooks(rewrites).map((entry) => ({
+                    hook: entry.hook,
+                    id: entry.id,
+                    ...(entry.owner === undefined ? {} : { owner: entry.owner }),
+                    run: (input) => entry.rewrite(input, runtime),
+                })),
             }),
             release() {
                 releaseAll(releases);
@@ -160,15 +285,21 @@ class ToolCallHookRegistry implements ToolCallHooks {
 }
 
 class ToolCallPipeline implements ToolCallApi {
+    readonly #emitTrace?: (trace: ToolCallExecutionTrace) => void;
+    readonly #hasTraceObservers?: () => boolean;
     readonly #hooks: ToolCallHookProvider;
     readonly #resolveExecute?: (toolName: string) => ToolCallExecutor | undefined;
     readonly #resolveTarget: ToolCallTargetResolver;
 
     constructor(options: {
+        emitTrace?: (trace: ToolCallExecutionTrace) => void;
+        hasTraceObservers?: () => boolean;
         hooks: ToolCallHookProvider;
         resolveExecute?: (toolName: string) => ToolCallExecutor | undefined;
         resolveTarget: ToolCallTargetResolver;
     }) {
+        this.#emitTrace = options.emitTrace;
+        this.#hasTraceObservers = options.hasTraceObservers;
         this.#hooks = options.hooks;
         this.#resolveExecute = options.resolveExecute;
         this.#resolveTarget = options.resolveTarget;
@@ -208,8 +339,33 @@ class ToolCallPipeline implements ToolCallApi {
             payload: canonicalInput,
             toolName,
         };
-        const hookLease = await this.#hooks(hookContext, hookSignal, recording);
+        const traceEnabled = this.#hasTraceObservers?.() === true;
+        const startedAtMs = Date.now();
+        const steps: ToolCallTraceStep[] = [];
+        const onStep = traceEnabled ? (step: ToolCallTraceStep) => steps.push(step) : undefined;
+        const emitTrace = (status: "completed" | "failed" | "rejected") => {
+            if (!traceEnabled || this.#emitTrace === undefined) return;
+            this.#emitTrace(
+                Object.freeze({
+                    callId,
+                    ...(canonicalContext.ctxId === undefined
+                        ? {}
+                        : { ctxId: canonicalContext.ctxId }),
+                    finishedAtMs: Date.now(),
+                    instance: hookContext.instance,
+                    ...(canonicalContext.source === undefined
+                        ? {}
+                        : { source: canonicalContext.source }),
+                    startedAtMs,
+                    status,
+                    steps: Object.freeze([...steps]),
+                    toolName,
+                }),
+            );
+        };
+        const hookLease = await this.#hooks(hookContext, hookSignal, recording, onStep);
         const hooks = hookLease.sequence;
+        let status: "completed" | "failed" | "rejected" = "completed";
         try {
             const review = await hooks.review({
                 callId,
@@ -217,6 +373,7 @@ class ToolCallPipeline implements ToolCallApi {
                 value: hookValue,
             });
             if (review.decision === "reject") {
+                status = "rejected";
                 const rejectionMessage =
                     review.reason ?? `Tool call ${hookValue.toolName} was rejected by review.`;
                 const rejectionCause =
@@ -263,7 +420,10 @@ class ToolCallPipeline implements ToolCallApi {
                     value: hookValue,
                 });
                 const interpreted = interpretTerminalValue(hookValue, onProgress);
-                if (interpreted.error !== undefined) throw interpreted.error;
+                if (interpreted.error !== undefined) {
+                    status = "failed";
+                    throw interpreted.error;
+                }
                 return interpreted.result!;
             }
             const target = this.#resolveTarget(hookValue.context.instance);
@@ -280,24 +440,34 @@ class ToolCallPipeline implements ToolCallApi {
                 ...(transformResult === undefined ? {} : { transformResult }),
                 value: hookValue,
             });
+        } catch (error) {
+            if (status !== "rejected") status = "failed";
+            throw error;
         } finally {
             hookLease.release();
+            emitTrace(status);
         }
     }
 }
 
 export function createToolCallRuntime(options: {
+    onTrace?: ToolCallTraceObserver;
     resolveTarget: ToolCallTargetResolver;
 }): ToolCallRuntime {
     const hooks = new ToolCallHookRegistry();
+    if (options.onTrace !== undefined) hooks.registerTraceObserver(options.onTrace);
     return {
         api: new ToolCallPipeline({
+            emitTrace: (trace) => hooks.emitTrace(trace),
+            hasTraceObservers: () => hooks.hasTraceObservers(),
             hooks: hooks.provider(),
             resolveExecute: (toolName) => hooks.lookupExecute(toolName),
             resolveTarget: options.resolveTarget,
         }),
+        describePipeline: () => hooks.describePipeline(),
         hooks,
         lookupExecute: (toolName) => hooks.lookupExecute(toolName),
+        onTrace: (observer) => hooks.registerTraceObserver(observer),
         close: () => hooks.close(),
     };
 }
@@ -307,6 +477,78 @@ export function presentToolCallResult(
     presentation: ToolCallPresentation,
 ): ToolCallPresentedResult {
     return { presentation, result, type: "presented-tool-call-result" };
+}
+
+function toHookDescriptor(hook: {
+    readonly hook: string;
+    readonly id: string;
+    readonly owner?: string;
+}): ToolCallPipelineHookDescriptor {
+    return Object.freeze({
+        hook: hook.hook,
+        id: hook.id,
+        ...(hook.owner === undefined ? {} : { owner: hook.owner }),
+    });
+}
+
+/**
+ * Computes ONLY changed field paths between two hook values.
+ * SECURITY: Never inspects or emits field values (which may include expanded secrets).
+ */
+function diffHookValuePaths(before: ToolCallHookValue, after: ToolCallHookValue): string[] {
+    const paths: string[] = [];
+    if (before.kind !== after.kind) paths.push("kind");
+    if (before.toolName !== after.toolName) paths.push("toolName");
+    collectDiffPaths(before.context, after.context, "context", 0, paths);
+    collectDiffPaths(before.payload, after.payload, "payload", 0, paths);
+    return paths;
+}
+
+const MAX_TRACE_DIFF_DEPTH = 4;
+const MAX_TRACE_DIFF_PATHS = 32;
+
+function collectDiffPaths(
+    before: unknown,
+    after: unknown,
+    prefix: string,
+    depth: number,
+    out: string[],
+): void {
+    if (out.length >= MAX_TRACE_DIFF_PATHS || Object.is(before, after)) return;
+    if (
+        depth >= MAX_TRACE_DIFF_DEPTH ||
+        before === null ||
+        after === null ||
+        typeof before !== "object" ||
+        typeof after !== "object" ||
+        Array.isArray(before) !== Array.isArray(after)
+    ) {
+        out.push(prefix);
+        return;
+    }
+    if (Array.isArray(before) && Array.isArray(after)) {
+        if (before.length !== after.length) {
+            out.push(prefix);
+            return;
+        }
+        for (let i = 0; i < before.length; i++) {
+            collectDiffPaths(before[i], after[i], `${prefix}[${i}]`, depth + 1, out);
+            if (out.length >= MAX_TRACE_DIFF_PATHS) return;
+        }
+        return;
+    }
+    const left = before as Record<string, unknown>;
+    const right = after as Record<string, unknown>;
+    const keys = [...new Set([...Object.keys(left), ...Object.keys(right)])].sort();
+    for (const key of keys) {
+        const nextPrefix = `${prefix}.${key}`;
+        if (!Object.hasOwn(left, key) || !Object.hasOwn(right, key)) {
+            out.push(nextPrefix);
+        } else {
+            collectDiffPaths(left[key], right[key], nextPrefix, depth + 1, out);
+        }
+        if (out.length >= MAX_TRACE_DIFF_PATHS) return;
+    }
 }
 
 function snapshotToolCallValue(value: Readonly<ToolCallHookValue>): Readonly<{

@@ -6,7 +6,6 @@ import {
     ControlPathHome,
     CONTROL_PROTOCOL_RANGE,
     Endpoint,
-    Errors,
     Rpc,
     connectControlChannel,
     controlErrorCodes,
@@ -20,7 +19,6 @@ import {
     resolveEffectiveInstanceId,
     resolveInstanceControlPermissions,
     resolveRemoteInstanceAcl,
-    type JsonValue,
 } from "@portable-devshell/shared";
 import {
     objects as capabilityObjectPoint,
@@ -64,12 +62,12 @@ import {
     createCodeRuntime,
     createObjectCore,
     extensionCapabilityObjectPath,
-    parseWorkerMethod,
     registerEventStreams,
     resolveConfiguredInstanceObjectId,
+    syncWorkerCapabilities,
 } from "./object/Public.js";
 import type { ObjectAuthAuditEvent, StreamNode } from "./object/Api.js";
-import { createToolCallRegistry } from "./toolcall/index.js";
+import { createToolCallRegistry, ToolCallTraceHub } from "./toolcall/index.js";
 import { createContextRuntime } from "./context/index.js";
 import { McpControlModule } from "./server/mcp/Module.js";
 import { ControlWebRuntime } from "./server/web/Runtime.js";
@@ -163,6 +161,8 @@ export class ControlFactory {
         const openStream = registerEventStreams(objectCore);
         auditRef.stream = openStream("/debug/audit");
         const eventsStream = openStream("/debug/events");
+        const toolCallTraceStream = openStream("/control/toolcalls/events");
+        const toolCallTraces = new ToolCallTraceHub({ stream: toolCallTraceStream });
         const artifact = createArtifactRuntime({
             config: getConfig,
             controlPaths,
@@ -171,6 +171,13 @@ export class ControlFactory {
             objectRegistry: objectCore.registry,
         });
         const objectCoreCleanups: Array<() => void> = [];
+        const mountedInstanceSubObjects = new Set<string>();
+        const INSTANCE_SUBOBJECTS = [
+            ["approvals", "instance.approvals"],
+            ["tasks", "instance.tasks"],
+            ["terminals", "instance.terminals"],
+            ["toolcalls", "instance.toolcalls"],
+        ] as const;
         let syncingInstances = false;
         const syncInstancesNow = () => {
             if (syncingInstances) return;
@@ -182,6 +189,7 @@ export class ControlFactory {
                     inst,
                 }));
                 const nextIds = new Set(resolved.map((entry) => entry.id));
+                const nextSubPaths = new Set<string>();
                 for (const existing of objectCore.registry.listInstances()) {
                     if (!nextIds.has(existing.id)) objectCore.registry.removeInstance(existing.id);
                 }
@@ -210,7 +218,19 @@ export class ControlFactory {
                         instanceId: id,
                         status,
                     });
+                    for (const [subName, defId] of INSTANCE_SUBOBJECTS) {
+                        const subPath = `/instances/${inst.name}/${subName}`;
+                        nextSubPaths.add(subPath);
+                        objectCore.registry.upsertControlObject(subPath, defId, status, "state");
+                    }
                 }
+                for (const oldPath of [...mountedInstanceSubObjects]) {
+                    if (!nextSubPaths.has(oldPath)) {
+                        objectCore.registry.removeControlObject(oldPath);
+                    }
+                }
+                mountedInstanceSubObjects.clear();
+                for (const path of nextSubPaths) mountedInstanceSubObjects.add(path);
             } finally {
                 syncingInstances = false;
             }
@@ -438,6 +458,8 @@ export class ControlFactory {
             };
             const extensions = createExtensionRuntime({
                 isExtensionEnabled: isExtensionEnabledOnInstance,
+                listExtensionSecrets: (id) => persistentSecrets.list({ scope: `extension:${id}` }),
+                objectDispatcher: objectCore.dispatcher,
                 objectRegistry: objectCore.registry,
                 onPurgeExtension: (id) => {
                     persistentSecrets.deleteScope(`extension:${id}`);
@@ -796,9 +818,11 @@ export class ControlFactory {
                             registration.extensionId,
                             decl.id,
                         );
+                        const existingCtrl = objectCore.registry.getControlObject(objectId);
                         if (
                             mountedCtrlCaps.has(objectId) ||
-                            objectCore.registry.getControlObject(objectId) === undefined
+                            existingCtrl === undefined ||
+                            existingCtrl.definitionId === "extension.item"
                         ) {
                             nextCtrl.set(objectId, def.id);
                             objectCore.registry.upsertControlObject(
@@ -810,79 +834,20 @@ export class ControlFactory {
                         }
                     }
                 }
-                for (const inst of configured) {
-                    const instanceId = resolveConfiguredInstanceObjectId(inst);
-                    if (!objectCore.registry.getInstanceById(instanceId)) continue;
-                    const grouped = new Map<
-                        string,
-                        Array<{
-                            method: string;
-                            tool: ReturnType<typeof toolRegistry.list>[number]["definition"];
-                        }>
-                    >();
-                    for (const { definition } of toolRegistry.list(inst.name, {
-                        includeDisabledMcp: true,
-                    })) {
-                        const parsed = parseWorkerMethod(definition.name);
-                        if (!parsed) continue;
-                        const { namespace: ns, method } = parsed;
-                        const list = grouped.get(ns) ?? [];
-                        list.push({ method, tool: definition });
-                        grouped.set(ns, list);
-                    }
-                    const tools = createToolTransport(internalEndpoint, inst.name);
-                    for (const [ns, items] of grouped) {
-                        const capabilityId = ns;
-                        const defId = `worker.${ns}.${instanceId}`;
-                        const def = {
-                            id: defId,
-                            kind: "capability" as const,
-                            methods: items.map(({ method, tool }) => ({
-                                inputSchema: tool.inputSchema as JsonValue,
-                                mutating: tool.requiredCapabilities?.some(
-                                    (c) => c === "write" || c === "execute" || c === "manage",
-                                ),
-                                name: method,
-                                requiresWorkspace: true,
-                                summary: tool.description,
-                                visibility: "context" as const,
-                            })),
-                            scope: "instance" as const,
-                        };
-                        const curDef = objectCore.registry.getDefinition(defId);
-                        if (!curDef || JSON.stringify(curDef) !== JSON.stringify(def))
-                            objectCore.registry.registerDefinition(def);
-                        workerHandlers.push(
-                            dispatcher.registerHandler(defId, async (node, method, input, ctx) => {
-                                const space = ctx.principal.effectiveSpace;
-                                const ctxId =
-                                    space.kind === "context" && !space.stateless
-                                        ? space.ctxId
-                                        : undefined;
-                                const env = contexts.api.registry;
-                                const workspace = ctxId
-                                    ? (await env.resolveEnvironment(ctxId, inst.name))?.workspace
-                                    : node.workspace;
-                                const name = `${ns}_${method}`;
-                                if (!workspace)
-                                    throw Errors.invalidTarget(
-                                        `Worker tool ${name} requires a workspace.`,
-                                    );
-                                return tools.callStreaming(name, input ?? {}, workspace, {
-                                    ctxId,
-                                    signal: ctx.signal,
-                                });
-                            }),
-                        );
-                        nextInst.set(`${instanceId}:${capabilityId}`, defId);
-                        objectCore.registry.upsertCapability({
-                            capabilityId,
-                            definitionId: defId,
-                            instanceId,
-                            status: "active",
-                        });
-                    }
-                }
+                const syncedWorkers = syncWorkerCapabilities({
+                    endpoint: internalEndpoint,
+                    instances: configured.map((inst) => ({
+                        id: resolveConfiguredInstanceObjectId(inst),
+                        name: inst.name,
+                    })),
+                    objectCore,
+                    resolveWorkspace: async (ctxId, instName) =>
+                        (await contexts.api.registry.resolveEnvironment(ctxId, instName))
+                            ?.workspace,
+                    toolRegistry,
+                });
+                workerHandlers.push(...syncedWorkers.disposers);
+                for (const [k, v] of syncedWorkers.mounted) nextInst.set(k, v);
                 for (const key of mountedInstCaps.keys()) {
                     if (!nextInst.has(key)) {
                         const i = key.indexOf(":");
@@ -895,6 +860,8 @@ export class ControlFactory {
                         objectCore.registry.getControlObject(id)?.definitionId === defId
                     ) {
                         objectCore.registry.removeControlObject(id);
+                        const match = /^\/extensions\/([^/]+)$/u.exec(id);
+                        if (match !== null) extensions.ensureExtensionNode?.(match[1]!);
                     }
                 }
                 const activeDefs = new Set([...nextInst.values(), ...nextCtrl.values()]);
@@ -953,6 +920,7 @@ export class ControlFactory {
                     for (const cleanup of objectCoreCleanups.splice(0)) cleanup();
                 },
                 persistentSecrets,
+                toolCallTraces,
                 toolRegistry,
             });
             composedState = state;

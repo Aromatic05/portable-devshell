@@ -1579,7 +1579,7 @@ test(
             listeners: [provider],
             routes: createRouteProvider(() => [
                 ...createRouteHosts(),
-                instance.host([], undefined, client.endpoint.host),
+                instance.host(undefined, client.endpoint.host),
             ]),
         });
         t.after(async () => {

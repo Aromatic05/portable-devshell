@@ -27,9 +27,9 @@ import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.t
 import type { CodeObjectDescriptor, CodeObjectProvider } from "../../../src/object/Api.ts";
 import { installCodeTools } from "../../../src/object/Public.ts";
 import {
-    ToolCallCodeObjectProvider,
     createControlCodeObjectProvider,
     createObjectCoreCapabilityProvider,
+    syncWorkerCapabilities,
 } from "../../../src/object/route/Providers.ts";
 import { CodeService } from "../../../src/object/sandbox/Eval.ts";
 import { createCodeTargetRouting } from "../../../src/object/sandbox/TargetRouting.ts";
@@ -718,10 +718,34 @@ test("ToolCallRegistryState + installCodeTools materializes stateless-ctx, keeps
         },
     };
     const unbind = toolRegistry.bind({ changes, instances: instanceRegistry });
+    const mountedWorkers = new Map<string, string>();
+    const workerDisposers: (() => void)[] = [];
+    const syncWorkers = () => {
+        for (const dispose of workerDisposers.splice(0)) dispose();
+        const synced = syncWorkerCapabilities({
+            endpoint,
+            instances: [{ id: UUID_A, name: "solo-entry" }],
+            objectCore,
+            toolRegistry,
+        });
+        workerDisposers.push(...synced.disposers);
+        for (const key of mountedWorkers.keys()) {
+            if (!synced.mounted.has(key)) {
+                const idx = key.indexOf(":");
+                objectCore.registry.removeCapability(key.slice(0, idx), key.slice(idx + 1));
+            }
+        }
+        mountedWorkers.clear();
+        for (const [k, v] of synced.mounted) mountedWorkers.set(k, v);
+    };
+    syncWorkers();
+    const stopWorkerSync = toolRegistry.onCatalogChange(syncWorkers);
+    const stopInstSync = changes.onChange(syncWorkers);
     const code = new CodeService({
         endpoint,
         instances: instanceRegistry,
-        providers: [new ToolCallCodeObjectProvider({ endpoint, toolRegistry })],
+        objectCore,
+        providers: [createObjectCoreCapabilityProvider(objectCore, { toolRegistry })],
     });
     const uninstall = installCodeTools(
         code,
@@ -771,6 +795,9 @@ test("ToolCallRegistryState + installCodeTools materializes stateless-ctx, keeps
         objectCore.registry.removeInstance(UUID_A);
         assert.equal(objectCore.registry.getContext(statelessId), undefined);
     } finally {
+        stopInstSync();
+        stopWorkerSync();
+        for (const dispose of workerDisposers.splice(0)) dispose();
         uninstall();
         unbind();
         endpoint.close();

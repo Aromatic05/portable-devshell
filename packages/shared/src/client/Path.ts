@@ -11,7 +11,6 @@ export class ControlPathHome {
     readonly controlHomeDir: string;
     readonly artifactsDir: string;
     readonly configFile: string;
-    readonly messagePreferencesFile: string;
     readonly toolProvenanceFile: string;
     readonly mcpAppLeasesFile: string;
     readonly instancesDir: string;
@@ -26,7 +25,6 @@ export class ControlPathHome {
         this.controlHomeDir = join(devshellHome, "control");
         this.artifactsDir = join(this.controlHomeDir, "artifacts");
         this.configFile = join(this.controlHomeDir, "config.toml");
-        this.messagePreferencesFile = join(this.controlHomeDir, "message-preferences.json");
         this.toolProvenanceFile = join(this.controlHomeDir, "tool-call-provenance.jsonl");
         this.mcpAppLeasesFile = join(this.controlHomeDir, "workspace-app-leases.json");
         this.instancesDir = join(this.controlHomeDir, "instances");

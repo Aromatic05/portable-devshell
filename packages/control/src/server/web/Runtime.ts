@@ -103,6 +103,22 @@ export class ControlWebRuntime {
         return this.#listener;
     }
 
+    listSessions(): readonly { readonly expiresAt: string; readonly id: string }[] {
+        return this.#sessions?.listSessions() ?? [];
+    }
+
+    revokeSession(sessionId: string): boolean {
+        return this.#sessions?.revokeSession(sessionId) ?? false;
+    }
+
+    listPairCodes(): readonly { readonly expiresAt: string; readonly id: string }[] {
+        return this.#sessions?.listPairCodes() ?? [];
+    }
+
+    revokePairCode(codeId: string): boolean {
+        return this.#sessions?.revokePairCode(codeId) ?? false;
+    }
+
     updateNetwork(network?: ControlNetworkConfig): void {
         this.#network = network;
         this.#listener?.updateWebRtcNetwork({

@@ -3,8 +3,10 @@ import {
     isSecurePacket,
     Rpc,
     controlErrorCodes,
+    createEnvironmentTransport,
     createProcessTransport,
     createRemoteError,
+    createToolTransport,
     type ControlConfig,
     type ControlInstanceLoadFailure,
     type Endpoint,
@@ -243,8 +245,67 @@ export class ControlServer {
             },
             debug: state.debug,
             secret: state.secretService,
+            skills: {
+                extensions: state.extensions,
+                ...(state.homeDirectory === undefined
+                    ? {}
+                    : { homeDirectory: state.homeDirectory }),
+                listInstances: () =>
+                    options.config().instances.map((inst) => ({
+                        enabled: inst.enabled,
+                        name: inst.name,
+                        provider: inst.provider,
+                        ...(inst.tags === undefined ? {} : { tags: inst.tags }),
+                    })),
+                ...(state.objectCore === undefined
+                    ? {}
+                    : { objectRegistry: state.objectCore.registry }),
+                projectSkill: async ({ instance, name, signal, sourceDir }) => {
+                    const prepared = await createEnvironmentTransport(
+                        state.internalEndpoint,
+                        instance,
+                    ).prepareExtensionResource({
+                        collection: "skills",
+                        extensionId: "skill",
+                    });
+                    const completed = await state.artifact.transferHostPath(
+                        sourceDir,
+                        {
+                            instance,
+                            path: `./${name}`,
+                            workspace: prepared.directory,
+                        },
+                        true,
+                        signal,
+                    );
+                    return {
+                        directory: `${prepared.directory.replace(/[\\/]+$/u, "")}/${name}`,
+                        transferredBytes: completed.transferredBytes,
+                    };
+                },
+            },
+            toolCalls: {
+                describePipeline: (instance) =>
+                    state.toolRegistry.describePipeline?.(instance) ?? {
+                        executors: [],
+                        inboundReview: [],
+                        inboundRewrite: [],
+                        outboundReview: [],
+                        outboundRewrite: [],
+                    },
+                hub: state.toolCallTraces,
+                readToolCalls: async (instance, query, signal) => {
+                    if (options.instances.get(instance) === undefined) return [];
+                    return await createToolTransport(state.internalEndpoint, instance).listCalls(
+                        query,
+                        signal,
+                    );
+                },
+            },
             extension: state.extensions.control,
             extensionState: {
+                inspectExtension: (id) =>
+                    state.extensions.inspectExtension?.(id) ?? Promise.resolve(undefined),
                 objectRegistry: state.extensions.objectRegistry,
                 snapshot: () =>
                     state.extensions.snapshot(() => ({
@@ -264,8 +325,27 @@ export class ControlServer {
                 ? {}
                 : { instanceLoadFailures: options.instanceLoadFailures }),
             instances: options.instances,
+            internalEndpoint: state.internalEndpoint,
             toolCallProvenance: options.mcp.toolProvenance,
             controlIngressHost: state.internalEndpoint.host,
+            authAdmin: {
+                listOAuthClients: async () =>
+                    (await options.mcp.listOAuthClients()) as unknown as import("@portable-devshell/shared").JsonValue,
+                listOAuthGrants: async () =>
+                    (await options.mcp.listOAuthGrants()) as unknown as import("@portable-devshell/shared").JsonValue,
+                listPairCodes: () =>
+                    options.web.listPairCodes() as unknown as import("@portable-devshell/shared").JsonValue,
+                listSessions: () =>
+                    options.web.listSessions() as unknown as import("@portable-devshell/shared").JsonValue,
+                revokeOAuthGrant: (grantId) => options.mcp.revokeOAuthGrant(grantId),
+                revokePairCode: (codeId) => options.web.revokePairCode(codeId),
+                revokeSession: (sessionId) => options.web.revokeSession(sessionId),
+            },
+            mcpAppLeases: {
+                list: async () =>
+                    (await options.mcp.listMcpAppLeases()) as unknown as import("@portable-devshell/shared").JsonValue,
+                revoke: (target) => options.mcp.revokeMcpAppLease(target),
+            },
             mcpStatus: () => options.mcp.status(),
             modelCommands: state.modelCommands,
             oauthApprovals: () => options.mcp.oauthApprovals,

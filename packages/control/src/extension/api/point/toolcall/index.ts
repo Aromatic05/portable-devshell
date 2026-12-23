@@ -32,23 +32,37 @@ export class ToolCallExtensionBinding {
     }
 
     install(hooks: ToolCallHooks): () => void {
-        return hooks.registerContributor(async (_context, runtime) => {
-            const releases: Array<() => void> = [];
-            try {
-                const reviews = await this.#acquireReviews(releases, runtime.signal);
-                const rewrites = await this.#acquireRewrites(releases, runtime.signal);
-                return {
-                    reviews,
-                    rewrites,
-                    release() {
-                        for (const release of [...releases].reverse()) release();
-                    },
-                };
-            } catch (error) {
-                for (const release of [...releases].reverse()) release();
-                throw error;
-            }
-        });
+        return hooks.registerContributor(
+            async (_context, runtime) => {
+                const releases: Array<() => void> = [];
+                try {
+                    const reviews = await this.#acquireReviews(releases, runtime.signal);
+                    const rewrites = await this.#acquireRewrites(releases, runtime.signal);
+                    return {
+                        reviews,
+                        rewrites,
+                        release() {
+                            for (const release of [...releases].reverse()) release();
+                        },
+                    };
+                } catch (error) {
+                    for (const release of [...releases].reverse()) release();
+                    throw error;
+                }
+            },
+            () => ({
+                reviews: this.#extensions.listDeclarations(review.id).map((declaration) => ({
+                    hook: (declaration.declaration as ToolCallExtensionDeclaration).hook,
+                    id: declaration.id,
+                    owner: declaration.extensionId,
+                })),
+                rewrites: this.#extensions.listDeclarations(rewrite.id).map((declaration) => ({
+                    hook: (declaration.declaration as ToolCallExtensionDeclaration).hook,
+                    id: declaration.id,
+                    owner: declaration.extensionId,
+                })),
+            }),
+        );
     }
 
     async #acquireReviews(

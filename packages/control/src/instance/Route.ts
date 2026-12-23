@@ -1,13 +1,21 @@
 import type {
+    ApprovalTransport,
     ControlInstanceAdminOperation,
+    Endpoint,
+    InstanceEventRecord,
+    InstanceEventStreamPort,
     InstanceListEntry,
     JsonValue,
+    MessageStream,
     ProcessTransport,
     WorkspaceEnvLookupInput,
     WorkspaceEnvSetInput,
     WorkspaceEnvTarget,
 } from "@portable-devshell/shared";
 import {
+    createApprovalTransport,
+    createTaskTransport,
+    createTerminalTransport,
     listDisabledInstanceExtensions,
     asInstanceName,
     controlErrorCodes,
@@ -28,8 +36,13 @@ import { validateDelegatedInstanceSecurity, validateDelegatedInstanceUpdate } fr
 import type { InstanceConfigControlObjectOptions } from "./Api.js";
 
 export function createInstanceConfigControlObject(
-    options: InstanceConfigControlObjectOptions & { process?: (name: string) => ProcessTransport },
+    options: InstanceConfigControlObjectOptions & {
+        endpoint?: Endpoint;
+        process?: (name: string) => ProcessTransport;
+    },
 ): ControlObjectSpec {
+    const endpoint = () =>
+        requirePort(options.endpoint, "Instance transport endpoint is not available.");
     const processFor = (name: string) =>
         requirePort(options.process, "Instance process is not available.")(name);
     const create = () => requirePort(options.create, "Instance creation is not available.");
@@ -220,6 +233,211 @@ export function createInstanceConfigControlObject(
                     return (await processFor(match[1]!).readLogs(query, signal)) as never;
                 },
             },
+            {
+                definition: {
+                    id: "instance.approvals",
+                    kind: "control",
+                    methods: [
+                        { name: "list", visibility: "owner" },
+                        { name: "get", visibility: "owner" },
+                        { mutating: true, name: "decide", visibility: "owner" },
+                        { name: "subscribe", visibility: "owner" },
+                    ],
+                    scope: "control",
+                },
+                handler: async (handle, method, input, { signal }) => {
+                    const inst = parseInstanceChildPath(handle.path, "approvals");
+                    const approvals = createApprovalTransport(endpoint(), inst);
+                    const rec = Input.isRecord(input) ? input : {};
+                    if (method === "list") {
+                        const pendingOnly = rec.pendingOnly === true ? true : undefined;
+                        return (await approvals.list(
+                            pendingOnly === undefined ? undefined : { pendingOnly },
+                        )) as unknown as JsonValue;
+                    }
+                    if (method === "get") {
+                        const approvalId = Input.string(rec.approvalId ?? rec.id, "approvalId", {
+                            trim: true,
+                        });
+                        return (await approvals.get(approvalId)) as unknown as JsonValue;
+                    }
+                    if (method === "decide") {
+                        const approvalId = Input.string(rec.approvalId ?? rec.id, "approvalId", {
+                            trim: true,
+                        });
+                        const decision = Input.string(rec.decision, "decision", {
+                            trim: true,
+                        }) as Parameters<ApprovalTransport["decide"]>[1];
+                        const opts: NonNullable<Parameters<ApprovalTransport["decide"]>[2]> = {
+                            ...(rec.policyPatch === undefined
+                                ? {}
+                                : { policyPatch: rec.policyPatch }),
+                            ...(typeof rec.reason === "string" ? { reason: rec.reason } : {}),
+                            ...(typeof rec.remember === "boolean"
+                                ? { remember: rec.remember }
+                                : {}),
+                        };
+                        return (await approvals.decide(
+                            approvalId,
+                            decision,
+                            opts,
+                            signal,
+                        )) as unknown as JsonValue;
+                    }
+                    throw Errors.invalidTarget(`Unknown instance.approvals method: ${method}`);
+                },
+                streamHandler: (handle, stream, input, { signal }) => {
+                    const inst = parseInstanceChildPath(handle.path, "approvals");
+                    const approvals = createApprovalTransport(endpoint(), inst);
+                    return relayInstanceEventStream(
+                        (fromSeq) => approvals.subscribe(fromSeq),
+                        stream,
+                        input,
+                        signal,
+                    );
+                },
+            },
+            {
+                definition: {
+                    id: "instance.tasks",
+                    kind: "control",
+                    methods: [
+                        { name: "list", visibility: "owner" },
+                        { name: "getWaits", visibility: "owner" },
+                        { name: "getGoals", visibility: "owner" },
+                        { name: "subscribe", visibility: "owner" },
+                    ],
+                    scope: "control",
+                },
+                handler: async (handle, method, input, { signal }) => {
+                    const inst = parseInstanceChildPath(handle.path, "tasks");
+                    const tasks = createTaskTransport(endpoint(), inst);
+                    const rec = Input.isRecord(input) ? input : {};
+                    if (method === "list" || method === "getGoals") {
+                        return (await tasks.getGoals(signal)) as unknown as JsonValue;
+                    }
+                    if (method === "getWaits") {
+                        const ctxId = Input.string(rec.ctxId, "ctxId", { trim: true });
+                        return (await tasks.getWaits(ctxId)) as unknown as JsonValue;
+                    }
+                    throw Errors.invalidTarget(`Unknown instance.tasks method: ${method}`);
+                },
+                streamHandler: (handle, stream, input, { signal }) => {
+                    const inst = parseInstanceChildPath(handle.path, "tasks");
+                    const tasks = createTaskTransport(endpoint(), inst);
+                    return relayInstanceEventStream(
+                        (fromSeq) => tasks.subscribe(fromSeq),
+                        stream,
+                        input,
+                        signal,
+                    );
+                },
+            },
+            {
+                definition: {
+                    id: "instance.terminals",
+                    kind: "control",
+                    methods: [
+                        { name: "list", visibility: "owner" },
+                        { name: "get", visibility: "owner" },
+                        { mutating: true, name: "kill", visibility: "owner" },
+                    ],
+                    scope: "control",
+                },
+                handler: async (handle, method, input) => {
+                    const inst = parseInstanceChildPath(handle.path, "terminals");
+                    const terminals = createTerminalTransport(endpoint(), inst);
+                    const rec = Input.isRecord(input) ? input : {};
+                    if (method === "list") {
+                        return (await terminals.list()) as unknown as JsonValue;
+                    }
+                    if (method === "get") {
+                        const terminalId = Input.string(rec.terminalId ?? rec.id, "terminalId", {
+                            trim: true,
+                        });
+                        const generation =
+                            typeof rec.generation === "number" &&
+                            Number.isSafeInteger(rec.generation)
+                                ? rec.generation
+                                : 0;
+                        return (await terminals.get({
+                            generation,
+                            terminalId,
+                        })) as unknown as JsonValue;
+                    }
+                    if (method === "kill") {
+                        const terminalId = Input.string(rec.terminalId ?? rec.id, "terminalId", {
+                            trim: true,
+                        });
+                        const generation =
+                            typeof rec.generation === "number" &&
+                            Number.isSafeInteger(rec.generation)
+                                ? rec.generation
+                                : 0;
+                        const version =
+                            typeof rec.version === "number" && Number.isSafeInteger(rec.version)
+                                ? rec.version
+                                : 0;
+                        return (await terminals.kill({
+                            generation,
+                            terminalId,
+                            version,
+                        })) as unknown as JsonValue;
+                    }
+                    throw Errors.invalidTarget(`Unknown instance.terminals method: ${method}`);
+                },
+            },
+            {
+                definition: {
+                    id: "instances.workspaceEnvs",
+                    kind: "control",
+                    methods: [
+                        { name: "list", visibility: "owner" },
+                        { name: "get", visibility: "owner" },
+                        { mutating: true, name: "set", visibility: "owner" },
+                        { mutating: true, name: "unset", visibility: "owner" },
+                        { mutating: true, name: "delete", visibility: "owner" },
+                        { name: "validate", visibility: "owner" },
+                    ],
+                    scope: "control",
+                },
+                handler: async (_handle, method, input) => {
+                    if (method === "list") return (await envStore().list()) as never;
+                    if (method === "get") {
+                        const payload = readWorkspaceEnvLookupPayload(input);
+                        return ((await envStore().resolve(payload.instance, payload.workspace)) ??
+                            null) as never;
+                    }
+                    if (method === "set") {
+                        return (await envStore().set(readWorkspaceEnvSetPayload(input))) as never;
+                    }
+                    if (method === "unset") {
+                        const base = readWorkspaceEnvLookupPayload(input);
+                        const record = input as Record<string, JsonValue>;
+                        return (await envStore().unset({
+                            ...base,
+                            targetInstance: Input.string(
+                                record.targetInstance,
+                                "targetInstance",
+                                { trim: true },
+                                () => Errors.invalidTarget("unset requires targetInstance."),
+                            ),
+                        })) as never;
+                    }
+                    if (method === "delete") {
+                        return (await envStore().delete(
+                            readWorkspaceEnvLookupPayload(input),
+                        )) as never;
+                    }
+                    if (method === "validate") {
+                        return (await envStore().validate(
+                            readWorkspaceEnvLookupPayload(input),
+                            knownInstanceNames(),
+                        )) as never;
+                    }
+                    throw Errors.invalidTarget(`Unknown instances.workspaceEnvs method: ${method}`);
+                },
+            },
         ],
         methods: {
             create: callerWrite(
@@ -407,4 +625,61 @@ function readWorkspaceEnvSetPayload(payload?: JsonValue): WorkspaceEnvSetInput {
         ...(record.description === undefined ? {} : { description: record.description }),
         environments,
     };
+}
+
+function parseInstanceChildPath(path: string, suffix: string): string {
+    const prefix = "/instances/";
+    const tail = `/${suffix}`;
+    if (!path.startsWith(prefix) || !path.endsWith(tail)) {
+        throw Errors.invalidTarget(`Invalid instance ${suffix} path: ${path}`);
+    }
+    const inst = path.slice(prefix.length, path.length - tail.length);
+    if (inst.length === 0 || inst.includes("/")) {
+        throw Errors.invalidTarget(`Invalid instance ${suffix} path: ${path}`);
+    }
+    return inst;
+}
+
+async function relayInstanceEventStream<T extends InstanceEventRecord<string>>(
+    open: (fromSeq: number) => Promise<InstanceEventStreamPort<T>>,
+    stream: MessageStream,
+    input: JsonValue,
+    signal?: AbortSignal,
+): Promise<void> {
+    const rec = Input.isRecord(input) ? input : {};
+    const fromSeq =
+        typeof rec.fromSeq === "number" && Number.isSafeInteger(rec.fromSeq) && rec.fromSeq >= 0
+            ? rec.fromSeq
+            : 0;
+    const source = await open(fromSeq);
+    let closed = false;
+    const stop = () => {
+        if (closed) return;
+        closed = true;
+        offCancel();
+        offClose();
+        signal?.removeEventListener("abort", stop);
+        source.close();
+        void stream.close().catch(() => undefined);
+    };
+    const offCancel = stream.onCancel(stop);
+    const offClose = stream.onClose(stop);
+    signal?.addEventListener("abort", stop, { once: true });
+    if (signal?.aborted) {
+        stop();
+        return;
+    }
+    try {
+        while (!closed) {
+            const event = await source.next();
+            if (closed || event.kind === "closed") break;
+            await stream.send({
+                kind: "event",
+                name: event.kind,
+                payload: event as unknown as JsonValue,
+            });
+        }
+    } finally {
+        stop();
+    }
 }
