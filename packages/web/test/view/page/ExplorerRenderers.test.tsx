@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { JsonValue, ObjectClient } from "@portable-devshell/shared";
+import type { JsonValue, ObjectClient, OperationalOverview } from "@portable-devshell/shared";
 
 import { WebDomainProvider } from "../../../src/app/domain/Context.js";
 import { WebStore } from "../../../src/state/Store.js";
@@ -301,6 +301,68 @@ describe("Explorer renderers aligned with unified object tree", () => {
         expect(screen.getByRole("button", { name: "file" })).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "bash" })).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
+    });
+
+    it("InstanceOverviewView prefers live domains.instances snapshot over stale domains.overview snapshot", () => {
+        const domains = new WebTestDomains();
+        domains.overview.patch({
+            overview: {
+                activity: [],
+                alerts: [],
+                controller: { uptimeSeconds: 60 },
+                instances: [
+                    {
+                        name: "demo",
+                        pendingApprovals: 0,
+                        snapshot: {
+                            daemonState: "running",
+                            providerKind: "local",
+                            status: "ready",
+                            workerState: "connected",
+                        },
+                    },
+                ],
+            } as unknown as OperationalOverview,
+        });
+        domains.setInstances([
+            {
+                enabled: true,
+                name: "demo",
+                snapshot: {
+                    daemonState: "stopped",
+                    providerKind: "local",
+                    status: "stopped",
+                    workerState: "disconnected",
+                },
+            },
+        ]);
+
+        const invoke = vi.fn(async () => ({ ok: true }));
+        const ctx = makeContext(
+            domains,
+            [
+                {
+                    definitionId: "instance-bundle",
+                    kind: "state",
+                    path: "/instances/demo",
+                    revision: 2,
+                    status: "active",
+                    uuid: "demo",
+                },
+            ],
+            "/instances/demo",
+            invoke,
+        );
+
+        render(
+            <WebDomainProvider domains={domains.domains}>
+                {resolveExplorerOverviewRenderer(ctx.node)(ctx)}
+            </WebDomainProvider>,
+        );
+
+        expect(screen.getByText("stopped · disconnected")).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
+        expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
     });
 
     it("InstanceLogsView reads real logs from /instances/<name>/logs", async () => {
@@ -785,11 +847,15 @@ describe("Explorer renderers aligned with unified object tree", () => {
         expect(screen.getByText("https://mcp.example.test")).toBeInTheDocument();
         expect(screen.getByText("ssh exited with code 255")).toBeInTheDocument();
 
-        // Disable running endpoint
+        // Disable running endpoint (requires inline confirmation)
         const cfRow = document.querySelector<HTMLElement>(
             'tr[data-access-endpoint="cloudflare-mcp"]',
         )!;
         fireEvent.click(within(cfRow).getByRole("button", { name: "Disable" }));
+        expect(invoke).not.toHaveBeenCalledWith("/extensions/access", "disable", {
+            id: "cloudflare-mcp",
+        });
+        fireEvent.click(within(cfRow).getByRole("button", { name: "Confirm Disable" }));
         await screen.findByText(/Disabled endpoint "cloudflare-mcp"/u);
         expect(invoke).toHaveBeenCalledWith("/extensions/access", "disable", {
             id: "cloudflare-mcp",

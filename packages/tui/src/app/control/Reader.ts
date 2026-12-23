@@ -36,6 +36,10 @@ export class TuiDomainReader {
         return this.domains.server.state;
     }
 
+    get objects() {
+        return this.domains.objects;
+    }
+
     get config() {
         return this.domains.config.state;
     }

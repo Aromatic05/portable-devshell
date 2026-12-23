@@ -85,7 +85,7 @@ function ApplicationBody({
     const artifact = useDomainSnapshot(domains.artifact);
     const context = useDomainSnapshot(domains.context);
     const [route, navigate] = useHashRoute();
-    const interactionDisabled = busy !== undefined;
+    const interactionDisabled = busy !== undefined || server.status !== "online";
 
     useAndroidBridgeController({
         authMode,
@@ -98,15 +98,24 @@ function ApplicationBody({
     const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
     const [copiedDiagnostics, setCopiedDiagnostics] = useState(false);
 
+    const needsOverviewPolling =
+        route.page === "overview" ||
+        route.page === "instances" ||
+        (route.page === "explorer" &&
+            (route.path === undefined ||
+                route.path === "/instances" ||
+                (route.path !== "/instances/workspace-envs" &&
+                    /^\/instances\/[^/]+$/u.test(route.path))));
+
     useEffect(() => {
-        if (route.page === "overview" || route.page === "instances" || route.page === "explorer") {
+        if (needsOverviewPolling) {
             domains.overview.start();
             domains.overview.scheduleRefresh(0);
         } else {
             domains.overview.stop();
         }
         return () => domains.overview.stop();
-    }, [route.page, domains]);
+    }, [needsOverviewPolling, domains]);
 
     useEffect(() => {
         if (server.status !== "online") return;

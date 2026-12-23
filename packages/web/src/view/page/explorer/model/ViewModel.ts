@@ -269,6 +269,27 @@ export class ExplorerViewModel {
         if (path) void this.#startNodeStream(path);
     }
 
+    closeNodeStream(): void {
+        if (!this.#nodeStream && this.#state.streamPath === undefined) return;
+        this.#stopNodeStream();
+        this.#patch({ ...EMPTY_STREAM });
+    }
+
+    async reconnect(): Promise<void> {
+        if (this.#closed || !this.#started) return;
+        const activeStreamPath = this.#state.streamPath;
+        void this.#startRootStream();
+        await this.refresh();
+        if (
+            !this.#closed &&
+            activeStreamPath &&
+            this.#state.streamPath === activeStreamPath &&
+            !this.#nodeStream
+        ) {
+            void this.#startNodeStream(activeStreamPath);
+        }
+    }
+
     async loadOlderStreamEvents(): Promise<void> {
         const {
             streamPath: path,
@@ -455,8 +476,9 @@ export class ExplorerViewModel {
     async #startRootStream(): Promise<void> {
         this.#stopRootStream();
         const epoch = ++this.#rootStreamEpoch;
+        let stream: MessageStream | undefined;
         try {
-            const stream = await this.#client.subscribe(
+            stream = await this.#client.subscribe(
                 "/",
                 this.#state.space.as ? { as: this.#state.space.as } : {},
             );
@@ -477,6 +499,10 @@ export class ExplorerViewModel {
             }
         } catch {
             // Root subscription is best-effort; manual refresh remains available.
+        } finally {
+            if (stream !== undefined && this.#rootStream === stream) {
+                this.#rootStream = undefined;
+            }
         }
     }
 
@@ -490,8 +516,9 @@ export class ExplorerViewModel {
     async #startNodeStream(path: string): Promise<void> {
         this.#stopNodeStream();
         const epoch = ++this.#nodeStreamEpoch;
+        let stream: MessageStream | undefined;
         try {
-            const stream = await this.#client.subscribe(path, {
+            stream = await this.#client.subscribe(path, {
                 as: this.#state.space.as,
                 limit: 50,
             });
@@ -548,6 +575,10 @@ export class ExplorerViewModel {
         } catch (err) {
             if (!this.#closed && epoch === this.#nodeStreamEpoch) {
                 this.#patch({ detailError: Errors.message(err), streamConnected: false });
+            }
+        } finally {
+            if (stream !== undefined && this.#nodeStream === stream) {
+                this.#nodeStream = undefined;
             }
         }
     }

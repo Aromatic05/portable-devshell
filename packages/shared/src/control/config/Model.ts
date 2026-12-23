@@ -431,9 +431,18 @@ export function configInstanceChangedPaths(
     });
 }
 
+export interface ConfigInstanceMcpView {
+    auth: ControlMcpAuthMode;
+    enabled: boolean;
+    oauth2?: ControlWebOAuth2Config;
+    path: string;
+    token?: string;
+}
+
 export type ConfigInstanceView = ControlInstanceConfig extends infer T
     ? T extends ControlInstanceConfig
-        ? Omit<T, "security"> & {
+        ? Omit<T, "mcp" | "security"> & {
+              mcp: ConfigInstanceMcpView;
               security: {
                   control?: ControlInstanceSecurityControlConfig;
                   effectiveMode: ControlSecurityMode;

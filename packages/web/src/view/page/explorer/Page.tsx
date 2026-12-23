@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createObjectClient, Format, type ObjectClient } from "@portable-devshell/shared";
+import {
+    createObjectClient,
+    Format,
+    Input,
+    type ObjectClient,
+    type OperationalOverviewSystem,
+} from "@portable-devshell/shared";
 
 import "./explorer.css";
 
@@ -117,21 +123,27 @@ export function ExplorerPage({
     store: WebStore;
 }) {
     const domains = useWebDomains();
+    const serverState = useDomainSnapshot(domains.server);
     const overviewState = useDomainSnapshot(domains.overview);
     const instancesState = useDomainSnapshot(domains.instances);
     const contextState = useDomainSnapshot(domains.context);
+    const prevServerStatusRef = useRef(serverState.status);
     const instancesRef = useRef(instancesState.instances);
     instancesRef.current = instancesState.instances;
     const explorer = useMemo(
         () =>
             new ExplorerViewModel(
-                domains.endpoint === undefined
-                    ? createUnavailableObjectClient(() => instancesRef.current)
-                    : createObjectClient(domains.endpoint),
+                domains.objects ??
+                    (domains.endpoint === undefined
+                        ? createUnavailableObjectClient(() => instancesRef.current)
+                        : createObjectClient(domains.endpoint)),
             ),
-        [domains.endpoint],
+        [domains.endpoint, domains.objects],
     );
     const state = useDomainSnapshot(explorer);
+    const [runtimeMetrics, setRuntimeMetrics] = useState<
+        { readonly system?: OperationalOverviewSystem; readonly uptimeSeconds?: number } | undefined
+    >(undefined);
     const [tab, setTab] = useState<InspectorTab>("overview");
     const [explainMethod, setExplainMethod] = useState<string | undefined>(undefined);
     const [rawOpen, setRawOpen] = useState(false);
@@ -178,6 +190,27 @@ export function ExplorerPage({
         void explorer.syncRoute(route?.space || undefined, route?.path);
     }, [explorer, route?.path, route?.space]);
 
+    useEffect(() => {
+        if (state.selectedPath !== undefined || state.space.kind !== "root") return;
+        let active = true;
+        void explorer
+            .invoke("/debug/runtime", "get", {})
+            .then((res) => {
+                if (!active || !Input.isRecord(res)) return;
+                setRuntimeMetrics({
+                    system: Input.isRecord(res.system)
+                        ? (res.system as unknown as OperationalOverviewSystem)
+                        : undefined,
+                    uptimeSeconds:
+                        typeof res.uptimeSeconds === "number" ? res.uptimeSeconds : undefined,
+                });
+            })
+            .catch(() => undefined);
+        return () => {
+            active = false;
+        };
+    }, [explorer, serverState.status, state.selectedPath, state.space.kind]);
+
     const selectedNode = state.selectedPath
         ? findExplorerNode(state.root, state.selectedPath)
         : undefined;
@@ -191,7 +224,11 @@ export function ExplorerPage({
     );
     const isStream = header?.kind === "stream";
     const isLogsNode = header?.definitionId === "instance.logs";
-    const isInstanceNode = Boolean(selectedNode && /^\/instances\/[^/]+$/u.test(selectedNode.path));
+    const isInstanceNode = Boolean(
+        selectedNode &&
+        selectedNode.path !== "/instances/workspace-envs" &&
+        /^\/instances\/[^/]+$/u.test(selectedNode.path),
+    );
     const virtualFolder = selectedNode ? isVirtualObjectFolder(selectedNode) : false;
     const linkedStreamPath =
         selectedNode && !isStream ? attachedStreamPath(state.root, selectedNode.path) : undefined;
@@ -266,10 +303,20 @@ export function ExplorerPage({
     }, [hasConfig, hasStreamOrLogsTab, isInstanceNode, isMethodFirstCapability, tab]);
 
     useEffect(() => {
+        const prev = prevServerStatusRef.current;
+        prevServerStatusRef.current = serverState.status;
+        if (prev !== "online" && serverState.status === "online") {
+            void explorer.reconnect();
+        }
+    }, [explorer, serverState.status]);
+
+    useEffect(() => {
         if (tab === "stream" && effectiveStreamPath) {
             void explorer.openStream(effectiveStreamPath);
+        } else if (!isStream) {
+            explorer.closeNodeStream();
         }
-    }, [explorer, effectiveStreamPath, tab]);
+    }, [explorer, effectiveStreamPath, isStream, tab]);
 
     const onStartResize = (e: React.PointerEvent) => {
         e.preventDefault();
@@ -693,8 +740,11 @@ export function ExplorerPage({
                                             ]}
                                         />
                                         <SystemResources
-                                            system={ov?.controller.system}
-                                            uptimeSeconds={ov?.controller.uptimeSeconds}
+                                            system={runtimeMetrics?.system ?? ov?.controller.system}
+                                            uptimeSeconds={
+                                                runtimeMetrics?.uptimeSeconds ??
+                                                ov?.controller.uptimeSeconds
+                                            }
                                         />
                                         <div className="explorer-dashboard-actions">
                                             <button
@@ -1152,7 +1202,7 @@ export function ExplorerPage({
                                         </div>
                                     ) : null}
                                     {tab === "overview" && !isMethodFirstCapability ? (
-                                        <div className="explorer-overview">
+                                        <div className="explorer-overview" key={selectedNode.path}>
                                             {resolveExplorerOverviewRenderer(selectedNode)(
                                                 makeNodeContext(selectedNode),
                                             )}

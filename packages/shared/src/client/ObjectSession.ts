@@ -1,3 +1,4 @@
+import { createObjectClient, type ObjectClient } from "./Object.js";
 import { ServerSession } from "./Session.js";
 import { createAuthTransport } from "../control/auth/Transport.js";
 import { AuthViewModel } from "../control/auth/ViewModel.js";
@@ -47,6 +48,7 @@ interface InstanceBinding {
 /** One catalog and one lifetime for all projections on a Control connection. */
 export class ObjectSession {
     readonly endpoint;
+    readonly objects: ObjectClient;
     readonly serverTransport;
     readonly configTransport;
     readonly instanceTransport;
@@ -75,6 +77,7 @@ export class ObjectSession {
         options: { mcpPollIntervalMs?: number; overviewRefreshIntervalMs?: number } = {},
     ) {
         const endpoint = (this.endpoint = server.endpoint);
+        this.objects = createObjectClient(endpoint);
         this.serverTransport = server.transport;
         this.configTransport = createConfigTransport(endpoint);
         this.instanceTransport = createInstanceTransport(endpoint);
