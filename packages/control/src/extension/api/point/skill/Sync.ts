@@ -8,13 +8,13 @@ import { entries, type SkillEntryDeclaration } from "@portable-devshell/extensio
 
 import type { ExtensionRuntime } from "../../../Api.js";
 
-interface BuiltinSkillManifestEntry {
+export interface BuiltinSkillManifestEntry {
     readonly extensionId: string;
     readonly hash: string;
     readonly requiresRemoteAcl: boolean;
 }
 
-interface BuiltinSkillManifest {
+export interface BuiltinSkillManifest {
     readonly entries: Record<string, BuiltinSkillManifestEntry>;
     readonly version: 1;
 }
@@ -38,7 +38,7 @@ export async function syncExtensionBuiltinSkills(
     const home = resolve(options.homeDirectory ?? homedir());
     const skillsRoot = managedSkillsRoot(home);
     const manifestPath = builtinSkillManifestFile(home);
-    const previous = await readManifest(manifestPath);
+    const previous = await readBuiltinSkillManifest(manifestPath);
     const declarations = extensions.listDeclarations(entries.id);
 
     const nextEntries: Record<string, BuiltinSkillManifestEntry> = {};
@@ -219,13 +219,17 @@ async function copySkillDirectory(sourceDir: string, targetDir: string): Promise
     }
 }
 
-async function hashSkillDirectory(root: string): Promise<string> {
+export async function hashSkillDirectory(
+    root: string,
+    options: { readonly ignoreSymlinks?: boolean } = {},
+): Promise<string> {
     const files: string[] = [];
     async function walk(directory: string): Promise<void> {
         const dirEntries = await readdir(directory, { withFileTypes: true });
         for (const entry of dirEntries.sort((a, b) => a.name.localeCompare(b.name))) {
             if (entry.name === ".git") continue;
             if (entry.isSymbolicLink()) {
+                if (options.ignoreSymlinks === true) continue;
                 throw new Error("Skill directory must not contain symlinks.");
             }
             const full = join(directory, entry.name);
@@ -254,7 +258,7 @@ async function hashSkillDirectory(root: string): Promise<string> {
     return `sha256-${hash.digest("hex")}`;
 }
 
-async function readManifest(path: string): Promise<BuiltinSkillManifest> {
+export async function readBuiltinSkillManifest(path: string): Promise<BuiltinSkillManifest> {
     try {
         const raw = await readFile(path, "utf8");
         const parsed = JSON.parse(raw) as Partial<BuiltinSkillManifest>;

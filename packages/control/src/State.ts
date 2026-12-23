@@ -57,6 +57,7 @@ export class ControlState {
     readonly contexts: ContextRuntime;
     readonly debug: DebugRuntime;
     readonly extensions: ExtensionRuntime;
+    readonly homeDirectory?: string;
     readonly instanceEnvStore?: WorkspaceEnvStore;
     readonly internalEndpoint: Endpoint;
     readonly objectCore?: ObjectCoreRuntime;
@@ -65,7 +66,6 @@ export class ControlState {
     readonly toolCallTraces: ToolCallTraceHub;
     readonly toolRegistry: ToolCallRegistry;
     readonly #builtinExtensionSources: readonly BuiltinExtensionSource[];
-    readonly #homeDirectory?: string;
     readonly #onClose?: () => void;
     readonly #toolCallHookUnregister: Array<() => void>;
     readonly #modelCommands: ModelCommandBroker;
@@ -106,7 +106,7 @@ export class ControlState {
             store: this.secrets,
         });
         this.#builtinExtensionSources = Object.freeze([...(options.builtinExtensionSources ?? [])]);
-        this.#homeDirectory = options.homeDirectory;
+        if (options.homeDirectory !== undefined) this.homeDirectory = options.homeDirectory;
 
         const extensionToolCalls = new ToolCallExtensionBinding(
             this.extensions,
@@ -297,9 +297,9 @@ export class ControlState {
             if (this.#closed) return;
             try {
                 await syncExtensionBuiltinSkills(this.extensions, {
-                    ...(this.#homeDirectory === undefined
+                    ...(this.homeDirectory === undefined
                         ? {}
-                        : { homeDirectory: this.#homeDirectory }),
+                        : { homeDirectory: this.homeDirectory }),
                 });
             } catch (error) {
                 console.warn("Builtin Skill sync unavailable:", error);
