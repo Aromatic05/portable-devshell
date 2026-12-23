@@ -818,10 +818,7 @@ fn run_rtc_session(
                             break;
                         }
                     }
-                    Err(err)
-                        if err.kind() == io::ErrorKind::WouldBlock
-                            || err.kind() == io::ErrorKind::TimedOut =>
-                    {
+                    Err(err) if is_transient_udp_recv_error(&err) => {
                         continue;
                     }
                     Err(_) => break,
@@ -1130,6 +1127,16 @@ fn select_transmit_socket<'a>(
             })
         })
         .or_else(|| bound_sockets.first())
+}
+
+fn is_transient_udp_recv_error(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::WouldBlock
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::Interrupted
+    )
 }
 
 fn bind_udp_on_ip(ip: IpAddr, udp_port_range: Option<(u16, u16)>) -> Option<UdpSocket> {
