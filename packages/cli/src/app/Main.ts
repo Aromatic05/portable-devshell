@@ -369,6 +369,7 @@ const builtinCliCommands = new Set([
     "start",
     "status",
     "stop",
+    "terminal",
     "tool",
     "tui",
     "update",

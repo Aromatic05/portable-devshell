@@ -1954,6 +1954,36 @@ test("CliMain routes control-plane commands to their matching RPC clients", asyn
     assert.notEqual(stdout.flush(), "");
 });
 
+test("terminal is registered as a builtin command for offline help and typo suggestions", async () => {
+    let helloCalls = 0;
+    const stdout = createBuffer();
+    const stderr = createBuffer();
+    const offlineCli = new CliMain({
+        createCliClients: () =>
+            testClients({
+                async hello() {
+                    helloCalls += 1;
+                    throw new Error("should not contact control for builtin help");
+                },
+            }),
+        stderr,
+        stdout,
+    });
+
+    assert.equal(await offlineCli.run(["terminal", "--help"]), 0);
+    assert.equal(helloCalls, 0);
+    assert.match(stdout.flush(), /terminal/u);
+    assert.equal(stderr.flush(), "");
+
+    const onlineCli = new CliMain({
+        createCliClients: () => testClients({}),
+        stderr,
+        stdout,
+    });
+    assert.equal(await onlineCli.run(["terminl"]), 2);
+    assert.match(stderr.flush(), /Did you mean "terminal"\?/u);
+});
+
 function testClients(client: Record<string, unknown>) {
     const invoke = (name: string, args: unknown[]) => {
         const method = client[name];

@@ -71,13 +71,21 @@ async function untilOutputClosed<T>(
 ): Promise<T | typeof outputClosed> {
     if (signal === undefined) return await run();
     if (signal.aborted) return outputClosed;
+    const pending = run();
+    if (signal.aborted) {
+        void pending.catch(() => undefined);
+        return outputClosed;
+    }
     let onAbort!: () => void;
     const stopped = new Promise<typeof outputClosed>((resolve) => {
-        onAbort = () => resolve(outputClosed);
+        onAbort = () => {
+            void pending.catch(() => undefined);
+            resolve(outputClosed);
+        };
     });
     signal.addEventListener("abort", onAbort, { once: true });
     try {
-        return await Promise.race([run(), stopped]);
+        return await Promise.race([pending, stopped]);
     } finally {
         signal.removeEventListener("abort", onAbort);
     }

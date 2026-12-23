@@ -225,3 +225,60 @@ fn owner_isolation_and_partial_registration_release() {
     );
     leases.shutdown();
 }
+
+#[test]
+fn peer_lease_ownership_matches_across_ports_and_isolates_credentials() {
+    let leases = new_registry();
+    let artifact_owner: RpcOwner = (
+        "peer-a".into(),
+        "artifact".into(),
+        "artifact".into(),
+        "cred-1".into(),
+    );
+    let core_owner: RpcOwner = (
+        "peer-a".into(),
+        "core".into(),
+        "core".into(),
+        "cred-1".into(),
+    );
+    let different_cred: RpcOwner = (
+        "peer-a".into(),
+        "core".into(),
+        "core".into(),
+        "cred-2".into(),
+    );
+    let different_host: RpcOwner = (
+        "peer-b".into(),
+        "core".into(),
+        "core".into(),
+        "cred-1".into(),
+    );
+
+    leases
+        .register("cross-port", 60_000, Some(&artifact_owner), || {})
+        .unwrap();
+    assert!(leases.is_valid("cross-port", Some(&core_owner)));
+    assert!(
+        leases
+            .renew("cross-port", 60_000, Some(&core_owner))
+            .is_ok()
+    );
+
+    for denied in [&different_cred, &different_host] {
+        assert!(!leases.is_valid("cross-port", Some(denied)));
+        assert_eq!(
+            leases
+                .renew("cross-port", 60_000, Some(denied))
+                .unwrap_err()
+                .code,
+            "permission_denied"
+        );
+        assert_eq!(
+            leases.revoke("cross-port", Some(denied)).unwrap_err().code,
+            "permission_denied"
+        );
+    }
+
+    assert!(leases.revoke("cross-port", Some(&core_owner)).unwrap());
+    leases.shutdown();
+}
