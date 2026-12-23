@@ -411,7 +411,7 @@ function connectionView(): ConfigView {
                 enabled: true,
                 extensions: {},
                 mcp: {
-                    auth: { mode: "none" },
+                    auth: "none",
                     enabled: true,
                     path: "/reverse-one/mcp",
                 },

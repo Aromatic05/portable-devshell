@@ -153,9 +153,19 @@ export function readConfigInstance(
     | undefined {
     const configView = reader.config.view;
     const configEntry = configView?.instances.find((entry) => entry.name === instanceName);
+    const rawAuth = configEntry?.mcp.auth as unknown;
+    const authMode =
+        typeof rawAuth === "string"
+            ? rawAuth
+            : typeof rawAuth === "object" &&
+                rawAuth !== null &&
+                "mode" in rawAuth &&
+                typeof (rawAuth as { mode?: unknown }).mode === "string"
+              ? (rawAuth as { mode: string }).mode
+              : undefined;
 
     return {
-        authMode: configEntry?.mcp.auth.mode,
+        authMode,
         publicBaseUrl: configView?.mcp.publicBaseUrl,
     };
 }

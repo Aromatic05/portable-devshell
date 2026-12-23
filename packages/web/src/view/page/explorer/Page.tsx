@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createObjectClient, Format, type ObjectClient } from "@portable-devshell/shared";
+import {
+    createObjectClient,
+    Format,
+    Input,
+    type ObjectClient,
+    type OperationalOverviewSystem,
+} from "@portable-devshell/shared";
 
 import "./explorer.css";
 
@@ -127,13 +133,17 @@ export function ExplorerPage({
     const explorer = useMemo(
         () =>
             new ExplorerViewModel(
-                domains.endpoint === undefined
-                    ? createUnavailableObjectClient(() => instancesRef.current)
-                    : createObjectClient(domains.endpoint),
+                domains.objects ??
+                    (domains.endpoint === undefined
+                        ? createUnavailableObjectClient(() => instancesRef.current)
+                        : createObjectClient(domains.endpoint)),
             ),
-        [domains.endpoint],
+        [domains.endpoint, domains.objects],
     );
     const state = useDomainSnapshot(explorer);
+    const [runtimeMetrics, setRuntimeMetrics] = useState<
+        { readonly system?: OperationalOverviewSystem; readonly uptimeSeconds?: number } | undefined
+    >(undefined);
     const [tab, setTab] = useState<InspectorTab>("overview");
     const [explainMethod, setExplainMethod] = useState<string | undefined>(undefined);
     const [rawOpen, setRawOpen] = useState(false);
@@ -179,6 +189,27 @@ export function ExplorerPage({
     useEffect(() => {
         void explorer.syncRoute(route?.space || undefined, route?.path);
     }, [explorer, route?.path, route?.space]);
+
+    useEffect(() => {
+        if (state.selectedPath !== undefined || state.space.kind !== "root") return;
+        let active = true;
+        void explorer
+            .invoke("/debug/runtime", "get", {})
+            .then((res) => {
+                if (!active || !Input.isRecord(res)) return;
+                setRuntimeMetrics({
+                    system: Input.isRecord(res.system)
+                        ? (res.system as unknown as OperationalOverviewSystem)
+                        : undefined,
+                    uptimeSeconds:
+                        typeof res.uptimeSeconds === "number" ? res.uptimeSeconds : undefined,
+                });
+            })
+            .catch(() => undefined);
+        return () => {
+            active = false;
+        };
+    }, [explorer, serverState.status, state.selectedPath, state.space.kind]);
 
     const selectedNode = state.selectedPath
         ? findExplorerNode(state.root, state.selectedPath)
@@ -709,8 +740,11 @@ export function ExplorerPage({
                                             ]}
                                         />
                                         <SystemResources
-                                            system={ov?.controller.system}
-                                            uptimeSeconds={ov?.controller.uptimeSeconds}
+                                            system={runtimeMetrics?.system ?? ov?.controller.system}
+                                            uptimeSeconds={
+                                                runtimeMetrics?.uptimeSeconds ??
+                                                ov?.controller.uptimeSeconds
+                                            }
                                         />
                                         <div className="explorer-dashboard-actions">
                                             <button
