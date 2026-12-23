@@ -3,6 +3,7 @@ import {
     isSecurePacket,
     Rpc,
     controlErrorCodes,
+    createEnvironmentTransport,
     createProcessTransport,
     createRemoteError,
     createToolTransport,
@@ -244,6 +245,45 @@ export class ControlServer {
             },
             debug: state.debug,
             secret: state.secretService,
+            skills: {
+                extensions: state.extensions,
+                ...(state.homeDirectory === undefined
+                    ? {}
+                    : { homeDirectory: state.homeDirectory }),
+                listInstances: () =>
+                    options.config().instances.map((inst) => ({
+                        enabled: inst.enabled,
+                        name: inst.name,
+                        provider: inst.provider,
+                        ...(inst.tags === undefined ? {} : { tags: inst.tags }),
+                    })),
+                ...(state.objectCore === undefined
+                    ? {}
+                    : { objectRegistry: state.objectCore.registry }),
+                projectSkill: async ({ instance, name, signal, sourceDir }) => {
+                    const prepared = await createEnvironmentTransport(
+                        state.internalEndpoint,
+                        instance,
+                    ).prepareExtensionResource({
+                        collection: "skills",
+                        extensionId: "skill",
+                    });
+                    const completed = await state.artifact.transferHostPath(
+                        sourceDir,
+                        {
+                            instance,
+                            path: `./${name}`,
+                            workspace: prepared.directory,
+                        },
+                        true,
+                        signal,
+                    );
+                    return {
+                        directory: `${prepared.directory.replace(/[\\/]+$/u, "")}/${name}`,
+                        transferredBytes: completed.transferredBytes,
+                    };
+                },
+            },
             toolCalls: {
                 describePipeline: (instance) =>
                     state.toolRegistry.describePipeline?.(instance) ?? {

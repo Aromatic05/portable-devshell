@@ -27,12 +27,17 @@ import type { McpOAuthApprovalService } from "@portable-devshell/mcp";
 import { createInstanceConfigControlObject } from "../instance/Public.js";
 import type { ArtifactRouteApi } from "../artifact/Api.js";
 import { createArtifactControlObject } from "../artifact/Public.js";
-import { createCliRouteModule, createExtensionControlObject } from "../extension/Public.js";
+import {
+    createCliRouteModule,
+    createExtensionControlObject,
+    createSkillHubControlObject,
+} from "../extension/Public.js";
 import type { ContextAdminPort, ContextApi } from "../context/Api.js";
 import { createContextControlObject } from "../context/Public.js";
 import type {
     CliCommandPort,
     DowngradedCliCommandExecutor,
+    SkillHubOptions,
     TuiPagePort,
     ExtensionControlPort,
     WebApplicationCatalogPort,
@@ -297,6 +302,7 @@ interface ControlRouteRegistryOptions {
     activeExtensions?: () => readonly string[] | Promise<readonly string[]>;
     debug?: DebugApi;
     secret?: SecretServiceApi;
+    skills?: SkillHubOptions;
     toolCalls?: ToolCallControlObjectsOptions;
     extension?: ExtensionControlPort;
     extensionState?: Parameters<typeof createExtensionControlObject>[1];
@@ -543,6 +549,7 @@ export class ControlRouteRegistry {
             options.peer === undefined ? undefined : createPeerControlObject(options.peer),
             createArtifactControlObject(options.artifact),
             options.secret === undefined ? undefined : createSecretControlObject(options.secret),
+            options.skills === undefined ? undefined : createSkillHubControlObject(options.skills),
             options.toolCalls === undefined
                 ? undefined
                 : createToolCallControlObjects(options.toolCalls),

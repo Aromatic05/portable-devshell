@@ -4,6 +4,7 @@ export { CliExtensionCommandService } from "./api/point/cli/command/Service.js";
 export { syncCapabilityObjectHandlers } from "./api/point/capability/Guard.js";
 export { ExtensionPageService } from "./api/point/PageService.js";
 export { TuiExtensionPageService } from "./api/point/tui/Service.js";
+export { createSkillHubControlObject } from "./api/point/skill/Hub.js";
 export { createExtensionControlObject } from "./manager/Endpoint.js";
 export {
     isInstanceLive,
