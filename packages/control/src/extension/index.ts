@@ -10,7 +10,7 @@ import type { InstanceExtensionEnableCheck } from "./api/point/capability/Guard.
 import { ExtensionLoader, type ExtensionLoaderOptions } from "./discovery/Loader.js";
 import { ExtensionHost } from "./host/index.js";
 import { ExtensionInstallService } from "./install/index.js";
-import { ObjectRegistry } from "../object/Public.js";
+import { ObjectDispatcher, ObjectRegistry, SpaceProjection } from "../object/Public.js";
 import { ExtensionControlService } from "./manager/index.js";
 import { createControlExtensionPointRegistry } from "./registration/Points.js";
 import { ExtensionPathLayout, type ExtensionPathLayoutOptions } from "./state/Layout.js";
@@ -19,6 +19,7 @@ import { createExtensionRegistryPort } from "./state/Model.js";
 type ExtensionRuntimeOptions = Omit<ExtensionLoaderOptions, "paths" | "points"> & {
     configRegistry?: ConfigRegistry;
     isExtensionEnabled?: InstanceExtensionEnableCheck;
+    objectDispatcher?: ObjectDispatcher;
     objectRegistry?: ObjectRegistry;
     onPurgeExtension?: (id: string) => void | Promise<void>;
     pathOptions?: ExtensionPathLayoutOptions;
@@ -33,7 +34,8 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
     constructor(options: ExtensionRuntimeOptions, hostBox: { current?: ExtensionHost }) {
         const {
             configRegistry,
-            isExtensionEnabled,
+            isExtensionEnabled: _isExtensionEnabled,
+            objectDispatcher,
             objectRegistry,
             onPurgeExtension,
             pathOptions,
@@ -42,14 +44,21 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
         const paths = new ExtensionPathLayout(pathOptions);
         const registry =
             objectRegistry ?? new ObjectRegistry(join(dirname(paths.stateRoot), "control.sqlite3"));
+        const dispatcher =
+            objectDispatcher ??
+            new ObjectDispatcher({
+                projection: new SpaceProjection(registry),
+                registry,
+            });
         const loader = new ExtensionLoader({
             objectsFactory: ({ allowed, extensionId, manifest }) =>
                 new ExtensionObjectCapabilityControl({
                     allowed,
                     callerExtensionId: extensionId,
+                    dispatcher: () => dispatcher,
                     host: () => hostBox.current,
-                    isExtensionEnabled,
                     manifest,
+                    registry: () => registry,
                 }),
             ...loaderOptions,
             paths,

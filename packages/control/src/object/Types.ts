@@ -210,6 +210,11 @@ export interface VisibleObjectEntry {
     readonly methods: readonly ObjectMethodDescriptor[];
 }
 
+export const hasOwnerRootAuthority = (actor: Actor): boolean =>
+    actor.kind === "owner" ||
+    actor.kind === "system" ||
+    (actor.kind === "extension" && hasOwnerRootAuthority(actor.parentActor));
+
 export const isOwnerPrincipal = (principal: Principal): boolean =>
     principal.actor.kind === "owner" && principal.effectiveSpace.kind === "root";
 

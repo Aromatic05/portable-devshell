@@ -438,6 +438,7 @@ export class ControlFactory {
             };
             const extensions = createExtensionRuntime({
                 isExtensionEnabled: isExtensionEnabledOnInstance,
+                objectDispatcher: objectCore.dispatcher,
                 objectRegistry: objectCore.registry,
                 onPurgeExtension: (id) => {
                     persistentSecrets.deleteScope(`extension:${id}`);

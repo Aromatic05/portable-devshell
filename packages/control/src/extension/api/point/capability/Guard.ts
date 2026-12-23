@@ -10,7 +10,10 @@ import type {
     CodeObjectInvocationContext,
 } from "@portable-devshell/extension/code";
 import { controlErrorCodes, createRemoteError, type JsonValue } from "@portable-devshell/shared";
-import { evaluateCapabilityMethodAccess, isOwnerPrincipal } from "../../../../object/Public.js";
+import {
+    evaluateCapabilityMethodAccess,
+    hasOwnerRootAuthority,
+} from "../../../../object/Public.js";
 import type { ObjectDispatcher, ObjectMethodHandler } from "../../../../object/Api.js";
 import type { SecretServiceApi } from "../../../../secret/Api.js";
 import { dispatchSecretStoreRequest } from "../../../../secret/Public.js";
@@ -115,11 +118,13 @@ function withResolvedInstanceId<
 }
 
 interface AcquireAndInvokeCapabilityOptions {
+    readonly callerExtensionId?: string | undefined;
     readonly context: CodeObjectInvocationContext;
     readonly decl?: Pick<CodeObjectDeclaration, "id" | "methods" | "scopeLevel"> | undefined;
     readonly detailKey?: "objectId" | "toolName" | undefined;
     readonly extensionId?: string | undefined;
-    readonly extensions: Pick<ExtensionHost, "acquireRegistration">;
+    readonly extensions: Pick<ExtensionHost, "acquireRegistration"> &
+        Partial<Pick<ExtensionHost, "acquireRegistrationForCaller">>;
     readonly input: ExtensionJsonValue;
     readonly hostInterfaceGrants?: CapabilityHostInterfaceGrants | undefined;
     readonly isExtensionEnabled?: InstanceExtensionEnableCheck | undefined;
@@ -166,7 +171,15 @@ export async function acquireAndInvokeCapability(
     if (options.extensionId !== undefined) assertFor(options.extensionId, options.decl, method);
     let acquired;
     try {
-        acquired = await options.extensions.acquireRegistration(capabilityObjects.id, objectId);
+        acquired =
+            options.callerExtensionId !== undefined &&
+            options.extensions.acquireRegistrationForCaller !== undefined
+                ? await options.extensions.acquireRegistrationForCaller(
+                      options.callerExtensionId,
+                      capabilityObjects.id,
+                      objectId,
+                  )
+                : await options.extensions.acquireRegistration(capabilityObjects.id, objectId);
     } catch (error) {
         if (options.onAcquireError !== undefined) options.onAcquireError(error);
         throw error;
@@ -250,7 +263,8 @@ export function createLazyCapabilityBinding(
 export function syncCapabilityObjectHandlers(options: {
     readonly dispatcher: Pick<ObjectDispatcher, "registerHandler" | "registerStreamHandler"> &
         Partial<Pick<ObjectDispatcher, "registerHandleOpener">>;
-    readonly extensions: Pick<ExtensionHost, "acquireRegistration" | "listDeclarations">;
+    readonly extensions: Pick<ExtensionHost, "acquireRegistration" | "listDeclarations"> &
+        Partial<Pick<ExtensionHost, "acquireRegistrationForCaller">>;
     readonly hostInterfaceGrants?: CapabilityHostInterfaceGrants | undefined;
     readonly isExtensionEnabled?: InstanceExtensionEnableCheck | undefined;
     readonly resolveInstanceId?: InstanceIdResolver | undefined;
@@ -264,7 +278,9 @@ export function syncCapabilityObjectHandlers(options: {
         context: Parameters<ObjectMethodHandler>[3],
         signal: AbortSignal = context.signal,
     ): CodeObjectInvocationContext => {
-        const isOwner = isOwnerPrincipal(context.principal);
+        const isOwner =
+            context.principal.effectiveSpace.kind === "root" &&
+            hasOwnerRootAuthority(context.principal.actor);
         const space = context.principal.effectiveSpace;
         const ctxId =
             space.kind === "context"
@@ -285,12 +301,15 @@ export function syncCapabilityObjectHandlers(options: {
             ...(handle.instanceName === undefined ? {} : { instance: handle.instanceName }),
             ...(handle.instanceId === undefined ? {} : { instanceId: handle.instanceId }),
             localOwner: isOwner,
-            parentCallId: `object:${handle.path}:${method}`,
+            parentCallId:
+                context.principal.actor.kind === "extension"
+                    ? `ext:${context.principal.actor.extensionId}:${handle.objectId}:${method}`
+                    : `object:${handle.path}:${method}`,
             ...(context.portContext?.peer === undefined
                 ? {}
                 : { peer: context.portContext.peer as CodeObjectInvocationContext["peer"] }),
             ...(meta?.remoteAccess === undefined ? {} : { remoteAccess: meta.remoteAccess }),
-            requestId: `object:${handle.path}:${method}`,
+            requestId: context.principal.requestId ?? `object:${handle.path}:${method}`,
             ...(meta?.resolveInstanceTarget === undefined
                 ? {}
                 : { resolveInstanceTarget: meta.resolveInstanceTarget }),
@@ -324,6 +343,10 @@ export function syncCapabilityObjectHandlers(options: {
         const handler: ObjectMethodHandler = async (handle, method, input, context) => {
             const result = await acquireAndInvokeCapability({
                 ...services,
+                callerExtensionId:
+                    context.principal.actor.kind === "extension"
+                        ? context.principal.actor.extensionId
+                        : undefined,
                 context: buildInvocationContext(handle, method, context),
                 decl,
                 extensionId,
@@ -401,7 +424,9 @@ export function syncCapabilityObjectHandlers(options: {
             continue;
         cleanups.push(
             dispatcher.registerStreamHandler(objectId, async (handle, stream, input, context) => {
-                const isOwner = isOwnerPrincipal(context.principal);
+                const isOwner =
+                    context.principal.effectiveSpace.kind === "root" &&
+                    hasOwnerRootAuthority(context.principal.actor);
                 const controller = new AbortController();
                 const invocationCtx = buildInvocationContext(
                     handle,

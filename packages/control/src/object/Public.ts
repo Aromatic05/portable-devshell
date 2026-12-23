@@ -32,11 +32,17 @@ export {
     CONTROL_ROOT_UUID,
     ObjectError,
     downgradeOwnerPrincipal,
+    hasOwnerRootAuthority,
     isOwnerPrincipal,
     ownerPrincipalFromControlSubject,
 } from "./Types.js";
 export { ObjectRegistry, statelessContextIdForInstance } from "./core/Registry.js";
-export { ObjectDispatcher, evaluateCapabilityMethodAccess } from "./core/Dispatcher.js";
+export { SpaceProjection } from "./core/Projection.js";
+export {
+    ObjectDispatcher,
+    evaluateCapabilityMethodAccess,
+    parseObjectPath,
+} from "./core/Dispatcher.js";
 export { RevocationLeaseManager } from "./core/Lease.js";
 export {
     attachObjectChangeStream,
