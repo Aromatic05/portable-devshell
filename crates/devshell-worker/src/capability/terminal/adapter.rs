@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::capability::process::client::ProcessHostClient;
 use crate::capability::process::{validate_terminal_dimensions, validate_terminal_name};
-use crate::capability::rpc::lease::{OperationLeaseRegistry, resolve_lease_params};
+use crate::capability::rpc::lease::{OperationLeaseRegistry, lease_owner, resolve_lease_params};
 use crate::capability::rpc::request::{RpcOwner, RpcRequestContext};
 use crate::capability::rpc::{error::RpcError, notification::WorkerNotificationQueue};
 use crate::instance::{InstanceName, sandbox::SecurityPolicy, storage::InstancePaths};
@@ -171,7 +171,7 @@ impl TerminalManager {
                     "process.v1.spawnLeasedTerminal",
                     json!({
                         "spawn": spawn_params,
-                        "lease": { "leaseId": id, "ttlMs": ttl_ms, "owner": owner },
+                        "lease": { "leaseId": id, "ttlMs": ttl_ms, "owner": lease_owner(owner) },
                     }),
                     TIMEOUT,
                 )
@@ -294,7 +294,7 @@ impl TerminalManager {
     ) -> Result<TerminalDescriptor, RpcError> {
         decode(self.require()?.call_rpc(
             "process.v1.terminalKill",
-            json!({"terminal": input, "owner": owner}),
+            json!({"terminal": input, "owner": lease_owner(owner)}),
             TIMEOUT,
         )?)
     }
