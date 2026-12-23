@@ -6,7 +6,6 @@ import {
     ControlPathHome,
     CONTROL_PROTOCOL_RANGE,
     Endpoint,
-    Errors,
     Rpc,
     connectControlChannel,
     controlErrorCodes,
@@ -20,7 +19,6 @@ import {
     resolveEffectiveInstanceId,
     resolveInstanceControlPermissions,
     resolveRemoteInstanceAcl,
-    type JsonValue,
 } from "@portable-devshell/shared";
 import {
     objects as capabilityObjectPoint,
@@ -64,9 +62,9 @@ import {
     createCodeRuntime,
     createObjectCore,
     extensionCapabilityObjectPath,
-    parseWorkerMethod,
     registerEventStreams,
     resolveConfiguredInstanceObjectId,
+    syncWorkerCapabilities,
 } from "./object/Public.js";
 import type { ObjectAuthAuditEvent, StreamNode } from "./object/Api.js";
 import { createToolCallRegistry } from "./toolcall/index.js";
@@ -811,79 +809,20 @@ export class ControlFactory {
                         }
                     }
                 }
-                for (const inst of configured) {
-                    const instanceId = resolveConfiguredInstanceObjectId(inst);
-                    if (!objectCore.registry.getInstanceById(instanceId)) continue;
-                    const grouped = new Map<
-                        string,
-                        Array<{
-                            method: string;
-                            tool: ReturnType<typeof toolRegistry.list>[number]["definition"];
-                        }>
-                    >();
-                    for (const { definition } of toolRegistry.list(inst.name, {
-                        includeDisabledMcp: true,
-                    })) {
-                        const parsed = parseWorkerMethod(definition.name);
-                        if (!parsed) continue;
-                        const { namespace: ns, method } = parsed;
-                        const list = grouped.get(ns) ?? [];
-                        list.push({ method, tool: definition });
-                        grouped.set(ns, list);
-                    }
-                    const tools = createToolTransport(internalEndpoint, inst.name);
-                    for (const [ns, items] of grouped) {
-                        const capabilityId = ns;
-                        const defId = `worker.${ns}.${instanceId}`;
-                        const def = {
-                            id: defId,
-                            kind: "capability" as const,
-                            methods: items.map(({ method, tool }) => ({
-                                inputSchema: tool.inputSchema as JsonValue,
-                                mutating: tool.requiredCapabilities?.some(
-                                    (c) => c === "write" || c === "execute" || c === "manage",
-                                ),
-                                name: method,
-                                requiresWorkspace: true,
-                                summary: tool.description,
-                                visibility: "context" as const,
-                            })),
-                            scope: "instance" as const,
-                        };
-                        const curDef = objectCore.registry.getDefinition(defId);
-                        if (!curDef || JSON.stringify(curDef) !== JSON.stringify(def))
-                            objectCore.registry.registerDefinition(def);
-                        workerHandlers.push(
-                            dispatcher.registerHandler(defId, async (node, method, input, ctx) => {
-                                const space = ctx.principal.effectiveSpace;
-                                const ctxId =
-                                    space.kind === "context" && !space.stateless
-                                        ? space.ctxId
-                                        : undefined;
-                                const env = contexts.api.registry;
-                                const workspace = ctxId
-                                    ? (await env.resolveEnvironment(ctxId, inst.name))?.workspace
-                                    : node.workspace;
-                                const name = `${ns}_${method}`;
-                                if (!workspace)
-                                    throw Errors.invalidTarget(
-                                        `Worker tool ${name} requires a workspace.`,
-                                    );
-                                return tools.callStreaming(name, input ?? {}, workspace, {
-                                    ctxId,
-                                    signal: ctx.signal,
-                                });
-                            }),
-                        );
-                        nextInst.set(`${instanceId}:${capabilityId}`, defId);
-                        objectCore.registry.upsertCapability({
-                            capabilityId,
-                            definitionId: defId,
-                            instanceId,
-                            status: "active",
-                        });
-                    }
-                }
+                const syncedWorkers = syncWorkerCapabilities({
+                    endpoint: internalEndpoint,
+                    instances: configured.map((inst) => ({
+                        id: resolveConfiguredInstanceObjectId(inst),
+                        name: inst.name,
+                    })),
+                    objectCore,
+                    resolveWorkspace: async (ctxId, instName) =>
+                        (await contexts.api.registry.resolveEnvironment(ctxId, instName))
+                            ?.workspace,
+                    toolRegistry,
+                });
+                workerHandlers.push(...syncedWorkers.disposers);
+                for (const [k, v] of syncedWorkers.mounted) nextInst.set(k, v);
                 for (const key of mountedInstCaps.keys()) {
                     if (!nextInst.has(key)) {
                         const i = key.indexOf(":");

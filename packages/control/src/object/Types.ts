@@ -176,11 +176,15 @@ export class ObjectError extends Error {
 export interface ObjectInvocationMetadata {
     readonly allowedExtensions?: readonly string[];
     readonly autoRemote?: boolean;
+    readonly deadlineMs?: number;
+    readonly parentCallId?: string;
     readonly remoteAccess?: boolean;
     readonly resolveInstanceTarget?: (
         target: string,
         options?: { autoAttach?: boolean },
     ) => Promise<{ readonly instance: string; readonly workspace?: string } | undefined>;
+    readonly toolCtxId?: string;
+    readonly unwrapToolResult?: boolean;
     readonly workingDirectory?: string;
 }
 
