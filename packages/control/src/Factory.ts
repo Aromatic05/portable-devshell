@@ -441,6 +441,19 @@ export class ControlFactory {
                 objectRegistry: objectCore.registry,
                 onPurgeExtension: (id) => {
                     persistentSecrets.deleteScope(`extension:${id}`);
+                    const configPath = `/config/extensions/${id}`;
+                    if (
+                        !objectCore.registry.removeControlObject(configPath) &&
+                        objectCore.registry.hasStored(configPath)
+                    ) {
+                        objectCore.registry.ensureState(
+                            configPath,
+                            "config.extension",
+                            null,
+                            "sqlite",
+                        );
+                        objectCore.registry.removeControlObject(configPath);
+                    }
                 },
                 secretsFactory: ({ allowed, extensionId }) =>
                     new ExtensionSecretCapabilityControl({

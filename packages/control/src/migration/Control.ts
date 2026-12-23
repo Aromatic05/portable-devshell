@@ -32,7 +32,10 @@ interface ControlUpdateProtocolRange {
 
 export async function migrateControlState(options: ControlMigrationOptions = {}) {
     await inspectAuditMigration(options.homeDirectory, options.environment);
-    const config = await new ControlConfigStore().migrate(options.homeDirectory);
+    const config = await new ControlConfigStore().migrate(
+        options.homeDirectory,
+        options.environment,
+    );
     const auditChanged = await migrateAuditState(options.homeDirectory, options.environment);
     return {
         changed: config.changed || auditChanged,
@@ -105,7 +108,10 @@ export async function inspectControlConfigOnDisk(
 export async function preflightControlUpdate(
     options: ControlMigrationOptions & { currentApplicationDirectory?: string } = {},
 ) {
-    const config = await new ControlConfigStore().inspectMigration(options.homeDirectory);
+    const config = await new ControlConfigStore().inspectMigration(
+        options.homeDirectory,
+        options.environment,
+    );
     const audit = await inspectAuditMigration(options.homeDirectory, options.environment);
     const protocols = await inspectProtocolCompatibility(options.currentApplicationDirectory);
     const paths = new ExtensionPathLayout({
