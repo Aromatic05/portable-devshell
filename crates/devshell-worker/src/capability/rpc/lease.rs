@@ -38,6 +38,30 @@ pub fn resolve_lease_params(
     )
 }
 
+/// Normalize a transport `RpcOwner` `(source_host, source_port, dest_port, credential_id)`
+/// to peer-credential scope `(source_host, "", "", credential_id)` so leases created on
+/// one port (e.g. `artifact` or `terminal`) can be renewed/revoked from another port
+/// (e.g. `core`) by the same authenticated peer while preserving the 4-tuple Process Host
+/// wire shape.
+pub fn lease_owner(owner: Option<&RpcOwner>) -> Option<RpcOwner> {
+    owner.map(|(host, _, _, credential_id)| {
+        (
+            host.clone(),
+            String::new(),
+            String::new(),
+            credential_id.clone(),
+        )
+    })
+}
+
+fn same_lease_owner(left: Option<&RpcOwner>, right: Option<&RpcOwner>) -> bool {
+    match (left, right) {
+        (Some(a), Some(b)) => a.0 == b.0 && a.3 == b.3,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 pub fn lookup_owned_binding(
     bindings: &ResourceLeaseBindings,
     id: &str,
@@ -48,7 +72,10 @@ pub fn lookup_owned_binding(
         .map_err(|_| poison_error())?
         .get(id)
         .cloned();
-    if bound.as_ref().is_some_and(|b| b.owner.as_ref() != owner) {
+    if bound
+        .as_ref()
+        .is_some_and(|b| !same_lease_owner(b.owner.as_ref(), owner))
+    {
         return Err(permission_denied_error());
     }
     Ok(bound)
@@ -184,7 +211,7 @@ impl OperationLeaseRegistry {
             } else if s
                 .active
                 .get(lease_id)
-                .is_some_and(|e| e.owner.as_ref() != owner)
+                .is_some_and(|e| !same_lease_owner(e.owner.as_ref(), owner))
             {
                 return Err(permission_denied_error());
             } else {
@@ -274,7 +301,7 @@ impl OperationLeaseRegistry {
             .lease_rpc::<serde_json::Value>(
                 "process.v1.terminalLeaseUpdate",
                 json!({
-                    "lease": { "leaseId": id, "ttlMs": ttl_ms, "owner": owner },
+                    "lease": { "leaseId": id, "ttlMs": ttl_ms, "owner": lease_owner(owner) },
                     "extend": extend,
                 }),
             )
@@ -300,7 +327,7 @@ impl OperationLeaseRegistry {
         Ok(manager
             .lease_rpc(
                 "process.v1.terminalLeaseRevoke",
-                json!({ "leaseId": lease_id, "owner": owner }),
+                json!({ "leaseId": lease_id, "owner": lease_owner(owner) }),
             )?
             .unwrap_or(false))
     }
@@ -341,7 +368,7 @@ impl OperationLeaseRegistry {
                 s.active.insert(
                     lease_id.to_string(),
                     LeaseEntry {
-                        owner: owner.cloned(),
+                        owner: lease_owner(owner),
                         expires_at: candidate,
                         revoked: false,
                         on_expire: vec![(reg_id, Box::new(on_expire))],
@@ -398,7 +425,7 @@ impl OperationLeaseRegistry {
             let mut s = self.lock()?;
             if s.active
                 .get(lease_id)
-                .is_some_and(|e| e.owner.as_ref() != owner)
+                .is_some_and(|e| !same_lease_owner(e.owner.as_ref(), owner))
             {
                 return Err(permission_denied_error());
             }
@@ -436,7 +463,9 @@ impl OperationLeaseRegistry {
     pub fn is_valid(&self, lease_id: &str, owner: Option<&RpcOwner>) -> bool {
         self.inner.state.lock().ok().is_some_and(|s| {
             s.active.get(lease_id).is_some_and(|e| {
-                e.owner.as_ref() == owner && !e.revoked && Instant::now() < e.expires_at
+                same_lease_owner(e.owner.as_ref(), owner)
+                    && !e.revoked
+                    && Instant::now() < e.expires_at
             })
         })
     }
@@ -451,7 +480,7 @@ impl OperationLeaseRegistry {
         let Some(entry) = s.active.get_mut(lease_id) else {
             return Ok(false);
         };
-        if entry.owner.as_ref() != owner {
+        if !same_lease_owner(entry.owner.as_ref(), owner) {
             return Err(permission_denied_error());
         }
         let before = entry.on_expire.len();
@@ -490,7 +519,7 @@ impl OperationLeaseRegistry {
         let binding = ResourceLeaseBinding {
             lease_id: lease_id.to_string(),
             registration_id,
-            owner: owner.cloned(),
+            owner: lease_owner(owner),
         };
         if bindings
             .lock()

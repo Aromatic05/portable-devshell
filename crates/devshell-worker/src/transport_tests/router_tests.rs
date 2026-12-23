@@ -989,3 +989,158 @@ fn call_rpc_to_local_host_fails_fast_instead_of_timing_out() {
         "unexpected error message: {err}"
     );
 }
+
+#[test]
+fn authenticated_peer_renews_and_revokes_operation_lease_across_ports() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use ring::{
+        rand::SystemRandom,
+        signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
+    };
+
+    let (dir, ctx) = test_context("target-worker");
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+
+    let peer_a = EndpointRouter::new("peer-a");
+    let peer_b = EndpointRouter::new("peer-b");
+    let rng = SystemRandom::new();
+    let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+    let signer =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, doc.as_ref(), &rng).unwrap();
+    let authority = URL_SAFE_NO_PAD.encode(signer.public_key().as_ref());
+    let target_key = ctx.peer_router.configure_trust(&authority).unwrap();
+    let peer_a_key = peer_a.configure_trust(&authority).unwrap();
+    let peer_b_key = peer_b.configure_trust(&authority).unwrap();
+    let issue = |peer_host: &str, peer_key: &str| {
+        let grant_id = uuid::Uuid::new_v4().to_string();
+        let claims = json!({
+            "grantId": grant_id,
+            "initiatorHost": peer_host,
+            "targetHost": ctx.peer_router.local_host(),
+            "initiatorKey": peer_key,
+            "targetKey": target_key,
+            "allowedPorts": ["artifact", "core"],
+            "expiresAt": now_epoch_ms() + 60_000,
+        });
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"ES256","typ":"devshell-peer-v1"}"#);
+        let signed = format!(
+            "{header}.{}",
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
+        );
+        let signature = signer.sign(&rng, signed.as_bytes()).unwrap();
+        ctx.peer_router
+            .install_credential(&format!(
+                "{signed}.{}",
+                URL_SAFE_NO_PAD.encode(signature.as_ref())
+            ))
+            .unwrap();
+        grant_id
+    };
+    let cred_a1 = issue("peer-a", &peer_a_key);
+    let cred_a2 = issue("peer-a", &peer_a_key);
+    let cred_b = issue("peer-b", &peer_b_key);
+
+    let (events, receiver) = mpsc::channel();
+    let call = |host: &str, port: &str, id: &str, method: &str, message: Value, cred: &str| {
+        dispatch_rpc(
+            Address {
+                host: host.into(),
+                port: port.into(),
+            },
+            Address {
+                host: "target-worker".into(),
+                port: port.into(),
+            },
+            RpcPacket::Request {
+                id: id.into(),
+                method: method.into(),
+                message: Some(message),
+            },
+            &events,
+            &ctx,
+            1,
+            Some(cred),
+        )
+        .unwrap();
+        let crate::transport::endpoint::EndpointEvent::Outbound(Envelope {
+            packet: Packet::Rpc(packet),
+            ..
+        }) = receiver.recv_timeout(Duration::from_secs(2)).unwrap()
+        else {
+            panic!("expected RPC response");
+        };
+        packet
+    };
+
+    let payload = b"peer-cross-port-lease";
+    let begin = call(
+        "peer-a",
+        "artifact",
+        "begin-1",
+        "artifact.receive.begin",
+        json!({
+            "workspace": workspace,
+            "targetPath": "./peer-lease.bin",
+            "operationLeaseId": "peer-lease-1",
+            "leaseTtlMs": 60_000,
+            "descriptor": {
+                "type": "file",
+                "name": "peer-lease.bin",
+                "mediaType": "application/octet-stream",
+                "payloadBytes": payload.len(),
+                "payloadBlake3": blake3::hash(payload).to_hex().to_string(),
+            }
+        }),
+        &cred_a1,
+    );
+    assert!(matches!(begin, RpcPacket::Reply { .. }), "{begin:?}");
+
+    // Same peer + credential renewing from core port succeeds.
+    let renew = call(
+        "peer-a",
+        "core",
+        "renew-core",
+        "worker.operationLease.renew",
+        json!({ "leaseId": "peer-lease-1", "ttlMs": 60_000 }),
+        &cred_a1,
+    );
+    assert!(matches!(renew, RpcPacket::Reply { .. }), "{renew:?}");
+
+    // Different credential on same host or different peer host is denied.
+    for (host, cred, id) in [
+        ("peer-a", cred_a2.as_str(), "deny-cred"),
+        ("peer-b", cred_b.as_str(), "deny-host"),
+    ] {
+        let denied = call(
+            host,
+            "core",
+            id,
+            "worker.operationLease.renew",
+            json!({ "leaseId": "peer-lease-1", "ttlMs": 60_000 }),
+            cred,
+        );
+        match denied {
+            RpcPacket::Error { error, .. } => {
+                assert_eq!(error.code.as_deref(), Some("permission_denied"));
+            }
+            other => panic!("expected permission_denied for {host}/{cred}, got {other:?}"),
+        }
+    }
+
+    // Same peer + credential revoking from core port succeeds.
+    let revoke = call(
+        "peer-a",
+        "core",
+        "revoke-core",
+        "worker.operationLease.revoke",
+        json!({ "leaseId": "peer-lease-1" }),
+        &cred_a1,
+    );
+    match revoke {
+        RpcPacket::Reply {
+            message: Some(val), ..
+        } => assert_eq!(val["revoked"], true),
+        other => panic!("expected revoke reply, got {other:?}"),
+    }
+}
