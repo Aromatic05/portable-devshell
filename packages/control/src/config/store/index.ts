@@ -120,27 +120,37 @@ export class ControlConfigStore {
         });
     }
 
-    migrate = (homeDirectory?: string): Promise<ControlConfigMigrationResult> =>
-        this.#inspectLocked(homeDirectory);
-    inspectMigration = (homeDirectory?: string): Promise<ControlConfigMigrationResult> =>
-        this.#inspectLocked(homeDirectory);
+    migrate = (
+        homeDirectory?: string,
+        environment?: NodeJS.ProcessEnv,
+    ): Promise<ControlConfigMigrationResult> => this.#inspectLocked(homeDirectory, environment);
+    inspectMigration = (
+        homeDirectory?: string,
+        environment?: NodeJS.ProcessEnv,
+    ): Promise<ControlConfigMigrationResult> => this.#inspectLocked(homeDirectory, environment);
 
-    async #inspectLocked(homeDirectory?: string): Promise<ControlConfigMigrationResult> {
-        const paths = new ControlPathHome(homeDirectory);
+    async #inspectLocked(
+        homeDirectory?: string,
+        environment?: NodeJS.ProcessEnv,
+    ): Promise<ControlConfigMigrationResult> {
+        const paths = new ControlPathHome(homeDirectory, environment);
         await withConfigLock(paths.controlHomeDir, async (database) => {
             await this.#read(paths, database, false);
         });
         return { changed: false };
     }
 
-    async inspectReadOnly(homeDirectory?: string): Promise<{
+    async inspectReadOnly(
+        homeDirectory?: string,
+        environment?: NodeJS.ProcessEnv,
+    ): Promise<{
         config?: ControlConfig;
         configFile: string;
         exists: boolean;
         instanceErrors: Array<{ file: string; message: string }>;
         instancesDir: string;
     }> {
-        const paths = new ControlPathHome(homeDirectory);
+        const paths = new ControlPathHome(homeDirectory, environment);
         const globalConfig = await this.#readGlobal(paths, true);
         if (globalConfig === undefined) {
             return {

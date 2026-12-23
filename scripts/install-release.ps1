@@ -246,7 +246,7 @@ function Invoke-CandidatePreflight([string]$ApplicationDirectory, [string]$HomeD
     $script = @'
 import { pathToFileURL } from "node:url";
 const controlModule = process.argv[2];
-const homeDirectory = process.argv[3];
+const homeDirectory = process.env.PORTABLE_DEVSHELL_HOME?.trim() ? undefined : (process.argv[3] || undefined);
 const currentApplicationDirectory = process.argv[4] || undefined;
 const { preflightControlUpdate } = await import(pathToFileURL(controlModule).href);
 const result = await preflightControlUpdate({ currentApplicationDirectory, environment: process.env, homeDirectory });
@@ -705,7 +705,7 @@ try {
         } else {
             ""
         }
-        $preflight = Invoke-CandidatePreflight $stagingDirectory $home $currentApplicationDirectory
+        $preflight = Invoke-CandidatePreflight $stagingDirectory $homeDirectory $currentApplicationDirectory
         $migrationRequired = [bool]$preflight.migration.required
         Write-InstallDetail "Compatibility preflight 通过：检查 Extension generation $($preflight.extensions.checkedGenerations) 个"
         if ($migrationRequired) { Write-InstallDetail "候选版本需要 persistent migration" }

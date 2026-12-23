@@ -18,7 +18,7 @@ export class ControlPathHome {
     readonly oauthDir: string;
 
     constructor(homeDirectory?: string, environment: NodeJS.ProcessEnv = process.env) {
-        const configured = environment.PORTABLE_DEVSHELL_HOME;
+        const configured = environment.PORTABLE_DEVSHELL_HOME?.trim();
         const devshellHome =
             homeDirectory === undefined && configured !== undefined && configured.length > 0
                 ? configured
