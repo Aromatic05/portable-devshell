@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { asInstanceName, parseConfigMcpPatch, type ConfigView } from "@portable-devshell/shared";
 
 import { deferred } from "../../support/BetaMatrixHarness.js";
+import { ReverseMigrationPanel } from "../../../src/view/component/ReverseMigrationPanel.js";
 import { Connections } from "../../../src/view/page/Connections.js";
 import { WebStore } from "../../../src/state/Store.js";
 import { WebTestDomains, withWebDomains } from "../../support/DomainHarness.js";
@@ -61,7 +62,7 @@ describe("Web Connections", () => {
         };
         const start = vi.spyOn(domains.reverse, "startMigration").mockResolvedValue(directive);
         const cancel = vi.spyOn(domains.reverse, "cancelMigration");
-        renderConnections(store, domains);
+        render(withWebDomains(domains, <ReverseMigrationPanel disabled={false} store={store} />));
         fireEvent.click(screen.getByRole("button", { name: "Manage migration" }));
         await screen.findByText("No active migration.");
         fireEvent.change(screen.getByLabelText("New Control URL"), {

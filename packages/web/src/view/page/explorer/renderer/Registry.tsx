@@ -525,10 +525,33 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
         }
     }, [ctx.node.path, ctx.activeSpace.id]);
 
+    const adminQuery = useRpcQuery(async () => {
+        const readList = async (method: string): Promise<Record<string, JsonValue>[]> => {
+            try {
+                const res = await ctx.invoke(ctx.node.path, method, {});
+                const arr = Array.isArray(res) ? res : [];
+                return arr.filter((x): x is Record<string, JsonValue> => Input.isRecord(x));
+            } catch {
+                return [];
+            }
+        };
+        const [sessions, pairCodes, oauthClients, oauthGrants] = await Promise.all([
+            readList("listSessions"),
+            readList("listPairCodes"),
+            readList("listOAuthClients"),
+            readList("listOAuthGrants"),
+        ]);
+        return { oauthClients, oauthGrants, pairCodes, sessions };
+    }, [ctx.node.path, ctx.activeSpace.id]);
+
     const status = statusQuery.data;
     const approvals = approvalsQuery.data?.items ?? [];
     const approvalsAvailable = approvalsQuery.data?.available !== false;
     const pendingApprovals = approvals.filter((a) => str(a.status, "pending") === "pending");
+    const sessions = adminQuery.data?.sessions ?? [];
+    const pairCodes = adminQuery.data?.pairCodes ?? [];
+    const oauthClients = adminQuery.data?.oauthClients ?? [];
+    const oauthGrants = adminQuery.data?.oauthGrants ?? [];
     const webAuthMode =
         Input.isRecord(config.view?.web) && typeof config.view.web.auth === "string"
             ? config.view.web.auth
@@ -572,6 +595,8 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                         label: "Pending Approvals",
                         value: approvalsAvailable ? pendingApprovals.length : "N/A",
                     },
+                    { label: "Web Sessions", value: sessions.length },
+                    { label: "OAuth Grants", value: oauthGrants.length },
                 ]}
             />
 
@@ -591,10 +616,11 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                     <h3>MCP OAuth Approvals ({pendingApprovals.length} pending)</h3>
                     <button
                         className="explorer-link-btn"
-                        disabled={approvalsQuery.loading}
+                        disabled={approvalsQuery.loading || adminQuery.loading}
                         onClick={() => {
                             void statusQuery.reload();
                             void approvalsQuery.reload();
+                            void adminQuery.reload();
                         }}
                         type="button"
                     >
@@ -620,9 +646,10 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                     <table className="explorer-table">
                         <thead>
                             <tr>
-                                <th>Client / ID</th>
-                                <th>Scope / Instance</th>
-                                <th>Status</th>
+                                <th>Client / Kind</th>
+                                <th>Resources & Scopes</th>
+                                <th>Redirect URIs</th>
+                                <th>Status / Expires</th>
                                 <th>Actions</th>
                             </tr>
                         </thead>
@@ -631,6 +658,19 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                 const id = str(item.approvalId ?? item.id, String(idx));
                                 const st = str(item.status, "pending");
                                 const isPending = st === "pending";
+                                const resources = Array.isArray(item.requestedResources)
+                                    ? item.requestedResources.map(String)
+                                    : [];
+                                const scopes = Array.isArray(item.requestedScopes)
+                                    ? item.requestedScopes.map(String)
+                                    : [];
+                                const redirects = Array.isArray(item.redirectUris)
+                                    ? item.redirectUris.map(String)
+                                    : [];
+                                const fallbackScope =
+                                    resources.length === 0 && scopes.length === 0
+                                        ? str(item.instance ?? item.scope)
+                                        : undefined;
                                 return (
                                     <tr key={id}>
                                         <td>
@@ -639,15 +679,46 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                     {str(item.clientName ?? item.clientId, id)}
                                                 </span>
                                                 <span className="explorer-muted explorer-mono">
-                                                    {id}
+                                                    {typeof item.kind === "string"
+                                                        ? `${item.kind} · ${id}`
+                                                        : id}
                                                 </span>
                                             </div>
                                         </td>
-                                        <td className="explorer-muted">
-                                            {str(item.instance ?? item.scope)}
+                                        <td>
+                                            <div className="explorer-cell-stack">
+                                                {resources.length > 0 ? (
+                                                    <span className="explorer-mono">
+                                                        {resources.join(", ")}
+                                                    </span>
+                                                ) : null}
+                                                {scopes.length > 0 ? (
+                                                    <span className="explorer-muted explorer-mono">
+                                                        scopes: {scopes.join(" ")}
+                                                    </span>
+                                                ) : null}
+                                                {fallbackScope ? (
+                                                    <span className="explorer-muted">
+                                                        {fallbackScope}
+                                                    </span>
+                                                ) : null}
+                                            </div>
+                                        </td>
+                                        <td className="explorer-mono explorer-muted">
+                                            {redirects.length > 0 ? redirects.join(", ") : "—"}
                                         </td>
                                         <td>
-                                            <StatusTag status={st} />
+                                            <div className="explorer-cell-stack">
+                                                <StatusTag status={st} />
+                                                {typeof item.expiresAt === "string" ? (
+                                                    <span
+                                                        className="explorer-muted"
+                                                        title={formatLocalTime(item.expiresAt).full}
+                                                    >
+                                                        exp {formatLocalTime(item.expiresAt).short}
+                                                    </span>
+                                                ) : null}
+                                            </div>
                                         </td>
                                         <td>
                                             {isPending ? (
@@ -663,21 +734,257 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                     >
                                                         Approve
                                                     </button>
-                                                    <button
-                                                        className="explorer-tonal-btn sm danger"
+                                                    <InlineConfirmButton
+                                                        busyLabel="Denying…"
+                                                        confirmLabel="Confirm Deny"
                                                         disabled={
                                                             action.busyKey !== undefined ||
                                                             ctx.disabled
                                                         }
-                                                        onClick={() => void decide(id, "deny")}
-                                                        type="button"
-                                                    >
-                                                        Deny
-                                                    </button>
+                                                        isBusy={action.busyKey === `${id}:deny`}
+                                                        label="Deny"
+                                                        onConfirm={() => void decide(id, "deny")}
+                                                    />
                                                 </div>
                                             ) : (
                                                 <span className="explorer-muted">—</span>
                                             )}
+                                        </td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                )}
+            </section>
+
+            <section className="explorer-section">
+                <div className="explorer-section-head">
+                    <h3>Web Sessions ({sessions.length})</h3>
+                </div>
+                {sessions.length === 0 ? (
+                    <p className="explorer-empty-hint">No active web sessions.</p>
+                ) : (
+                    <table className="explorer-table">
+                        <thead>
+                            <tr>
+                                <th>Session ID</th>
+                                <th>Expires</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {sessions.map((s, idx) => {
+                                const id = str(s.id, String(idx));
+                                return (
+                                    <tr key={id}>
+                                        <td className="explorer-mono">{id}</td>
+                                        <td
+                                            className="explorer-muted"
+                                            title={
+                                                typeof s.expiresAt === "string"
+                                                    ? formatLocalTime(s.expiresAt).full
+                                                    : undefined
+                                            }
+                                        >
+                                            {typeof s.expiresAt === "string"
+                                                ? formatLocalTime(s.expiresAt).short
+                                                : "—"}
+                                        </td>
+                                        <td>
+                                            <InlineConfirmButton
+                                                busyLabel="Revoking…"
+                                                confirmLabel="Confirm Revoke"
+                                                disabled={
+                                                    action.busyKey !== undefined || ctx.disabled
+                                                }
+                                                isBusy={action.busyKey === `session:${id}`}
+                                                label="Revoke"
+                                                onConfirm={() =>
+                                                    void action.run(
+                                                        `session:${id}`,
+                                                        async () => {
+                                                            await ctx.invoke(
+                                                                ctx.node.path,
+                                                                "revokeSession",
+                                                                { id },
+                                                            );
+                                                            await adminQuery.reload();
+                                                        },
+                                                        `Revoked web session ${id}.`,
+                                                    )
+                                                }
+                                            />
+                                        </td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                )}
+            </section>
+
+            <section className="explorer-section">
+                <div className="explorer-section-head">
+                    <h3>Mobile Pair Codes ({pairCodes.length})</h3>
+                </div>
+                {pairCodes.length === 0 ? (
+                    <p className="explorer-empty-hint">No active mobile pair codes.</p>
+                ) : (
+                    <table className="explorer-table">
+                        <thead>
+                            <tr>
+                                <th>Code ID</th>
+                                <th>Expires</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {pairCodes.map((p, idx) => {
+                                const id = str(p.id, String(idx));
+                                return (
+                                    <tr key={id}>
+                                        <td className="explorer-mono">{id}</td>
+                                        <td
+                                            className="explorer-muted"
+                                            title={
+                                                typeof p.expiresAt === "string"
+                                                    ? formatLocalTime(p.expiresAt).full
+                                                    : undefined
+                                            }
+                                        >
+                                            {typeof p.expiresAt === "string"
+                                                ? formatLocalTime(p.expiresAt).short
+                                                : "—"}
+                                        </td>
+                                        <td>
+                                            <InlineConfirmButton
+                                                busyLabel="Revoking…"
+                                                confirmLabel="Confirm Revoke"
+                                                disabled={
+                                                    action.busyKey !== undefined || ctx.disabled
+                                                }
+                                                isBusy={action.busyKey === `pair:${id}`}
+                                                label="Revoke"
+                                                onConfirm={() =>
+                                                    void action.run(
+                                                        `pair:${id}`,
+                                                        async () => {
+                                                            await ctx.invoke(
+                                                                ctx.node.path,
+                                                                "revokePairCode",
+                                                                { id },
+                                                            );
+                                                            await adminQuery.reload();
+                                                        },
+                                                        `Revoked pair code ${id}.`,
+                                                    )
+                                                }
+                                            />
+                                        </td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                )}
+            </section>
+
+            <section className="explorer-section">
+                <div className="explorer-section-head">
+                    <h3>
+                        OAuth Clients ({oauthClients.length}) & Grants ({oauthGrants.length})
+                    </h3>
+                </div>
+                {oauthClients.length > 0 ? (
+                    <table className="explorer-table">
+                        <thead>
+                            <tr>
+                                <th>Client</th>
+                                <th>Redirect URIs</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {oauthClients.map((c, idx) => {
+                                const cid = str(c.clientId, String(idx));
+                                const uris = Array.isArray(c.redirectUris)
+                                    ? c.redirectUris.map(String).join(", ")
+                                    : "—";
+                                return (
+                                    <tr key={cid}>
+                                        <td>
+                                            <div className="explorer-cell-stack">
+                                                <span className="explorer-mono">
+                                                    {str(c.clientName ?? c.clientId, cid)}
+                                                </span>
+                                                <span className="explorer-muted explorer-mono">
+                                                    {cid}
+                                                </span>
+                                            </div>
+                                        </td>
+                                        <td className="explorer-mono explorer-muted">{uris}</td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                ) : null}
+                {oauthGrants.length === 0 ? (
+                    <p className="explorer-empty-hint">No active OAuth grants.</p>
+                ) : (
+                    <table className="explorer-table">
+                        <thead>
+                            <tr>
+                                <th>Grant / Client</th>
+                                <th>Scope / Resources</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {oauthGrants.map((g, idx) => {
+                                const gid = str(g.grantId ?? g.id, String(idx));
+                                const resources = Array.isArray(g.resources)
+                                    ? g.resources.map(String).join(", ")
+                                    : "";
+                                return (
+                                    <tr key={gid}>
+                                        <td>
+                                            <div className="explorer-cell-stack">
+                                                <span className="explorer-mono">{gid}</span>
+                                                <span className="explorer-muted explorer-mono">
+                                                    {str(g.clientId)}
+                                                </span>
+                                            </div>
+                                        </td>
+                                        <td className="explorer-mono explorer-muted">
+                                            {[str(g.scope, ""), resources]
+                                                .filter(Boolean)
+                                                .join(" · ") || "—"}
+                                        </td>
+                                        <td>
+                                            <InlineConfirmButton
+                                                busyLabel="Revoking…"
+                                                confirmLabel="Confirm Revoke"
+                                                disabled={
+                                                    action.busyKey !== undefined || ctx.disabled
+                                                }
+                                                isBusy={action.busyKey === `grant:${gid}`}
+                                                label="Revoke"
+                                                onConfirm={() =>
+                                                    void action.run(
+                                                        `grant:${gid}`,
+                                                        async () => {
+                                                            await ctx.invoke(
+                                                                ctx.node.path,
+                                                                "revokeOAuthGrant",
+                                                                { grantId: gid },
+                                                            );
+                                                            await adminQuery.reload();
+                                                        },
+                                                        `Revoked OAuth grant ${gid}.`,
+                                                    )
+                                                }
+                                            />
                                         </td>
                                     </tr>
                                 );

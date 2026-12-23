@@ -117,9 +117,11 @@ export function ExplorerPage({
     store: WebStore;
 }) {
     const domains = useWebDomains();
+    const serverState = useDomainSnapshot(domains.server);
     const overviewState = useDomainSnapshot(domains.overview);
     const instancesState = useDomainSnapshot(domains.instances);
     const contextState = useDomainSnapshot(domains.context);
+    const prevServerStatusRef = useRef(serverState.status);
     const instancesRef = useRef(instancesState.instances);
     instancesRef.current = instancesState.instances;
     const explorer = useMemo(
@@ -266,10 +268,20 @@ export function ExplorerPage({
     }, [hasConfig, hasStreamOrLogsTab, isInstanceNode, isMethodFirstCapability, tab]);
 
     useEffect(() => {
+        const prev = prevServerStatusRef.current;
+        prevServerStatusRef.current = serverState.status;
+        if (prev !== "online" && serverState.status === "online") {
+            void explorer.reconnect();
+        }
+    }, [explorer, serverState.status]);
+
+    useEffect(() => {
         if (tab === "stream" && effectiveStreamPath) {
             void explorer.openStream(effectiveStreamPath);
+        } else if (!isStream) {
+            explorer.closeNodeStream();
         }
-    }, [explorer, effectiveStreamPath, tab]);
+    }, [explorer, effectiveStreamPath, isStream, tab]);
 
     const onStartResize = (e: React.PointerEvent) => {
         e.preventDefault();
@@ -1152,7 +1164,7 @@ export function ExplorerPage({
                                         </div>
                                     ) : null}
                                     {tab === "overview" && !isMethodFirstCapability ? (
-                                        <div className="explorer-overview">
+                                        <div className="explorer-overview" key={selectedNode.path}>
                                             {resolveExplorerOverviewRenderer(selectedNode)(
                                                 makeNodeContext(selectedNode),
                                             )}
