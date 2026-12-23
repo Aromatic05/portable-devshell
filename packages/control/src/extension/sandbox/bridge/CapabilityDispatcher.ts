@@ -208,7 +208,10 @@ export class SandboxCapabilityDispatcher {
             const resolved = resolveAuthorizedScope(ctx, op);
             if (resolved.kind !== "model") return resolved;
             const { entryInstance, entryPolicy, scope } = resolved;
-            const isStateless = scope.ctxId === undefined || scope.ctxId === statelessMcpContextId;
+            const isStateless =
+                scope.ctxId === undefined ||
+                scope.ctxId === statelessMcpContextId ||
+                scope.ctxId.startsWith("stateless-");
             if (isStateless && entryPolicy.instanceId === undefined)
                 throw new Error(`${op} requires a stable entry instance identity.`);
             return {

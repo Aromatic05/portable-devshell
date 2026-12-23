@@ -2,10 +2,12 @@ import {
     controlErrorCodes,
     createRemoteError,
     hasRemoteInstanceAccess,
+    Input,
     isInstanceControlPermissionsSubsetOf,
     isInstanceExtensionEnabled,
     isRemoteAclSubsetOf,
     isRemoteInstanceAllowed,
+    listDisabledInstanceExtensions,
     parseDelegatedInstanceSecurity,
     resolveEffectiveInstanceId,
     resolveInstanceControlPermissions,
@@ -178,5 +180,226 @@ export function validateDelegatedInstanceSecurity(
             message: `Created instance security.control.instances cannot exceed ${label}'s mounted instance administration permissions.`,
         };
     }
+    return undefined;
+}
+
+type InstanceMcpAuthMode = ControlInstanceConfig["mcp"]["auth"]["mode"];
+type InstanceSecurityMode = ControlInstanceConfig["security"]["mode"];
+
+const MCP_AUTH_STRENGTH: Readonly<Record<InstanceMcpAuthMode, number>> = {
+    none: 0,
+    oauth2: 2,
+    token: 1,
+};
+
+const VALID_SECURITY_MODES = new Set<InstanceSecurityMode>(["disabled", "workspace"]);
+
+export function validateDelegatedInstanceUpdate(
+    patch: unknown,
+    options: {
+        readonly entryDisabledExtensions?: readonly string[];
+        readonly entryInstance?: string;
+        readonly policy: {
+            readonly controlInstances: readonly ControlInstanceAdminOperation[];
+            readonly remoteAcl?: readonly string[];
+        };
+        readonly targetConfig?: Pick<ControlInstanceConfig, "extensions" | "mcp" | "security">;
+        readonly targetDisabledExtensions?: readonly string[];
+    },
+):
+    | {
+          readonly code: "invalidTarget" | "ownerAccessDenied";
+          readonly field: string;
+          readonly message: string;
+      }
+    | undefined {
+    if (!Input.isRecord(patch)) {
+        return {
+            code: "invalidTarget",
+            field: "patch",
+            message: "Instance update patch must be an object.",
+        };
+    }
+    const { policy, targetConfig } = options;
+    const label = options.entryInstance ?? "entry";
+
+    if (patch.enabled !== undefined) {
+        if (typeof patch.enabled !== "boolean") {
+            return {
+                code: "invalidTarget",
+                field: "enabled",
+                message: "Instance patch enabled must be a boolean.",
+            };
+        }
+        const requiredOp: ControlInstanceAdminOperation = patch.enabled ? "enable" : "disable";
+        const allowed =
+            policy.controlInstances.includes(requiredOp) ||
+            (policy.controlInstances as readonly string[]).includes("*");
+        if (!allowed) {
+            return {
+                code: "ownerAccessDenied",
+                field: "enabled",
+                message: `Delegated update cannot set enabled=${String(patch.enabled)} without "${requiredOp}" permission on ${label}.`,
+            };
+        }
+    }
+
+    if ("security" in patch && patch.security !== undefined) {
+        if (!Input.isRecord(patch.security)) {
+            return {
+                code: "invalidTarget",
+                field: "security",
+                message: "Instance patch security must be an object.",
+            };
+        }
+        for (const key of Object.keys(patch.security)) {
+            if (key !== "control" && key !== "mode" && key !== "remote") {
+                return {
+                    code: "invalidTarget",
+                    field: `security.${key}`,
+                    message: `Unknown delegated security field "${key}".`,
+                };
+            }
+        }
+        if (patch.security.mode !== undefined) {
+            const rawMode =
+                typeof patch.security.mode === "string" ? patch.security.mode.trim() : "";
+            if (!VALID_SECURITY_MODES.has(rawMode as InstanceSecurityMode)) {
+                return {
+                    code: "invalidTarget",
+                    field: "security.mode",
+                    message: 'security.mode must be "disabled" or "workspace".',
+                };
+            }
+            const currentMode: InstanceSecurityMode = targetConfig?.security.mode ?? "workspace";
+            if (rawMode === "disabled" && currentMode !== "disabled") {
+                return {
+                    code: "ownerAccessDenied",
+                    field: "security.mode",
+                    message: `Delegated update cannot widen security.mode from "${currentMode}" to "disabled".`,
+                };
+            }
+        }
+        const mergedRemote =
+            patch.security.remote !== undefined
+                ? patch.security.remote
+                : targetConfig?.security.remote;
+        let mergedControl: unknown;
+        if (!("control" in patch.security) || patch.security.control === undefined) {
+            mergedControl = targetConfig?.security.control;
+        } else if (patch.security.control === null) {
+            mergedControl = undefined;
+        } else if (!Input.isRecord(patch.security.control)) {
+            mergedControl = patch.security.control;
+        } else if (
+            Object.keys(patch.security.control).every((key) => key === "instances") &&
+            patch.security.control.instances === null
+        ) {
+            mergedControl = undefined;
+        } else if (
+            Object.keys(patch.security.control).every((key) => key === "instances") &&
+            patch.security.control.instances === undefined
+        ) {
+            mergedControl = targetConfig?.security.control;
+        } else {
+            mergedControl = patch.security.control;
+        }
+        const mergedSecurity = {
+            ...(mergedControl === undefined ? {} : { control: mergedControl }),
+            ...(mergedRemote === undefined ? {} : { remote: mergedRemote }),
+        };
+        const securityViolation = validateDelegatedInstanceSecurity(mergedSecurity, label, policy);
+        if (securityViolation !== undefined) {
+            return {
+                code:
+                    securityViolation.code === "invalidTarget"
+                        ? "invalidTarget"
+                        : "ownerAccessDenied",
+                field: securityViolation.field,
+                message: securityViolation.message,
+            };
+        }
+    }
+
+    if ("mcp" in patch && patch.mcp !== undefined) {
+        if (!Input.isRecord(patch.mcp)) {
+            return {
+                code: "invalidTarget",
+                field: "mcp",
+                message: "Instance patch mcp must be an object.",
+            };
+        }
+        if (patch.mcp.auth !== undefined) {
+            const rawAuth = typeof patch.mcp.auth === "string" ? patch.mcp.auth.trim() : "";
+            if (!Object.hasOwn(MCP_AUTH_STRENGTH, rawAuth)) {
+                return {
+                    code: "invalidTarget",
+                    field: "mcp.auth",
+                    message: 'mcp.auth must be "none", "token", or "oauth2".',
+                };
+            }
+            const nextAuth = rawAuth as InstanceMcpAuthMode;
+            const currentAuth: InstanceMcpAuthMode = targetConfig?.mcp.auth.mode ?? "token";
+            if (MCP_AUTH_STRENGTH[nextAuth] < MCP_AUTH_STRENGTH[currentAuth]) {
+                return {
+                    code: "ownerAccessDenied",
+                    field: "mcp.auth",
+                    message: `Delegated update cannot weaken mcp.auth from "${currentAuth}" to "${nextAuth}".`,
+                };
+            }
+        }
+    }
+
+    if ("extensions" in patch && patch.extensions !== undefined) {
+        const disabledOnTarget = new Set<string>([
+            ...listDisabledInstanceExtensions(targetConfig?.extensions),
+            ...(options.targetDisabledExtensions ?? []),
+        ]);
+        const disabledOnEntry = new Set<string>(options.entryDisabledExtensions ?? []);
+        if (patch.extensions === null) {
+            if (disabledOnTarget.size > 0 || disabledOnEntry.size > 0) {
+                return {
+                    code: "ownerAccessDenied",
+                    field: "extensions",
+                    message: "Delegated update cannot clear disabled extensions.",
+                };
+            }
+        } else if (!Input.isRecord(patch.extensions)) {
+            return {
+                code: "invalidTarget",
+                field: "extensions",
+                message: "Instance patch extensions must be an object or null.",
+            };
+        } else {
+            for (const [extId, toggle] of Object.entries(patch.extensions)) {
+                const restricted = disabledOnTarget.has(extId) || disabledOnEntry.has(extId);
+                if (toggle === null) {
+                    if (restricted) {
+                        return {
+                            code: "ownerAccessDenied",
+                            field: `extensions.${extId}`,
+                            message: `Delegated update cannot clear disabled extension "${extId}".`,
+                        };
+                    }
+                    continue;
+                }
+                if (!Input.isRecord(toggle)) {
+                    return {
+                        code: "invalidTarget",
+                        field: `extensions.${extId}`,
+                        message: `Instance patch extensions.${extId} must be an object or null.`,
+                    };
+                }
+                if (toggle.enabled === true && restricted) {
+                    return {
+                        code: "ownerAccessDenied",
+                        field: `extensions.${extId}`,
+                        message: `Delegated update cannot enable disabled extension "${extId}".`,
+                    };
+                }
+            }
+        }
+    }
+
     return undefined;
 }

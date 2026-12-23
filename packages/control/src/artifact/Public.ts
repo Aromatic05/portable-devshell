@@ -87,7 +87,13 @@ export function createArtifactControlObject(service?: ArtifactRouteApi): Control
                 async (input) =>
                     (await artifact().revokeShare(readShareId(input))) as unknown as JsonValue,
             ),
-            snapshot: ControlObject.ownerRead(() => artifact().snapshot() as unknown as JsonValue),
+            snapshot: ControlObject.ownerRead(() => {
+                const snap = artifact().snapshot();
+                return {
+                    ...snap,
+                    shares: snap.shares.map((share) => ({ ...share, url: "[redacted]" })),
+                } as unknown as JsonValue;
+            }),
             transfer: ControlObject.ownerWrite(
                 async (input) =>
                     (await artifact().startTransfer(
