@@ -4,12 +4,16 @@ import { Errors, Input, type JsonValue } from "@portable-devshell/shared";
 import { useWebDomains } from "../../../../app/domain/Context.js";
 import { useUnsavedChangesGuard } from "../../../../app/UnsavedChanges.js";
 import type { ExplorerNodeContext } from "./Registry.js";
-import { ChevronIcon, SummaryStrip } from "../shell/Primitives.js";
+import { ChevronIcon, InlineConfirmButton, SummaryStrip } from "../shell/Primitives.js";
 
 interface SchemaProp {
+    readonly additionalProperties?: boolean | SchemaProp;
+    readonly anyOf?: readonly SchemaProp[];
+    readonly const?: JsonValue;
     readonly description?: string;
     readonly enum?: readonly JsonValue[];
     readonly items?: SchemaProp;
+    readonly oneOf?: readonly SchemaProp[];
     readonly properties?: Readonly<Record<string, SchemaProp>>;
     readonly readOnly?: boolean;
     readonly type?: string | readonly string[];
@@ -66,14 +70,26 @@ const FIELD_HINTS: Readonly<Record<string, string>> = {
 };
 
 const INSTANCE_META_KEYS = new Set(["createdAt", "id", "name", "provider", "version"]);
-const PROVIDER_ONLY_FIELDS: Readonly<Record<string, readonly string[]>> = {
-    docker: ["container", "docker", "image", "mounts", "network"],
-    orbstack: ["machine", "orbstack"],
-    podman: ["podman"],
-    reverse: ["peer", "reverse"],
-    ssh: ["host", "identityFile", "port", "remote", "ssh", "user"],
-    wsl: ["distro", "wsl"],
+const FIELD_ALLOWED_PROVIDERS: Readonly<Record<string, readonly string[]>> = {
+    container: ["docker", "podman"],
+    dockerBinary: ["docker"],
+    podmanBinary: ["podman"],
+    reverseInviteReservation: ["reverse"],
+    ssh: ["ssh"],
 };
+
+const WHOLE_OBJECT_PATCH_KEYS = new Set([
+    "alerts",
+    "approvalPolicy",
+    "container",
+    "env",
+    "execution",
+    "logs",
+    "modelOutput",
+    "oauth2",
+    "ssh",
+    "tools",
+]);
 
 const INSTANCE_SECTIONS: readonly ConfigSectionDef[] = [
     {
@@ -93,21 +109,10 @@ const INSTANCE_SECTIONS: readonly ConfigSectionDef[] = [
             "execution",
             "env",
             "ssh",
-            "host",
-            "port",
-            "user",
-            "identityFile",
-            "docker",
             "container",
-            "image",
-            "mounts",
-            "wsl",
-            "distro",
-            "podman",
-            "orbstack",
-            "machine",
-            "reverse",
-            "peer",
+            "dockerBinary",
+            "podmanBinary",
+            "reverseInviteReservation",
         ],
         tier: "primary",
         title: "Workspace & Runtime",
@@ -173,8 +178,45 @@ function humanizeKey(key: string): string {
         .join(" ");
 }
 
+function unwrapNullableSchema(prop?: SchemaProp): SchemaProp | undefined {
+    if (!prop) return undefined;
+    const variants = prop.anyOf ?? prop.oneOf;
+    if (!Array.isArray(variants) || variants.length === 0) return prop;
+    const nonNull = variants.filter((v) => v.type !== "null");
+    if (nonNull.length === 1 && nonNull.length < variants.length) {
+        return {
+            ...nonNull[0],
+            ...(prop.description && !nonNull[0]!.description
+                ? { description: prop.description }
+                : {}),
+            ...(prop.readOnly ? { readOnly: true } : {}),
+        };
+    }
+    return prop;
+}
+
+function hasMultiBranchUnion(prop?: SchemaProp): boolean {
+    const unwrapped = unwrapNullableSchema(prop);
+    return (
+        (Array.isArray(unwrapped?.oneOf) && unwrapped.oneOf.length > 0) ||
+        (Array.isArray(unwrapped?.anyOf) && unwrapped.anyOf.length > 0)
+    );
+}
+
+function isStringType(prop?: SchemaProp): boolean {
+    const unwrapped = unwrapNullableSchema(prop);
+    if (!unwrapped || unwrapped.oneOf || unwrapped.anyOf || unwrapped.properties) return false;
+    if (unwrapped.type === "string") return true;
+    return (
+        Array.isArray(unwrapped.type) &&
+        unwrapped.type.includes("string") &&
+        unwrapped.type.every((t) => t === "string" || t === "null")
+    );
+}
+
 function primaryType(prop?: SchemaProp, sample?: JsonValue): string {
-    const t = prop?.type;
+    const unwrapped = unwrapNullableSchema(prop);
+    const t = unwrapped?.type;
     if (typeof t === "string") return t;
     if (Array.isArray(t)) {
         const nonNull = t.find((x) => x !== "null");
@@ -189,17 +231,69 @@ function primaryType(prop?: SchemaProp, sample?: JsonValue): string {
 }
 
 function isStringArrayField(prop?: SchemaProp, sample?: JsonValue): boolean {
-    if (prop?.items && primaryType(prop.items) === "string") return true;
-    return Array.isArray(sample) && sample.every((item) => typeof item === "string");
+    const unwrapped = unwrapNullableSchema(prop);
+    if (unwrapped?.items) {
+        return isStringType(unwrapped.items);
+    }
+    if (hasMultiBranchUnion(unwrapped)) return false;
+    return (
+        Array.isArray(sample) &&
+        sample.length > 0 &&
+        sample.every((item) => typeof item === "string")
+    );
 }
 
-function isStringRecordField(name: string, prop?: SchemaProp, sample?: JsonValue): boolean {
+function isStringRecordField(name: string, prop?: SchemaProp): boolean {
     if (name === "env") return true;
+    const unwrapped = unwrapNullableSchema(prop);
+    if (!unwrapped || unwrapped.properties || hasMultiBranchUnion(unwrapped)) return false;
     return (
-        Input.isRecord(sample) &&
-        !prop?.properties &&
-        Object.values(sample).every((v) => typeof v === "string")
+        unwrapped.additionalProperties !== undefined &&
+        typeof unwrapped.additionalProperties === "object" &&
+        isStringType(unwrapped.additionalProperties)
     );
+}
+
+function isStructuredMapField(name: string, prop?: SchemaProp): boolean {
+    if (isStringRecordField(name, prop)) return false;
+    const unwrapped = unwrapNullableSchema(prop);
+    if (!unwrapped || unwrapped.properties || hasMultiBranchUnion(unwrapped)) return false;
+    return (
+        unwrapped.type === "object" &&
+        unwrapped.additionalProperties !== undefined &&
+        unwrapped.additionalProperties !== false
+    );
+}
+
+function isComplexJsonField(name: string, prop?: SchemaProp, sample?: JsonValue): boolean {
+    const unwrapped = unwrapNullableSchema(prop);
+    if (hasMultiBranchUnion(unwrapped)) return true;
+    if (isStructuredMapField(name, unwrapped)) return true;
+    const kind = primaryType(unwrapped, sample);
+    if (kind === "array" && !isStringArrayField(unwrapped, sample)) return true;
+    return false;
+}
+
+function describeComplexSchemaHint(prop?: SchemaProp): string | undefined {
+    const unwrapped = unwrapNullableSchema(prop);
+    if (!unwrapped) return "JSON value";
+    const variants = unwrapped.oneOf ?? unwrapped.anyOf;
+    if (Array.isArray(variants) && variants.length > 0) {
+        const labels = variants.map((v) => {
+            if (v.const !== undefined) return JSON.stringify(v.const);
+            const modeProp = v.properties?.mode;
+            if (modeProp?.const !== undefined) return String(modeProp.const);
+            if (v.type === "array") return "array";
+            if (typeof v.type === "string") return v.type;
+            return "object";
+        });
+        return `JSON (${labels.join(" | ")})`;
+    }
+    if (unwrapped.type === "array") return "JSON array of structured entries";
+    if (unwrapped.type === "object" && unwrapped.additionalProperties) {
+        return "JSON object map";
+    }
+    return "JSON value";
 }
 
 function extractSchemaProps(raw: JsonValue | undefined): Readonly<Record<string, SchemaProp>> {
@@ -213,25 +307,115 @@ function extractSchemaProps(raw: JsonValue | undefined): Readonly<Record<string,
 function computePatch(
     base: Readonly<Record<string, JsonValue>>,
     draft: Readonly<Record<string, JsonValue>>,
+    configPath?: string,
 ): Record<string, JsonValue> {
     const patch: Record<string, JsonValue> = {};
-    for (const [k, nextVal] of Object.entries(draft)) {
+    const keys = new Set([...Object.keys(base), ...Object.keys(draft)]);
+    for (const k of keys) {
+        const hasNext = Object.prototype.hasOwnProperty.call(draft, k);
         const prevVal = base[k];
+        if (!hasNext) {
+            if (prevVal !== undefined) patch[k] = null;
+            continue;
+        }
+        const nextVal = draft[k]!;
         if (JSON.stringify(prevVal) === JSON.stringify(nextVal)) continue;
         if (Input.isRecord(prevVal) && Input.isRecord(nextVal)) {
-            const sub = computePatch(prevVal, nextVal);
-            if (Object.keys(sub).length > 0) patch[k] = sub;
+            if (WHOLE_OBJECT_PATCH_KEYS.has(k)) {
+                patch[k] = nextVal;
+            } else {
+                const sub = computePatch(prevVal, nextVal);
+                if (Object.keys(sub).length > 0) patch[k] = sub;
+            }
         } else {
             patch[k] = nextVal;
         }
     }
+    if (configPath === "/config/web") {
+        attachCoupledFlatAuth(patch, draft);
+    } else if (
+        configPath === "/config/mcp" &&
+        Input.isRecord(patch.oauth2) &&
+        patch.oauth2.approval === "tui"
+    ) {
+        const nextOAuth2 = { ...patch.oauth2 };
+        delete nextOAuth2.token;
+        patch.oauth2 = nextOAuth2;
+    } else if (
+        configPath &&
+        /^\/config\/instances\/[^/]+$/u.test(configPath) &&
+        Input.isRecord(patch.mcp) &&
+        Input.isRecord(draft.mcp)
+    ) {
+        attachCoupledFlatAuth(patch.mcp, draft.mcp);
+    }
     return patch;
+}
+
+function attachCoupledFlatAuth(
+    targetPatch: Record<string, JsonValue>,
+    sourceDraft: Readonly<Record<string, JsonValue>>,
+): void {
+    const touchedAuth = "auth" in targetPatch || "token" in targetPatch || "oauth2" in targetPatch;
+    if (!touchedAuth || typeof sourceDraft.auth !== "string") return;
+    targetPatch.auth = sourceDraft.auth;
+    if (sourceDraft.auth === "token") {
+        if (sourceDraft.token !== undefined) targetPatch.token = sourceDraft.token;
+        delete targetPatch.oauth2;
+    } else if (sourceDraft.auth === "oauth2") {
+        if (sourceDraft.oauth2 !== undefined) targetPatch.oauth2 = sourceDraft.oauth2;
+        delete targetPatch.token;
+    } else {
+        delete targetPatch.token;
+        delete targetPatch.oauth2;
+    }
+}
+
+function mergeExternalBase(
+    prevBase: Readonly<Record<string, JsonValue>>,
+    nextBase: Readonly<Record<string, JsonValue>>,
+    currentDraft: Readonly<Record<string, JsonValue>>,
+): Record<string, JsonValue> {
+    const merged = cloneRecord(nextBase);
+    const keys = new Set([
+        ...Object.keys(prevBase),
+        ...Object.keys(nextBase),
+        ...Object.keys(currentDraft),
+    ]);
+    for (const k of keys) {
+        const prevVal = prevBase[k];
+        const hasDraft = Object.prototype.hasOwnProperty.call(currentDraft, k);
+        const draftVal = currentDraft[k];
+        if (JSON.stringify(prevVal) === JSON.stringify(draftVal) && hasDraft === k in prevBase) {
+            continue;
+        }
+        if (!hasDraft) {
+            delete merged[k];
+            continue;
+        }
+        if (
+            !WHOLE_OBJECT_PATCH_KEYS.has(k) &&
+            Input.isRecord(prevVal) &&
+            Input.isRecord(nextBase[k]) &&
+            Input.isRecord(draftVal)
+        ) {
+            merged[k] = mergeExternalBase(prevVal, nextBase[k]!, draftVal);
+        } else {
+            merged[k] = JSON.parse(JSON.stringify(draftVal)) as JsonValue;
+        }
+    }
+    return merged;
 }
 
 function countDiffKeys(patch: Readonly<Record<string, JsonValue>>): number {
     let count = 0;
     for (const val of Object.values(patch)) {
-        count += Input.isRecord(val) ? countDiffKeys(val) : 1;
+        if (Input.isRecord(val)) {
+            const sub = countDiffKeys(val);
+            count += sub > 0 ? sub : 1;
+        } else {
+            count += 1;
+        }
     }
     return count;
 }
@@ -257,22 +441,18 @@ function getAtPath(
 function isFieldVisibleForProvider(fieldName: string, provider?: string): boolean {
     if (!provider) return true;
     if (INSTANCE_META_KEYS.has(fieldName)) return false;
-    const lower = fieldName.toLowerCase();
-    for (const [owner, prefixes] of Object.entries(PROVIDER_ONLY_FIELDS)) {
-        if (owner === provider) continue;
-        if (prefixes.some((p) => lower === p.toLowerCase() || lower.startsWith(p.toLowerCase()))) {
-            return false;
-        }
-    }
-    return true;
+    const allowed = FIELD_ALLOWED_PROVIDERS[fieldName];
+    return allowed === undefined || allowed.includes(provider);
 }
 
-function isNestedGroup(val: JsonValue | undefined, prop?: SchemaProp): boolean {
-    if (primaryType(prop, val) !== "object") return false;
-    return (
-        Object.keys(prop?.properties ?? {}).length > 0 ||
-        (Input.isRecord(val) && Object.keys(val).length > 0)
-    );
+function isNestedGroup(name: string, val: JsonValue | undefined, prop?: SchemaProp): boolean {
+    const unwrapped = unwrapNullableSchema(prop);
+    if (isStringRecordField(name, unwrapped) || isComplexJsonField(name, unwrapped, val)) {
+        return false;
+    }
+    if (primaryType(unwrapped, val) !== "object") return false;
+    if (Object.keys(unwrapped?.properties ?? {}).length > 0) return true;
+    return unwrapped === undefined && Input.isRecord(val) && Object.keys(val).length > 0;
 }
 
 function countNestedFields(val: JsonValue | undefined, prop?: SchemaProp): number {
@@ -304,8 +484,11 @@ export function ConfigEditorView({
     );
     const [jsonErrors, setJsonErrors] = useState<Readonly<Record<string, string>>>({});
     const [saving, setSaving] = useState(false);
+    const [restartingControl, setRestartingControl] = useState(false);
     const [saveError, setSaveError] = useState<string | undefined>(undefined);
     const [saveNotice, setSaveNotice] = useState<string | undefined>(undefined);
+    const [restartRequired, setRestartRequired] = useState(false);
+    const [extensionConfigDomains, setExtensionConfigDomains] = useState<readonly string[]>([]);
     const [openedSections, setOpenedSections] = useState<ReadonlySet<string>>(() => new Set());
     const syncedPathRef = useRef(configPath);
     const baseRef = useRef<Record<string, JsonValue>>(cloneRecord(effectiveSnapshot));
@@ -318,8 +501,36 @@ export function ConfigEditorView({
     const hasUpdateMethod = hasMethod("update");
     const hasValidateMethod = !embedded && hasMethod("validate");
     const isInstanceConfig = /^\/config\/instances\/[^/]+$/u.test(configPath);
+    const isExtensionConfig = /^\/config\/extensions\/[^/]+$/u.test(configPath);
     const provider =
         isInstanceConfig && typeof draft.provider === "string" ? draft.provider : undefined;
+
+    useEffect(() => {
+        if (embedded || configPath !== "/config/extensions") {
+            setExtensionConfigDomains([]);
+            return;
+        }
+        let active = true;
+        void ctxRef.current
+            .invoke("/config/extensions", "list", {})
+            .then((res) => {
+                if (!active || !Array.isArray(res)) return;
+                const ids = res
+                    .map((entry) =>
+                        Input.isRecord(entry) && typeof entry.id === "string"
+                            ? entry.id
+                            : undefined,
+                    )
+                    .filter((id): id is string => id !== undefined);
+                setExtensionConfigDomains(ids);
+            })
+            .catch(() => {
+                if (active) setExtensionConfigDomains([]);
+            });
+        return () => {
+            active = false;
+        };
+    }, [configPath, embedded]);
 
     const loadEmbeddedSnapshot = useCallback(async () => {
         if (!embedded) return;
@@ -346,13 +557,13 @@ export function ConfigEditorView({
             setJsonErrors({});
             setSaveError(undefined);
             setSaveNotice(undefined);
+            setRestartRequired(false);
             return;
         }
-        const isClean = countDiffKeys(computePatch(baseRef.current, draftRef.current)) === 0;
+        const prevBase = baseRef.current;
+        const merged = mergeExternalBase(prevBase, nextBase, draftRef.current);
         baseRef.current = nextBase;
-        if (isClean) {
-            setDraft(nextBase);
-        }
+        setDraft(merged);
     }, [configPath, effectiveSnapshot]);
 
     useEffect(() => {
@@ -371,7 +582,7 @@ export function ConfigEditorView({
     }, [configPath, hasSchemaMethod]);
 
     const base = useMemo(() => cloneRecord(effectiveSnapshot), [effectiveSnapshot]);
-    const patch = useMemo(() => computePatch(base, draft), [base, draft]);
+    const patch = useMemo(() => computePatch(base, draft, configPath), [base, configPath, draft]);
     const dirtyCount = useMemo(() => countDiffKeys(patch), [patch]);
     const hasJsonErrors = Object.keys(jsonErrors).length > 0;
     useUnsavedChangesGuard(dirtyCount > 0, "Discard unsaved configuration changes?");
@@ -388,10 +599,22 @@ export function ConfigEditorView({
         setSaving(true);
         setSaveError(undefined);
         setSaveNotice(undefined);
+        setRestartRequired(false);
         try {
-            await ctxRef.current.invoke(configPath, "update", patch);
+            const payload = isExtensionConfig ? draftRef.current : patch;
+            const result = await ctxRef.current.invoke(configPath, "update", payload);
             baseRef.current = cloneRecord(draftRef.current);
-            setSaveNotice(`Saved ${dirtyCount} changed field${dirtyCount === 1 ? "" : "s"}.`);
+            const restartNeeded = Input.isRecord(result) && result.restartControlRequired === true;
+            const reloadNeeded = Input.isRecord(result) && result.reloadRequired === true;
+            setRestartRequired(restartNeeded);
+            const suffix = restartNeeded
+                ? " Restart Control to apply listener/network changes."
+                : reloadNeeded
+                  ? " Affected instances will reload to pick up changes."
+                  : "";
+            setSaveNotice(
+                `Saved ${dirtyCount} changed field${dirtyCount === 1 ? "" : "s"}.${suffix}`,
+            );
             if (embedded) await loadEmbeddedSnapshot();
             void domains.config.refresh();
             await ctxRef.current.refresh();
@@ -407,10 +630,25 @@ export function ConfigEditorView({
         embedded,
         hasJsonErrors,
         hasUpdateMethod,
+        isExtensionConfig,
         loadEmbeddedSnapshot,
         patch,
         saving,
     ]);
+
+    const handleRestartControl = useCallback(async () => {
+        setRestartingControl(true);
+        setSaveError(undefined);
+        try {
+            await ctxRef.current.invoke("/control/server", "restart", {});
+            setRestartRequired(false);
+            setSaveNotice("Control server restart requested.");
+        } catch (err) {
+            setSaveError(Errors.message(err));
+        } finally {
+            setRestartingControl(false);
+        }
+    }, []);
 
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
@@ -478,7 +716,7 @@ export function ConfigEditorView({
         const advancedKeys: string[] = [];
         for (const k of [...allTopKeys].sort()) {
             if (GENERIC_ADVANCED_KEYS.has(k.toLowerCase())) advancedKeys.push(k);
-            else if (isNestedGroup(draft[k], schemaProps[k])) secondaryKeys.push(k);
+            else if (isNestedGroup(k, draft[k], schemaProps[k])) secondaryKeys.push(k);
             else primaryKeys.push(k);
         }
         return [
@@ -542,19 +780,33 @@ export function ConfigEditorView({
 
     if (effectiveSnapshot === undefined && Object.keys(draft).length === 0) {
         if (!embedded && ctx.node.header?.kind === "collection") {
-            const children = ctx.node.children.filter((c) => !c.path.endsWith("/events"));
+            const childByPath = new Map<string, string>();
+            for (const child of ctx.node.children) {
+                if (!child.path.endsWith("/events")) {
+                    childByPath.set(child.path, child.name);
+                }
+            }
+            if (configPath === "/config/extensions") {
+                for (const id of extensionConfigDomains) {
+                    const p = `/config/extensions/${id}`;
+                    if (!childByPath.has(p)) childByPath.set(p, id);
+                }
+            }
+            const entries = Array.from(childByPath.entries()).sort((a, b) =>
+                a[1].localeCompare(b[1]),
+            );
             return (
                 <div className="explorer-overview-stack">
-                    {children.length > 0 ? (
+                    {entries.length > 0 ? (
                         <div className="explorer-cap-pills">
-                            {children.map((child) => (
+                            {entries.map(([path, label]) => (
                                 <button
                                     className="explorer-cap-pill"
-                                    key={child.path}
-                                    onClick={() => ctx.navigate(child.path)}
+                                    key={path}
+                                    onClick={() => ctx.navigate(path)}
                                     type="button"
                                 >
-                                    <span>{child.name}</span>
+                                    <span>{label}</span>
                                     <span className="explorer-muted">→</span>
                                 </button>
                             ))}
@@ -620,7 +872,8 @@ export function ConfigEditorView({
         setSaveError(undefined);
         setSaveNotice(undefined);
         try {
-            await ctx.invoke(configPath, "validate", dirtyCount > 0 ? patch : draft);
+            const payload = isExtensionConfig ? draft : dirtyCount > 0 ? patch : draft;
+            await ctx.invoke(configPath, "validate", payload);
             setSaveNotice("Configuration is valid.");
         } catch (err) {
             setSaveError(Errors.message(err));
@@ -638,12 +891,17 @@ export function ConfigEditorView({
         prop: SchemaProp | undefined,
     ) => {
         const fieldKey = fieldPath.join(".");
-        const kind = primaryType(prop, val);
-        const enumVals = prop?.enum;
+        const unwrappedProp = unwrapNullableSchema(prop);
+        const kind = primaryType(unwrappedProp, val);
+        const enumVals = unwrappedProp?.enum;
         const label = humanizeKey(name);
         const isDirty = JSON.stringify(getAtPath(base, fieldPath)) !== JSON.stringify(val);
         const dirtyClass = isDirty ? " is-dirty" : "";
-        const hint = prop?.description ?? FIELD_HINTS[name];
+        const complexJson = isComplexJsonField(name, unwrappedProp, val);
+        const hint =
+            unwrappedProp?.description ??
+            FIELD_HINTS[name] ??
+            (complexJson ? describeComplexSchemaHint(unwrappedProp) : undefined);
         const labelEl = (
             <span className="explorer-config-label">
                 <span className="explorer-config-label-title">{label}</span>
@@ -651,7 +909,7 @@ export function ConfigEditorView({
             </span>
         );
 
-        if (isComputedReadOnlyField(name, prop)) {
+        if (isComputedReadOnlyField(name, unwrappedProp)) {
             return (
                 <div className="explorer-config-field" key={fieldKey}>
                     {labelEl}
@@ -665,11 +923,30 @@ export function ConfigEditorView({
             );
         }
 
+        if (complexJson) {
+            return (
+                <div className={`explorer-config-field wide${dirtyClass}`} key={fieldKey}>
+                    {labelEl}
+                    <JsonFieldInput
+                        ariaLabel={`${label} JSON`}
+                        disabled={readOnly}
+                        error={jsonErrors[fieldKey]}
+                        onChange={(parsed) => {
+                            setFieldJsonError(fieldKey, undefined);
+                            setAtPath(fieldPath, parsed);
+                        }}
+                        onError={(err) => setFieldJsonError(fieldKey, err)}
+                        value={val}
+                    />
+                </div>
+            );
+        }
+
         if (kind === "boolean") {
             return (
                 <div className={`explorer-config-field${dirtyClass}`} key={fieldKey}>
                     {labelEl}
-                    <label className="explorer-config-switch-row">
+                    <label className="explorer-config-switch-row check-field">
                         <input
                             checked={Boolean(val)}
                             disabled={readOnly}
@@ -682,7 +959,7 @@ export function ConfigEditorView({
             );
         }
 
-        if (kind === "array" && isStringArrayField(prop, val)) {
+        if (kind === "array" && isStringArrayField(unwrappedProp, val)) {
             const items = Array.isArray(val) ? val.map(String) : [];
             return (
                 <div
@@ -704,7 +981,7 @@ export function ConfigEditorView({
             );
         }
 
-        if (isStringRecordField(name, prop, val)) {
+        if (isStringRecordField(name, unwrappedProp)) {
             const record: Record<string, string> = {};
             if (Input.isRecord(val)) {
                 for (const [rk, rv] of Object.entries(val)) {
@@ -724,7 +1001,10 @@ export function ConfigEditorView({
         }
 
         return (
-            <label className={`explorer-config-field${dirtyClass}`} key={fieldKey}>
+            <label
+                className={`explorer-config-field${kind === "array" || kind === "object" ? " wide" : ""}${dirtyClass}`}
+                key={fieldKey}
+            >
                 {labelEl}
                 {enumVals && enumVals.length > 0 ? (
                     <select
@@ -753,6 +1033,7 @@ export function ConfigEditorView({
                     />
                 ) : kind === "array" || kind === "object" ? (
                     <JsonFieldInput
+                        ariaLabel={`${label} JSON`}
                         disabled={readOnly}
                         error={jsonErrors[fieldKey]}
                         onChange={(parsed) => {
@@ -788,7 +1069,7 @@ export function ConfigEditorView({
         const scalars: string[] = [];
         const groups: string[] = [];
         for (const name of keys) {
-            if (isNestedGroup(obj[name], props[name])) groups.push(name);
+            if (isNestedGroup(name, obj[name], props[name])) groups.push(name);
             else scalars.push(name);
         }
         return (
@@ -927,6 +1208,22 @@ export function ConfigEditorView({
                     {saveNotice}
                 </div>
             ) : null}
+            {restartRequired ? (
+                <div className="explorer-banner warn explorer-banner-row" role="status">
+                    <span>
+                        Control server restart is required for these configuration changes to take
+                        effect.
+                    </span>
+                    <InlineConfirmButton
+                        busyLabel="Restarting…"
+                        confirmLabel="Confirm Restart"
+                        disabled={restartingControl || Boolean(ctx.disabled)}
+                        isBusy={restartingControl}
+                        label="Restart Control"
+                        onConfirm={() => void handleRestartControl()}
+                    />
+                </div>
+            ) : null}
             {categorizedSections.length > 1 ? (
                 <div aria-label="Config sections" className="explorer-config-jump-bar">
                     {categorizedSections.map(({ def }) => (
@@ -939,7 +1236,7 @@ export function ConfigEditorView({
                                 }
                                 document
                                     .getElementById(`cfg-sec-${def.id}`)
-                                    ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                                    ?.scrollIntoView?.({ behavior: "smooth", block: "start" });
                             }}
                             type="button"
                         >
@@ -1184,25 +1481,29 @@ function KeyValueFieldInput({
 }
 
 function JsonFieldInput({
+    ariaLabel,
     disabled,
     error,
     onChange,
     onError,
     value,
 }: {
+    ariaLabel?: string;
     disabled: boolean;
     error?: string;
     onChange(val: JsonValue): void;
     onError(err?: string): void;
     value: JsonValue | undefined;
 }) {
-    const [text, setText] = useState(() => JSON.stringify(value ?? null, null, 2));
+    const serialized = JSON.stringify(value ?? null, null, 2);
+    const [text, setText] = useState(serialized);
     useEffect(() => {
-        setText(JSON.stringify(value ?? null, null, 2));
-    }, [value]);
+        setText(serialized);
+    }, [serialized]);
     return (
         <div className="explorer-json-field">
             <textarea
+                aria-label={ariaLabel}
                 className="explorer-try-textarea"
                 disabled={disabled}
                 onChange={(e) => {
@@ -1214,11 +1515,133 @@ function JsonFieldInput({
                         onError(Errors.message(err));
                     }
                 }}
-                rows={Math.min(6, Math.max(2, text.split("\n").length))}
+                rows={Math.min(8, Math.max(3, text.split("\n").length))}
                 spellCheck={false}
                 value={text}
             />
             {error ? <span className="explorer-field-err">{error}</span> : null}
+        </div>
+    );
+}
+
+const DEFAULT_CONFIG_SECTIONS = [
+    {
+        description: "Core control defaults and log level.",
+        path: "/config/control",
+        title: "Control",
+    },
+    {
+        description: "MCP HTTP listener, OAuth approval mode, and output budget.",
+        path: "/config/mcp",
+        title: "MCP",
+    },
+    {
+        description: "Web UI listener, public URL, and authentication.",
+        path: "/config/web",
+        title: "Web",
+    },
+    {
+        description: "Unified/legacy listeners, direct transport, and ICE settings.",
+        path: "/config/network",
+        title: "Network",
+    },
+    {
+        description: "Per-instance runtime, security, and provider settings.",
+        path: "/config/instances",
+        title: "Instances",
+    },
+    {
+        description: "Extension configuration domains.",
+        path: "/config/extensions",
+        title: "Extensions",
+    },
+] as const;
+
+export function ConfigRootView({ ctx }: { ctx: ExplorerNodeContext }) {
+    const domains = useWebDomains();
+    const [reloading, setReloading] = useState(false);
+    const [notice, setNotice] = useState<string | undefined>(undefined);
+    const [error, setError] = useState<string | undefined>(undefined);
+    const canReload = Boolean(ctx.detail?.methods.some((m) => m.name === "reload" && m.allowed));
+
+    const handleReload = async () => {
+        setReloading(true);
+        setError(undefined);
+        setNotice(undefined);
+        try {
+            await ctx.invoke("/config", "reload", {});
+            setNotice("Reloaded configuration from disk.");
+            void domains.config.refresh();
+            await ctx.refresh();
+        } catch (err) {
+            setError(Errors.message(err));
+        } finally {
+            setReloading(false);
+        }
+    };
+
+    const childPaths = new Set(ctx.node.children.map((c) => c.path));
+    const extraChildren = ctx.node.children.filter(
+        (c) =>
+            !c.path.endsWith("/events") &&
+            !DEFAULT_CONFIG_SECTIONS.some((sec) => sec.path === c.path),
+    );
+
+    return (
+        <div className="explorer-overview-stack">
+            <div className="explorer-action-bar">
+                {canReload ? (
+                    <button
+                        className="explorer-btn primary"
+                        disabled={reloading || Boolean(ctx.disabled)}
+                        onClick={() => void handleReload()}
+                        type="button"
+                    >
+                        {reloading ? "Reloading…" : "Reload from disk"}
+                    </button>
+                ) : null}
+            </div>
+            {error ? (
+                <div className="explorer-banner deny" role="alert">
+                    {error}
+                </div>
+            ) : null}
+            {notice ? (
+                <div className="explorer-banner allow" role="status">
+                    {notice}
+                </div>
+            ) : null}
+            <section className="explorer-flat-section">
+                <h3 className="explorer-section-heading">Configuration Sections</h3>
+                <div className="explorer-cap-pills">
+                    {DEFAULT_CONFIG_SECTIONS.map((sec) => (
+                        <button
+                            className="explorer-cap-pill"
+                            key={sec.path}
+                            onClick={() => ctx.navigate(sec.path)}
+                            title={sec.description}
+                            type="button"
+                        >
+                            <span>{sec.title}</span>
+                            {childPaths.has(sec.path) ? null : (
+                                <span className="explorer-muted">·</span>
+                            )}
+                            <span className="explorer-muted">→</span>
+                        </button>
+                    ))}
+                    {extraChildren.map((child) => (
+                        <button
+                            className="explorer-cap-pill"
+                            key={child.path}
+                            onClick={() => ctx.navigate(child.path)}
+                            type="button"
+                        >
+                            <span>{child.name}</span>
+                            <span className="explorer-muted">→</span>
+                        </button>
+                    ))}
+                </div>
+            </section>
         </div>
     );
 }

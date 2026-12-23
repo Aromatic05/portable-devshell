@@ -41,7 +41,7 @@ import {
     useRpcQuery,
 } from "../shell/Primitives.js";
 import { StreamPanel } from "../shell/StreamPanel.js";
-import { ConfigEditorView } from "./ConfigEditor.js";
+import { ConfigEditorView, ConfigRootView } from "./ConfigEditor.js";
 import {
     AccessEndpointsView,
     ContextsListView,
@@ -1493,6 +1493,10 @@ const RENDERER_REGISTRY: readonly RegisteredRenderer[] = [
     {
         match: (node) => node.path === "/debug/runtime",
         render: (ctx) => <DebugRuntimeView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/config",
+        render: (ctx) => <ConfigRootView ctx={ctx} />,
     },
     {
         match: (node) =>
