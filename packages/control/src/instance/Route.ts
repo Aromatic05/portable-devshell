@@ -8,6 +8,7 @@ import type {
     WorkspaceEnvTarget,
 } from "@portable-devshell/shared";
 import {
+    listDisabledInstanceExtensions,
     asInstanceName,
     controlErrorCodes,
     createRemoteError,
@@ -22,7 +23,7 @@ import {
 } from "@portable-devshell/shared";
 import { attachObjectChangeStream, isOwnerPrincipal } from "../object/Public.js";
 import type { Principal } from "../object/Api.js";
-import { validateDelegatedInstanceSecurity } from "./Access.js";
+import { validateDelegatedInstanceSecurity, validateDelegatedInstanceUpdate } from "./Access.js";
 
 import type { InstanceConfigControlObjectOptions } from "./Api.js";
 
@@ -113,13 +114,36 @@ export function createInstanceConfigControlObject(
                 retryable: false,
             });
         }
-        if (
-            op === "update" &&
-            Input.isRecord(input) &&
-            Input.isRecord(input.patch) &&
-            "security" in input.patch
-        ) {
-            checkSecurity(input.patch.security);
+        if (op === "update" && Input.isRecord(input) && "patch" in input) {
+            const configured = options.configuredInstances?.() ?? [];
+            const entryConfig = configured.find((item) => item.name === entry.name);
+            const targetConfig = configured.find((item) => item.name === targetName);
+            const entryDisabledExtensions = [
+                ...listDisabledInstanceExtensions(entryConfig?.extensions),
+                ...(options.registry.get(entry.name)?.config.disabledExtensions ?? []),
+            ];
+            const targetDisabledExtensions = [
+                ...listDisabledInstanceExtensions(targetConfig?.extensions),
+                ...(options.registry.get(targetName)?.config.disabledExtensions ?? []),
+            ];
+            const violation = validateDelegatedInstanceUpdate(input.patch, {
+                entryDisabledExtensions,
+                entryInstance: entry.name,
+                policy,
+                ...(targetConfig === undefined ? {} : { targetConfig }),
+                targetDisabledExtensions,
+            });
+            if (violation) {
+                throw createRemoteError({
+                    code:
+                        violation.code === "invalidTarget"
+                            ? controlErrorCodes.invalidTarget
+                            : controlErrorCodes.ownerAccessDenied,
+                    details: { field: violation.field, operation: `instances.${op}` },
+                    message: violation.message,
+                    retryable: false,
+                });
+            }
         }
     };
 
@@ -283,9 +307,9 @@ export function createInstanceConfigControlObject(
                     )) as never,
             ),
         },
-        subscribe: (stream, request) => {
+        subscribe: (stream, request, context) => {
             const fromRevision = Input.revision(request.payload, "instance.subscribe");
-            attachObjectChangeStream(
+            return attachObjectChangeStream(
                 stream,
                 options.objectRegistry,
                 fromRevision,
@@ -296,6 +320,7 @@ export function createInstanceConfigControlObject(
                     kind: change.detail === "config" ? "config" : "registry",
                     revision: change.revision,
                 }),
+                context.signal,
             );
         },
     });

@@ -106,6 +106,7 @@ export const secretCapability = defineCapabilityObject({
             mutating: true,
             name: "set",
             summary: "Store a context-scoped or persistent secret from file, SSH, or stdin.",
+            visibility: "context",
         },
         {
             cli: { hidden: true },
@@ -116,6 +117,7 @@ export const secretCapability = defineCapabilityObject({
             name: "setFromFile",
             summary:
                 "Read a secret file from a managed instance or SSH host into the current context.",
+            visibility: "context",
         },
         {
             cli: {
@@ -129,6 +131,7 @@ export const secretCapability = defineCapabilityObject({
             name: "put",
             summary:
                 "Write a context-scoped secret to a managed instance or SSH host with 0600 permissions.",
+            visibility: "context",
         },
         {
             cli: { hidden: true },
@@ -138,6 +141,7 @@ export const secretCapability = defineCapabilityObject({
             name: "putToFile",
             summary:
                 "Write a context-scoped secret to a managed instance or SSH host with 0600 permissions.",
+            visibility: "context",
         },
         {
             cli: { aliases: ["ls"], flagNames: { ctxId: "ctx" }, optionalInstance: true },
@@ -147,6 +151,7 @@ export const secretCapability = defineCapabilityObject({
             name: "list",
             summary:
                 "List secret metadata in the current context or persistent vault without returning values.",
+            visibility: "context",
         },
         {
             cli: {
@@ -161,6 +166,7 @@ export const secretCapability = defineCapabilityObject({
             mutating: true,
             name: "delete",
             summary: "Delete a secret from the current context or persistent vault.",
+            visibility: "context",
         },
         {
             audiences: ["native"],
@@ -415,9 +421,18 @@ function assertOwner(ctx: CodeObjectInvocationContext, label: string): void {
     }
 }
 
+function isStatelessContextId(value: string): boolean {
+    const normalized = value.trim().toLowerCase();
+    return normalized === "stateless" || normalized.startsWith("stateless-");
+}
+
 function resolveContextId(ctx: CodeObjectInvocationContext, explicitCtx?: string): string {
     if (ctx.audience === "model") {
-        if (typeof ctx.ctxId !== "string" || ctx.ctxId.length === 0) {
+        if (
+            typeof ctx.ctxId !== "string" ||
+            ctx.ctxId.length === 0 ||
+            isStatelessContextId(ctx.ctxId)
+        ) {
             throw new Error(
                 "secret.contextRequired: Context-scoped secret operations require an active ctxId (unavailable in /stateless mode).",
             );
@@ -428,7 +443,7 @@ function resolveContextId(ctx: CodeObjectInvocationContext, explicitCtx?: string
     }
     assertOwner(ctx, "Secret command");
     const ctxId = explicitCtx ?? ctx.ctxId;
-    if (!ctxId)
+    if (!ctxId || isStatelessContextId(ctxId))
         throw new Error(
             "secret.contextRequired: Context-scoped secret operations require --ctx <ctxId> or an active ctxId.",
         );

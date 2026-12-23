@@ -15,6 +15,7 @@ import type { ControlWebSessionService } from "./Session.js";
 const STATE_COOKIE_NAME = "devshell_web_oauth_state";
 const STATE_TTL_MS = 10 * 60 * 1_000;
 const STATE_TTL_SECONDS = Math.floor(STATE_TTL_MS / 1_000);
+const MAX_PENDING_STATES = 256;
 
 interface ControlWebOAuthFlowOptions {
     basePath: string;
@@ -156,6 +157,11 @@ export class ControlWebOAuthFlow {
         for (const [pendingState, pending] of this.#pending) {
             if (pending.createdAt + STATE_TTL_MS <= now) this.#pending.delete(pendingState);
         }
+        while (this.#pending.size >= MAX_PENDING_STATES) {
+            const oldest = this.#pending.keys().next().value as string | undefined;
+            if (oldest === undefined) break;
+            this.#pending.delete(oldest);
+        }
         this.#pending.set(state, {
             createdAt: now,
             ...(returnTo === undefined ? {} : { returnTo }),
@@ -193,6 +199,10 @@ export class ControlWebOAuthFlow {
             return;
         }
         this.#pending.delete(state);
+        if (pending.createdAt + STATE_TTL_MS <= this.#now()) {
+            writeLoginError(response, 400, this.#basePath);
+            return;
+        }
 
         const endpoints = await this.#discover();
         const tokenResponse = await fetch(endpoints.tokenEndpoint, {

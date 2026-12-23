@@ -121,7 +121,7 @@ export function createExtensionControlObject(
                     )) as unknown as JsonValue,
             ),
         },
-        subscribe: (stream, request) => {
+        subscribe: (stream, request, context) => {
             const value = readRecord(request.payload, "extension.subscribe");
             assertOnlyKeys(value, ["fromRevision"], "extension.subscribe");
             if (
@@ -130,7 +130,7 @@ export function createExtensionControlObject(
                 value.fromRevision < 0
             )
                 throw invalid("extension.subscribe requires a non-negative integer fromRevision.");
-            attachObjectChangeStream(
+            return attachObjectChangeStream(
                 stream,
                 revisioned().objectRegistry,
                 value.fromRevision,
@@ -142,6 +142,7 @@ export function createExtensionControlObject(
                     extensionIds: (change.detail as { extensionIds: JsonValue[] }).extensionIds,
                     revision: change.revision,
                 }),
+                context.signal,
             );
         },
     });

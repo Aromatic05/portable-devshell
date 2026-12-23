@@ -160,7 +160,7 @@ export class ObjectDispatcher {
             (m) => this.#evaluateMethod(principal, handle, m.name).allowed,
         );
         const isRootOwner =
-            principal.actor.kind === "owner" && principal.effectiveSpace.kind === "root";
+            hasOwnerRootAuthority(principal.actor) && principal.effectiveSpace.kind === "root";
         const callableVisible =
             definition.callable === true &&
             !handle.disabledMaintenanceFacet &&
@@ -562,7 +562,7 @@ export class ObjectDispatcher {
         method: ObjectMethodDescriptor,
     ): string | undefined {
         const isRootOwner =
-            principal.actor.kind === "owner" && principal.effectiveSpace.kind === "root";
+            hasOwnerRootAuthority(principal.actor) && principal.effectiveSpace.kind === "root";
         if (method.audiences && !method.audiences.includes(isRootOwner ? "native" : "model")) {
             return `Method "${method.name}" is unavailable to this audience.`;
         }

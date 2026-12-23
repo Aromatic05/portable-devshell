@@ -9,6 +9,7 @@ import {
     LocalChannel,
     createArtifactTransport,
     createConfigTransport,
+    createObjectClient,
     createProcessTransport,
     createServerTransport,
     normalizeConfigDraft,
@@ -134,8 +135,16 @@ test(
         const before = (await artifacts.snapshot()).shares.find(
             (entry) => entry.shareId === share.shareId,
         );
-        assert.equal(before?.url, share.url);
-        const downloadedBefore = await fetch(before.url, { signal: AbortSignal.timeout(5_000) });
+        assert.equal(before?.url, "[redacted]");
+        const beforeShare = (await createObjectClient(endpoint).invoke(
+            "/extensions/artifact",
+            "shareUrl",
+            { shareId: share.shareId },
+        )) as { shareId: string; url: string };
+        assert.equal(beforeShare.url, share.url);
+        const downloadedBefore = await fetch(beforeShare.url, {
+            signal: AbortSignal.timeout(5_000),
+        });
         assert.equal(downloadedBefore.status, 200);
         assert.equal(await downloadedBefore.text(), content);
         const createdBeforeRestart = await artifacts.createShare(instance, source);
@@ -161,9 +170,15 @@ test(
         const after = (await restarted.snapshot()).shares.find(
             (entry) => entry.shareId === share.shareId,
         );
-        assert.equal(after?.url, `${newBase}/artifacts/share/${token}`);
-        assert.equal(after.downloadCount, 1);
-        const downloadedAfter = await fetch(after.url, { signal: AbortSignal.timeout(5_000) });
+        assert.equal(after?.url, "[redacted]");
+        assert.equal(after?.downloadCount, 1);
+        const afterShare = (await createObjectClient(endpoint).invoke(
+            "/extensions/artifact",
+            "shareUrl",
+            { shareId: share.shareId },
+        )) as { shareId: string; url: string };
+        assert.equal(afterShare.url, `${newBase}/artifacts/share/${token}`);
+        const downloadedAfter = await fetch(afterShare.url, { signal: AbortSignal.timeout(5_000) });
         assert.equal(downloadedAfter.status, 200);
         assert.equal(await downloadedAfter.text(), content);
         await assert.rejects(fetch(share.url, { signal: AbortSignal.timeout(5_000) }));

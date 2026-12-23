@@ -790,6 +790,175 @@ test("Extension Web gateway owns 404/502/503 semantics without leaking host or u
     }
 });
 
+test("Extension Web gateway enforces same-origin verification on HTTP and WebSocket proxy", async (t) => {
+    let upstreamRequests = 0;
+    const upstreamServer = createServer((request, response) => {
+        upstreamRequests += 1;
+        response.statusCode = 200;
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify({ method: request.method, ok: true }));
+    });
+    const upstreamWebSockets = new WebSocketServer({ server: upstreamServer });
+    upstreamWebSockets.on("connection", (socket) => {
+        socket.on("message", (message) => socket.send(`echo:${message.toString()}`));
+    });
+    await new Promise<void>((resolve, reject) => {
+        upstreamServer.once("error", reject);
+        upstreamServer.listen(0, "127.0.0.1", resolve);
+    });
+    t.after(async () => {
+        upstreamWebSockets.close();
+        await new Promise<void>((resolve, reject) =>
+            upstreamServer.close((error) => (error ? reject(error) : resolve())),
+        );
+    });
+    const upstreamAddress = upstreamServer.address();
+    assert.ok(typeof upstreamAddress === "object" && upstreamAddress !== null);
+    const upstream = new URL(`http://127.0.0.1:${upstreamAddress.port}/`);
+
+    const extensions = {
+        listDeclarations: () => [{ extensionId: "example", generation: "g1", id: "example" }],
+        acquireRegistration: () => ({
+            extensionId: "example",
+            lease: { generation: "g1", release() {} },
+            registration: {
+                binding: { source: { kind: "endpoint" as const, resolve: () => upstream } },
+                declaration: { id: "example", title: "Example" },
+                id: "example",
+                pointId: "web.applications",
+            },
+        }),
+    };
+    const http = new HttpHost({ listenHost: "127.0.0.1", listenPort: 0 });
+    const sessions = new ControlWebSessionService({
+        auth: { mode: "none" },
+        basePath: "/web",
+    });
+    const removeSessions = sessions.install(http);
+    const removeGateway = new ExtensionWebGateway({
+        basePath: "/web/extensions",
+        extensions: extensions as never,
+        loginPath: "/web/",
+    }).install(http, sessions);
+    await http.start();
+    t.after(async () => {
+        removeGateway();
+        removeSessions();
+        await http.stop();
+    });
+
+    const address = http.address;
+    assert.ok(typeof address === "object" && address !== null);
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const sessionResponse = await fetch(`${baseUrl}/web/session`, { method: "POST" });
+    const cookie = sessionCookie(sessionResponse.headers.get("set-cookie"));
+
+    // Cross-port HTTP POST rejected with 403
+    const crossPortPost = await fetch(`${baseUrl}/web/extensions/example/api/new`, {
+        headers: {
+            cookie,
+            origin: "http://127.0.0.1:3000",
+            "sec-fetch-site": "same-site",
+        },
+        method: "POST",
+    });
+    assert.equal(crossPortPost.status, 403);
+
+    // Sibling-subdomain HTTP POST rejected with 403
+    const siblingPost = await fetch(`${baseUrl}/web/extensions/example/api/new`, {
+        headers: {
+            cookie,
+            host: "control.example.com",
+            origin: "https://evil.example.com",
+            "sec-fetch-site": "same-site",
+        },
+        method: "POST",
+    });
+    assert.equal(siblingPost.status, 403);
+
+    // Missing Origin + cross-site Sec-Fetch-Site POST rejected with 403
+    const crossSiteNoOrigin = await fetch(`${baseUrl}/web/extensions/example/api/new`, {
+        headers: {
+            cookie,
+            "sec-fetch-site": "cross-site",
+        },
+        method: "POST",
+    });
+    assert.equal(crossSiteNoOrigin.status, 403);
+
+    // Missing Origin and Sec-Fetch-Site on state-changing POST rejected with 403
+    const missingOriginPost = await fetch(`${baseUrl}/web/extensions/example/api/new`, {
+        headers: { cookie },
+        method: "POST",
+    });
+    assert.equal(missingOriginPost.status, 403);
+
+    // Cross-origin GET with explicit mismatched Origin rejected with 403
+    const crossOriginGet = await fetch(`${baseUrl}/web/extensions/example/api/info`, {
+        headers: {
+            cookie,
+            origin: "http://127.0.0.1:3000",
+        },
+    });
+    assert.equal(crossOriginGet.status, 403);
+    assert.equal(upstreamRequests, 0);
+
+    // Normal browser GET navigation (no Origin, cross-site) still allowed
+    const navGet = await fetch(`${baseUrl}/web/extensions/example/page`, {
+        headers: {
+            cookie,
+            "sec-fetch-site": "cross-site",
+        },
+    });
+    assert.equal(navGet.status, 200);
+
+    // Same-origin HTTP POST accepted
+    const sameOriginPost = await fetch(`${baseUrl}/web/extensions/example/api/new`, {
+        headers: {
+            cookie,
+            origin: baseUrl,
+            "sec-fetch-site": "same-origin",
+        },
+        method: "POST",
+    });
+    assert.equal(sameOriginPost.status, 200);
+    assert.deepEqual(await sameOriginPost.json(), { method: "POST", ok: true });
+
+    // Cross-port WebSocket upgrade rejected with 403
+    const crossPortWs = await requestUpgradeFailure(
+        `${baseUrl}/web/extensions/example/socket`,
+        cookie,
+        { origin: "http://127.0.0.1:3000" },
+    );
+    assert.equal(crossPortWs.statusCode, 403);
+    assert.equal(crossPortWs.body, "Forbidden\n");
+
+    // Sibling-subdomain WebSocket upgrade rejected with 403
+    const siblingWs = await requestUpgradeFailure(
+        `${baseUrl}/web/extensions/example/socket`,
+        cookie,
+        { host: "control.example.com", origin: "https://evil.example.com" },
+    );
+    assert.equal(siblingWs.statusCode, 403);
+
+    // Same-origin WebSocket upgrade accepted
+    const sameOriginWs = new WebSocket(
+        `ws://127.0.0.1:${address.port}/web/extensions/example/socket`,
+        {
+            headers: {
+                cookie,
+                origin: baseUrl,
+            },
+        },
+    );
+    await new Promise<void>((resolve, reject) => {
+        sameOriginWs.once("error", reject);
+        sameOriginWs.once("open", resolve);
+    });
+    assert.equal(await echoMessage(sameOriginWs, "ok"), "echo:ok");
+    sameOriginWs.terminate();
+});
+
 function sessionCookie(setCookie: string | null): string {
     assert.ok(setCookie !== null);
     return setCookie.split(";", 1)[0]!;
@@ -836,6 +1005,7 @@ async function unusedLoopbackUrl(): Promise<URL> {
 async function requestUpgradeFailure(
     url: string,
     cookie: string,
+    extraHeaders: Record<string, string> = {},
 ): Promise<{ body: string; statusCode: number }> {
     return await new Promise((resolve, reject) => {
         const request = httpRequest(url, {
@@ -843,6 +1013,7 @@ async function requestUpgradeFailure(
                 connection: "Upgrade",
                 cookie,
                 upgrade: "websocket",
+                ...extraHeaders,
             },
         });
         request.once("upgrade", (_response, socket) => {

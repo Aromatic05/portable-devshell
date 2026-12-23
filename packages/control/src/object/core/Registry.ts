@@ -78,6 +78,7 @@ export class ObjectRegistry {
     readonly #locks = new KeyedMutex();
     readonly #retired = new Set<string>();
     readonly #secretNodesByContext = new Map<string, Set<string>>();
+    readonly #secretOwnerByPath = new Map<string, string>();
     readonly #secretPaths = new Set<string>();
     readonly #stateDisposers = new Map<string, () => void>();
     readonly #stateWatchers = new Map<string, Set<(revision: number) => void>>();
@@ -124,6 +125,7 @@ export class ObjectRegistry {
         this.#states.clear();
         this.#secretPaths.clear();
         this.#secretNodesByContext.clear();
+        this.#secretOwnerByPath.clear();
         this.#stateWatchers.clear();
         this.#controlObjects.clear();
         this.#contextsById.clear();
@@ -335,6 +337,7 @@ export class ObjectRegistry {
                         .set(options.ownerCtxId, new Set())
                         .get(options.ownerCtxId)!;
                 owned.add(path);
+                this.#secretOwnerByPath.set(path, options.ownerCtxId);
             }
         }
         if (options.onDispose) this.#stateDisposers.set(path, options.onDispose);
@@ -434,6 +437,15 @@ export class ObjectRegistry {
         const existing = this.#controlObjects.get(objectId);
         if (existing === undefined) return false;
         const wasSecret = this.#secretPaths.delete(objectId);
+        const secretOwnerCtxId = this.#secretOwnerByPath.get(objectId);
+        if (secretOwnerCtxId !== undefined) {
+            this.#secretOwnerByPath.delete(objectId);
+            const ownedSecrets = this.#secretNodesByContext.get(secretOwnerCtxId);
+            if (ownedSecrets !== undefined) {
+                ownedSecrets.delete(objectId);
+                if (ownedSecrets.size === 0) this.#secretNodesByContext.delete(secretOwnerCtxId);
+            }
+        }
         const disposer = this.#stateDisposers.get(objectId);
         this.#stateDisposers.delete(objectId);
         if (disposer)

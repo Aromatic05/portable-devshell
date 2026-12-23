@@ -113,20 +113,25 @@ test("all four Control subscriptions end remote streams after send failure", asy
             onClose: () => () => undefined,
             onCancel: () => () => undefined,
         } as unknown as MessageStream;
-        await handle(
-            stream,
-            {
-                id: "test",
-                name: "subscribe",
-                payload: { fromRevision: 1 },
-            } as never,
-            { subject: { id: "local", kind: "local-owner" } } as never,
-        );
+        let settled = false;
+        const pending = Promise.resolve(
+            handle(
+                stream,
+                {
+                    id: "test",
+                    name: "subscribe",
+                    payload: { fromRevision: 1 },
+                } as never,
+                { subject: { id: "local", kind: "local-owner" } } as never,
+            ),
+        ).then(() => {
+            settled = true;
+        });
         await tick();
+        assert.equal(settled, false, `${scenario.name}: subscription should stay open`);
         failSend = true;
         publish();
-        await tick();
-        await tick();
+        await pending;
         assert.equal(closed, 1, `${scenario.name}: remote close missing`);
         failSend = false;
         const afterFailure = sent;

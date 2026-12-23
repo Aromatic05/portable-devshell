@@ -4,6 +4,7 @@ import { WebFetchCache } from "./Cache.mjs";
 import { runFetch, runStageRenderedHtml } from "./Fetch.mjs";
 import { SearchCircuitBreaker, runSearch } from "./Search.mjs";
 import { runRepo } from "./Repo.mjs";
+import { assertSafeUrl } from "./Ssrf.mjs";
 
 const workDir = process.argv[2];
 if (!workDir) throw new Error("Web helper working directory is required.");
@@ -43,8 +44,16 @@ async function dispatch({ id, op, args }) {
                     node: process.version,
                     platform: process.platform,
                     arch: process.arch,
-                    capabilities: ["fetch", "search", "repo", "stage-rendered-html"],
+                    capabilities: ["check-url", "fetch", "search", "repo", "stage-rendered-html"],
                 };
+                break;
+            case "check-url":
+                await assertSafeUrl(args?.url, {
+                    allowPrivateHosts: Array.isArray(args?.allowPrivateHosts)
+                        ? args.allowPrivateHosts
+                        : [],
+                });
+                result = { ok: true };
                 break;
             case "fetch":
                 result = await runFetch(workDir, cache, args, { signal: controller.signal });

@@ -5,7 +5,12 @@ import { parse as parseToml } from "smol-toml";
 
 import {
     Input,
+    normalizeConfigInstanceDraft,
+    parseConfigInstanceDraft,
     parseWorkspaceEnvDocument,
+    toConfigInstanceDraft,
+    type JsonValue,
+    type ReverseMigrationDirective,
     type WorkspaceEnvDocument,
 } from "@portable-devshell/shared";
 
@@ -36,10 +41,14 @@ export async function migrateLegacyControlState(
     registry: ObjectRegistry,
 ): Promise<void> {
     await migrateReverseCredentials(join(controlHomeDir, "reverse"), registry);
+    await migrateReverseInvites(join(controlHomeDir, "reverse", "invites"), registry);
+    await migrateReverseMigration(join(controlHomeDir, "reverse", "migration.json"), registry);
     await migrateExtensionRegistry(join(controlHomeDir, "extensions", "registry.json"), registry);
+    await migrateExtensionConfigs(join(controlHomeDir, "extensions", "state"), registry);
     await migrateArtifactRecords(join(controlHomeDir, "artifacts"), registry);
     await migrateContexts(join(controlHomeDir, "contexts.json"), registry);
     await migrateWorkspaceEnvs(join(controlHomeDir, "environments"), registry);
+    await migrateCleanupDebt(join(controlHomeDir, "lifecycle-cleanup.json"), registry);
 }
 
 async function migrateReverseCredentials(
@@ -290,6 +299,149 @@ async function migrateWorkspaceEnvs(
     removeFiles(files);
 }
 
+async function migrateReverseInvites(invitesDir: string, registry: ObjectRegistry): Promise<void> {
+    const entries = readDirOrEmpty(invitesDir);
+    const records: Record<string, Record<string, JsonValue>> = {};
+    const files: string[] = [];
+    for (const name of entries) {
+        if (!name.endsWith(".json")) continue;
+        const filePath = join(invitesDir, name);
+        try {
+            const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
+            if (isReverseInviteRecord(parsed)) {
+                records[parsed.inviteId] = parsed;
+                files.push(filePath);
+            }
+        } catch {
+            // Skip malformed legacy invite files.
+        }
+    }
+    if (files.length === 0) return;
+    const state = openRegistryState<Record<string, Record<string, JsonValue>>>(
+        registry,
+        "/network/reverse/invites",
+        "network.reverse.invites",
+        {},
+    );
+    await state.update((current) => {
+        let changed = false;
+        const next = { ...current };
+        for (const [inviteId, record] of Object.entries(records)) {
+            if (!(inviteId in next)) {
+                next[inviteId] = record;
+                changed = true;
+            }
+        }
+        return changed ? next : current;
+    });
+    removeFiles(files);
+}
+
+async function migrateReverseMigration(
+    migrationFile: string,
+    registry: ObjectRegistry,
+): Promise<void> {
+    if (!existsSync(migrationFile)) return;
+    let directive: ReverseMigrationDirective | undefined;
+    try {
+        const parsed = JSON.parse(readFileSync(migrationFile, "utf8")) as unknown;
+        if (
+            Input.isRecord(parsed) &&
+            parsed.version === 1 &&
+            isReverseMigrationDirective(parsed.directive)
+        ) {
+            directive = parsed.directive;
+        } else if (isReverseMigrationDirective(parsed)) {
+            directive = parsed;
+        }
+    } catch {
+        return;
+    }
+    if (directive === undefined) return;
+    const state = openRegistryState<ReverseMigrationDirective | null>(
+        registry,
+        "/network/reverse/migration",
+        "network.reverse.migration",
+        null,
+    );
+    await state.update((current) => (current === null ? directive : current));
+    removeFiles([migrationFile]);
+}
+
+async function migrateExtensionConfigs(
+    stateRootDir: string,
+    registry: ObjectRegistry,
+): Promise<void> {
+    for (const id of readDirOrEmpty(stateRootDir)) {
+        if (!/^[a-z][a-z0-9-]*$/u.test(id)) continue;
+        const configFile = join(stateRootDir, id, "config.json");
+        if (!existsSync(configFile)) continue;
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(readFileSync(configFile, "utf8")) as unknown;
+        } catch {
+            continue;
+        }
+        if (!Input.isRecord(parsed)) continue;
+        const legacy = parsed as Readonly<Record<string, JsonValue>>;
+        const state = openRegistryState<Readonly<Record<string, JsonValue>> | null>(
+            registry,
+            `/config/extensions/${id}`,
+            "config.extension",
+            null,
+        );
+        await state.update((current) => {
+            if (current === null) return legacy;
+            if (isEmptyExtensionConfig(current) && !isEmptyExtensionConfig(legacy)) {
+                return legacy;
+            }
+            return current;
+        });
+        removeFiles([configFile]);
+    }
+}
+
+async function migrateCleanupDebt(debtFile: string, registry: ObjectRegistry): Promise<void> {
+    if (!existsSync(debtFile)) return;
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(readFileSync(debtFile, "utf8")) as unknown;
+    } catch {
+        return;
+    }
+    if (!Array.isArray(parsed)) return;
+    const records: Record<string, Record<string, JsonValue>> = {};
+    let invalidEntries = 0;
+    for (const item of parsed) {
+        const normalized = parseLegacyCleanupDebtRecord(item);
+        if (normalized !== undefined) {
+            records[normalized.generationId] = normalized.record;
+        } else {
+            invalidEntries += 1;
+        }
+    }
+    if (Object.keys(records).length > 0) {
+        const state = openRegistryState<Record<string, Record<string, JsonValue>>>(
+            registry,
+            "/instances/cleanup-debt",
+            "instances.cleanupDebt",
+            {},
+        );
+        await state.update((current) => {
+            let changed = false;
+            const next = { ...current };
+            for (const [generationId, record] of Object.entries(records)) {
+                if (!(generationId in next)) {
+                    next[generationId] = record;
+                    changed = true;
+                }
+            }
+            return changed ? next : current;
+        });
+    }
+    if (invalidEntries === 0) removeFiles([debtFile]);
+}
+
 function isReverseCredentialRecord(value: unknown): value is ReverseCredentialRecord {
     return (
         Input.isRecord(value) &&
@@ -300,6 +452,107 @@ function isReverseCredentialRecord(value: unknown): value is ReverseCredentialRe
             value.enrollmentState === "enrolled" ||
             value.enrollmentState === "revoked")
     );
+}
+
+function isReverseInviteRecord(
+    value: unknown,
+): value is Record<string, JsonValue> & { inviteId: string } {
+    return (
+        Input.isRecord(value) &&
+        value.version === 1 &&
+        typeof value.inviteId === "string" &&
+        value.inviteId.length > 0 &&
+        typeof value.codeHash === "string" &&
+        value.codeHash.length > 0 &&
+        Array.isArray(value.enrolledInstances)
+    );
+}
+
+function isReverseMigrationDirective(value: unknown): value is ReverseMigrationDirective {
+    return (
+        Input.isRecord(value) &&
+        typeof value.migrationId === "string" &&
+        value.migrationId.length > 0 &&
+        typeof value.controllerUrl === "string" &&
+        value.controllerUrl.length > 0
+    );
+}
+
+function isEmptyExtensionConfig(value: unknown): boolean {
+    if (value === null || value === undefined || value === "") return true;
+    if (Array.isArray(value)) return value.length === 0;
+    if (Input.isRecord(value)) return Object.values(value).every(isEmptyExtensionConfig);
+    return false;
+}
+
+function parseLegacyCleanupDebtRecord(
+    value: unknown,
+): { generationId: string; record: Record<string, JsonValue> } | undefined {
+    if (!Input.isRecord(value)) return undefined;
+    if (
+        value.operation !== "delete" &&
+        value.operation !== "disable" &&
+        value.operation !== "rebuild"
+    ) {
+        return undefined;
+    }
+    let serializedInstance: JsonValue;
+    let instanceName: string;
+    try {
+        const instance = normalizeConfigInstanceDraft(
+            parseConfigInstanceDraft(value.instance, ["instance"]),
+        );
+        instanceName = instance.name;
+        serializedInstance = toConfigInstanceDraft(instance) as unknown as JsonValue;
+    } catch {
+        return undefined;
+    }
+    if (
+        value.skipRuntimeRetirement !== undefined &&
+        typeof value.skipRuntimeRetirement !== "boolean"
+    ) {
+        return undefined;
+    }
+    if (
+        value.generationId !== undefined &&
+        (typeof value.generationId !== "string" || value.generationId.length === 0)
+    ) {
+        return undefined;
+    }
+    if (value.remoteAbandoned !== undefined && typeof value.remoteAbandoned !== "boolean") {
+        return undefined;
+    }
+    if (value.orphaned !== undefined && typeof value.orphaned !== "boolean") return undefined;
+    if (value.createdAt !== undefined && typeof value.createdAt !== "string") return undefined;
+    if (value.lastFailure !== undefined && typeof value.lastFailure !== "string") return undefined;
+    if (
+        value.abandonedContextAlerts !== undefined &&
+        (!Array.isArray(value.abandonedContextAlerts) ||
+            !value.abandonedContextAlerts.every((workspace) => typeof workspace === "string"))
+    ) {
+        return undefined;
+    }
+    const generationId = (value.generationId as string | undefined) ?? `legacy:${instanceName}`;
+    return {
+        generationId,
+        record: {
+            generationId,
+            instance: serializedInstance,
+            operation: value.operation,
+            ...(value.remoteAbandoned === undefined
+                ? {}
+                : { remoteAbandoned: value.remoteAbandoned }),
+            ...(value.orphaned === undefined ? {} : { orphaned: value.orphaned }),
+            ...(value.createdAt === undefined ? {} : { createdAt: value.createdAt }),
+            ...(value.lastFailure === undefined ? {} : { lastFailure: value.lastFailure }),
+            ...(value.abandonedContextAlerts === undefined
+                ? {}
+                : { abandonedContextAlerts: value.abandonedContextAlerts }),
+            ...(value.skipRuntimeRetirement === undefined
+                ? {}
+                : { skipRuntimeRetirement: value.skipRuntimeRetirement }),
+        },
+    };
 }
 
 function readDirOrEmpty(dir: string): string[] {

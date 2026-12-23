@@ -155,7 +155,7 @@ export function parseExtensionManifest(value: unknown): ExtensionManifest {
         ...(optionalExtensionDependencies === undefined ? {} : { optionalExtensionDependencies }),
         schemaVersion,
         ...(secrets === undefined ? {} : { secrets }),
-        version: readString(value.version, "version"),
+        version: readCompatibilityVersion(value.version, "version"),
     };
 }
 

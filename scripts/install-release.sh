@@ -121,7 +121,9 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const appDirectory = process.argv[2];
-const homeDirectory = process.argv[3];
+const homeDirectory = process.env.PORTABLE_DEVSHELL_HOME?.trim()
+    ? undefined
+    : process.argv[3] || undefined;
 const currentApplicationDirectory = process.argv[4] || undefined;
 const controlModule = resolve(
     appDirectory,

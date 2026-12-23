@@ -104,7 +104,7 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
     readonly #maxEntryBytes: number;
     readonly #maxTotalBytes: number;
     readonly #now: () => number;
-    readonly #scopes = new Map<string, Map<string, StoredVaultEntry>>();
+    #scopes = new Map<string, Map<string, StoredVaultEntry>>();
     #masterKey?: Buffer;
     #loaded = false;
     #totalBytes = 0;
@@ -313,8 +313,10 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
 
     #ensureLoaded(): void {
         if (this.#loaded) return;
-        this.#loaded = true;
-        if (!existsSync(this.#vaultPath)) return;
+        if (!existsSync(this.#vaultPath)) {
+            this.#loaded = true;
+            return;
+        }
         const raw = readFileSync(this.#vaultPath, "utf8");
         const parsed = JSON.parse(raw) as Partial<VaultFileDocument>;
         if (
@@ -324,6 +326,7 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
         ) {
             throw new Error("Invalid Control persistent secret vault format.");
         }
+        const nextScopes = new Map<string, Map<string, StoredVaultEntry>>();
         let total = 0;
         for (const [scope, entries] of Object.entries(parsed.entries)) {
             if (typeof entries !== "object" || entries === null) continue;
@@ -334,9 +337,11 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
                 bucket.set(key, entry);
                 total += entry.bytes;
             }
-            if (bucket.size > 0) this.#scopes.set(scope, bucket);
+            if (bucket.size > 0) nextScopes.set(scope, bucket);
         }
+        this.#scopes = nextScopes;
         this.#totalBytes = total;
+        this.#loaded = true;
     }
 
     #requireMasterKey(createIfMissing: boolean): Buffer {

@@ -22,6 +22,7 @@ import { WebSocketServer } from "ws";
 
 const WEB_SOCKET_MAX_MESSAGE_SIZE = 16 * 1024 * 1024;
 const WEBRTC_OFFER_MAX_BODY_BYTES = 64 * 1024;
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 import type {
     ControlAcceptedChannel,
@@ -450,20 +451,40 @@ export class ControlWebSocketListener implements ControlTransportListener {
         channels.add(channel);
         this.#channelsByAccess.set(access.key, channels);
         let expiryTimer: ReturnType<typeof setTimeout> | undefined;
-        if (access.expiresAtMs !== undefined) {
+        let closed = false;
+        const scheduleExpiry = (expiresAtMs: number): void => {
+            if (closed) return;
+            const remaining = expiresAtMs - Date.now();
+            if (remaining <= 0) {
+                channel.close(new Error("Control client authorization expired."));
+                return;
+            }
             expiryTimer = setTimeout(
                 () => {
-                    channel.close(new Error("Control client authorization expired."));
+                    expiryTimer = undefined;
+                    if (closed) return;
+                    if (Date.now() >= expiresAtMs) {
+                        channel.close(new Error("Control client authorization expired."));
+                    } else {
+                        scheduleExpiry(expiresAtMs);
+                    }
                 },
-                Math.max(0, access.expiresAtMs - Date.now()),
+                Math.min(remaining, MAX_TIMER_DELAY_MS),
             );
             expiryTimer.unref?.();
-        }
+        };
         channel.onClose(() => {
-            if (expiryTimer !== undefined) clearTimeout(expiryTimer);
+            closed = true;
+            if (expiryTimer !== undefined) {
+                clearTimeout(expiryTimer);
+                expiryTimer = undefined;
+            }
             channels.delete(channel);
             if (channels.size === 0) this.#channelsByAccess.delete(access.key);
         });
+        if (access.expiresAtMs !== undefined) {
+            scheduleExpiry(access.expiresAtMs);
+        }
     }
 
     #closeAccessChannels(key: string): void {
@@ -494,7 +515,7 @@ function hasProtocol(request: IncomingMessage, expected: string): boolean {
     return value?.split(",").some((protocol) => protocol.trim() === expected) ?? false;
 }
 
-function hasSameOrigin(request: IncomingMessage): boolean {
+export function hasSameOrigin(request: IncomingMessage): boolean {
     const origin = request.headers.origin;
     if (origin === undefined) return true;
     const host = request.headers.host;

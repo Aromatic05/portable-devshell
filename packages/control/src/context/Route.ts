@@ -196,7 +196,7 @@ export function createContextControlObject(
                 )) as unknown as JsonValue;
             }),
         },
-        subscribe: (stream, request) => {
+        subscribe: (stream, request, context) =>
             attachObjectChangeStream(
                 stream,
                 admin().registry.objectRegistry,
@@ -209,8 +209,8 @@ export function createContextControlObject(
                     ctxIds: (change.detail as { ctxIds: JsonValue[] }).ctxIds,
                     revision: change.revision,
                 }),
-            );
-        },
+                context.signal,
+            ),
     });
 }
 

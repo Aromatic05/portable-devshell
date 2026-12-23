@@ -99,7 +99,11 @@ export function createConfigControlObject(
     service: ConfigEditorPort | undefined,
     changes: {
         readonly revision: number;
-        subscribe(stream: MessageStream, fromRevision: number): void;
+        subscribe(
+            stream: MessageStream,
+            fromRevision: number,
+            signal?: AbortSignal,
+        ): Promise<void> | void;
     },
     schemaRegistry?: ConfigDomainSchemaProvider,
 ): ControlObjectSpec {
@@ -124,9 +128,12 @@ export function createConfigControlObject(
             update: ControlObject.ownerWrite(async (input) => await config().updateConfig(input)),
             validate: ControlObject.ownerRead((input) => config().validateConfigDraft(input)),
         },
-        subscribe: (stream, request) => {
-            changes.subscribe(stream, Input.revision(request.payload, "config.subscribe"));
-        },
+        subscribe: (stream, request, context) =>
+            changes.subscribe(
+                stream,
+                Input.revision(request.payload, "config.subscribe"),
+                context.signal,
+            ),
     });
 }
 

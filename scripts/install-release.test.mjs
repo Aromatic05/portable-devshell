@@ -141,6 +141,17 @@ test("Windows archive extractor parses LF and CRLF sources identically and execu
     const source = (
         await readFile(resolve(repositoryRoot, "scripts/install-release.ps1"), "utf8")
     ).replaceAll("\r\n", "\n");
+    assert.match(
+        source,
+        /Invoke-CandidatePreflight \$stagingDirectory \$homeDirectory \$currentApplicationDirectory/u,
+    );
+    assert.doesNotMatch(source, /Invoke-CandidatePreflight \$stagingDirectory \$home /u);
+    assert.match(source, /process\.env\.PORTABLE_DEVSHELL_HOME\?\.trim\(\)\s*\?\s*undefined/u);
+    const unixSource = await readFile(
+        resolve(repositoryRoot, "scripts/install-release.sh"),
+        "utf8",
+    );
+    assert.match(unixSource, /process\.env\.PORTABLE_DEVSHELL_HOME\?\.trim\(\)\s*\?\s*undefined/u);
     const crlfSource = source.replaceAll("\n", "\r\n");
     const extracted = await windowsArchiveExtractor(source);
     assert.deepEqual(await windowsArchiveExtractor(crlfSource), extracted);

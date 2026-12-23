@@ -1379,3 +1379,461 @@ test("per-instance [extensions.<id>] hot-disable via capability.objects keeps La
     );
     assert.deepEqual(calls, ["revoke", "revoke"]);
 });
+
+test("stateless context cannot invoke context-scoped secret methods and CapabilityDispatcher treats stateless-* as stateless", async () => {
+    const { syncCapabilityObjectHandlers } =
+        await import("../../../src/extension/api/point/capability/Guard.ts");
+    const core = createObjectCore();
+    core.registry.registerDefinition({
+        id: "secret",
+        kind: "capability",
+        methods: [
+            { name: "scan", visibility: "caller" },
+            { mutating: true, name: "set", visibility: "context" },
+            { name: "list", visibility: "context" },
+        ],
+        scope: "instance",
+    });
+    const inst = core.registry.upsertInstance({
+        enabled: true,
+        id: UUID_A,
+        name: "box-a",
+        provider: "local",
+        remoteAcl: [],
+        status: "active",
+    });
+    core.registry.upsertCapability({
+        capabilityId: "secret",
+        definitionId: "secret",
+        instanceId: inst.id,
+        status: "active",
+    });
+    const observedCtxIds: Array<string | undefined> = [];
+    syncCapabilityObjectHandlers({
+        dispatcher: core.dispatcher,
+        extensions: {
+            acquireRegistration: async () =>
+                ({
+                    extensionId: "secret",
+                    lease: { release: () => {} },
+                    registration: {
+                        binding: {
+                            invoke: async (_m: string, _i: unknown, ctx: { ctxId?: string }) => {
+                                observedCtxIds.push(ctx.ctxId);
+                                return { ok: true };
+                            },
+                        },
+                        declaration: {
+                            id: "secret",
+                            irVersion: 1,
+                            methods: [
+                                { name: "scan", visibility: "caller" },
+                                { mutating: true, name: "set", visibility: "context" },
+                                { name: "list", visibility: "context" },
+                            ],
+                        },
+                        extensionId: "secret",
+                    },
+                }) as never,
+            listDeclarations: () => [
+                {
+                    declaration: {
+                        id: "secret",
+                        irVersion: 1,
+                        methods: [
+                            { name: "scan", visibility: "caller" },
+                            { mutating: true, name: "set", visibility: "context" },
+                            { name: "list", visibility: "context" },
+                        ],
+                    },
+                    extensionId: "secret",
+                    id: "secret",
+                    pointId: "capability.objects",
+                } as never,
+            ],
+        },
+    });
+    const statelessPrincipal: Principal = {
+        actor: {
+            entryInstanceId: inst.id,
+            entryInstanceName: inst.name,
+            kind: "mcp-client",
+            subjectId: "s-stateless",
+        },
+        audience: "model",
+        effectiveSpace: {
+            ctxId: `stateless-${inst.id}`,
+            entryInstanceId: inst.id,
+            entryInstanceName: inst.name,
+            kind: "context",
+            stateless: true,
+        },
+    };
+    // Context-scoped secret methods are blocked in stateless mode
+    const listExplain = core.dispatcher.explain(
+        statelessPrincipal,
+        "/instances/box-a/secret",
+        "list",
+    );
+    assert.equal(listExplain.allowed, false);
+    assert.equal(listExplain.layer, "visibility");
+    assert.match(listExplain.reason, /stateful Context/u);
+    await assert.rejects(
+        () => core.dispatcher.invoke(statelessPrincipal, "/instances/box-a/secret", "list", {}),
+        NOT_FOUND,
+    );
+    await assert.rejects(
+        () => core.dispatcher.invoke(statelessPrincipal, "/instances/box-a/secret", "set", {}),
+        NOT_FOUND,
+    );
+    // Caller-scoped scan works and Guard does NOT leak synthetic stateless-* ctxId
+    await core.dispatcher.invoke(statelessPrincipal, "/instances/box-a/secret", "scan", {});
+    assert.deepEqual(observedCtxIds, [undefined]);
+
+    // CapabilityDispatcher treats stateless-<uuid> ctxId as stateless for artifact isolation
+    let createdWithContextId: string | undefined;
+    const sandboxDispatcher = new SandboxCapabilityDispatcher({
+        artifacts: {
+            createShare: async (
+                _input: unknown,
+                meta?: { readonly createdByContextId?: string },
+            ) => {
+                createdWithContextId = meta?.createdByContextId;
+                return { shareId: "s1" };
+            },
+        } as never,
+        resolveInstancePolicy: () => ({
+            controlInstances: [],
+            instanceId: UUID_A,
+            remoteAcl: [],
+        }),
+        resolveInvocationToken: () => ({
+            aborted: false,
+            scope: {
+                ctxId: "stateless-forged",
+                entryInstance: "box-a",
+                instance: "box-a",
+                localOwner: false,
+            },
+        }),
+    } as never);
+    await sandboxDispatcher.dispatch(
+        "share-stateless",
+        "artifacts.createShare",
+        {
+            authorityInstance: "box-a",
+            source: { instance: "box-a", path: "a.txt", workspace: "/ws" },
+        },
+        new AbortController().signal,
+        "tok",
+    );
+    assert.equal(createdWithContextId, `stateless-${UUID_A.toLowerCase()}`);
+});
+
+test("delegated /instances.update enforces monotonic tightening and merges partial security patches", async () => {
+    const { createInstanceConfigControlObject } = await import("../../../src/instance/Route.ts");
+    const core = createObjectCore();
+    const cfg = createDefaultControlConfig();
+    const entryCfg = normalizeConfigInstanceDraft({
+        extensions: { web: { enabled: false } },
+        id: UUID_A,
+        name: "entry-admin",
+        provider: "local",
+        security: { control: { instances: ["update"] }, remote: ["*"] },
+    });
+    const targetCfg = normalizeConfigInstanceDraft({
+        extensions: { artifact: { enabled: false } },
+        id: UUID_B,
+        mcp: { auth: "oauth2", oauth2: { resourceName: "target" } },
+        name: "target-box",
+        provider: "local",
+        security: {
+            control: { instances: ["update"] },
+            mode: "workspace",
+            remote: ["*"],
+        },
+    });
+    cfg.instances.push(entryCfg, targetCfg);
+    const entryObj = core.registry.upsertInstance({
+        controlMounts: { instances: ["update"] },
+        enabled: true,
+        id: UUID_A,
+        name: "entry-admin",
+        provider: "local",
+        remoteAcl: ["*"],
+        status: "active",
+    });
+    core.registry.upsertInstance({
+        enabled: true,
+        id: UUID_B,
+        name: "target-box",
+        provider: "local",
+        remoteAcl: [],
+        status: "active",
+    });
+    const ctx = core.registry.upsertContext({
+        ctxId: "ctx-upd",
+        entryInstanceId: entryObj.id,
+    });
+    const applied: unknown[] = [];
+    const spec = createInstanceConfigControlObject({
+        configuredInstances: () => cfg.instances,
+        editor: {
+            updateInstanceConfig: async (input: unknown) => {
+                applied.push(input);
+                return { ok: true };
+            },
+        } as never,
+        objectRegistry: core.registry,
+        registry: new InstanceRegistry([]),
+    });
+    core.registry.registerDefinition(spec.definition);
+    core.registry.upsertControlObject("/instances", spec.definition.id);
+    core.dispatcher.registerHandler(spec.definition.id, spec.handler);
+
+    const principal: Principal = {
+        actor: {
+            entryInstanceId: entryObj.id,
+            entryInstanceName: entryObj.name,
+            kind: "mcp-client",
+            subjectId: "delegated-upd",
+        },
+        audience: "model",
+        effectiveSpace: {
+            ctxId: ctx.ctxId,
+            entryInstanceId: entryObj.id,
+            entryInstanceName: entryObj.name,
+            kind: "context",
+        },
+    };
+    const update = (patch: Record<string, unknown>) =>
+        core.dispatcher.invoke(principal, "/instances", "update", {
+            instanceName: "target-box",
+            patch: patch as never,
+        });
+
+    // 1. Rejects patch.enabled without enable/disable permission
+    await assert.rejects(() => update({ enabled: false }), /disable.*permission/u);
+    await assert.rejects(() => update({ enabled: true }), /enable.*permission/u);
+
+    // 2. Rejects widening security.mode (workspace -> disabled)
+    await assert.rejects(() => update({ security: { mode: "disabled" } }), /widen security\.mode/u);
+
+    // 3. Rejects weakening mcp.auth (oauth2 -> none or token)
+    await assert.rejects(() => update({ mcp: { auth: "none" } }), /weaken mcp\.auth/u);
+    await assert.rejects(() => update({ mcp: { auth: "token" } }), /weaken mcp\.auth/u);
+
+    // 4. Rejects enabling or clearing disabled extensions (target or entry policy)
+    await assert.rejects(() => update({ extensions: null }), /clear disabled extensions/u);
+    await assert.rejects(
+        () => update({ extensions: { artifact: { enabled: true } } }),
+        /enable disabled extension/u,
+    );
+    await assert.rejects(
+        () => update({ extensions: { artifact: null } }),
+        /clear disabled extension/u,
+    );
+    await assert.rejects(
+        () => update({ extensions: { web: { enabled: true } } }),
+        /enable disabled extension/u,
+    );
+
+    // 5. Rejects clearing control to regain implicit ["create"] when remote=["*"]
+    await assert.rejects(() => update({ security: { control: null } }), /cannot exceed/u);
+
+    // 6. Accepts valid partial security update (merges target's existing control=["update"] with remote=["*"])
+    await update({ security: { remote: ["*"] } });
+    // 7. Accepts valid tightening (disabling another extension, keeping workspace mode)
+    await update({ extensions: { secret: { enabled: false } }, security: { mode: "workspace" } });
+    assert.equal(applied.length, 2);
+});
+
+test("CapabilityDispatcher locks bound artifact workspace and Broker validates flag-style instance create args", async (t) => {
+    const shareCalls: unknown[] = [];
+    const transferCalls: unknown[] = [];
+    const dispatcher = new SandboxCapabilityDispatcher({
+        artifacts: {
+            createShare: async (input: unknown) => {
+                shareCalls.push(input);
+                return { shareId: "s1" };
+            },
+            startTransfer: async (input: unknown) => {
+                transferCalls.push(input);
+                return { operation: "start", transfer: { transferId: "t1" } };
+            },
+        } as never,
+        resolveInstancePolicy: (name: string) => ({
+            controlInstances: [],
+            instanceId: name === "box-a" ? UUID_A : UUID_B,
+            remoteAcl: ["*"],
+        }),
+        resolveInvocationToken: () => ({
+            aborted: false,
+            scope: {
+                ctxId: "ctx-ws-lock",
+                entryInstance: "box-a",
+                instance: "box-a",
+                localOwner: false,
+                workspace: "/ws/a",
+            },
+        }),
+    } as never);
+
+    // Rejects overridden source.workspace on bound instance
+    await assert.rejects(
+        () =>
+            dispatcher.dispatch(
+                "ws-share-bad",
+                "artifacts.createShare",
+                {
+                    authorityInstance: "box-a",
+                    source: { instance: "box-a", path: "a.txt", workspace: "/etc" },
+                },
+                new AbortController().signal,
+                "tok",
+            ),
+        /cannot override bound workspace/u,
+    );
+    // Rejects overridden target.workspace on bound instance
+    await assert.rejects(
+        () =>
+            dispatcher.dispatch(
+                "ws-xfer-bad",
+                "artifacts.startTransfer",
+                {
+                    authorityInstance: "box-a",
+                    source: { instance: "box-a", path: "a.txt", workspace: "/ws/a" },
+                    target: { instance: "box-a", path: "b.txt", workspace: "/tmp" },
+                },
+                new AbortController().signal,
+                "tok",
+            ),
+        /cannot override bound workspace/u,
+    );
+    assert.equal(shareCalls.length, 0);
+    assert.equal(transferCalls.length, 0);
+
+    // Allows matching bound workspace and remote target workspace
+    await dispatcher.dispatch(
+        "ws-xfer-ok",
+        "artifacts.startTransfer",
+        {
+            authorityInstance: "box-a",
+            source: { instance: "box-a", path: "a.txt", workspace: "/ws/a/" },
+            target: { instance: "box-b", path: "b.txt", workspace: "/ws/b" },
+        },
+        new AbortController().signal,
+        "tok",
+    );
+    assert.equal(transferCalls.length, 1);
+
+    // Broker validates flag-style instance create arguments
+    const endpoint = bindRunningToolCall(t, "entry-flags", {
+        callId: "call-flags",
+        ctxId: "ctx-flags",
+        source: "mcp",
+        status: "running",
+        toolName: "bash_run",
+        workspace: "/ws-entry",
+    });
+    const cfg = createDefaultControlConfig();
+    cfg.instances.push(
+        normalizeConfigInstanceDraft({
+            id: UUID_A,
+            name: "entry-flags",
+            provider: "local",
+            security: { control: { instances: ["create"] }, remote: ["box-b"] },
+        }),
+    );
+    const entry = createBrokerInstance({
+        controlInstances: ["create"],
+        id: UUID_A,
+        mcpEnabled: true,
+        modelExtensions: ["instance"],
+        name: "entry-flags",
+        remoteAcl: ["box-b"],
+    });
+    let brokerCommandCalls = 0;
+    const broker = new ModelCommandBroker({
+        changes: { onChange: () => () => {} },
+        commands: {
+            async command() {
+                brokerCommandCalls += 1;
+                return { kind: "text", text: "ok" };
+            },
+            list: () => [{ extensionId: "instance", id: "instance" }],
+        } as never,
+        configuredInstances: () => cfg.instances,
+        contexts: {
+            environment: {} as never,
+            registry: {
+                getEntryInstance: () => "entry-flags",
+                validateForInstance: async () => ({
+                    environments: [{ instance: "entry-flags", workspace: "/ws-entry" }],
+                }),
+            },
+        } as never,
+        endpoint,
+        instances: new InstanceRegistry([entry.instance]),
+    });
+    t.after(() => broker.close());
+
+    // Flag-style escalating --security is rejected
+    for (const argv of [
+        [
+            "instance",
+            "create",
+            "--name",
+            "escalated-box",
+            "--provider",
+            "local",
+            "--security",
+            JSON.stringify({ remote: ["*"] }),
+        ],
+        [
+            "instance",
+            "create",
+            "--name=escalated-box",
+            `--security=${JSON.stringify({ control: { instances: ["delete"] } })}`,
+        ],
+        ["instance", "create", "--name", "bad-sec", "--security", "not-json"],
+    ]) {
+        const res = await entry.run(
+            {
+                argv,
+                ctxId: "ctx-flags",
+                parentCallId: "call-flags",
+                sessionId: `s-${argv[2]}`,
+                workspace: "/ws-entry",
+            },
+            0,
+            20,
+        );
+        assert.equal(res?.exitCode, 1, `expected rejection for ${argv.join(" ")}`);
+    }
+    assert.equal(brokerCommandCalls, 0);
+
+    // Flag-style compliant --security is allowed
+    const allowed = await entry.run(
+        {
+            argv: [
+                "instance",
+                "create",
+                "--name",
+                "safe-box",
+                "--provider",
+                "local",
+                "--security",
+                JSON.stringify({ remote: ["box-b"] }),
+            ],
+            ctxId: "ctx-flags",
+            parentCallId: "call-flags",
+            sessionId: "s-safe",
+            workspace: "/ws-entry",
+        },
+        0,
+        20,
+    );
+    assert.equal(allowed?.exitCode, 0);
+    assert.equal(brokerCommandCalls, 1);
+});
