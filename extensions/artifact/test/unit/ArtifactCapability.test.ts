@@ -346,7 +346,45 @@ test("Model CLI and Code Mode enforce instance/context scope, ACL target resolut
             { ...modelCodeCtx, instance: "host" },
             /cannot target the Control "host"/u,
         ],
+        [
+            "share",
+            { path: "./secret.txt", workspace: "/etc" },
+            modelCodeCtx,
+            /cannot override bound workspace/u,
+        ],
+        [
+            "transfer",
+            {
+                sourcePath: "./bin/app",
+                sourceWorkspace: "/repo/a/../other",
+                targetInstance: "instance-b",
+                targetPath: "./bin/app",
+            },
+            modelCodeCtx,
+            /cannot override bound workspace/u,
+        ],
+        [
+            "transfer",
+            {
+                sourcePath: "./bin/app",
+                targetInstance: "instance-b",
+                targetPath: "./bin/app",
+                targetWorkspace: "/etc",
+            },
+            modelCodeCtx,
+            /cannot override bound workspace/u,
+        ],
     ] as const) {
         await assert.rejects(() => Promise.resolve(binding.invoke(method, input, ctx)), pattern);
     }
+
+    // Matching normalized workspace is allowed and canonicalized to bound workspace
+    await binding.invoke("share", { path: "./ok.txt", workspace: "/repo/a/" }, modelCodeCtx);
+    assert.deepEqual(calls.at(-1), [
+        "share",
+        {
+            authorityInstance: "instance-a",
+            source: { instance: "instance-a", path: "./ok.txt", workspace: "/repo/a" },
+        },
+    ]);
 });

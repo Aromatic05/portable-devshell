@@ -619,6 +619,121 @@ describe("Web Extension Control orchestration", () => {
         assert.equal(installed.kind, "json");
         assert.equal((installed.value as { generation: string }).generation, "gen-cached");
     });
+
+    it("enforces SSRF check-url before browser render and on redirected finalUrl", async () => {
+        const dir = await mkdtemp(join(tmpdir(), "devshell-web-ssrf-browser-"));
+        tempDirs.push(dir);
+        const db = createSqliteConnection();
+        const store = new WebStore(db);
+        await store.initialize();
+        await store.setRuntime({ executable: "bin/node", generation: "gen-1", instance: "local" });
+
+        const checkCalls: Array<{ allowPrivateHosts: unknown; url: unknown }> = [];
+        let browserInvocations = 0;
+        let nextFinalUrl = "https://public.example/";
+        const { context, getBinding } = createMockContext(dir, {
+            artifacts: {
+                commitDirectory: async (input: { instance: string; kind: string }) => ({
+                    artifactId: "art-ssrf",
+                    blake3: "deadbeef",
+                    bytes: 64,
+                    createdAtMs: Date.now(),
+                    expiresAtMs: Date.now() + 60_000,
+                    fileCount: 2,
+                    instance: input.instance,
+                    kind: input.kind,
+                    path: "/var/devshell/artifacts/bundles/art-ssrf",
+                }),
+            } as unknown as ExtensionCapabilities["artifacts"],
+            database: { open: async () => db },
+            objects: {
+                has: async () => true,
+                invoke: async () => {
+                    browserInvocations += 1;
+                    return {
+                        finalUrl: nextFinalUrl,
+                        html: "<html><body>ok</body></html>",
+                        status: 200,
+                        title: "ok",
+                    };
+                },
+            },
+            workerProcesses: {
+                start: async () =>
+                    new FakeHelperProcess((msg, reply) => {
+                        if (msg.op === "probe")
+                            return reply({ id: msg.id, result: { capabilities: ["check-url"] } });
+                        if (msg.op === "check-url") {
+                            const args = msg.args as { allowPrivateHosts: string[]; url: string };
+                            checkCalls.push(args);
+                            if (
+                                args.url.includes("127.0.0.1") ||
+                                args.url.includes("169.254.169.254")
+                            ) {
+                                return reply({
+                                    error: `Blocked private or reserved IP address: ${args.url}`,
+                                    id: msg.id,
+                                });
+                            }
+                            return reply({ id: msg.id, result: { ok: true } });
+                        }
+                        if (msg.op === "stage-rendered-html")
+                            return reply({ id: msg.id, result: makeFetchStage(true) });
+                        reply({ id: msg.id, result: null });
+                    }),
+            },
+        });
+
+        await activate(context);
+        const binding = getBinding<CodeObjectBinding>(capabilityObjects, "web");
+        const modelCodeCtx = {
+            audience: "model" as const,
+            instance: "local",
+            localOwner: false,
+            parentCallId: "call-ssrf",
+            requestId: "req-ssrf",
+            signal: new AbortController().signal,
+        };
+
+        // 1. Direct private URL is blocked BEFORE calling browser.renderExtract
+        await assert.rejects(
+            async () =>
+                await binding.invoke(
+                    "fetch",
+                    { render: "browser", url: "http://127.0.0.1:8787/secret" },
+                    modelCodeCtx,
+                ),
+            /Blocked private or reserved IP/u,
+        );
+        assert.equal(browserInvocations, 0);
+        assert.equal(checkCalls.length, 1);
+
+        // 2. Public URL that redirects to cloud metadata IP during browser render is blocked after render
+        nextFinalUrl = "http://169.254.169.254/latest/meta-data/";
+        await assert.rejects(
+            async () =>
+                await binding.invoke(
+                    "fetch",
+                    { render: "browser", url: "https://public.example/redirect" },
+                    modelCodeCtx,
+                ),
+            /Blocked private or reserved IP/u,
+        );
+        assert.equal(browserInvocations, 1);
+        assert.deepEqual(
+            checkCalls.slice(1).map((entry) => entry.url),
+            ["https://public.example/redirect", "http://169.254.169.254/latest/meta-data/"],
+        );
+
+        // 3. Safe public URL succeeds
+        nextFinalUrl = "https://public.example/ok";
+        const ok = (await binding.invoke(
+            "fetch",
+            { render: "browser", url: "https://public.example/ok" },
+            modelCodeCtx,
+        )) as Record<string, unknown>;
+        assert.equal(ok.renderedByBrowser, true);
+    });
 });
 import {
     parseCapabilityCliArgs,

@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import {
     isRemoteInstanceAllowed,
     statelessMcpContextId,
@@ -299,13 +300,15 @@ export class SandboxCapabilityDispatcher {
             ctx: CapabilityDispatchContext,
             op: string,
             label: string,
-            source: string,
+            source: { readonly instance: string; readonly workspace?: string },
             authority: string,
-            target?: string,
+            target?: { readonly instance: string; readonly workspace?: string },
         ): ArtifactOwnershipOptions | undefined => {
             const scope = resolveArtifactScope(ctx, op);
             if (scope.kind === "owner") {
-                for (const inst of target === undefined ? [source] : [source, target]) {
+                for (const inst of target === undefined
+                    ? [source.instance]
+                    : [source.instance, target.instance]) {
                     if (isArtifactDisabled(options.resolveInstancePolicy?.(inst))) {
                         throw new Error(`Extension "artifact" is disabled on instance "${inst}".`);
                     }
@@ -313,13 +316,31 @@ export class SandboxCapabilityDispatcher {
                 return undefined;
             }
             if (scope.kind !== "model") return undefined;
-            const sourcePolicy = assertModelArtifactTarget(scope, source, true);
+            const sourcePolicy = assertModelArtifactTarget(scope, source.instance, true);
             const targetPolicy =
-                target === undefined ? undefined : assertModelArtifactTarget(scope, target, true);
-            if (authority !== source)
+                target === undefined
+                    ? undefined
+                    : assertModelArtifactTarget(scope, target.instance, true);
+            if (authority !== source.instance)
                 throw new Error(
                     `Model ${label} cannot override authorityInstance to ${authority}.`,
                 );
+            const boundInstance = ctx.scope?.instance ?? scope.entryInstance;
+            const boundWorkspace = ctx.scope?.workspace;
+            if (boundWorkspace !== undefined) {
+                const normalizedBound = normalizeWorkspacePath(boundWorkspace);
+                for (const endpoint of target === undefined ? [source] : [source, target]) {
+                    if (
+                        endpoint.instance === boundInstance &&
+                        endpoint.workspace !== undefined &&
+                        normalizeWorkspacePath(endpoint.workspace) !== normalizedBound
+                    ) {
+                        throw new Error(
+                            `Model ${label} cannot override bound workspace "${boundWorkspace}" on instance ${endpoint.instance}.`,
+                        );
+                    }
+                }
+            }
             return Input.compact({
                 createdByContextId: scope.effectiveContextId,
                 ownerInstanceId: sourcePolicy.instanceId,
@@ -463,7 +484,7 @@ export class SandboxCapabilityDispatcher {
                         ctx,
                         "artifacts.createShare",
                         "artifact.share",
-                        p.source.instance,
+                        p.source,
                         p.authorityInstance,
                     );
                     return own === undefined
@@ -524,9 +545,9 @@ export class SandboxCapabilityDispatcher {
                         ctx,
                         "artifacts.startTransfer",
                         "artifact.transfer",
-                        parsed.source.instance,
+                        parsed.source,
                         parsed.authorityInstance,
-                        parsed.target.instance,
+                        parsed.target,
                     );
                     if (ownership === undefined)
                         return await options.artifacts.startTransfer(parsed);
@@ -789,6 +810,16 @@ export class SandboxCapabilityDispatcher {
             input,
         );
     }
+}
+
+function normalizeWorkspacePath(value: string): string {
+    const unified = value.trim().replaceAll("\\", "/");
+    const normalized = posix.normalize(unified);
+    const stripped =
+        normalized.length > 1 && normalized.endsWith("/") ? normalized.slice(0, -1) : normalized;
+    return /^[A-Za-z]:(?:\/|$)/u.test(stripped)
+        ? `${stripped[0]!.toUpperCase()}${stripped.slice(1)}`
+        : stripped;
 }
 
 async function startLeasedTransfer(params: {

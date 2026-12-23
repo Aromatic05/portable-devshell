@@ -17,6 +17,11 @@ import {
     validateDelegatedInstanceSecurity,
 } from "../../../../../instance/Public.js";
 import type { Instance } from "@portable-devshell/core";
+import type { ExtensionJsonValue } from "@portable-devshell/extension";
+import {
+    parseCapabilityCliArgs,
+    type CanonicalCapabilityMethodDescriptor,
+} from "@portable-devshell/extension/capability";
 import type {
     CliCommandIo,
     CliCommandResult,
@@ -488,7 +493,11 @@ export class ModelCommandBroker {
             return deny(auditPath, subMethod, d.layer, d.reason, 1, d.targetUuid ?? capObj.uuid);
         }
         if (p.commandId === "instance" && isControlInstanceAdminOperation(p.argv[0])) {
-            const adminError = await this.#checkDelegatedInstanceAdmin(p.argv[0], p.argv[1], p);
+            const adminError = await this.#checkDelegatedInstanceAdmin(
+                p.argv[0],
+                p.argv.slice(1),
+                p,
+            );
             if (adminError !== undefined) {
                 return deny(
                     "/instances",
@@ -710,7 +719,7 @@ export class ModelCommandBroker {
 
     async #checkDelegatedInstanceAdmin(
         adminOp: ControlInstanceAdminOperation,
-        arg: string | undefined,
+        args: readonly string[],
         scope: Pick<
             RunParams,
             "ctxId" | "entryControlInstances" | "entryInstance" | "entryRemoteAcl" | "stateless"
@@ -736,11 +745,12 @@ export class ModelCommandBroker {
         }
         if (adminOp === "create")
             return validateDelegatedCreateDraftSecurity(
-                arg,
+                args,
                 scope.entryInstance,
                 scope.entryRemoteAcl,
                 scope.entryControlInstances,
             );
+        const arg = args[0];
         if (!arg) return undefined;
         let targetName = arg === "current" ? scope.entryInstance : arg;
         if (!scope.stateless && arg.startsWith("ih-")) {
@@ -830,28 +840,45 @@ const nonInteractiveIo = (
     writeStdout,
 });
 
+const INSTANCE_CREATE_CLI_METHOD: CanonicalCapabilityMethodDescriptor = {
+    audiences: ["model"],
+    inputSchema: {
+        additionalProperties: true,
+        properties: {
+            security: { type: "object" },
+        },
+        type: "object",
+    },
+    mutating: true,
+    name: "create",
+    summary: "",
+    visibility: "caller",
+};
+
 function validateDelegatedCreateDraftSecurity(
-    rawDraft: string | undefined,
+    args: readonly string[],
     entryInstance: string,
     entryRemoteAcl: readonly string[] | undefined,
     entryControlInstances: readonly ControlInstanceAdminOperation[],
 ): string | undefined {
-    if (!rawDraft) return undefined;
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(rawDraft);
-    } catch {
+    const terminator = args.indexOf("--");
+    const beforeTerminator = terminator === -1 ? args : args.slice(0, terminator);
+    if (
+        args.length === 0 ||
+        beforeTerminator.some((token) => token === "--help" || token === "-h")
+    ) {
         return undefined;
     }
-    if (typeof parsed !== "object" || !parsed || Array.isArray(parsed)) return undefined;
-    return validateDelegatedInstanceSecurity(
-        (parsed as Record<string, unknown>).security,
-        entryInstance,
-        {
-            controlInstances: entryControlInstances,
-            ...(entryRemoteAcl === undefined ? {} : { remoteAcl: entryRemoteAcl }),
-        },
-    )?.message;
+    let parsed: Record<string, ExtensionJsonValue>;
+    try {
+        parsed = parseCapabilityCliArgs(args, INSTANCE_CREATE_CLI_METHOD, "instance create");
+    } catch (error) {
+        return error instanceof Error ? error.message : "Invalid instance create arguments.";
+    }
+    return validateDelegatedInstanceSecurity(parsed.security, entryInstance, {
+        controlInstances: entryControlInstances,
+        ...(entryRemoteAcl === undefined ? {} : { remoteAcl: entryRemoteAcl }),
+    })?.message;
 }
 
 const taskIdFromResult = (v: JsonValue | undefined): string | undefined =>
