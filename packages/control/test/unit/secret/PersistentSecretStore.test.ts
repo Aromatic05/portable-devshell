@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -233,4 +233,49 @@ test("parseExtensionManifest validates secrets.slots and requires schemaVersion 
         () => parseExtensionManifest({ ...base, schemaVersion: "1.2.0" }),
         /Unsupported Extension schemaVersion/u,
     );
+});
+
+test("PersistentSecretStore keeps loaded=false on transient read/parse failure and recovers without wiping existing secrets", async () => {
+    const dir = await createTestTempDirectory("persistent-secret-recovery");
+    const secretsDir = join(dir, "secrets");
+    const vaultPath = join(secretsDir, "vault.json");
+
+    const writer = new PersistentSecretStore({ directory: secretsDir });
+    writer.set({
+        bytes: Buffer.from("existing-secret-value"),
+        key: "EXISTING_KEY",
+        scope: "extension:web",
+        source: "cli",
+    });
+    const validVaultJson = readFileSync(vaultPath, "utf8");
+
+    // Corrupt vault.json temporarily to simulate a transient read/parse failure.
+    writeFileSync(vaultPath, "{truncated-json", "utf8");
+    const recovering = new PersistentSecretStore({ directory: secretsDir });
+    assert.throws(() => recovering.list());
+    // A subsequent write while still unreadable must also fail rather than wiping the vault.
+    assert.throws(() =>
+        recovering.set({
+            bytes: Buffer.from("new-secret-value"),
+            key: "NEW_KEY",
+            scope: "extension:web",
+            source: "cli",
+        }),
+    );
+
+    // Restore valid vault.json; subsequent read and write must preserve EXISTING_KEY.
+    writeFileSync(vaultPath, validVaultJson, "utf8");
+    recovering.set({
+        bytes: Buffer.from("new-secret-value"),
+        key: "NEW_KEY",
+        scope: "extension:web",
+        source: "cli",
+    });
+    assert.equal(recovering.get("extension:web", "EXISTING_KEY")?.utf8, "existing-secret-value");
+    assert.equal(recovering.get("extension:web", "NEW_KEY")?.utf8, "new-secret-value");
+
+    // Verify both keys survived on disk as well.
+    const reopened = new PersistentSecretStore({ directory: secretsDir });
+    assert.equal(reopened.get("extension:web", "EXISTING_KEY")?.utf8, "existing-secret-value");
+    assert.equal(reopened.get("extension:web", "NEW_KEY")?.utf8, "new-secret-value");
 });
