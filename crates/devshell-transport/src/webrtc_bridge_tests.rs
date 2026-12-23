@@ -343,3 +343,28 @@ fn windows_adapter_filtering_keeps_lan_and_mesh_and_skips_virtual_switches() {
         &exclude,
     ));
 }
+
+#[test]
+fn udp_recv_treats_connreset_and_interrupted_as_transient() {
+    for kind in [
+        io::ErrorKind::WouldBlock,
+        io::ErrorKind::TimedOut,
+        io::ErrorKind::ConnectionReset,
+        io::ErrorKind::Interrupted,
+    ] {
+        assert!(
+            is_transient_udp_recv_error(&io::Error::new(kind, "transient")),
+            "expected {kind:?} to be transient"
+        );
+    }
+    for kind in [
+        io::ErrorKind::BrokenPipe,
+        io::ErrorKind::NotConnected,
+        io::ErrorKind::Other,
+    ] {
+        assert!(
+            !is_transient_udp_recv_error(&io::Error::new(kind, "fatal")),
+            "expected {kind:?} to be fatal"
+        );
+    }
+}
