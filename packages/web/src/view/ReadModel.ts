@@ -14,7 +14,7 @@ export function overviewToolCalls(overview: OperationalOverview): OperationalOve
 
 export function overviewAlertRoute(kind: OperationalOverviewAlert["kind"]): string {
     if (kind === "approval.pending") return "#/audit";
-    if (kind === "approval.oauthPending") return "#/overview";
+    if (kind === "approval.oauthPending") return "#/explorer?path=%2Fcontrol%2Fauth";
     if (kind.startsWith("activity.")) return "#/audit";
     if (kind.startsWith("instance.")) return "#/instances";
     return "#/overview";

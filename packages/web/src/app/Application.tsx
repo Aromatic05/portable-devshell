@@ -85,7 +85,7 @@ function ApplicationBody({
     const artifact = useDomainSnapshot(domains.artifact);
     const context = useDomainSnapshot(domains.context);
     const [route, navigate] = useHashRoute();
-    const interactionDisabled = busy !== undefined;
+    const interactionDisabled = busy !== undefined || server.status !== "online";
 
     useAndroidBridgeController({
         authMode,
