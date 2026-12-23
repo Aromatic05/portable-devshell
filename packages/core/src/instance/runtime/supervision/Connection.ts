@@ -85,13 +85,15 @@ export class WorkerInstanceConnection {
     #closed = false;
     #handshake?: WorkerHandshakeResult;
     #intentionalTransportCloseDepth = 0;
-    #reconnectPromise?: Promise<InstanceSnapshot>;
+    #reconnectAttempt?: { owner: object; promise: Promise<InstanceSnapshot> };
     #reverseStatus?: ReverseInstanceStatus;
     readonly #reverseHistory?: StateStore<ReverseConnectionHistory>;
     #reverseCredentialId?: string;
     #historyQueue: Promise<void> = Promise.resolve();
     #historyRevision = 0;
     #connectionOwner = {};
+    #disconnectLinkOwner?: { current: object; superseded: object };
+    #reconnectLoopOwner?: object;
     #refreshOwner?: object;
     #reverseReadyIdentity?: object;
     #reverseUpdate?: PendingReverseUpdate;
@@ -165,33 +167,83 @@ export class WorkerInstanceConnection {
     }
 
     async connectStarted(): Promise<InstanceSnapshot> {
+        const owner = {};
+        this.#connectionOwner = owner;
+        this.#disconnectLinkOwner = undefined;
+        this.#reconnectLoopOwner = undefined;
+        this.#refreshOwner = undefined;
+        let identity: unknown;
+        const ownsOperation = () => !this.#closed && this.#connectionOwner === owner;
+        const isCurrent = () =>
+            ownsOperation() &&
+            (identity === undefined || this.#endpoint.connectionIdentity === identity);
+        const droppedOwnLink = () =>
+            !this.#closed &&
+            !this.#endpoint.connected &&
+            this.#disconnectLinkOwner?.current === this.#connectionOwner &&
+            this.#disconnectLinkOwner.superseded === owner;
+        const checkCurrent = (): boolean => {
+            if (isCurrent()) return true;
+            if (droppedOwnLink()) throw new Error("Worker transport closed.");
+            return false;
+        };
         try {
+            if (!ownsOperation()) return this.#snapshot();
             await this.#endpoint.reconnect();
+            if (!ownsOperation()) {
+                if (droppedOwnLink()) throw new Error("Worker transport closed.");
+                return this.#snapshot();
+            }
+            identity = this.#endpoint.connectionIdentity;
             await this.#protocolClient.ping();
-            this.#handshake = await this.#protocolClient.handshake(this.#config.handshake);
+            if (!checkCurrent()) return this.#snapshot();
+            const handshake = await this.#protocolClient.handshake(this.#config.handshake);
+            if (!checkCurrent()) return this.#snapshot();
+            this.#handshake = handshake;
             this.#metadataChanged();
             await this.#appendEvent("worker.transportConnected");
+            if (!checkCurrent()) return this.#snapshot();
             await this.#appendEvent("instance.started", {
-                workerVersion: this.#handshake.workerVersion,
+                workerVersion: handshake.workerVersion,
             });
-            await this.#applyStateUpdate({
-                daemonState: "running",
-                lastErrorCode: undefined,
-                lastErrorMessage: undefined,
-            });
-            return await this.#applyStateUpdate({
-                connectionState: "connected",
-            });
+            if (!checkCurrent()) return this.#snapshot();
+            await this.#applyStateUpdate(
+                {
+                    daemonState: "running",
+                    lastErrorCode: undefined,
+                    lastErrorMessage: undefined,
+                },
+                isCurrent,
+            );
+            if (!checkCurrent()) return this.#snapshot();
+            return await this.#applyStateUpdate(
+                {
+                    connectionState: "connected",
+                },
+                isCurrent,
+            );
         } catch (error) {
+            if (!isCurrent() && !droppedOwnLink()) return this.#snapshot();
             const wrappedError = this.#wrapHandshakeError(error);
             this.closeTransport();
+            const failureOwner = this.#connectionOwner;
+            const isFailureCurrent = () =>
+                !this.#closed &&
+                this.#connectionOwner === failureOwner &&
+                !this.#endpoint.connected;
             this.#handshake = undefined;
-            await this.#applyStateUpdate({
-                connectionState: "disconnected",
-                daemonState: "running",
-                lastErrorCode: getErrorCode(wrappedError, runtimeErrorCodes.workerHandshakeFailed),
-                lastErrorMessage: readErrorMessage(wrappedError),
-            });
+            await this.#applyStateUpdate(
+                {
+                    connectionState: "disconnected",
+                    daemonState: "running",
+                    lastErrorCode: getErrorCode(
+                        wrappedError,
+                        runtimeErrorCodes.workerHandshakeFailed,
+                    ),
+                    lastErrorMessage: readErrorMessage(wrappedError),
+                },
+                isFailureCurrent,
+            );
             this.#throwHandshakeError(error, wrappedError);
         }
     }
@@ -347,6 +399,8 @@ export class WorkerInstanceConnection {
             throw new Error("Reverse Worker handshake is missing.");
         const owner = {};
         this.#connectionOwner = owner;
+        this.#disconnectLinkOwner = undefined;
+        this.#reconnectLoopOwner = undefined;
         this.#refreshOwner = undefined;
         this.#reverseReadyIdentity = undefined;
         const identity = this.#endpoint.connectionIdentity;
@@ -525,6 +579,8 @@ export class WorkerInstanceConnection {
                 ? {}
                 : this.#connectionOwner;
         this.#connectionOwner = owner;
+        this.#disconnectLinkOwner = undefined;
+        this.#reconnectLoopOwner = undefined;
         this.#refreshOwner = undefined;
         this.#reverseReadyIdentity = undefined;
         const isCurrent = () =>
@@ -562,17 +618,24 @@ export class WorkerInstanceConnection {
                 retryable: true,
             });
         }
-        if (this.#reconnectPromise !== undefined) {
-            return await this.#reconnectPromise;
+        const owner = this.#connectionOwner;
+        if (this.#reconnectAttempt?.owner === owner) {
+            return await this.#reconnectAttempt.promise;
         }
 
-        this.#reconnectPromise = this.refreshRunningStatus(
-            this.#snapshot().pid,
-            "reconnecting",
-        ).finally(() => {
-            this.#reconnectPromise = undefined;
-        });
-        return await this.#reconnectPromise;
+        const attempt: { owner: object; promise: Promise<InstanceSnapshot> } = {
+            owner,
+            promise: Promise.resolve(this.#snapshot()),
+        };
+        attempt.promise = this.refreshRunningStatus(this.#snapshot().pid, "reconnecting").finally(
+            () => {
+                if (this.#reconnectAttempt === attempt) {
+                    this.#reconnectAttempt = undefined;
+                }
+            },
+        );
+        this.#reconnectAttempt = attempt;
+        return await attempt.promise;
     }
 
     async refreshRunningStatus(
@@ -659,7 +722,10 @@ export class WorkerInstanceConnection {
             // refresh that issued it, not whichever gateway is current now.
             if (!isCurrent()) return this.#snapshot();
             const wrappedError = this.#wrapHandshakeError(error);
-            this.closeTransport();
+            const preserveOwner =
+                this.#reconnectLoopOwner !== undefined &&
+                this.#connectionOwner === this.#reconnectLoopOwner;
+            this.#closeTransport(preserveOwner);
             const failureOwner = this.#connectionOwner;
             const isFailureCurrent = () =>
                 !this.#closed &&
@@ -799,8 +865,11 @@ export class WorkerInstanceConnection {
         if (this.#intentionalTransportCloseDepth > 0) {
             return;
         }
+        const previousOwner = this.#connectionOwner;
         const owner = {};
         this.#connectionOwner = owner;
+        this.#disconnectLinkOwner = { current: owner, superseded: previousOwner };
+        this.#reconnectLoopOwner = undefined;
         this.#refreshOwner = undefined;
         this.#reverseReadyIdentity = undefined;
         this.#signalReverseState = undefined;
@@ -863,19 +932,37 @@ export class WorkerInstanceConnection {
             return;
         }
 
-        while (!this.#closed && this.#snapshot().daemonState === "running") {
-            try {
-                await this.reconnectTransport();
-                return;
-            } catch {
-                if (this.#closed || this.#snapshot().daemonState !== "running") return;
+        this.#reconnectLoopOwner = owner;
+        try {
+            while (isCurrent() && this.#snapshot().daemonState === "running") {
+                try {
+                    await this.reconnectTransport();
+                    if (this.#endpoint.connected || !isCurrent()) {
+                        return;
+                    }
+                } catch {
+                    if (!isCurrent() || this.#snapshot().daemonState !== "running") return;
+                }
+                if (!isCurrent() || this.#snapshot().daemonState !== "running") return;
                 await delay(reconnectRetryDelayMs);
+            }
+        } finally {
+            if (this.#reconnectLoopOwner === owner) {
+                this.#reconnectLoopOwner = undefined;
             }
         }
     }
 
     closeTransport(): void {
-        this.#connectionOwner = {};
+        this.#closeTransport(false);
+    }
+
+    #closeTransport(preserveOwner: boolean): void {
+        if (!preserveOwner) {
+            this.#connectionOwner = {};
+            this.#disconnectLinkOwner = undefined;
+            this.#reconnectLoopOwner = undefined;
+        }
         this.#refreshOwner = undefined;
         this.#reverseReadyIdentity = undefined;
         this.#signalReverseState = undefined;
