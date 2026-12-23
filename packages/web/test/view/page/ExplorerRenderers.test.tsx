@@ -785,11 +785,15 @@ describe("Explorer renderers aligned with unified object tree", () => {
         expect(screen.getByText("https://mcp.example.test")).toBeInTheDocument();
         expect(screen.getByText("ssh exited with code 255")).toBeInTheDocument();
 
-        // Disable running endpoint
+        // Disable running endpoint (requires inline confirmation)
         const cfRow = document.querySelector<HTMLElement>(
             'tr[data-access-endpoint="cloudflare-mcp"]',
         )!;
         fireEvent.click(within(cfRow).getByRole("button", { name: "Disable" }));
+        expect(invoke).not.toHaveBeenCalledWith("/extensions/access", "disable", {
+            id: "cloudflare-mcp",
+        });
+        fireEvent.click(within(cfRow).getByRole("button", { name: "Confirm Disable" }));
         await screen.findByText(/Disabled endpoint "cloudflare-mcp"/u);
         expect(invoke).toHaveBeenCalledWith("/extensions/access", "disable", {
             id: "cloudflare-mcp",

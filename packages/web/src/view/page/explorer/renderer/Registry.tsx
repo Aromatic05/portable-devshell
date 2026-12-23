@@ -43,6 +43,15 @@ import {
 import { StreamPanel } from "../shell/StreamPanel.js";
 import { ConfigEditorView, ConfigRootView } from "./ConfigEditor.js";
 import {
+    ContextDetailView,
+    InstanceApprovalsView,
+    InstanceTasksView,
+    InstanceTerminalsView,
+    SkillHubView,
+    ToolCallHubView,
+    WorkspaceEnvsView,
+} from "./HubRenderers.js";
+import {
     AccessEndpointsView,
     ContextsListView,
     ControlOverviewView,
@@ -1035,6 +1044,7 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
 function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const domains = useWebDomains();
     const { instances } = useDomainSnapshot(domains.instances);
+    const { contexts } = useDomainSnapshot(domains.context);
     const [secretQuery, setSecretQuery] = useState("");
     const [secretPage, setSecretPage] = useState(0);
     const [scopeFilter, setScopeFilter] = useState("");
@@ -1042,7 +1052,12 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const [newScope, setNewScope] = useState("control");
     const [newKey, setNewKey] = useState("");
     const [newValue, setNewValue] = useState("");
+    const [newTtlSec, setNewTtlSec] = useState("");
     const [visibility, setVisibility] = useState("model-hidden");
+    const [selectedCtxId, setSelectedCtxId] = useState("");
+    const [ctxKey, setCtxKey] = useState("");
+    const [ctxVal, setCtxVal] = useState("");
+    const [ctxTtl, setCtxTtl] = useState("");
     const action = useAsyncAction();
 
     const secretsQuery = useRpcQuery(async () => {
@@ -1068,8 +1083,20 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
         }
     }, [ctx.node.path, ctx.activeSpace.id]);
 
+    const ctxSecretsQuery = useRpcQuery(
+        async () => {
+            if (!selectedCtxId) return [] as Record<string, JsonValue>[];
+            const res = await ctx.invoke(ctx.node.path, "list", { ctxId: selectedCtxId });
+            const raw = Input.isRecord(res) && Array.isArray(res.secrets) ? res.secrets : [];
+            return raw.filter((v): v is Record<string, JsonValue> => Input.isRecord(v));
+        },
+        [ctx.node.path, selectedCtxId],
+        Boolean(selectedCtxId),
+    );
+
     const entries = secretsQuery.data ?? [];
     const slots = slotsQuery.data ?? [];
+    const ctxSecrets = ctxSecretsQuery.data ?? [];
     const configuredSlots = slots.filter((s) => s.configured === true).length;
     const busy = action.busyKey !== undefined;
 
@@ -1094,12 +1121,17 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
         setNewScope(scope);
         setNewKey(key);
         setNewValue("");
+        setNewTtlSec("");
         setVisibility(vis);
         setAdding(true);
     };
 
     const reloadAll = async () => {
-        await Promise.all([secretsQuery.reload(), slotsQuery.reload()]);
+        await Promise.all([
+            secretsQuery.reload(),
+            slotsQuery.reload(),
+            ...(selectedCtxId ? [ctxSecretsQuery.reload()] : []),
+        ]);
     };
 
     return (
@@ -1221,6 +1253,16 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                             <option value="model-blind">model-blind</option>
                             <option value="user-only">user-only</option>
                         </select>
+                        <input
+                            aria-label="Secret TTL seconds"
+                            className="explorer-compact-input"
+                            min={1}
+                            onChange={(e) => setNewTtlSec(e.target.value)}
+                            placeholder="TTL sec (optional)"
+                            style={{ maxWidth: "120px" }}
+                            type="number"
+                            value={newTtlSec}
+                        />
                         <button
                             className="explorer-exec-btn"
                             disabled={busy || !newScope.trim() || !newKey.trim() || !newValue}
@@ -1228,14 +1270,19 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                 void action.run(
                                     "save",
                                     async () => {
+                                        const ttl = Number(newTtlSec);
                                         await ctx.invoke(ctx.node.path, "persistentSet", {
                                             bytesBase64: encodeUtf8Base64(newValue),
                                             key: newKey.trim(),
                                             scope: newScope.trim(),
                                             visibility,
+                                            ...(newTtlSec.trim() && Number.isFinite(ttl) && ttl > 0
+                                                ? { ttlSec: Math.floor(ttl) }
+                                                : {}),
                                         });
                                         setNewKey("");
                                         setNewValue("");
+                                        setNewTtlSec("");
                                         setAdding(false);
                                         await reloadAll();
                                     },
@@ -1273,6 +1320,7 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                         <th>Key</th>
                                         <th>Scope</th>
                                         <th>Visibility</th>
+                                        <th>Source / Expires</th>
                                         <th>Size</th>
                                         <th>Action</th>
                                     </tr>
@@ -1281,6 +1329,7 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                     {rows.map((item) => {
                                         const key = str(item.key, "");
                                         const itemScope = str(item.scope, "control");
+                                        const itemVis = str(item.visibility, "model-hidden");
                                         const rowId = `${itemScope}:${key}`;
                                         return (
                                             <tr key={rowId}>
@@ -1290,8 +1339,21 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                 </td>
                                                 <td>
                                                     <span className="explorer-tag neutral">
-                                                        {str(item.visibility, "model-hidden")}
+                                                        {itemVis}
                                                     </span>
+                                                </td>
+                                                <td className="explorer-muted">
+                                                    {str(item.source)}
+                                                    {typeof item.expiresAt === "string" ||
+                                                    typeof item.expiresAtMs === "number"
+                                                        ? ` · exp ${
+                                                              formatLocalTime(
+                                                                  typeof item.expiresAt === "string"
+                                                                      ? item.expiresAt
+                                                                      : item.expiresAtMs,
+                                                              ).short
+                                                          }`
+                                                        : ""}
                                                 </td>
                                                 <td className="explorer-muted">
                                                     {typeof item.bytes === "number"
@@ -1299,27 +1361,48 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                         : "—"}
                                                 </td>
                                                 <td>
-                                                    <InlineConfirmButton
-                                                        busyLabel="Deleting…"
-                                                        confirmLabel="Confirm Delete"
-                                                        disabled={busy || ctx.disabled}
-                                                        isBusy={action.busyKey === `del:${rowId}`}
-                                                        label="Delete"
-                                                        onConfirm={() =>
-                                                            void action.run(
-                                                                `del:${rowId}`,
-                                                                async () => {
-                                                                    await ctx.invoke(
-                                                                        ctx.node.path,
-                                                                        "persistentDelete",
-                                                                        { key, scope: itemScope },
-                                                                    );
-                                                                    await reloadAll();
-                                                                },
-                                                                `Deleted secret ${key}.`,
-                                                            )
-                                                        }
-                                                    />
+                                                    <div className="explorer-inline-form">
+                                                        <button
+                                                            className="explorer-tonal-btn sm"
+                                                            disabled={busy || ctx.disabled}
+                                                            onClick={() =>
+                                                                openPrefilledForm(
+                                                                    itemScope,
+                                                                    key,
+                                                                    itemVis,
+                                                                )
+                                                            }
+                                                            type="button"
+                                                        >
+                                                            Rotate
+                                                        </button>
+                                                        <InlineConfirmButton
+                                                            busyLabel="Deleting…"
+                                                            confirmLabel="Confirm Delete"
+                                                            disabled={busy || ctx.disabled}
+                                                            isBusy={
+                                                                action.busyKey === `del:${rowId}`
+                                                            }
+                                                            label="Delete"
+                                                            onConfirm={() =>
+                                                                void action.run(
+                                                                    `del:${rowId}`,
+                                                                    async () => {
+                                                                        await ctx.invoke(
+                                                                            ctx.node.path,
+                                                                            "persistentDelete",
+                                                                            {
+                                                                                key,
+                                                                                scope: itemScope,
+                                                                            },
+                                                                        );
+                                                                        await reloadAll();
+                                                                    },
+                                                                    `Deleted secret ${key}.`,
+                                                                )
+                                                            }
+                                                        />
+                                                    </div>
                                                 </td>
                                             </tr>
                                         );
@@ -1395,6 +1478,153 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                     </table>
                 </section>
             ) : null}
+
+            <section className="explorer-flat-section">
+                <div className="explorer-section-bar">
+                    <h3 className="explorer-section-heading">Context Secrets (Ephemeral)</h3>
+                    <select
+                        aria-label="Select context for secrets"
+                        className="explorer-compact-input"
+                        onChange={(e) => setSelectedCtxId(e.target.value)}
+                        value={selectedCtxId}
+                    >
+                        <option value="">Select a context…</option>
+                        {contexts.map((c) => (
+                            <option key={c.ctxId} value={c.ctxId}>
+                                {c.ctxId}
+                            </option>
+                        ))}
+                    </select>
+                </div>
+                {selectedCtxId ? (
+                    <>
+                        <div className="explorer-inline-form">
+                            <input
+                                aria-label="Context secret key"
+                                className="explorer-compact-input"
+                                onChange={(e) => setCtxKey(e.target.value)}
+                                placeholder="KEY"
+                                type="text"
+                                value={ctxKey}
+                            />
+                            <input
+                                aria-label="Context secret value"
+                                className="explorer-compact-input"
+                                onChange={(e) => setCtxVal(e.target.value)}
+                                placeholder="Secret value"
+                                type="password"
+                                value={ctxVal}
+                            />
+                            <input
+                                aria-label="Context secret TTL"
+                                className="explorer-compact-input"
+                                onChange={(e) => setCtxTtl(e.target.value)}
+                                placeholder="TTL sec"
+                                style={{ maxWidth: "100px" }}
+                                type="number"
+                                value={ctxTtl}
+                            />
+                            <button
+                                className="explorer-tonal-btn sm"
+                                disabled={busy || !ctxKey.trim() || !ctxVal || ctx.disabled}
+                                onClick={() =>
+                                    void action.run(
+                                        "ctx-set",
+                                        async () => {
+                                            const ttl = Number(ctxTtl);
+                                            await ctx.invoke(ctx.node.path, "set", {
+                                                bytesBase64: encodeUtf8Base64(ctxVal),
+                                                ctxId: selectedCtxId,
+                                                key: ctxKey.trim(),
+                                                ...(ctxTtl.trim() && Number.isFinite(ttl) && ttl > 0
+                                                    ? { ttlSec: Math.floor(ttl) }
+                                                    : {}),
+                                            });
+                                            setCtxKey("");
+                                            setCtxVal("");
+                                            setCtxTtl("");
+                                            await ctxSecretsQuery.reload();
+                                        },
+                                        `Stored context secret ${ctxKey.trim()}.`,
+                                    )
+                                }
+                                type="button"
+                            >
+                                + Set Context Secret
+                            </button>
+                        </div>
+                        {ctxSecrets.length === 0 ? (
+                            <p className="explorer-empty-hint">
+                                No ephemeral secrets stored for {selectedCtxId}.
+                            </p>
+                        ) : (
+                            <table className="explorer-table">
+                                <thead>
+                                    <tr>
+                                        <th>Key</th>
+                                        <th>Source</th>
+                                        <th>Expires</th>
+                                        <th>Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {ctxSecrets.map((sec) => {
+                                        const k = str(sec.key, "");
+                                        return (
+                                            <tr key={k}>
+                                                <td className="explorer-mono">{k}</td>
+                                                <td className="explorer-muted">
+                                                    {str(sec.source)}
+                                                </td>
+                                                <td className="explorer-muted">
+                                                    {typeof sec.expiresAt === "string" ||
+                                                    typeof sec.expiresAtMs === "number"
+                                                        ? formatLocalTime(
+                                                              typeof sec.expiresAt === "string"
+                                                                  ? sec.expiresAt
+                                                                  : sec.expiresAtMs,
+                                                          ).short
+                                                        : "—"}
+                                                </td>
+                                                <td>
+                                                    <InlineConfirmButton
+                                                        busyLabel="Deleting…"
+                                                        confirmLabel="Confirm Delete"
+                                                        disabled={busy || ctx.disabled}
+                                                        isBusy={action.busyKey === `ctxdel:${k}`}
+                                                        label="Delete"
+                                                        onConfirm={() =>
+                                                            void action.run(
+                                                                `ctxdel:${k}`,
+                                                                async () => {
+                                                                    await ctx.invoke(
+                                                                        ctx.node.path,
+                                                                        "delete",
+                                                                        {
+                                                                            ctxId: selectedCtxId,
+                                                                            key: k,
+                                                                        },
+                                                                    );
+                                                                    await ctxSecretsQuery.reload();
+                                                                },
+                                                                `Deleted context secret ${k}.`,
+                                                            )
+                                                        }
+                                                    />
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        )}
+                    </>
+                ) : (
+                    <p className="explorer-empty-hint">
+                        Select an active context above to inspect or set ephemeral context secrets.
+                    </p>
+                )}
+            </section>
         </div>
     );
 }
@@ -1402,21 +1632,261 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
 function ArtifactsOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const domains = useWebDomains();
     const artifact = useDomainSnapshot(domains.artifact);
+    const { instances } = useDomainSnapshot(domains.instances);
     const shareActions = useArtifactActions(ctx);
     const [sharePage, setSharePage] = useState(0);
     const [transferPage, setTransferPage] = useState(0);
+    const [showShareForm, setShowShareForm] = useState(false);
+    const [showTransferForm, setShowTransferForm] = useState(false);
+    const [shareInst, setShareInst] = useState("");
+    const [shareWs, setShareWs] = useState("");
+    const [sharePath, setSharePath] = useState("");
+    const [shareTtl, setShareTtl] = useState("");
+    const [shareMaxDl, setShareMaxDl] = useState("");
+    const [trSrcInst, setTrSrcInst] = useState("");
+    const [trSrcWs, setTrSrcWs] = useState("");
+    const [trSrcPath, setTrSrcPath] = useState("");
+    const [trDstInst, setTrDstInst] = useState("");
+    const [trDstWs, setTrDstWs] = useState("");
+    const [trDstPath, setTrDstPath] = useState("");
 
     const activeShares = artifact.shares.filter((s) => s.state === "active").length;
 
     return (
         <div className="explorer-overview-stack">
-            <SummaryStrip
-                items={[
-                    { label: "Active Shares", value: activeShares },
-                    { label: "Total Shares", value: artifact.shares.length },
-                    { label: "Transfers", value: artifact.transfers.length },
-                ]}
-            />
+            <div className="explorer-section-bar">
+                <SummaryStrip
+                    items={[
+                        { label: "Active Shares", value: activeShares },
+                        { label: "Total Shares", value: artifact.shares.length },
+                        { label: "Transfers", value: artifact.transfers.length },
+                    ]}
+                />
+                <div className="explorer-inline-form">
+                    <button
+                        className={`explorer-tonal-btn sm${showShareForm ? " active" : ""}`}
+                        disabled={ctx.disabled}
+                        onClick={() => {
+                            setShowShareForm((v) => !v);
+                            setShowTransferForm(false);
+                        }}
+                        type="button"
+                    >
+                        {showShareForm ? "Close Share" : "+ Create Share"}
+                    </button>
+                    <button
+                        className={`explorer-tonal-btn sm${showTransferForm ? " active" : ""}`}
+                        disabled={ctx.disabled}
+                        onClick={() => {
+                            setShowTransferForm((v) => !v);
+                            setShowShareForm(false);
+                        }}
+                        type="button"
+                    >
+                        {showTransferForm ? "Close Transfer" : "+ Start Transfer"}
+                    </button>
+                    <button
+                        className="explorer-tonal-btn sm"
+                        onClick={() => void domains.artifact.refresh()}
+                        type="button"
+                    >
+                        Refresh
+                    </button>
+                </div>
+            </div>
+            {showShareForm ? (
+                <section className="explorer-section">
+                    <div className="explorer-section-head">
+                        <h3>Create Artifact Share</h3>
+                    </div>
+                    <div className="explorer-inline-form">
+                        <input
+                            aria-label="Share instance"
+                            className="explorer-compact-input"
+                            list="explorer-artifact-instances"
+                            onChange={(e) => setShareInst(e.target.value)}
+                            placeholder="Instance"
+                            type="text"
+                            value={shareInst}
+                        />
+                        <input
+                            aria-label="Share workspace"
+                            className="explorer-compact-input"
+                            onChange={(e) => setShareWs(e.target.value)}
+                            placeholder="Workspace path"
+                            type="text"
+                            value={shareWs}
+                        />
+                        <input
+                            aria-label="Share file path"
+                            className="explorer-compact-input"
+                            onChange={(e) => setSharePath(e.target.value)}
+                            placeholder="File path"
+                            type="text"
+                            value={sharePath}
+                        />
+                        <input
+                            aria-label="Expires in seconds"
+                            className="explorer-compact-input"
+                            onChange={(e) => setShareTtl(e.target.value)}
+                            placeholder="TTL sec"
+                            style={{ maxWidth: "90px" }}
+                            type="number"
+                            value={shareTtl}
+                        />
+                        <input
+                            aria-label="Max downloads"
+                            className="explorer-compact-input"
+                            onChange={(e) => setShareMaxDl(e.target.value)}
+                            placeholder="Max DL"
+                            style={{ maxWidth: "90px" }}
+                            type="number"
+                            value={shareMaxDl}
+                        />
+                        <button
+                            className="explorer-exec-btn sm"
+                            disabled={
+                                !shareInst.trim() ||
+                                !shareWs.trim() ||
+                                !sharePath.trim() ||
+                                shareActions.busyKey !== undefined ||
+                                ctx.disabled
+                            }
+                            onClick={() =>
+                                void shareActions.run(
+                                    "create-share",
+                                    async () => {
+                                        const ttl = Number(shareTtl);
+                                        const maxDl = Number(shareMaxDl);
+                                        await ctx.invoke(ARTIFACT_PATH, "share", {
+                                            instance: shareInst.trim(),
+                                            path: sharePath.trim(),
+                                            workspace: shareWs.trim(),
+                                            ...(shareTtl.trim() && Number.isFinite(ttl) && ttl > 0
+                                                ? { expiresInSeconds: Math.floor(ttl) }
+                                                : {}),
+                                            ...(shareMaxDl.trim() &&
+                                            Number.isFinite(maxDl) &&
+                                            maxDl > 0
+                                                ? { maxDownloads: Math.floor(maxDl) }
+                                                : {}),
+                                        });
+                                        setSharePath("");
+                                        setShowShareForm(false);
+                                        void domains.artifact.refresh().catch(() => undefined);
+                                        await ctx.refresh();
+                                    },
+                                    "Artifact share created.",
+                                )
+                            }
+                            type="button"
+                        >
+                            Create Share
+                        </button>
+                    </div>
+                </section>
+            ) : null}
+            {showTransferForm ? (
+                <section className="explorer-section">
+                    <div className="explorer-section-head">
+                        <h3>Start Artifact Transfer</h3>
+                    </div>
+                    <div className="explorer-inline-form">
+                        <input
+                            aria-label="Source instance"
+                            className="explorer-compact-input"
+                            list="explorer-artifact-instances"
+                            onChange={(e) => setTrSrcInst(e.target.value)}
+                            placeholder="Source instance"
+                            type="text"
+                            value={trSrcInst}
+                        />
+                        <input
+                            aria-label="Source workspace"
+                            className="explorer-compact-input"
+                            onChange={(e) => setTrSrcWs(e.target.value)}
+                            placeholder="Source workspace"
+                            type="text"
+                            value={trSrcWs}
+                        />
+                        <input
+                            aria-label="Source path"
+                            className="explorer-compact-input"
+                            onChange={(e) => setTrSrcPath(e.target.value)}
+                            placeholder="Source path"
+                            type="text"
+                            value={trSrcPath}
+                        />
+                        <input
+                            aria-label="Target instance"
+                            className="explorer-compact-input"
+                            list="explorer-artifact-instances"
+                            onChange={(e) => setTrDstInst(e.target.value)}
+                            placeholder="Target instance"
+                            type="text"
+                            value={trDstInst}
+                        />
+                        <input
+                            aria-label="Target workspace"
+                            className="explorer-compact-input"
+                            onChange={(e) => setTrDstWs(e.target.value)}
+                            placeholder="Target workspace"
+                            type="text"
+                            value={trDstWs}
+                        />
+                        <input
+                            aria-label="Target path"
+                            className="explorer-compact-input"
+                            onChange={(e) => setTrDstPath(e.target.value)}
+                            placeholder="Target path"
+                            type="text"
+                            value={trDstPath}
+                        />
+                        <button
+                            className="explorer-exec-btn sm"
+                            disabled={
+                                !trSrcInst.trim() ||
+                                !trSrcWs.trim() ||
+                                !trSrcPath.trim() ||
+                                !trDstInst.trim() ||
+                                !trDstWs.trim() ||
+                                !trDstPath.trim() ||
+                                shareActions.busyKey !== undefined ||
+                                ctx.disabled
+                            }
+                            onClick={() =>
+                                void shareActions.run(
+                                    "start-transfer",
+                                    async () => {
+                                        await ctx.invoke(ARTIFACT_PATH, "transfer", {
+                                            instance: trSrcInst.trim(),
+                                            sourcePath: trSrcPath.trim(),
+                                            sourceWorkspace: trSrcWs.trim(),
+                                            targetInstance: trDstInst.trim(),
+                                            targetPath: trDstPath.trim(),
+                                            targetWorkspace: trDstWs.trim(),
+                                        });
+                                        setTrSrcPath("");
+                                        setTrDstPath("");
+                                        setShowTransferForm(false);
+                                        void domains.artifact.refresh().catch(() => undefined);
+                                        await ctx.refresh();
+                                    },
+                                    "Artifact transfer started.",
+                                )
+                            }
+                            type="button"
+                        >
+                            Start Transfer
+                        </button>
+                    </div>
+                </section>
+            ) : null}
+            <datalist id="explorer-artifact-instances">
+                {instances.map((i) => (
+                    <option key={i.name} value={i.name} />
+                ))}
+            </datalist>
             {shareActions.error ? (
                 <div className="explorer-banner deny" role="alert">
                     {shareActions.error}
@@ -1727,12 +2197,46 @@ const RENDERER_REGISTRY: readonly RegisteredRenderer[] = [
         render: (ctx) => <InstanceLogsView ctx={ctx} />,
     },
     {
+        match: (node) => node.path === "/instances/workspace-envs",
+        render: (ctx) => <WorkspaceEnvsView ctx={ctx} />,
+    },
+    {
+        match: (node) => /^\/instances\/[^/]+\/toolcalls$/u.test(node.path),
+        render: (ctx) => <ToolCallHubView ctx={ctx} instance={ctx.node.path.split("/")[2] ?? ""} />,
+    },
+    {
+        match: (node) => /^\/instances\/[^/]+\/approvals$/u.test(node.path),
+        render: (ctx) => (
+            <InstanceApprovalsView ctx={ctx} instance={ctx.node.path.split("/")[2] ?? ""} />
+        ),
+    },
+    {
+        match: (node) => /^\/instances\/[^/]+\/tasks$/u.test(node.path),
+        render: (ctx) => (
+            <InstanceTasksView ctx={ctx} instance={ctx.node.path.split("/")[2] ?? ""} />
+        ),
+    },
+    {
+        match: (node) => /^\/instances\/[^/]+\/terminals$/u.test(node.path),
+        render: (ctx) => (
+            <InstanceTerminalsView ctx={ctx} instance={ctx.node.path.split("/")[2] ?? ""} />
+        ),
+    },
+    {
         match: (node) => /^\/instances\/[^/]+$/u.test(node.path),
         render: (ctx) => <InstanceOverviewView ctx={ctx} />,
     },
     {
         match: (node) => node.path === "/instances",
         render: (ctx) => <InstancesListView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/control/toolcalls",
+        render: (ctx) => <ToolCallHubView ctx={ctx} />,
+    },
+    {
+        match: (node) => node.path === "/control/skills",
+        render: (ctx) => <SkillHubView ctx={ctx} />,
     },
     {
         match: (node) => node.path === "/control/overview",
@@ -1776,6 +2280,10 @@ const RENDERER_REGISTRY: readonly RegisteredRenderer[] = [
     {
         match: (node) => node.path === "/contexts",
         render: (ctx) => <ContextsListView ctx={ctx} />,
+    },
+    {
+        match: (node) => /^\/contexts\/[^/]+$/u.test(node.path),
+        render: (ctx) => <ContextDetailView ctx={ctx} />,
     },
     {
         match: (node) => node.path === "/network/reverse",
