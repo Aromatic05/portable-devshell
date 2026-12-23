@@ -1,8 +1,23 @@
 import type {
     ToolCallHooks,
+    ToolCallPipelineDescription,
+    ToolCallQuery,
+    ToolCallRecord,
     ToolCallRegistration,
+    ToolCallTraceObserver,
     ToolDefinition,
 } from "@portable-devshell/shared";
+import type { ToolCallTraceHub } from "./Trace.js";
+
+export interface ToolCallControlObjectsOptions {
+    readonly describePipeline: (instance?: string) => ToolCallPipelineDescription;
+    readonly hub: ToolCallTraceHub;
+    readonly readToolCalls?: (
+        instance: string,
+        query?: ToolCallQuery,
+        signal?: AbortSignal,
+    ) => Promise<readonly ToolCallRecord[]>;
+}
 
 export interface ToolCallDefinitionEntry {
     definition: ToolDefinition;
@@ -44,8 +59,10 @@ export interface ToolCallRegistry extends ToolCallRegistration {
         options?: { readonly includeDisabledMcp?: boolean },
     ): readonly ToolCallDefinitionEntry[];
     listAll(): readonly ToolCallDefinitionEntry[];
+    describePipeline?(instance?: string): ToolCallPipelineDescription;
     get(instance: string, toolName: string): ToolCallDefinitionEntry | undefined;
     onCatalogChange(listener: () => void): () => void;
+    registerTraceObserver?(observer: ToolCallTraceObserver): () => void;
     revision(instance: string): string;
     refreshCatalog?(): void;
 }

@@ -67,7 +67,7 @@ import {
     syncWorkerCapabilities,
 } from "./object/Public.js";
 import type { ObjectAuthAuditEvent, StreamNode } from "./object/Api.js";
-import { createToolCallRegistry } from "./toolcall/index.js";
+import { createToolCallRegistry, ToolCallTraceHub } from "./toolcall/index.js";
 import { createContextRuntime } from "./context/index.js";
 import { McpControlModule } from "./server/mcp/Module.js";
 import { ControlWebRuntime } from "./server/web/Runtime.js";
@@ -161,6 +161,8 @@ export class ControlFactory {
         const openStream = registerEventStreams(objectCore);
         auditRef.stream = openStream("/debug/audit");
         const eventsStream = openStream("/debug/events");
+        const toolCallTraceStream = openStream("/control/toolcalls/events");
+        const toolCallTraces = new ToolCallTraceHub({ stream: toolCallTraceStream });
         const artifact = createArtifactRuntime({
             config: getConfig,
             controlPaths,
@@ -169,6 +171,7 @@ export class ControlFactory {
             objectRegistry: objectCore.registry,
         });
         const objectCoreCleanups: Array<() => void> = [];
+        const mountedInstanceToolcalls = new Set<string>();
         let syncingInstances = false;
         const syncInstancesNow = () => {
             if (syncingInstances) return;
@@ -180,6 +183,7 @@ export class ControlFactory {
                     inst,
                 }));
                 const nextIds = new Set(resolved.map((entry) => entry.id));
+                const nextToolcallPaths = new Set<string>();
                 for (const existing of objectCore.registry.listInstances()) {
                     if (!nextIds.has(existing.id)) objectCore.registry.removeInstance(existing.id);
                 }
@@ -208,7 +212,22 @@ export class ControlFactory {
                         instanceId: id,
                         status,
                     });
+                    const toolcallsPath = `/instances/${inst.name}/toolcalls`;
+                    nextToolcallPaths.add(toolcallsPath);
+                    objectCore.registry.upsertControlObject(
+                        toolcallsPath,
+                        "instance.toolcalls",
+                        "active",
+                        "state",
+                    );
                 }
+                for (const oldPath of [...mountedInstanceToolcalls]) {
+                    if (!nextToolcallPaths.has(oldPath)) {
+                        objectCore.registry.removeControlObject(oldPath);
+                    }
+                }
+                mountedInstanceToolcalls.clear();
+                for (const path of nextToolcallPaths) mountedInstanceToolcalls.add(path);
             } finally {
                 syncingInstances = false;
             }
@@ -899,6 +918,7 @@ export class ControlFactory {
                     for (const cleanup of objectCoreCleanups.splice(0)) cleanup();
                 },
                 persistentSecrets,
+                toolCallTraces,
                 toolRegistry,
             });
             composedState = state;
