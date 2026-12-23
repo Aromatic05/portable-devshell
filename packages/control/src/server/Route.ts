@@ -43,6 +43,8 @@ import { createConfigControlObject, createConfigSectionControlObjects } from "..
 import { createDebugControlObject } from "../debug/Public.js";
 import type { DebugApi } from "../debug/Api.js";
 import { createSecretControlObject } from "../secret/Public.js";
+import type { ToolCallControlObjectsOptions } from "../toolcall/Api.js";
+import { createToolCallControlObjects } from "../toolcall/Public.js";
 import type { SecretServiceApi } from "../secret/Api.js";
 import type {
     InstanceCreatePort,
@@ -295,6 +297,7 @@ interface ControlRouteRegistryOptions {
     activeExtensions?: () => readonly string[] | Promise<readonly string[]>;
     debug?: DebugApi;
     secret?: SecretServiceApi;
+    toolCalls?: ToolCallControlObjectsOptions;
     extension?: ExtensionControlPort;
     extensionState?: Parameters<typeof createExtensionControlObject>[1];
     instanceCreate?: InstanceCreatePort;
@@ -540,6 +543,9 @@ export class ControlRouteRegistry {
             options.peer === undefined ? undefined : createPeerControlObject(options.peer),
             createArtifactControlObject(options.artifact),
             options.secret === undefined ? undefined : createSecretControlObject(options.secret),
+            options.toolCalls === undefined
+                ? undefined
+                : createToolCallControlObjects(options.toolCalls),
             options.extension === undefined
                 ? undefined
                 : createExtensionControlObject(options.extension, {

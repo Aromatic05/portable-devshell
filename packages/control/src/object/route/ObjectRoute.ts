@@ -112,6 +112,11 @@ export function registerControlObjects(
         for (const extra of spec.extraDefinitions ?? []) {
             core.registry.registerDefinition(extra.definition);
             cleanups.push(core.dispatcher.registerHandler(extra.definition.id, extra.handler));
+            if (extra.streamHandler !== undefined) {
+                cleanups.push(
+                    core.dispatcher.registerStreamHandler(extra.definition.id, extra.streamHandler),
+                );
+            }
         }
         if (spec.subscribe !== undefined) {
             subscriptions[spec.subscribePath ?? object.path!] = spec.subscribe;

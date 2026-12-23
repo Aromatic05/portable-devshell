@@ -2,8 +2,12 @@ import {
     toolNamespace,
     type ToolCallExecutor,
     type ToolCallHookContributor,
+    type ToolCallHookContributorMetadata,
     type ToolCallHooks,
+    type ToolCallPipelineDescription,
+    type ToolCallPipelineHookDescriptor,
     type ToolCallReviewHook,
+    type ToolCallTraceObserver,
     type ToolDefinition,
     type ToolNameHandle,
 } from "@portable-devshell/shared";
@@ -45,6 +49,10 @@ export interface ToolCallRegistryOptions {
 
 export class ToolCallRegistryState implements ToolCallRegistry {
     readonly #isExtensionEnabled?: (instance: string, extensionId: string) => boolean;
+    readonly #contributorMeta = new Set<
+        ToolCallHookContributorMetadata | (() => ToolCallHookContributorMetadata)
+    >();
+    readonly #reviewMeta = new Set<ToolCallPipelineHookDescriptor>();
     readonly #registrations = new Map<symbol, StoredRegistration>();
     readonly #hooks = new Set<HookRegistration>();
     readonly #executes = new Map<string, ExecuteRegistration>();
@@ -91,8 +99,82 @@ export class ToolCallRegistryState implements ToolCallRegistry {
         };
     }
 
-    registerContributor(contributor: ToolCallHookContributor): () => void {
-        return this.#registerHook((hooks) => hooks.registerContributor(contributor));
+    registerContributor(
+        contributor: ToolCallHookContributor,
+        metadata?: ToolCallHookContributorMetadata | (() => ToolCallHookContributorMetadata),
+    ): () => void {
+        if (metadata !== undefined) this.#contributorMeta.add(metadata);
+        const dispose = this.#registerHook((hooks) =>
+            hooks.registerContributor(contributor, metadata),
+        );
+        return () => {
+            if (metadata !== undefined) this.#contributorMeta.delete(metadata);
+            dispose();
+        };
+    }
+
+    registerTraceObserver(observer: ToolCallTraceObserver): () => void {
+        return this.#registerHook(
+            (hooks) => hooks.registerTraceObserver?.(observer) ?? (() => undefined),
+        );
+    }
+
+    describePipeline(instance?: string): ToolCallPipelineDescription {
+        if (instance !== undefined) {
+            const binding = this.#bindings.get(instance);
+            const fromInstance = binding?.instance.toolCallHooks.describePipeline?.();
+            if (fromInstance !== undefined) return fromInstance;
+        }
+        const reviews: ToolCallPipelineHookDescriptor[] = [];
+        const rewrites: ToolCallPipelineHookDescriptor[] = [];
+        const executors = new Set<string>(this.#executes.keys());
+        const seenReview = new Set<string>();
+        const seenRewrite = new Set<string>();
+        const addHook = (
+            target: ToolCallPipelineHookDescriptor[],
+            seen: Set<string>,
+            entry: ToolCallPipelineHookDescriptor,
+        ) => {
+            const key = `${entry.hook}\0${entry.id}\0${entry.owner ?? ""}`;
+            if (seen.has(key)) return;
+            seen.add(key);
+            target.push({
+                hook: entry.hook,
+                id: entry.id,
+                ...(entry.owner === undefined ? {} : { owner: entry.owner }),
+            });
+        };
+        for (const binding of this.#bindings.values()) {
+            const desc = binding.instance.toolCallHooks.describePipeline?.();
+            if (desc === undefined) continue;
+            for (const entry of desc.inboundReview) addHook(reviews, seenReview, entry);
+            for (const entry of desc.inboundRewrite) addHook(rewrites, seenRewrite, entry);
+            for (const exec of desc.executors) executors.add(exec);
+        }
+        for (const entry of this.#reviewMeta) addHook(reviews, seenReview, entry);
+        for (const entry of this.#contributorMeta) {
+            const meta = typeof entry === "function" ? entry() : entry;
+            for (const rev of meta.reviews ?? []) addHook(reviews, seenReview, rev);
+            for (const rew of meta.rewrites ?? []) addHook(rewrites, seenRewrite, rew);
+        }
+        const sortHooks = (items: ToolCallPipelineHookDescriptor[]) =>
+            Object.freeze(
+                items.sort(
+                    (a, b) =>
+                        a.hook.localeCompare(b.hook) ||
+                        a.id.localeCompare(b.id) ||
+                        (a.owner ?? "").localeCompare(b.owner ?? ""),
+                ),
+            );
+        const orderedReviews = sortHooks(reviews);
+        const orderedRewrites = sortHooks(rewrites);
+        return Object.freeze({
+            executors: Object.freeze([...executors].sort()),
+            inboundReview: orderedReviews,
+            inboundRewrite: orderedRewrites,
+            outboundReview: orderedReviews,
+            outboundRewrite: orderedRewrites,
+        });
     }
 
     registerExecute(toolName: string, execute: ToolCallExecutor): () => void {
@@ -115,7 +197,17 @@ export class ToolCallRegistryState implements ToolCallRegistry {
     }
 
     registerReview(review: ToolCallReviewHook): () => void {
-        return this.#registerHook((hooks) => hooks.registerReview(review));
+        const meta: ToolCallPipelineHookDescriptor = {
+            hook: review.hook,
+            id: review.id,
+            ...(review.owner === undefined ? {} : { owner: review.owner }),
+        };
+        this.#reviewMeta.add(meta);
+        const dispose = this.#registerHook((hooks) => hooks.registerReview(review));
+        return () => {
+            this.#reviewMeta.delete(meta);
+            dispose();
+        };
     }
 
     registerToolName(toolName: string, handle: ToolNameHandle): () => void {

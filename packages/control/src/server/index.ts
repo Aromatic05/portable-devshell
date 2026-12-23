@@ -5,6 +5,7 @@ import {
     controlErrorCodes,
     createProcessTransport,
     createRemoteError,
+    createToolTransport,
     type ControlConfig,
     type ControlInstanceLoadFailure,
     type Endpoint,
@@ -243,6 +244,24 @@ export class ControlServer {
             },
             debug: state.debug,
             secret: state.secretService,
+            toolCalls: {
+                describePipeline: (instance) =>
+                    state.toolRegistry.describePipeline?.(instance) ?? {
+                        executors: [],
+                        inboundReview: [],
+                        inboundRewrite: [],
+                        outboundReview: [],
+                        outboundRewrite: [],
+                    },
+                hub: state.toolCallTraces,
+                readToolCalls: async (instance, query, signal) => {
+                    if (options.instances.get(instance) === undefined) return [];
+                    return await createToolTransport(state.internalEndpoint, instance).listCalls(
+                        query,
+                        signal,
+                    );
+                },
+            },
             extension: state.extensions.control,
             extensionState: {
                 inspectExtension: (id) =>

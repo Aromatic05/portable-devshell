@@ -1,5 +1,6 @@
 import type { TreeNodeKind } from "../client/Object.js";
 import type { ControlPortContext, ControlPortStreamHandler } from "../control/server/Route.js";
+import type { MessageStream } from "../transport/packet/Stream.js";
 import type { JsonValue } from "../types/Json.js";
 import { Errors } from "./Errors.js";
 
@@ -50,9 +51,17 @@ export type ControlObjectDispatchHandler = (
     context: ControlObjectInvocationContext,
 ) => Promise<JsonValue | undefined> | JsonValue | undefined;
 
+export type ControlObjectStreamDispatchHandler = (
+    handle: ControlObjectHandleView,
+    stream: MessageStream,
+    input: JsonValue,
+    context: ControlObjectInvocationContext,
+) => Promise<void> | void;
+
 export interface ControlObjectExtraDefinition {
     readonly definition: ControlObjectDefinitionSpec;
     readonly handler: ControlObjectDispatchHandler;
+    readonly streamHandler?: ControlObjectStreamDispatchHandler;
 }
 
 export interface ControlObjectSpec {
