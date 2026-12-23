@@ -414,6 +414,34 @@ fn format_reverse_progress(instance: &str, connection: &ReverseConnectionState) 
     )
 }
 
+fn matches_reverse_connection(
+    connection: &ReverseConnectionState,
+    current_pid: u32,
+    current_generation: u64,
+    previous_generation: u64,
+    started: bool,
+    relay_generation: Option<u64>,
+) -> bool {
+    if connection.pid != current_pid {
+        return false;
+    }
+    if let Some(relay_gen) = relay_generation {
+        // Direct candidate dialing allocates a higher generation in
+        // `reverse-generation` before replacing `reverse-connection.json`.
+        return connection.generation >= relay_gen;
+    }
+    if connection.generation == current_generation {
+        return started || connection.generation > previous_generation;
+    }
+    // A fast Direct probe or migration can allocate a higher generation in
+    // `reverse-generation` before the first poll observes the healthy Relay
+    // connection (and leave `reverse-connection.json` at the Relay generation
+    // if the probe fails before Ready).
+    connection.state == "connected"
+        && connection.generation > previous_generation
+        && connection.generation < current_generation
+}
+
 fn wait_for_reverse_ready(
     instance: &str,
     paths: &InstancePaths,
@@ -438,17 +466,14 @@ fn wait_for_reverse_ready(
             let current_pid = process::read_pid(paths).unwrap_or(0);
             let current_generation = state::generation(paths);
             let connection = state::read(paths).filter(|connection| {
-                if connection.pid != current_pid {
-                    return false;
-                }
-                if let Some(relay_gen) = settle.relay_generation {
-                    // Direct candidate dialing allocates a higher generation in
-                    // `reverse-generation` before replacing `reverse-connection.json`.
-                    connection.generation >= relay_gen
-                } else {
-                    connection.generation == current_generation
-                        && (started || connection.generation > previous_generation)
-                }
+                matches_reverse_connection(
+                    connection,
+                    current_pid,
+                    current_generation,
+                    previous_generation,
+                    started,
+                    settle.relay_generation,
+                )
             });
             if let Some(connection) = connection {
                 let fingerprint = (

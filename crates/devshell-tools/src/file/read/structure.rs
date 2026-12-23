@@ -915,7 +915,8 @@ fn match_ts_js_decl(code: &str, is_ts: bool, in_method_container: bool) -> Optio
         let method_rest = rest
             .strip_prefix("get ")
             .or_else(|| rest.strip_prefix("set "))
-            .unwrap_or(rest);
+            .unwrap_or(rest)
+            .trim_start();
         let name = first_ident(method_rest)?;
         if !matches!(
             name,
