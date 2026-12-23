@@ -14,7 +14,7 @@ import {
 } from "@portable-devshell/shared";
 
 import { installOfficialExtensionInControl, requireRecord } from "./CatalogInstall.js";
-import type { CliCommandPort, ExtensionControlPort } from "../Api.js";
+import type { CliCommandPort, ExtensionControlPort, ExtensionMetadataView } from "../Api.js";
 import type { InstanceRegistry } from "../../instance/Api.js";
 import type { ObjectRegistry } from "../../object/Api.js";
 import { attachObjectChangeStream } from "../../object/Public.js";
@@ -26,11 +26,19 @@ export function createExtensionControlObject(
         configuredDefault?: () => string | undefined;
         fetchImpl?: typeof fetch;
         hostVersion?: string;
+        inspectExtension?: (id: string) => Promise<ExtensionMetadataView | undefined>;
         instances?: InstanceRegistry;
         objectRegistry?: ObjectRegistry;
         snapshot?: (context: ControlPortContext) => Promise<ExtensionSnapshot>;
     },
 ): ControlObjectSpec {
+    const readDetailedRecord = async (id: string): Promise<JsonValue> => {
+        const record = await requireRecord(port, id);
+        const metadata = await control?.inspectExtension?.(id);
+        return (metadata === undefined
+            ? record
+            : { ...record, ...metadata }) as unknown as JsonValue;
+    };
     const revisioned = () => {
         const objectRegistry = requirePort(
             control?.objectRegistry,
@@ -58,8 +66,7 @@ export function createExtensionControlObject(
                 return (await requireRecord(port, id)) as unknown as JsonValue;
             }),
             get: ControlObject.ownerRead(
-                async (input) =>
-                    (await requireRecord(port, readExtensionId(input))) as unknown as JsonValue,
+                async (input) => await readDetailedRecord(readExtensionId(input)),
             ),
             install: ControlObject.ownerWrite(async (input, context) => {
                 const pc = context.portContext;
@@ -121,6 +128,75 @@ export function createExtensionControlObject(
                     )) as unknown as JsonValue,
             ),
         },
+        extraDefinitions: [
+            {
+                definition: {
+                    id: "extension.item",
+                    kind: "control",
+                    methods: [
+                        { maintenanceWhenDisabled: true, name: "get", visibility: "owner" },
+                        {
+                            maintenanceWhenDisabled: true,
+                            mutating: true,
+                            name: "enable",
+                            visibility: "owner",
+                        },
+                        {
+                            maintenanceWhenDisabled: true,
+                            mutating: true,
+                            name: "disable",
+                            visibility: "owner",
+                        },
+                        {
+                            maintenanceWhenDisabled: true,
+                            mutating: true,
+                            name: "reload",
+                            visibility: "owner",
+                        },
+                        {
+                            maintenanceWhenDisabled: true,
+                            mutating: true,
+                            name: "remove",
+                            visibility: "owner",
+                        },
+                    ],
+                    scope: "control",
+                },
+                handler: async (handle, method, input, context) => {
+                    const id = readExtensionIdValue(handle.path.slice("/extensions/".length));
+                    if (method === "get") return await readDetailedRecord(id);
+                    requireLifecycleManagement(context);
+                    if (method === "enable") {
+                        await port.enable(id);
+                        return await readDetailedRecord(id);
+                    }
+                    if (method === "disable") {
+                        const rec =
+                            input === undefined || input === null
+                                ? {}
+                                : readRecord(input, "extension.disable");
+                        assertOnlyKeys(rec, ["cascade"], "extension.disable");
+                        const cascade = readOptionalBool(rec.cascade, "extension.disable cascade");
+                        await port.disable(id, cascade ? { cascade: true } : undefined);
+                        return await readDetailedRecord(id);
+                    }
+                    if (method === "reload") {
+                        await port.reload(id);
+                        return await readDetailedRecord(id);
+                    }
+                    if (method === "remove") {
+                        const rec =
+                            input === undefined || input === null
+                                ? {}
+                                : readRecord(input, "extension.remove");
+                        assertOnlyKeys(rec, ["purge"], "extension.remove");
+                        const purge = readOptionalBool(rec.purge, "extension.remove purge");
+                        return (await port.remove(id, purge)) as unknown as JsonValue;
+                    }
+                    throw invalid(`Unsupported extension.item method: ${method}`);
+                },
+            },
+        ],
         subscribe: (stream, request, context) => {
             const value = readRecord(request.payload, "extension.subscribe");
             assertOnlyKeys(value, ["fromRevision"], "extension.subscribe");

@@ -49,6 +49,34 @@ export interface ExtensionControlPort {
     remove(id: string, purge: boolean): Promise<ExtensionRemoveResult>;
 }
 
+export interface ExtensionContributionSummary {
+    readonly id: string;
+    readonly scopeLevel?: string;
+    readonly summary?: string;
+}
+
+export interface ExtensionSecretSlotStatus {
+    readonly configured: boolean;
+    readonly key: string;
+    readonly optional: boolean;
+    readonly summary: string;
+    readonly visibility: string;
+}
+
+export interface ExtensionAssetsSummary {
+    readonly bundles: readonly { readonly generation: string }[];
+    readonly declared: boolean;
+}
+
+export interface ExtensionMetadataView {
+    readonly assets: ExtensionAssetsSummary;
+    readonly capabilities: readonly string[];
+    readonly configPath?: string;
+    readonly contributions: Readonly<Record<string, readonly ExtensionContributionSummary[]>>;
+    readonly hasConfig: boolean;
+    readonly secretSlots: readonly ExtensionSecretSlotStatus[];
+}
+
 export interface ExtensionRuntime {
     readonly objectRegistry: ObjectRegistry;
     readonly control: ExtensionControlPort;
@@ -59,7 +87,9 @@ export interface ExtensionRuntime {
         expected?: Pick<ExtensionCatalogRegistration, "extensionId" | "declaration">,
     ): Promise<ExtensionRegistrationLease>;
     contextEnvironmentRetired(input: ExtensionContextEnvironmentRetiredEvent): Promise<void>;
+    ensureExtensionNode?(id: string): void;
     generationDirectory(id: string, generation: string): string;
+    inspectExtension?(id: string): Promise<ExtensionMetadataView | undefined>;
     installBuiltin(id: string, sourcePath: string): Promise<ExtensionRuntimeRecord>;
     listDeclarations(pointId: string): readonly ExtensionCatalogRegistration[];
     listSecretSlots?(): readonly {

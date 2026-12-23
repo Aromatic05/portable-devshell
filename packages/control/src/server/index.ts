@@ -245,6 +245,8 @@ export class ControlServer {
             secret: state.secretService,
             extension: state.extensions.control,
             extensionState: {
+                inspectExtension: (id) =>
+                    state.extensions.inspectExtension?.(id) ?? Promise.resolve(undefined),
                 objectRegistry: state.extensions.objectRegistry,
                 snapshot: () =>
                     state.extensions.snapshot(() => ({
