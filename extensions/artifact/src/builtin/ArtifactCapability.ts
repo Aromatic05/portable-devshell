@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import type {
     ExtensionArtifactCapability,
@@ -387,13 +388,31 @@ async function resolveEndpoint(
     const resolved = await resolveModelTargetOptional(ctx, target, { autoAttach: true });
     if (resolved === undefined)
         throw new Error(`Instance ${target} is not accessible in the current model Context.`);
+    const boundWorkspace =
+        resolved.workspace ?? (resolved.instance === ctx.instance ? ctx.workspace : undefined);
+    if (
+        explicitWorkspace !== undefined &&
+        boundWorkspace !== undefined &&
+        normalizeWorkspacePath(explicitWorkspace) !== normalizeWorkspacePath(boundWorkspace)
+    ) {
+        throw new Error(
+            `Model callers cannot override bound workspace "${boundWorkspace}" on instance ${resolved.instance}.`,
+        );
+    }
     return {
         instance: resolved.instance,
-        workspace:
-            explicitWorkspace ??
-            resolved.workspace ??
-            (resolved.instance === ctx.instance ? ctx.workspace : undefined),
+        workspace: boundWorkspace ?? explicitWorkspace,
     };
+}
+
+function normalizeWorkspacePath(value: string): string {
+    const unified = value.trim().replaceAll("\\", "/");
+    const normalized = posix.normalize(unified);
+    const stripped =
+        normalized.length > 1 && normalized.endsWith("/") ? normalized.slice(0, -1) : normalized;
+    return /^[A-Za-z]:(?:\/|$)/u.test(stripped)
+        ? `${stripped[0]!.toUpperCase()}${stripped.slice(1)}`
+        : stripped;
 }
 
 function buildSource(

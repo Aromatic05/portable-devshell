@@ -195,10 +195,19 @@ export class WebRuntime {
         let browserFallbackNote: string | undefined;
 
         if (input.render === "browser") {
+            await this.#assertSafeUrl(session, input.url, cfg.allowPrivateHosts, requestOptions);
             const rendered = await this.#tryBrowserRender(input.url, call, input.timeoutMs);
             if (!rendered.ok) {
                 throw new Error(
                     `Browser rendering was requested for ${input.url}, but browser.render-extract@1 is unavailable: ${rendered.reason}`,
+                );
+            }
+            if (rendered.finalUrl !== input.url) {
+                await this.#assertSafeUrl(
+                    session,
+                    rendered.finalUrl,
+                    cfg.allowPrivateHosts,
+                    requestOptions,
                 );
             }
             staged = (await session.request(
@@ -236,6 +245,14 @@ export class WebRuntime {
                     input.timeoutMs,
                 );
                 if (rendered.ok) {
+                    if (rendered.finalUrl !== staged.meta.finalUrl) {
+                        await this.#assertSafeUrl(
+                            session,
+                            rendered.finalUrl,
+                            cfg.allowPrivateHosts,
+                            requestOptions,
+                        );
+                    }
                     staged = (await session.request(
                         "stage-rendered-html",
                         {
@@ -558,6 +575,22 @@ export class WebRuntime {
         );
         await Promise.allSettled(
             targets.map((target) => this.#transition(target, () => this.#closeSession(target))),
+        );
+    }
+
+    async #assertSafeUrl(
+        session: WebSession,
+        url: string,
+        allowPrivateHosts: readonly string[],
+        requestOptions?: { signal?: AbortSignal },
+    ): Promise<void> {
+        await session.request(
+            "check-url",
+            {
+                allowPrivateHosts: [...allowPrivateHosts],
+                url,
+            },
+            requestOptions,
         );
     }
 

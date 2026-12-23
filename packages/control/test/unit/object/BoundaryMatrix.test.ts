@@ -1647,3 +1647,193 @@ test("delegated /instances.update enforces monotonic tightening and merges parti
     await update({ extensions: { secret: { enabled: false } }, security: { mode: "workspace" } });
     assert.equal(applied.length, 2);
 });
+
+test("CapabilityDispatcher locks bound artifact workspace and Broker validates flag-style instance create args", async (t) => {
+    const shareCalls: unknown[] = [];
+    const transferCalls: unknown[] = [];
+    const dispatcher = new SandboxCapabilityDispatcher({
+        artifacts: {
+            createShare: async (input: unknown) => {
+                shareCalls.push(input);
+                return { shareId: "s1" };
+            },
+            startTransfer: async (input: unknown) => {
+                transferCalls.push(input);
+                return { operation: "start", transfer: { transferId: "t1" } };
+            },
+        } as never,
+        resolveInstancePolicy: (name: string) => ({
+            controlInstances: [],
+            instanceId: name === "box-a" ? UUID_A : UUID_B,
+            remoteAcl: ["*"],
+        }),
+        resolveInvocationToken: () => ({
+            aborted: false,
+            scope: {
+                ctxId: "ctx-ws-lock",
+                entryInstance: "box-a",
+                instance: "box-a",
+                localOwner: false,
+                workspace: "/ws/a",
+            },
+        }),
+    } as never);
+
+    // Rejects overridden source.workspace on bound instance
+    await assert.rejects(
+        () =>
+            dispatcher.dispatch(
+                "ws-share-bad",
+                "artifacts.createShare",
+                {
+                    authorityInstance: "box-a",
+                    source: { instance: "box-a", path: "a.txt", workspace: "/etc" },
+                },
+                new AbortController().signal,
+                "tok",
+            ),
+        /cannot override bound workspace/u,
+    );
+    // Rejects overridden target.workspace on bound instance
+    await assert.rejects(
+        () =>
+            dispatcher.dispatch(
+                "ws-xfer-bad",
+                "artifacts.startTransfer",
+                {
+                    authorityInstance: "box-a",
+                    source: { instance: "box-a", path: "a.txt", workspace: "/ws/a" },
+                    target: { instance: "box-a", path: "b.txt", workspace: "/tmp" },
+                },
+                new AbortController().signal,
+                "tok",
+            ),
+        /cannot override bound workspace/u,
+    );
+    assert.equal(shareCalls.length, 0);
+    assert.equal(transferCalls.length, 0);
+
+    // Allows matching bound workspace and remote target workspace
+    await dispatcher.dispatch(
+        "ws-xfer-ok",
+        "artifacts.startTransfer",
+        {
+            authorityInstance: "box-a",
+            source: { instance: "box-a", path: "a.txt", workspace: "/ws/a/" },
+            target: { instance: "box-b", path: "b.txt", workspace: "/ws/b" },
+        },
+        new AbortController().signal,
+        "tok",
+    );
+    assert.equal(transferCalls.length, 1);
+
+    // Broker validates flag-style instance create arguments
+    const endpoint = bindRunningToolCall(t, "entry-flags", {
+        callId: "call-flags",
+        ctxId: "ctx-flags",
+        source: "mcp",
+        status: "running",
+        toolName: "bash_run",
+        workspace: "/ws-entry",
+    });
+    const cfg = createDefaultControlConfig();
+    cfg.instances.push(
+        normalizeConfigInstanceDraft({
+            id: UUID_A,
+            name: "entry-flags",
+            provider: "local",
+            security: { control: { instances: ["create"] }, remote: ["box-b"] },
+        }),
+    );
+    const entry = createBrokerInstance({
+        controlInstances: ["create"],
+        id: UUID_A,
+        mcpEnabled: true,
+        modelExtensions: ["instance"],
+        name: "entry-flags",
+        remoteAcl: ["box-b"],
+    });
+    let brokerCommandCalls = 0;
+    const broker = new ModelCommandBroker({
+        changes: { onChange: () => () => {} },
+        commands: {
+            async command() {
+                brokerCommandCalls += 1;
+                return { kind: "text", text: "ok" };
+            },
+            list: () => [{ extensionId: "instance", id: "instance" }],
+        } as never,
+        configuredInstances: () => cfg.instances,
+        contexts: {
+            environment: {} as never,
+            registry: {
+                getEntryInstance: () => "entry-flags",
+                validateForInstance: async () => ({
+                    environments: [{ instance: "entry-flags", workspace: "/ws-entry" }],
+                }),
+            },
+        } as never,
+        endpoint,
+        instances: new InstanceRegistry([entry.instance]),
+    });
+    t.after(() => broker.close());
+
+    // Flag-style escalating --security is rejected
+    for (const argv of [
+        [
+            "instance",
+            "create",
+            "--name",
+            "escalated-box",
+            "--provider",
+            "local",
+            "--security",
+            JSON.stringify({ remote: ["*"] }),
+        ],
+        [
+            "instance",
+            "create",
+            "--name=escalated-box",
+            `--security=${JSON.stringify({ control: { instances: ["delete"] } })}`,
+        ],
+        ["instance", "create", "--name", "bad-sec", "--security", "not-json"],
+    ]) {
+        const res = await entry.run(
+            {
+                argv,
+                ctxId: "ctx-flags",
+                parentCallId: "call-flags",
+                sessionId: `s-${argv[2]}`,
+                workspace: "/ws-entry",
+            },
+            0,
+            20,
+        );
+        assert.equal(res?.exitCode, 1, `expected rejection for ${argv.join(" ")}`);
+    }
+    assert.equal(brokerCommandCalls, 0);
+
+    // Flag-style compliant --security is allowed
+    const allowed = await entry.run(
+        {
+            argv: [
+                "instance",
+                "create",
+                "--name",
+                "safe-box",
+                "--provider",
+                "local",
+                "--security",
+                JSON.stringify({ remote: ["box-b"] }),
+            ],
+            ctxId: "ctx-flags",
+            parentCallId: "call-flags",
+            sessionId: "s-safe",
+            workspace: "/ws-entry",
+        },
+        0,
+        20,
+    );
+    assert.equal(allowed?.exitCode, 0);
+    assert.equal(brokerCommandCalls, 1);
+});
