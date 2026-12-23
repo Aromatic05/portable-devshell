@@ -98,3 +98,293 @@ test("instance retirement drains each lease before retiring its generation", asy
     assert.deepEqual(events, ["prepare", "retire"]);
     assert.equal(current.lifecycle.retired, true);
 });
+
+function deferred<T = void>(): {
+    promise: Promise<T>;
+    resolve: (value: T | PromiseLike<T>) => void;
+    reject: (reason?: unknown) => void;
+} {
+    let resolve!: (value: T | PromiseLike<T>) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+    return { promise, resolve, reject };
+}
+
+function createManagedConnectionHarness(overrides?: {
+    initialDaemonState?: string;
+    appendEvent?: (type: string, data?: unknown) => Promise<void>;
+    reconnect?: () => Promise<void>;
+    ping?: () => Promise<void>;
+    handshake?: () => Promise<{ workerVersion: string }>;
+}) {
+    let transportCloseListener: ((error?: unknown) => void) | undefined;
+    let disconnectCalls = 0;
+    let reconnectCalls = 0;
+    let state: Record<string, unknown> = {
+        connectionState: "disconnected",
+        daemonState: overrides?.initialDaemonState ?? "running",
+        pid: 123,
+    };
+    const events: Array<{ type: string; data?: unknown }> = [];
+    const endpoint = {
+        connected: false,
+        connectionIdentity: undefined as object | undefined,
+        onTransportClose(listener: (error?: unknown) => void) {
+            transportCloseListener = listener;
+        },
+        async reconnect() {
+            reconnectCalls += 1;
+            if (overrides?.reconnect !== undefined) {
+                await overrides.reconnect();
+            }
+            endpoint.connected = true;
+            endpoint.connectionIdentity = {};
+        },
+        disconnect() {
+            disconnectCalls += 1;
+            endpoint.connected = false;
+            endpoint.connectionIdentity = undefined;
+        },
+    };
+    const connection = new WorkerInstanceConnection({
+        config: { managementMode: "managed", name: "worker-a", handshake: {} },
+        endpoint,
+        transportConnection: {
+            close() {},
+            onAttach: () => () => {},
+            onTelemetry: () => () => {},
+        },
+        protocolClient: {
+            async ping() {
+                if (overrides?.ping !== undefined) await overrides.ping();
+            },
+            async handshake() {
+                if (overrides?.handshake !== undefined) return await overrides.handshake();
+                return { workerVersion: "1.5.0" };
+            },
+        },
+        appendEvent: async (type: string, data?: unknown) => {
+            events.push({ type, data });
+            if (overrides?.appendEvent !== undefined) await overrides.appendEvent(type, data);
+        },
+        applyStateUpdate: async (patch: Record<string, unknown>, guard?: () => boolean) => {
+            if (guard !== undefined && !guard()) return state;
+            state = { ...state, ...patch };
+            return state;
+        },
+        metadataChanged: () => {},
+        snapshot: () => state,
+    } as never);
+    return {
+        connection,
+        endpoint,
+        events,
+        get disconnectCalls() {
+            return disconnectCalls;
+        },
+        get reconnectCalls() {
+            return reconnectCalls;
+        },
+        get state() {
+            return state;
+        },
+        triggerDisconnect(error?: unknown) {
+            endpoint.connected = false;
+            endpoint.connectionIdentity = undefined;
+            transportCloseListener?.(error);
+        },
+    };
+}
+
+test("connectStarted bails out cleanly when superseded mid-handshake or mid-event", async () => {
+    const firstEventGate = deferred<void>();
+    const harness = createManagedConnectionHarness({
+        appendEvent: async (type) => {
+            if (type === "worker.transportConnected") await firstEventGate.promise;
+        },
+    });
+
+    const first = harness.connection.connectStarted();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(harness.connection.handshake?.workerVersion, "1.5.0");
+
+    // Supersede while worker.transportConnected is pending and clear handshake.
+    harness.connection.closeTransport();
+    harness.connection.clearHandshake();
+    firstEventGate.resolve();
+
+    await first;
+    assert.equal(harness.state.connectionState, "disconnected");
+    assert.equal(
+        harness.events.some((event) => event.type === "instance.started"),
+        false,
+    );
+});
+
+test("stale connectStarted failure does not close or overwrite a newer connection", async () => {
+    const firstHandshakeGate = deferred<{ workerVersion: string }>();
+    let attempt = 0;
+    const harness = createManagedConnectionHarness({
+        handshake: async () => {
+            attempt += 1;
+            if (attempt === 1) return await firstHandshakeGate.promise;
+            return { workerVersion: "1.5.0" };
+        },
+    });
+
+    const first = harness.connection.connectStarted();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const second = await harness.connection.connectStarted();
+    assert.equal(second.connectionState, "connected");
+    assert.equal(harness.endpoint.connected, true);
+    const disconnectsBefore = harness.disconnectCalls;
+
+    firstHandshakeGate.reject(new Error("stale handshake failure"));
+    await first;
+
+    assert.equal(harness.disconnectCalls, disconnectsBefore);
+    assert.equal(harness.endpoint.connected, true);
+    assert.equal(harness.state.connectionState, "connected");
+    assert.equal(harness.connection.handshake?.workerVersion, "1.5.0");
+});
+
+test("disconnect reconnect loop stops when superseded during backoff delay", async () => {
+    let attempts = 0;
+    const firstAttemptFailed = deferred<void>();
+    const harness = createManagedConnectionHarness({
+        reconnect: async () => {
+            attempts += 1;
+            if (attempts === 1) {
+                queueMicrotask(() => firstAttemptFailed.resolve());
+                throw new Error("temporary failure");
+            }
+        },
+    });
+
+    harness.triggerDisconnect(new Error("link dropped"));
+    await firstAttemptFailed.promise;
+    // Wait a tick for catch -> delay(reconnectRetryDelayMs) to begin.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(harness.reconnectCalls, 1);
+
+    // A newer connectStarted takes ownership while the disconnect loop is sleeping.
+    await harness.connection.connectStarted();
+    assert.equal(harness.state.connectionState, "connected");
+    assert.equal(harness.reconnectCalls, 2);
+
+    // Wait past reconnectRetryDelayMs (250ms) and verify the stale loop does not run again.
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    assert.equal(harness.reconnectCalls, 2);
+    assert.equal(harness.state.connectionState, "connected");
+});
+
+test("disconnect reconnect loop retries after transient failure when still current", async () => {
+    let attempts = 0;
+    const harness = createManagedConnectionHarness({
+        reconnect: async () => {
+            attempts += 1;
+            if (attempts === 1) {
+                throw new Error("transient failure");
+            }
+        },
+    });
+
+    harness.triggerDisconnect(new Error("link dropped"));
+    const deadline = Date.now() + 2000;
+    while (harness.state.connectionState !== "connected" && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(harness.reconnectCalls, 2);
+    assert.equal(harness.state.connectionState, "connected");
+});
+
+test("connectStarted rejects when transport drops during ping or handshake while starting", async () => {
+    const pingGate = deferred<void>();
+    const harness = createManagedConnectionHarness({
+        initialDaemonState: "starting",
+        ping: async () => await pingGate.promise,
+    });
+
+    const starting = harness.connection.connectStarted();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const dropError = new Error("Worker transport closed during startup.");
+    harness.triggerDisconnect(dropError);
+    pingGate.reject(dropError);
+
+    await assert.rejects(() => starting, {
+        code: "core.workerHandshakeFailed",
+    });
+    assert.equal(harness.state.connectionState, "disconnected");
+    assert.equal(harness.state.lastErrorCode, "core.workerHandshakeFailed");
+});
+
+test("disconnect reconnect loop keeps retrying after concurrent refreshRunningStatus fails during backoff", async () => {
+    let attempts = 0;
+    const firstAttemptFailed = deferred<void>();
+    const harness = createManagedConnectionHarness({
+        reconnect: async () => {
+            attempts += 1;
+            if (attempts <= 2) {
+                if (attempts === 1) queueMicrotask(() => firstAttemptFailed.resolve());
+                throw new Error(`transient failure ${attempts}`);
+            }
+        },
+    });
+
+    harness.triggerDisconnect(new Error("link dropped"));
+    await firstAttemptFailed.promise;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(harness.reconnectCalls, 1);
+
+    // Concurrent external refresh/reconnect fails transiently while disconnect loop is in backoff.
+    await assert.rejects(() => harness.connection.reconnectTransport(), {
+        code: "core.workerHandshakeFailed",
+    });
+    assert.equal(harness.reconnectCalls, 2);
+
+    // The disconnect reconnect loop must survive that transient failure and succeed on the next tick.
+    const deadline = Date.now() + 2000;
+    while (harness.state.connectionState !== "connected" && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(harness.reconnectCalls, 3);
+    assert.equal(harness.state.connectionState, "connected");
+});
+
+test("disconnect reconnect loop does not exit early on a superseded reconnect promise", async () => {
+    const firstPingGate = deferred<void>();
+    let pingCalls = 0;
+    const harness = createManagedConnectionHarness({
+        ping: async () => {
+            pingCalls += 1;
+            if (pingCalls === 1) {
+                await firstPingGate.promise;
+            }
+        },
+    });
+
+    // Start an external reconnectTransport under the initial owner; pause inside ping().
+    const staleReconnect = harness.connection.reconnectTransport();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(harness.reconnectCalls, 1);
+    assert.equal(pingCalls, 1);
+
+    // Transport drops while staleReconnect is still pending in ping().
+    harness.triggerDisconnect(new Error("link dropped"));
+    await new Promise((resolve) => setImmediate(resolve));
+    firstPingGate.resolve();
+    await staleReconnect;
+
+    const deadline = Date.now() + 2000;
+    while (harness.state.connectionState !== "connected" && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(harness.reconnectCalls, 2);
+    assert.equal(harness.state.connectionState, "connected");
+    assert.equal(harness.endpoint.connected, true);
+});
