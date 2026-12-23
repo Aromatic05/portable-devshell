@@ -193,7 +193,11 @@ export function ExplorerPage({
     );
     const isStream = header?.kind === "stream";
     const isLogsNode = header?.definitionId === "instance.logs";
-    const isInstanceNode = Boolean(selectedNode && /^\/instances\/[^/]+$/u.test(selectedNode.path));
+    const isInstanceNode = Boolean(
+        selectedNode &&
+        selectedNode.path !== "/instances/workspace-envs" &&
+        /^\/instances\/[^/]+$/u.test(selectedNode.path),
+    );
     const virtualFolder = selectedNode ? isVirtualObjectFolder(selectedNode) : false;
     const linkedStreamPath =
         selectedNode && !isStream ? attachedStreamPath(state.root, selectedNode.path) : undefined;
