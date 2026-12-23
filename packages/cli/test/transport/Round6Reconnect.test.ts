@@ -123,6 +123,61 @@ test("round6 CLI: watch stream reloads snapshot cursor and replays after a reten
     assert.equal(subscriptions, 2);
 });
 
+test("watch stream suppresses post-abort stream-close rejection without swallowing pre-abort errors", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+        const abort = new AbortController();
+        let rejectNext!: (error: Error) => void;
+        let closed = false;
+        const watch = followCliCommandWatchStream({
+            loadFromSeq: async () => 1,
+            onEvent: async () => {},
+            signal: abort.signal,
+            subscribe: async () =>
+                ({
+                    close() {
+                        closed = true;
+                        rejectNext(new Error("stream closed after EPIPE"));
+                    },
+                    nextEvent: () =>
+                        new Promise((_, reject) => {
+                            rejectNext = reject;
+                        }),
+                }) as unknown as CliClientEventStream,
+        });
+        await new Promise((resolve) => setImmediate(resolve));
+        abort.abort();
+        await watch;
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(closed, true);
+        assert.deepEqual(unhandled, []);
+
+        const liveAbort = new AbortController();
+        await assert.rejects(
+            () =>
+                followCliCommandWatchStream({
+                    loadFromSeq: async () => 1,
+                    onEvent: async () => {},
+                    signal: liveAbort.signal,
+                    subscribe: async () =>
+                        ({
+                            close() {},
+                            nextEvent: async () => {
+                                throw new Error("real stream failure");
+                            },
+                        }) as unknown as CliClientEventStream,
+                }),
+            /real stream failure/u,
+        );
+    } finally {
+        process.off("unhandledRejection", onUnhandled);
+    }
+});
+
 function channelPair(): [Channel, Channel] {
     const left = new MemoryChannel();
     const right = new MemoryChannel();
