@@ -361,7 +361,25 @@ function MethodCard({
                             <button
                                 className="explorer-tonal-btn sm"
                                 onClick={() => {
-                                    if (!rawMode) setRawText(JSON.stringify(formValues, null, 2));
+                                    if (!rawMode) {
+                                        setRawText(JSON.stringify(formValues, null, 2));
+                                    } else {
+                                        const trimmed = rawText.trim();
+                                        if (!trimmed) {
+                                            setFormValues({});
+                                            setError(undefined);
+                                        } else {
+                                            try {
+                                                const parsed = JSON.parse(trimmed) as JsonValue;
+                                                if (Input.isRecord(parsed)) {
+                                                    setFormValues({ ...parsed });
+                                                    setError(undefined);
+                                                }
+                                            } catch {
+                                                // Leave existing form values intact if raw JSON is invalid.
+                                            }
+                                        }
+                                    }
                                     setRawMode((v) => !v);
                                 }}
                                 type="button"
@@ -384,17 +402,21 @@ function MethodCard({
                                 />
                             ))}
                         </div>
-                    ) : method.inputSchema !== undefined ? (
+                    ) : (
                         <textarea
                             aria-label={`${method.name} JSON input`}
                             className="explorer-try-textarea"
                             disabled={!canRun}
                             onChange={(e) => setRawText(e.target.value)}
-                            placeholder='{"key": "value"}'
-                            rows={5}
+                            placeholder={
+                                method.inputSchema !== undefined
+                                    ? '{"key": "value"}'
+                                    : "{} (optional JSON input)"
+                            }
+                            rows={method.inputSchema !== undefined ? 5 : 3}
                             value={rawText}
                         />
-                    ) : null}
+                    )}
                     <div className="explorer-method-actions">
                         {validateMethod ? (
                             <button
