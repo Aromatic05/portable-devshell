@@ -82,7 +82,7 @@ test("installed extensions mount /extensions/<id> metadata and eager /config/ext
                 readCoreConfig: () => createDefaultControlConfig(),
                 registry: configRegistry,
                 stateDirectory,
-                updateCoreConfig: async () => createDefaultControlConfig(),
+                updateCoreConfig: async () => undefined,
             }),
         configRegistry,
         instances: { list: () => [] } as never,
@@ -105,9 +105,10 @@ test("installed extensions mount /extensions/<id> metadata and eager /config/ext
         }),
         ...createConfigSectionControlObjects(
             {
-                getConfigView: () => toConfigView(createDefaultControlConfig()),
+                getConfigView: () => toConfigView(createDefaultControlConfig()) as never,
                 mutationRunner,
-                updateConfig: async () => toConfigView(createDefaultControlConfig()),
+                updateConfig: async () => toConfigView(createDefaultControlConfig()) as never,
+                validateConfigDraft: () => ({ valid: true }),
             },
             configRegistry,
             undefined,

@@ -1,8 +1,8 @@
 import type {
-    ApprovalDecisionOptions,
-    ApprovalDecisionValue,
+    ApprovalTransport,
     ControlInstanceAdminOperation,
     Endpoint,
+    InstanceEventRecord,
     InstanceEventStreamPort,
     InstanceListEntry,
     JsonValue,
@@ -267,14 +267,16 @@ export function createInstanceConfigControlObject(
                         });
                         const decision = Input.string(rec.decision, "decision", {
                             trim: true,
-                        }) as ApprovalDecisionValue;
-                        const opts: ApprovalDecisionOptions = Input.compact({
-                            ...(typeof rec.comment === "string" ? { comment: rec.comment } : {}),
-                            ...(typeof rec.decidedBy === "string"
-                                ? { decidedBy: rec.decidedBy }
+                        }) as Parameters<ApprovalTransport["decide"]>[1];
+                        const opts: NonNullable<Parameters<ApprovalTransport["decide"]>[2]> = {
+                            ...(rec.policyPatch === undefined
+                                ? {}
+                                : { policyPatch: rec.policyPatch }),
+                            ...(typeof rec.reason === "string" ? { reason: rec.reason } : {}),
+                            ...(typeof rec.remember === "boolean"
+                                ? { remember: rec.remember }
                                 : {}),
-                            ...(typeof rec.rule === "string" ? { rule: rec.rule } : {}),
-                        });
+                        };
                         return (await approvals.decide(
                             approvalId,
                             decision,
@@ -638,7 +640,7 @@ function parseInstanceChildPath(path: string, suffix: string): string {
     return inst;
 }
 
-async function relayInstanceEventStream<T>(
+async function relayInstanceEventStream<T extends InstanceEventRecord<string>>(
     open: (fromSeq: number) => Promise<InstanceEventStreamPort<T>>,
     stream: MessageStream,
     input: JsonValue,

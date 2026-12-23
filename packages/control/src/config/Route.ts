@@ -19,6 +19,12 @@ import { assertConfigDomainValue, type ConfigRegistry } from "./domain/Registry.
 import { diffConfigPaths } from "./Path.js";
 
 export interface ExtensionConfigStateStore {
+    ensureState<T = JsonValue>(
+        path: string,
+        definitionId: string,
+        initial: T,
+        backing?: "ephemeral" | "secret-ephemeral" | "sqlite",
+    ): { get(): T; update(change: (value: T) => T): Promise<number> };
     getState<T = JsonValue>(
         path: string,
     ): { get(): T; update(change: (value: T) => T): Promise<number> } | undefined;

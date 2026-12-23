@@ -13,6 +13,7 @@ import {
     type ControlPortContext,
     type ControlInstanceLoadFailure,
     type ControlPortDefinition,
+    type Endpoint,
     type ToolCallProvenanceApi,
     type JsonValue,
     type ProcessTransport,
@@ -72,7 +73,10 @@ import {
     resolveDowngradeSpace,
     type AuthAdminPorts,
 } from "./auth/Route.js";
-import { createOperationalOverviewControlObject } from "../overview/Public.js";
+import {
+    createOperationalOverviewControlObject,
+    OperationalOverviewSystemCollector,
+} from "../overview/Public.js";
 import type { OperationalOverviewApi } from "../overview/Api.js";
 import type { ReverseCredentials } from "../instance/Api.js";
 import type { ReverseDirectHost } from "./reverse/DirectHost.js";
@@ -368,6 +372,7 @@ export class ControlRouteRegistry {
         }
         this.#overview = options.overview;
         const objectCore = this.#objectCore;
+        const systemCollector = new OperationalOverviewSystemCollector();
         const downgradeDeps = {
             objectCore,
             ...Input.compact({
@@ -500,13 +505,23 @@ export class ControlRouteRegistry {
             ControlObject.define({
                 objectId: "/debug/runtime",
                 methods: {
-                    get: ControlObject.ownerRead(async () => ({
-                        memory: await collectServerMemory(options.activeExtensions),
-                        pid: process.pid,
-                        ready: (options.controlReady ?? (() => true))(),
-                        runtimeStale: (options.isRuntimeStale ?? defaultIsRuntimeStale)(),
-                        uptimeSeconds: Math.floor(process.uptime()),
-                    })),
+                    get: ControlObject.ownerRead(async () => {
+                        const [memory, systemResult] = await Promise.all([
+                            collectServerMemory(options.activeExtensions),
+                            systemCollector.collect().catch(() => undefined),
+                        ]);
+                        return {
+                            arch: process.arch,
+                            memory,
+                            nodeVersion: process.version,
+                            pid: process.pid,
+                            platform: process.platform,
+                            ready: (options.controlReady ?? (() => true))(),
+                            runtimeStale: (options.isRuntimeStale ?? defaultIsRuntimeStale)(),
+                            system: (systemResult?.system ?? null) as unknown as JsonValue,
+                            uptimeSeconds: Math.floor(process.uptime()),
+                        };
+                    }),
                 },
             }),
             ControlObject.define({
@@ -680,11 +695,7 @@ export class ControlRouteRegistry {
 
         for (const descriptor of descriptors) {
             definitions.push(
-                descriptor.host(
-                    [],
-                    this.#options.toolCallProvenance,
-                    this.#options.controlIngressHost,
-                ),
+                descriptor.host(this.#options.toolCallProvenance, this.#options.controlIngressHost),
             );
         }
 

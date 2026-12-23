@@ -117,8 +117,13 @@ test("Objectified operational views cover approvals, tasks, terminals, workspace
     });
 
     const mcpServer = new McpServer({
+        context: {
+            resolve: async () => ({}) as never,
+            validateForInstance: async () => ({}) as never,
+        },
         mcpAppLeaseFile: join(root, "mcpapp-leases.json"),
         storageDir: oauthDir,
+        tools: { call: async () => null },
     });
     const mcpApp = mcpServer.app;
     await mcpApp.initialize();
@@ -354,4 +359,25 @@ test("Objectified operational views cover approvals, tasks, terminals, workspace
         await objectCore.dispatcher.invoke(OWNER, "/debug/leases", "mcpAppLeases", {}),
         [],
     );
+
+    // 5. /debug/runtime#get exposes OS/system metrics summary alongside memory/uptime
+    const runtimeMetrics = (await objectCore.dispatcher.invoke(
+        OWNER,
+        "/debug/runtime",
+        "get",
+        {},
+    )) as {
+        arch: string;
+        nodeVersion: string;
+        pid: number;
+        platform: string;
+        system: { cpuCount: number; memoryTotalBytes: number } | null;
+    };
+    assert.equal(runtimeMetrics.pid, process.pid);
+    assert.equal(runtimeMetrics.platform, process.platform);
+    assert.equal(runtimeMetrics.arch, process.arch);
+    assert.equal(runtimeMetrics.nodeVersion, process.version);
+    assert.ok(runtimeMetrics.system !== null);
+    assert.ok(runtimeMetrics.system.cpuCount >= 1);
+    assert.ok(runtimeMetrics.system.memoryTotalBytes > 0);
 });
