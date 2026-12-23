@@ -380,7 +380,7 @@ export class ControlRouteRegistry {
                     get revision() {
                         return objectCore.registry.revision;
                     },
-                    subscribe: (stream, fromRevision) =>
+                    subscribe: (stream, fromRevision, signal) =>
                         attachObjectChangeStream(
                             stream,
                             objectCore.registry,
@@ -393,6 +393,7 @@ export class ControlRouteRegistry {
                                 paths: (change.detail as { paths: JsonValue[] }).paths,
                                 revision: change.revision,
                             }),
+                            signal,
                         ),
                 },
                 options.configRegistry,
@@ -435,7 +436,7 @@ export class ControlRouteRegistry {
                         return { revoked: await objectCore.leases.revoke(leaseId, reason) };
                     }),
                 },
-                subscribe: (stream, request) => {
+                subscribe: (stream, request, context) =>
                     attachObjectChangeStream(
                         stream,
                         objectCore.registry,
@@ -446,8 +447,8 @@ export class ControlRouteRegistry {
                                 leases: objectCore.leases.list(),
                                 revision: change.revision,
                             }) as unknown as JsonValue,
-                    );
-                },
+                        context.signal,
+                    ),
             }),
             ControlObject.define({
                 objectId: "/debug/runtime",

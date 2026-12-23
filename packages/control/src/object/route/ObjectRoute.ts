@@ -131,14 +131,27 @@ export function attachObjectChangeStream(
     fromRevision: number,
     match: (change: ObjectRegistryChangeEvent) => boolean,
     formatPayload: (change: ObjectRegistryChangeEvent) => JsonValue,
-): void {
+    signal?: AbortSignal,
+): Promise<void> {
+    if (signal?.aborted) {
+        void stream.close().catch((error: unknown) => console.warn(error));
+        return Promise.resolve();
+    }
     let closed = false;
     let tail: Promise<void> = Promise.resolve();
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+    });
     const close = () => {
         if (closed) return;
         closed = true;
         unsubscribe();
+        if (typeof offClose === "function") offClose();
+        if (typeof offCancel === "function") offCancel();
+        signal?.removeEventListener("abort", close);
         void stream.close().catch((error: unknown) => console.warn(error));
+        resolveDone();
     };
     const enqueue = (send: () => Promise<void>) => {
         tail = tail.then(send).catch(close);
@@ -153,8 +166,9 @@ export function attachObjectChangeStream(
         if (change.revision <= slice.latestRevision || !match(change)) return;
         enqueue(() => sendChange(change));
     });
-    stream.onClose(close);
-    stream.onCancel(close);
+    const offClose = stream.onClose(close);
+    const offCancel = stream.onCancel(close);
+    signal?.addEventListener("abort", close, { once: true });
 
     if (slice.kind === "gap") {
         enqueue(() =>
@@ -169,9 +183,10 @@ export function attachObjectChangeStream(
                       },
                   }),
         );
-        return;
+        return done;
     }
     for (const change of slice.changes) if (match(change)) enqueue(() => sendChange(change));
+    return done;
 }
 
 const requireObjectPayload = (raw: unknown, op: string): Record<string, JsonValue> =>
@@ -256,8 +271,11 @@ function watchRoot(
     { dispatcher, registry }: ObjectCoreRuntime,
     principal: Principal,
     signal?: AbortSignal,
-): void {
-    if (signal?.aborted) return;
+): Promise<void> {
+    if (signal?.aborted) {
+        void stream.close().catch((error: unknown) => console.warn(error));
+        return Promise.resolve();
+    }
     const snapshot = (): string => {
         const access = new Map<string, string>();
         return JSON.stringify(
@@ -269,6 +287,10 @@ function watchRoot(
     let previous = snapshot();
     let pending = false;
     let closed = false;
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+    });
     const close = () => {
         if (closed) return;
         closed = true;
@@ -276,6 +298,8 @@ function watchRoot(
         if (typeof offCancel === "function") offCancel();
         if (typeof offClose === "function") offClose();
         signal?.removeEventListener("abort", close);
+        void stream.close().catch((error: unknown) => console.warn(error));
+        resolveDone();
     };
     const unsubscribe = registry.onChange(() => {
         if (pending || closed) return;
@@ -295,6 +319,7 @@ function watchRoot(
     const offClose = stream.onClose(close);
     signal?.addEventListener("abort", close, { once: true });
     void stream.send({ name: "seed", payload: { revision: registry.revision } }).catch(close);
+    return done;
 }
 
 interface AttachStreamNodeOptions {
@@ -457,7 +482,7 @@ function watchEvents(
     handle: ObjectHandle,
     payload: Record<string, JsonValue>,
     signal?: AbortSignal,
-): void {
+): Promise<void> {
     const authorize = () => {
         const decision = core.dispatcher.explain(principal, handle.path, "read");
         return decision.allowed && decision.targetUuid === handle.uuid;
@@ -471,7 +496,7 @@ function watchEvents(
     ) {
         invalidObjectRequest("A stream cursor requires the matching UUID and sequence.");
     }
-    void attachStreamNode(stream, source, {
+    return attachStreamNode(stream, source, {
         authorize,
         fromSeq: payload.fromSeq as number | undefined,
         ...streamFilters(payload),
@@ -562,7 +587,7 @@ export function createObjectRouteModule(options: ObjectRouteModuleOptions): Cont
                 let subscriptionPath = path;
                 try {
                     if (path === "/") {
-                        watchRoot(stream, options.objectCore, principal, context.signal);
+                        await watchRoot(stream, options.objectCore, principal, context.signal);
                         return;
                     }
                     const handle = options.objectCore.dispatcher.resolve(principal, path);
@@ -574,7 +599,7 @@ export function createObjectRouteModule(options: ObjectRouteModuleOptions): Cont
                     if (!customSubscriber) {
                         const source = options.objectCore.registry.getStream(handle.uuid);
                         if (source) {
-                            watchEvents(
+                            await watchEvents(
                                 stream,
                                 options.objectCore,
                                 source,
