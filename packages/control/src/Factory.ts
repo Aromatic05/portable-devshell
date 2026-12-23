@@ -171,7 +171,13 @@ export class ControlFactory {
             objectRegistry: objectCore.registry,
         });
         const objectCoreCleanups: Array<() => void> = [];
-        const mountedInstanceToolcalls = new Set<string>();
+        const mountedInstanceSubObjects = new Set<string>();
+        const INSTANCE_SUBOBJECTS = [
+            ["approvals", "instance.approvals"],
+            ["tasks", "instance.tasks"],
+            ["terminals", "instance.terminals"],
+            ["toolcalls", "instance.toolcalls"],
+        ] as const;
         let syncingInstances = false;
         const syncInstancesNow = () => {
             if (syncingInstances) return;
@@ -183,7 +189,7 @@ export class ControlFactory {
                     inst,
                 }));
                 const nextIds = new Set(resolved.map((entry) => entry.id));
-                const nextToolcallPaths = new Set<string>();
+                const nextSubPaths = new Set<string>();
                 for (const existing of objectCore.registry.listInstances()) {
                     if (!nextIds.has(existing.id)) objectCore.registry.removeInstance(existing.id);
                 }
@@ -212,22 +218,19 @@ export class ControlFactory {
                         instanceId: id,
                         status,
                     });
-                    const toolcallsPath = `/instances/${inst.name}/toolcalls`;
-                    nextToolcallPaths.add(toolcallsPath);
-                    objectCore.registry.upsertControlObject(
-                        toolcallsPath,
-                        "instance.toolcalls",
-                        "active",
-                        "state",
-                    );
+                    for (const [subName, defId] of INSTANCE_SUBOBJECTS) {
+                        const subPath = `/instances/${inst.name}/${subName}`;
+                        nextSubPaths.add(subPath);
+                        objectCore.registry.upsertControlObject(subPath, defId, status, "state");
+                    }
                 }
-                for (const oldPath of [...mountedInstanceToolcalls]) {
-                    if (!nextToolcallPaths.has(oldPath)) {
+                for (const oldPath of [...mountedInstanceSubObjects]) {
+                    if (!nextSubPaths.has(oldPath)) {
                         objectCore.registry.removeControlObject(oldPath);
                     }
                 }
-                mountedInstanceToolcalls.clear();
-                for (const path of nextToolcallPaths) mountedInstanceToolcalls.add(path);
+                mountedInstanceSubObjects.clear();
+                for (const path of nextSubPaths) mountedInstanceSubObjects.add(path);
             } finally {
                 syncingInstances = false;
             }

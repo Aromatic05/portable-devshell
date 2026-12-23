@@ -67,7 +67,11 @@ import {
     ownerPrincipalFromControlSubject,
     registerControlObjects,
 } from "../object/Public.js";
-import { createAuthControlObject, resolveDowngradeSpace } from "./auth/Route.js";
+import {
+    createAuthControlObject,
+    resolveDowngradeSpace,
+    type AuthAdminPorts,
+} from "./auth/Route.js";
 import { createOperationalOverviewControlObject } from "../overview/Public.js";
 import type { OperationalOverviewApi } from "../overview/Api.js";
 import type { ReverseCredentials } from "../instance/Api.js";
@@ -286,6 +290,7 @@ interface ControlRouteRegistryOptions {
     code?: CodePort;
     toolCallProvenance?: ToolCallProvenanceApi;
     controlIngressHost?: string;
+    authAdmin?: AuthAdminPorts;
     cliCommands?: CliCommandPort;
     config?: ConfigEditorPort;
     configRegistry?: ConfigDomainSchemaProvider;
@@ -313,7 +318,15 @@ interface ControlRouteRegistryOptions {
     configuredDefaultInstance?: () => string | undefined;
     configuredInstances?: InstanceConfigControlObjectOptions["configuredInstances"];
     instances: InstanceRegistry;
+    internalEndpoint?: Endpoint;
     isRuntimeStale?: () => boolean;
+    mcpAppLeases?: {
+        list(): Promise<JsonValue>;
+        revoke(target: {
+            readonly ctxId?: string;
+            readonly instance?: string;
+        }): Promise<{ readonly count: number; readonly revoked: boolean }>;
+    };
     mcpStatus?: () => JsonValue;
     modelCommands?: DowngradedCliCommandExecutor;
     oauthApprovals?: () => McpOAuthApprovalService | undefined;
@@ -377,6 +390,7 @@ export class ControlRouteRegistry {
             }),
             createAuthControlObject({
                 ...downgradeDeps,
+                ...(options.authAdmin === undefined ? {} : { admin: options.authAdmin }),
                 approvals: options.oauthApprovals ?? (() => undefined),
                 status:
                     options.mcpStatus ??
@@ -418,6 +432,7 @@ export class ControlRouteRegistry {
                 create: options.instanceCreate,
                 editor: options.instanceEditor,
                 ...Input.compact({
+                    endpoint: options.internalEndpoint,
                     envStore: options.instanceEnvStore,
                     process: options.process,
                 }),
@@ -435,6 +450,9 @@ export class ControlRouteRegistry {
                     list: ControlObject.ownerRead(
                         () => objectCore.leases.list() as unknown as JsonValue,
                     ),
+                    mcpAppLeases: ControlObject.ownerRead(async () =>
+                        options.mcpAppLeases === undefined ? [] : await options.mcpAppLeases.list(),
+                    ),
                     revoke: ControlObject.ownerWrite(async (input) => {
                         const rec = Input.isRecord(input) ? input : {};
                         const leaseId = Input.string(
@@ -443,6 +461,26 @@ export class ControlRouteRegistry {
                         );
                         const reason = typeof rec.reason === "string" ? rec.reason : undefined;
                         return { revoked: await objectCore.leases.revoke(leaseId, reason) };
+                    }),
+                    revokeMcpAppLease: ControlObject.ownerWrite(async (input) => {
+                        if (options.mcpAppLeases === undefined) return { count: 0, revoked: false };
+                        const rec = Input.record(input, "debug.leases.revokeMcpAppLease");
+                        const ctxId =
+                            typeof rec.ctxId === "string" && rec.ctxId.trim().length > 0
+                                ? rec.ctxId.trim()
+                                : undefined;
+                        const instance =
+                            typeof rec.instance === "string" && rec.instance.trim().length > 0
+                                ? rec.instance.trim()
+                                : undefined;
+                        if (ctxId === undefined && instance === undefined) {
+                            throw Errors.invalidTarget(
+                                "revokeMcpAppLease requires ctxId and/or instance.",
+                            );
+                        }
+                        return await options.mcpAppLeases.revoke(
+                            Input.compact({ ctxId, instance }),
+                        );
                     }),
                 },
                 subscribe: (stream, request, context) =>

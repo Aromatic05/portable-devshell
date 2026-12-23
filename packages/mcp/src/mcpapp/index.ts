@@ -2,7 +2,7 @@ import type { ContextRecord, ContextTransport, Endpoint } from "@portable-devshe
 import { createMcpContextSelector } from "../protocol/Public.js";
 import type { McpEndpointCallContext } from "../protocol/Api.js";
 import { McpAppActionStore } from "./ActionStore.js";
-import { McpAppLeaseStore } from "./app/Lease.js";
+import { McpAppLeaseStore, type McpAppLeaseSummary } from "./app/Lease.js";
 import { McpAppPresenceStore } from "./app/Presence.js";
 import { createMcpAppViewModel } from "./ViewModel.js";
 import { McpAppRoute } from "./Route.js";
@@ -71,6 +71,48 @@ export class McpAppRuntime {
         });
         if (failures.length > 0)
             throw new AggregateError(failures, "MCP App shutdown cleanup failed");
+    }
+
+    async listLeases(): Promise<readonly McpAppLeaseSummary[]> {
+        await this.initialize();
+        return await this.leases.list();
+    }
+
+    async revokeLease(target: {
+        readonly ctxId?: string;
+        readonly instance?: string;
+    }): Promise<{ readonly count: number; readonly revoked: boolean }> {
+        await this.initialize();
+        const count = await this.leases.revoke(target);
+        if (target.ctxId !== undefined && target.instance !== undefined) {
+            for (const route of this.#routes.values()) {
+                try {
+                    route.revokeContext(target.ctxId, target.instance);
+                } catch {
+                    /* isolate live route cleanup */
+                }
+            }
+            this.presence.revoke(target.instance, target.ctxId);
+        } else if (target.ctxId !== undefined) {
+            for (const route of this.#routes.values()) {
+                try {
+                    route.revokeContext(target.ctxId);
+                } catch {
+                    /* isolate live route cleanup */
+                }
+            }
+            this.presence.revokeContext(target.ctxId);
+        } else if (target.instance !== undefined) {
+            for (const route of this.#routes.values()) {
+                try {
+                    route.revokeInstance(target.instance);
+                } catch {
+                    /* isolate live route cleanup */
+                }
+            }
+            this.presence.revokeInstance(target.instance);
+        }
+        return { count, revoked: count > 0 };
     }
 
     /** Control reports terminal Contexts; only App owns durable cleanup and retry. */

@@ -18,6 +18,14 @@ interface McpAppLeaseDocument {
 
 const MAX_TOKENS_PER_LEASE = 8;
 
+export interface McpAppLeaseSummary {
+    readonly createdAt: string;
+    readonly ctxId: string;
+    readonly instance: string;
+    readonly tokenCount: number;
+    readonly updatedAt: string;
+}
+
 export interface McpAppLeaseStoreOptions {
     filePath?: string;
     now?: () => number;
@@ -108,6 +116,33 @@ export class McpAppLeaseStore {
         });
     }
 
+    async list(): Promise<readonly McpAppLeaseSummary[]> {
+        return await this.#run(async () => {
+            this.#assertInitialized();
+            return [...this.#leases.values()]
+                .map((lease) => ({
+                    createdAt: lease.createdAt,
+                    ctxId: lease.ctxId,
+                    instance: lease.instance,
+                    tokenCount: lease.tokenHashes.length,
+                    updatedAt: lease.updatedAt,
+                }))
+                .sort(
+                    (a, b) =>
+                        a.instance.localeCompare(b.instance) || a.ctxId.localeCompare(b.ctxId),
+                );
+        });
+    }
+
+    async revoke(target: { readonly ctxId?: string; readonly instance?: string }): Promise<number> {
+        if (target.ctxId === undefined && target.instance === undefined) return 0;
+        return await this.#removeCount(
+            (lease) =>
+                (target.ctxId === undefined || lease.ctxId === target.ctxId) &&
+                (target.instance === undefined || lease.instance === target.instance),
+        );
+    }
+
     async revokeContext(ctxId: string): Promise<void> {
         await this.#remove((lease) => lease.ctxId === ctxId);
     }
@@ -117,12 +152,16 @@ export class McpAppLeaseStore {
     }
 
     async #remove(matches: (lease: McpAppLeaseRecord) => boolean): Promise<void> {
-        await this.#run(async () => {
+        await this.#removeCount(matches);
+    }
+
+    async #removeCount(matches: (lease: McpAppLeaseRecord) => boolean): Promise<number> {
+        return await this.#run(async () => {
             this.#assertInitialized();
             const keys = [...this.#leases]
                 .filter(([, lease]) => matches(lease))
                 .map(([key]) => key);
-            if (keys.length === 0) return;
+            if (keys.length === 0) return 0;
             const previous = cloneLeaseMap(this.#leases);
             for (const key of keys) this.#leases.delete(key);
             try {
@@ -132,6 +171,7 @@ export class McpAppLeaseStore {
                 throw error;
             }
             for (const key of keys) this.#plainTokens.delete(key);
+            return keys.length;
         });
     }
 

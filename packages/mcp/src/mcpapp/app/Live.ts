@@ -24,7 +24,7 @@ export function installMcpAppLive(options: {
     leases: McpAppLeaseStore;
     presence: McpAppPresenceStore;
     view: ReturnType<typeof createMcpAppViewModel>;
-}): (() => void) & { revokeContext(ctxId: string): void } {
+}): (() => void) & { revokeAll(): void; revokeContext(ctxId: string): void } {
     const base = `${options.pathPrefix ?? ""}/api/live/${encodeURIComponent(options.instance)}/workspace`;
     const pending = new Map<AbortController, { ctxId: string; response: ServerResponse }>();
     const revalidate = async (
@@ -260,13 +260,18 @@ export function installMcpAppLive(options: {
             reply(response, 410, { error: "MCP App Context unavailable" });
     };
     const cleanup = (() => {
-        for (const [controller, { response }] of pending) {
+        for (const [controller, { response }] of [...pending]) {
             abortWatch(controller, response);
         }
         releaseRoutes();
-    }) as (() => void) & { revokeContext(ctxId: string): void };
+    }) as (() => void) & { revokeAll(): void; revokeContext(ctxId: string): void };
+    cleanup.revokeAll = () => {
+        for (const [controller, { response }] of [...pending]) {
+            abortWatch(controller, response);
+        }
+    };
     cleanup.revokeContext = (ctxId: string) => {
-        for (const [controller, current] of pending)
+        for (const [controller, current] of [...pending])
             if (current.ctxId === ctxId) abortWatch(controller, current.response);
     };
     return cleanup;

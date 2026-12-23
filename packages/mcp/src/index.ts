@@ -9,6 +9,14 @@ export {
 export { McpOAuthProtectedResource } from "./oauth/Route.js";
 export { McpOAuthApprovalService } from "./oauth/interaction/Approval.js";
 export {
+    createMcpOAuthOidcDatabase,
+    mcpOAuthAdapterDirectory,
+    McpOAuthOidcDatabase,
+    type McpOAuthClientSummary,
+    type McpOAuthGrantSummary,
+} from "./oauth/provider/Database.js";
+export { type McpAppLeaseSummary } from "./mcpapp/app/Lease.js";
+export {
     type McpOAuthAccessRevocation,
     type McpOAuthAccessTokenVerification,
 } from "./oauth/provider/Provider.js";
