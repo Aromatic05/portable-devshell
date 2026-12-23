@@ -18,6 +18,7 @@ import type { ObjectRegistry } from "./Registry.js";
 import {
     ObjectError,
     freezeCompact,
+    hasOwnerRootAuthority,
     isOwnerPrincipal,
     isValidSegment,
     type Actor,
@@ -520,7 +521,7 @@ export class ObjectDispatcher {
         const baseAccess = evaluateCapabilityMethodAccess({
             enabled: !handle.disabledMaintenanceFacet,
             isOwner:
-                principal.effectiveSpace.kind === "root" && hasOwnerRootAuthority(principal.actor),
+                hasOwnerRootAuthority(principal.actor) && principal.effectiveSpace.kind === "root",
             method,
         });
         if (!baseAccess.allowed) {
@@ -801,10 +802,6 @@ const mkInstanceHandle = (
     });
 };
 
-const hasOwnerRootAuthority = (actor: Actor): boolean =>
-    actor.kind === "owner" ||
-    actor.kind === "system" ||
-    (actor.kind === "extension" && hasOwnerRootAuthority(actor.parentActor));
 const dispatchContext = (
     principal: Principal,
     decision: AuthDecision,
@@ -828,7 +825,7 @@ const extractActorEntryInstanceId = (actor: Actor): string | undefined =>
           ? extractActorEntryInstanceId(actor.parentActor)
           : undefined;
 
-function parseObjectPath(rawPath: string): ParsedObjectPath | undefined {
+export function parseObjectPath(rawPath: string): ParsedObjectPath | undefined {
     if (!rawPath.startsWith("/") || rawPath.includes("\0") || rawPath.includes("\\"))
         return undefined;
     const segments = (rawPath.length > 1 && rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath)

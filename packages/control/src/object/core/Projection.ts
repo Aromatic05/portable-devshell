@@ -138,7 +138,12 @@ export class SpaceProjection {
                   };
         if (contextActive && entryInstance !== undefined) {
             for (const objectId of Object.keys(entryInstance.controlMounts ?? {})) {
-                if (objectId === "contexts") continue;
+                if (
+                    objectId === "contexts" ||
+                    objectId === "/contexts" ||
+                    objectId.startsWith("/contexts/")
+                )
+                    continue;
                 const live =
                     this.#registry.getControlObject(objectId) ??
                     this.#registry.getControlObject(`/${objectId}`);

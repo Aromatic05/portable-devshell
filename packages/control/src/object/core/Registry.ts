@@ -497,11 +497,17 @@ export class ObjectRegistry {
         if (mountEntries.length > 0) {
             const out = Object.create(null) as Record<string, readonly string[]>;
             for (const [objectId, methods] of mountEntries) {
-                if (objectId === "contexts")
+                if (
+                    objectId === "contexts" ||
+                    objectId === "/contexts" ||
+                    objectId.startsWith("/contexts/")
+                )
                     throw new Error(
                         'Control mount "contexts" cannot be delegated into Context spaces.',
                     );
-                assertSegment(objectId, "control mount objectId");
+                if (objectId.startsWith("/"))
+                    assertCanonicalPath(objectId, "control mount objectId");
+                else assertSegment(objectId, "control mount objectId");
                 out[objectId] = Object.freeze([...new Set(methods)]);
             }
             controlMounts = Object.freeze(out);

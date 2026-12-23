@@ -1009,7 +1009,7 @@ test("capabilityObjectsSandboxCodec bridges invocation.io stdin/stdout/stderr/re
     assert.deepEqual(stderr, ["err:secret"]);
 });
 
-test("ExtensionObjectCapabilityControl enforces extId, method, visibility, enablement; subscribe omits timeoutLabel and guards stream handlers", async () => {
+test("ExtensionObjectCapabilityControl routes through ObjectDispatcher with dependency, SpaceProjection, and audit enforcement; subscribe guards stream handlers", async (t) => {
     const cap = defineCapabilityObject({
         id: "sec",
         scopeLevel: "instance",
@@ -1018,6 +1018,12 @@ test("ExtensionObjectCapabilityControl enforces extId, method, visibility, enabl
             { name: "read", summary: "Read." },
             { audiences: ["native"], name: "admin", summary: "Admin.", visibility: "owner" },
         ],
+    });
+    const ctrlCap = defineCapabilityObject({
+        id: "hub",
+        scopeLevel: "control",
+        summary: "Control hub.",
+        methods: [{ name: "ping", summary: "Ping." }],
     });
     const streamCap = defineCapabilityObject({
         id: "live",
@@ -1032,19 +1038,109 @@ test("ExtensionObjectCapabilityControl enforces extId, method, visibility, enabl
             },
         ],
     });
+    const audits: Array<{
+        actor: { kind: string; extensionId?: string };
+        decision: string;
+        layer?: string;
+        method?: string;
+        path: string;
+    }> = [];
+    const objCore = createObjectCore({
+        onAuthAudit: (event) => {
+            audits.push({
+                actor: event.actor,
+                decision: event.decision,
+                ...(event.layer === undefined ? {} : { layer: event.layer }),
+                ...(event.method === undefined ? {} : { method: event.method }),
+                path: event.path,
+            });
+        },
+    });
+    t.after(() => objCore.dispose());
+
+    const UUID_ENTRY = "33333333-3333-4333-8333-333333333333";
+    const UUID_MASKED = "44444444-4444-4444-8444-444444444444";
+    const UUID_DENIED = "55555555-5555-4555-8555-555555555555";
+    const UUID_DISABLED = "66666666-6666-4666-8666-666666666666";
+    for (const inst of [
+        {
+            controlMounts: { "/extensions/prov/hub": ["ping"] },
+            id: UUID_ENTRY,
+            name: "entry-a",
+            remoteAcl: ["box-a", "masked-box", "disabled-box"],
+        },
+        { id: UUID_A, name: "box-a", remoteAcl: [] },
+        { id: UUID_MASKED, name: "masked-box", remoteAcl: [] },
+        { id: UUID_DENIED, name: "denied-box", remoteAcl: [] },
+        { id: UUID_DISABLED, name: "disabled-box", remoteAcl: [] },
+    ]) {
+        objCore.registry.upsertInstance({
+            ...(inst.controlMounts === undefined ? {} : { controlMounts: inst.controlMounts }),
+            enabled: true,
+            id: inst.id,
+            name: inst.name,
+            provider: "local",
+            remoteAcl: inst.remoteAcl,
+            status: "active",
+        });
+    }
+    objCore.registry.upsertContext({
+        ctxId: "ctx-1",
+        entryInstanceId: UUID_ENTRY,
+        maskedInstanceIds: [UUID_MASKED],
+    });
+    objCore.registry.registerDefinition(buildCapabilityObjectDefinition(cap.descriptor, "prov"));
+    objCore.registry.registerDefinition(
+        buildCapabilityObjectDefinition(ctrlCap.descriptor, "prov"),
+    );
+    objCore.registry.registerDefinition({
+        id: "builtin.admin",
+        kind: "control",
+        methods: [{ name: "get", visibility: "owner" }],
+        scope: "control",
+    });
+    objCore.registry.upsertControlObject("/control/admin", "builtin.admin", "active");
+    objCore.registry.upsertControlObject("/extensions/prov/hub", "hub", "active", "capability");
+    for (const [id, status] of [
+        [UUID_ENTRY, "active"],
+        [UUID_A, "active"],
+        [UUID_MASKED, "active"],
+        [UUID_DENIED, "active"],
+        [UUID_DISABLED, "disabled"],
+    ] as const) {
+        objCore.registry.upsertCapability({
+            capabilityId: "sec",
+            definitionId: "sec",
+            instanceId: id,
+            status,
+        });
+    }
+
     let lastEntry: string | undefined;
+    let lastCallerExt: string | undefined;
     const host = {
-        acquireRegistrationForCaller: async () => ({
+        acquireRegistration: async (_pointId: string, id: string) => ({
             lease: { release() {} },
             registration: {
                 binding: {
                     invoke: async (_m: string, _i: unknown, ctx: { entryInstance?: string }) => {
                         lastEntry = ctx.entryInstance;
-                        return "ok";
+                        return id === "hub" ? "pong" : "ok";
                     },
                 },
+                declaration: id === "hub" ? ctrlCap.descriptor : cap.descriptor,
+                extensionId: "prov",
+                id,
             },
         }),
+        acquireRegistrationForCaller: async (
+            callerExtensionId: string | undefined,
+            _pointId: string,
+            id: string,
+        ) => {
+            lastCallerExt = callerExtensionId;
+            return await host.acquireRegistration(_pointId, id);
+        },
         getCatalogExtension: (id: string) =>
             id === "prov" ? { manifest: { version: "1.0.0" } } : undefined,
         listDeclarations: () => [
@@ -1055,57 +1151,220 @@ test("ExtensionObjectCapabilityControl enforces extId, method, visibility, enabl
                 id: "sec",
                 pointId: capabilityObjects.id,
             },
+            {
+                declaration: ctrlCap.descriptor,
+                extensionId: "prov",
+                generation: "g1",
+                id: "hub",
+                pointId: capabilityObjects.id,
+            },
         ],
     };
+    const disposeHandlers = syncCapabilityObjectHandlers({
+        dispatcher: objCore.dispatcher,
+        extensions: host as never,
+        isExtensionEnabled: (inst) => inst !== "disabled-box",
+    });
+    t.after(() => disposeHandlers());
+
     const ctrl = new ExtensionObjectCapabilityControl({
         allowed: true,
         callerExtensionId: "caller",
+        dispatcher: () => objCore.dispatcher,
         host: () => host as never,
-        isExtensionEnabled: (inst) => inst !== "disabled-box",
         manifest: { extensionDependencies: { prov: "^1.0.0" } } as never,
+        registry: () => objCore.registry,
     });
     assert.deepEqual(
         [
-            await ctrl.has("/extensions/wrong/sec", "read"),
-            await ctrl.has("/extensions/prov/sec", "read"),
+            await ctrl.has("/extensions/wrong/hub", "ping"),
+            await ctrl.has("/extensions/prov/hub", "ping"),
+            await ctrl.has("/instances/box-a/sec", "read"),
+            await ctrl.has("/instances/disabled-box/sec", "read"),
+            await ctrl.has("/control/admin", "get"),
         ],
-        [false, true],
+        [false, true, true, false, false],
     );
     await assert.rejects(
-        () => ctrl.invoke({ method: "read", path: "/extensions/wrong/sec" }),
+        () => ctrl.invoke({ method: "ping", path: "/extensions/wrong/hub" }),
         /unavailable/iu,
     );
     await assert.rejects(
-        () => ctrl.invoke({ method: "missing", path: "/extensions/prov/sec" }),
-        hasCode(controlErrorCodes.invalidTarget),
+        () => ctrl.invoke({ context: { localOwner: true }, method: "get", path: "/control/admin" }),
+        /unavailable/iu,
     );
     await assert.rejects(
         () =>
             ctrl.invoke({
-                context: { localOwner: false },
+                context: { localOwner: true },
+                method: "missing",
+                path: "/extensions/prov/hub",
+            }),
+        hasCode(controlErrorCodes.invalidTarget),
+    );
+    // Semver mismatch rejects before dispatching
+    const badSemverCtrl = new ExtensionObjectCapabilityControl({
+        allowed: true,
+        callerExtensionId: "caller",
+        dispatcher: () => objCore.dispatcher,
+        host: () => host as never,
+        manifest: { extensionDependencies: { prov: "^2.0.0" } } as never,
+        registry: () => objCore.registry,
+    });
+    assert.equal(await badSemverCtrl.has("/instances/box-a/sec", "read"), false);
+    await assert.rejects(
+        () =>
+            badSemverCtrl.invoke({
+                context: { localOwner: true },
+                method: "read",
+                path: "/instances/box-a/sec",
+            }),
+        /unavailable/iu,
+    );
+
+    // Model caller cannot invoke owner-only method (masked as invalidTarget/notFound and audited as visibility deny)
+    await assert.rejects(
+        () =>
+            ctrl.invoke({
+                context: { entryInstance: "entry-a", localOwner: false },
                 method: "admin",
                 path: "/instances/box-a/sec",
             }),
-        hasCode(controlErrorCodes.ownerAccessDenied),
+        hasCode(controlErrorCodes.invalidTarget),
     );
+    assert.equal(audits.at(-1)?.decision, "deny");
+    assert.equal(audits.at(-1)?.layer, "visibility");
+    assert.equal(audits.at(-1)?.actor.kind, "extension");
+    assert.equal(audits.at(-1)?.actor.extensionId, "caller");
+
+    // Disabled capability on disabled-box is denied via ObjectDispatcher
     await assert.rejects(
         () =>
             ctrl.invoke({
-                context: { localOwner: false },
+                context: { entryInstance: "entry-a", localOwner: false },
                 method: "read",
                 path: "/instances/disabled-box/sec",
             }),
         hasCode(controlErrorCodes.invalidTarget),
     );
+    assert.equal(audits.at(-1)?.decision, "deny");
+    assert.equal(audits.at(-1)?.layer, "status");
+
+    // remoteAcl blocks denied-box
+    await assert.rejects(
+        () =>
+            ctrl.invoke({
+                context: { ctxId: "ctx-1", entryInstance: "entry-a", localOwner: false },
+                method: "read",
+                path: "/instances/denied-box/sec",
+            }),
+        hasCode(controlErrorCodes.invalidTarget),
+    );
+    assert.equal(audits.at(-1)?.decision, "deny");
+    assert.equal(audits.at(-1)?.layer, "remote-acl");
+
+    // Context mask blocks masked-box
+    await assert.rejects(
+        () =>
+            ctrl.invoke({
+                context: { ctxId: "ctx-1", entryInstance: "entry-a", localOwner: false },
+                method: "read",
+                path: "/instances/masked-box/sec",
+            }),
+        hasCode(controlErrorCodes.invalidTarget),
+    );
+    assert.equal(audits.at(-1)?.decision, "deny");
+    assert.equal(audits.at(-1)?.layer, "mask");
+
+    // Missing entryInstance & instance fails closed (never falls back to target pathInstance to bypass remoteAcl)
+    await assert.rejects(
+        () =>
+            ctrl.invoke({
+                context: { localOwner: false },
+                method: "read",
+                path: "/instances/denied-box/sec",
+            }),
+        hasCode(controlErrorCodes.invalidTarget),
+    );
+    await assert.rejects(
+        () =>
+            ctrl.invoke({
+                method: "read",
+                path: "/instances/box-a/sec",
+            }),
+        hasCode(controlErrorCodes.invalidTarget),
+    );
+
+    // Stateful ctxId without explicit entryInstance resolves entryInstance from the context record (never context.instance),
+    // allowing permitted remote targets (box-a) while still denying blocked ones (denied-box).
+    lastEntry = undefined;
+    lastCallerExt = undefined;
     assert.equal(
         await ctrl.invoke({
-            context: { entryInstance: "entry-a", localOwner: false },
+            context: { ctxId: "ctx-1", instance: "box-a", localOwner: false },
             method: "read",
             path: "/instances/box-a/sec",
         }),
         "ok",
     );
     assert.equal(lastEntry, "entry-a");
+    assert.equal(lastCallerExt, "caller");
+    await assert.rejects(
+        () =>
+            ctrl.invoke({
+                context: { ctxId: "ctx-1", instance: "denied-box", localOwner: false },
+                method: "read",
+                path: "/instances/denied-box/sec",
+            }),
+        hasCode(controlErrorCodes.invalidTarget),
+    );
+    assert.equal(audits.at(-1)?.decision, "deny");
+    assert.equal(audits.at(-1)?.layer, "remote-acl");
+
+    // Allowed cross-extension instance call passes through ObjectDispatcher, preserves entryInstance & callerExtensionId, and audits allow
+    assert.equal(
+        await ctrl.invoke({
+            context: { ctxId: "ctx-1", entryInstance: "entry-a", localOwner: false },
+            method: "read",
+            path: "/instances/box-a/sec",
+        }),
+        "ok",
+    );
+    assert.equal(lastEntry, "entry-a");
+    assert.equal(lastCallerExt, "caller");
+    assert.equal(audits.at(-1)?.decision, "allow");
+    assert.equal(audits.at(-1)?.actor.extensionId, "caller");
+
+    // controlMounts allows entry-a model caller to invoke mounted control capability /extensions/prov/hub#ping
+    assert.equal(
+        await ctrl.invoke({
+            context: { ctxId: "ctx-1", entryInstance: "entry-a", localOwner: false },
+            method: "ping",
+            path: "/extensions/prov/hub",
+        }),
+        "pong",
+    );
+    // Unmounted entry instance (box-a has no controlMounts) is denied on /extensions/prov/hub
+    await assert.rejects(
+        () =>
+            ctrl.invoke({
+                context: { entryInstance: "box-a", localOwner: false },
+                method: "ping",
+                path: "/extensions/prov/hub",
+            }),
+        hasCode(controlErrorCodes.invalidTarget),
+    );
+    assert.equal(audits.at(-1)?.layer, "space");
+
+    // Owner call succeeds on owner-only method
+    assert.equal(
+        await ctrl.invoke({
+            context: { localOwner: true },
+            method: "admin",
+            path: "/instances/box-a/sec",
+        }),
+        "ok",
+    );
 
     let seenTimeout: string | undefined = "sentinel";
     const sb = createCapabilityObjectSandboxBinding(
