@@ -494,7 +494,7 @@ function hasProtocol(request: IncomingMessage, expected: string): boolean {
     return value?.split(",").some((protocol) => protocol.trim() === expected) ?? false;
 }
 
-function hasSameOrigin(request: IncomingMessage): boolean {
+export function hasSameOrigin(request: IncomingMessage): boolean {
     const origin = request.headers.origin;
     if (origin === undefined) return true;
     const host = request.headers.host;

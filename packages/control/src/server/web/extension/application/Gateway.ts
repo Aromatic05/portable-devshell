@@ -36,6 +36,7 @@ export class WebApplicationCatalog {
 
 import type { ExtensionRuntime } from "../../../../extension/Api.js";
 import type { ControlWebSessionService } from "../../auth/Session.js";
+import { hasSameOrigin } from "../../Socket.js";
 
 interface ExtensionWebGatewayOptions {
     basePath: string;
@@ -75,6 +76,10 @@ export class ExtensionWebGateway {
         sessions: ControlWebSessionService,
     ): () => void {
         const removeHttp = http.registerRawPrefix(this.#basePath, async (request, response) => {
+            if (!isAllowedExtensionHttpOrigin(request)) {
+                writeError(response, 403, "Forbidden");
+                return;
+            }
             const target = parseExtensionTarget(request.url ?? "/", this.#basePath, false);
             if (target === undefined) {
                 writeError(response, 404, "Extension WebUI not found");
@@ -151,6 +156,10 @@ export class ExtensionWebGateway {
         const removeUpgrade = http.registerUpgradePrefix(
             this.#basePath,
             async (request, socket, head) => {
+                if (!isAllowedExtensionUpgradeOrigin(request)) {
+                    rejectUpgrade(socket, 403, "Forbidden");
+                    return;
+                }
                 const token = sessions.authorizeToken(request);
                 if (token === undefined) {
                     rejectUpgrade(socket, 401, "Unauthorized");
@@ -511,11 +520,13 @@ function rejectUpgrade(socket: Duplex, statusCode: number, message: string): voi
     const statusText =
         statusCode === 401
             ? "Unauthorized"
-            : statusCode === 404
-              ? "Not Found"
-              : statusCode === 503
-                ? "Service Unavailable"
-                : "Bad Gateway";
+            : statusCode === 403
+              ? "Forbidden"
+              : statusCode === 404
+                ? "Not Found"
+                : statusCode === 503
+                  ? "Service Unavailable"
+                  : "Bad Gateway";
     socket.end(
         [
             `HTTP/1.1 ${statusCode} ${statusText}`,
@@ -536,6 +547,31 @@ function writeError(response: ServerResponse, statusCode: number, message: strin
     response.statusCode = statusCode;
     response.setHeader("Content-Type", "application/json; charset=utf-8");
     response.end(JSON.stringify({ error: message }));
+}
+
+function readFetchSite(request: IncomingMessage): string | undefined {
+    const header = request.headers["sec-fetch-site"];
+    const value = Array.isArray(header) ? header[0] : header;
+    return value?.trim().toLowerCase();
+}
+
+function isAllowedExtensionHttpOrigin(request: IncomingMessage): boolean {
+    if (!hasSameOrigin(request)) return false;
+    const method = (request.method ?? "GET").toUpperCase();
+    if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+        return true;
+    }
+    const fetchSite = readFetchSite(request);
+    if (fetchSite !== undefined && fetchSite !== "same-origin") {
+        return false;
+    }
+    return request.headers.origin !== undefined || fetchSite === "same-origin";
+}
+
+function isAllowedExtensionUpgradeOrigin(request: IncomingMessage): boolean {
+    if (!hasSameOrigin(request)) return false;
+    const fetchSite = readFetchSite(request);
+    return fetchSite === undefined || fetchSite === "same-origin";
 }
 
 function pathMatchesPrefix(pathname: string, prefix: string): boolean {
