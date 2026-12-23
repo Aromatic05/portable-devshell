@@ -34,7 +34,6 @@ const LOG_TRUNCATION_MARKER = "\n... [log entry truncated for transport] ...\n";
 export interface InstanceRouteOptions {
     descriptor: Instance;
     controlIngressHost?: string;
-    extensionPorts?: readonly ControlPortDefinition[];
     provenance?: ToolCallProvenanceApi;
     state: InstanceState;
     subscriptions: ProcessSubscriptionManager;
@@ -89,7 +88,6 @@ export function createInstanceHost(options: InstanceRouteOptions): ControlHostDe
                           descriptor.workerSessions.validate(binding, context, recording, route),
                   ),
               ]),
-        ...(options.extensionPorts ?? []),
     ]);
     return {
         host: asInstanceName(name),

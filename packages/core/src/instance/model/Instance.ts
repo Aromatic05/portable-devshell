@@ -9,7 +9,6 @@ import {
     type ControlHostDefinition,
     type ControlInstanceConfig,
     type ControlExecutionConfig,
-    type ControlPortDefinition,
     type ToolCallHooks,
     type ToolCallProvenanceApi,
     type ToolCallApi,
@@ -310,15 +309,10 @@ export class Instance {
         this.#state.setPresentationImagePersister(persister);
     }
 
-    host(
-        extensionPorts: readonly ControlPortDefinition[] = [],
-        provenance?: ToolCallProvenanceApi,
-        controlIngressHost?: string,
-    ): ControlHostDefinition {
+    host(provenance?: ToolCallProvenanceApi, controlIngressHost?: string): ControlHostDefinition {
         return createInstanceHost({
             descriptor: this,
             controlIngressHost,
-            extensionPorts,
             ...(provenance === undefined ? {} : { provenance }),
             state: this.#state,
             subscriptions: this.#subscriptions,

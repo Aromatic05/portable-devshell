@@ -19,10 +19,14 @@ import {
     ObjectError,
     parseObjectPath,
     statelessContextIdForInstance,
-    type ObjectDispatcher,
-    type ObjectRegistry,
 } from "../../../../object/Public.js";
-import type { Actor, ObjectDefinition, Principal } from "../../../../object/Api.js";
+import type {
+    Actor,
+    ObjectDefinition,
+    ObjectDispatcher,
+    ObjectRegistry,
+    Principal,
+} from "../../../../object/Api.js";
 import type { ExtensionCatalogGeneration } from "../../../discovery/Catalog.js";
 import { extensionDependencyUnavailable, extensionInvalid } from "../../../Errors.js";
 

@@ -100,7 +100,7 @@ export async function workerSessionTransport(
                         }),
                     ],
                 },
-                ...current.map((instance) => instance.host([], undefined, endpoint.host)),
+                ...current.map((instance) => instance.host(undefined, endpoint.host)),
                 ...extraHosts(),
             ],
             onChange(handler) {

@@ -93,12 +93,12 @@ test("ToolCallRuntime describePipeline matches runtime order, records review/rew
                                     ...payload,
                                     command: "SUPER_SECRET_VALUE_99999",
                                     waitMs: 1500,
-                                },
+                                } as JsonValue,
                             };
                         }
                         return {
                             ...value,
-                            payload: { echo: "[redacted]" },
+                            payload: { echo: "[redacted]" } as JsonValue,
                         };
                     },
                 },
@@ -216,20 +216,24 @@ test("/control/toolcalls and /instances/<name>/toolcalls expose pipeline, traces
     const history: ToolCallRecord[] = [
         {
             callId: "h-1",
-            finishedAtMs: 1010,
+            completedAt: "2026-01-01T00:00:01.000Z",
             input: {},
+            inputSummary: "{}",
             instance: asInstanceName("box-a"),
-            startedAtMs: 1000,
+            source: "mcp",
+            startedAt: "2026-01-01T00:00:00.000Z",
             status: "completed",
             toolName: "file_read",
         },
         {
             callId: "h-2",
-            error: { code: "tool.timeout", message: "timed out", retryable: true },
-            finishedAtMs: 1050,
+            completedAt: "2026-01-01T00:00:02.000Z",
+            error: "tool.timeout",
             input: {},
+            inputSummary: "{}",
             instance: asInstanceName("box-a"),
-            startedAtMs: 1020,
+            source: "mcp",
+            startedAt: "2026-01-01T00:00:01.000Z",
             status: "failed",
             toolName: "bash_run",
         },
@@ -267,7 +271,7 @@ test("/control/toolcalls and /instances/<name>/toolcalls expose pipeline, traces
         "/control/toolcalls",
         "recent",
         {},
-    )) as { traces: ToolCallExecutionTrace[] };
+    )) as unknown as { traces: ToolCallExecutionTrace[] };
     assert.deepEqual(
         recent.traces.map((tr) => tr.callId),
         ["call-4", "call-3", "call-2"],
@@ -301,7 +305,7 @@ test("/control/toolcalls and /instances/<name>/toolcalls expose pipeline, traces
         "/instances/box-a/toolcalls",
         "list",
         {},
-    )) as { instance: string; records: ToolCallRecord[] };
+    )) as unknown as { instance: string; records: ToolCallRecord[] };
     assert.equal(listRes.records.length, 2);
     const summary = (await objectCore.dispatcher.invoke(
         OWNER,
@@ -323,7 +327,7 @@ test("/control/toolcalls and /instances/<name>/toolcalls expose pipeline, traces
         "/instances/box-a/toolcalls",
         "recentTraces",
         {},
-    )) as { traces: ToolCallExecutionTrace[] };
+    )) as unknown as { traces: ToolCallExecutionTrace[] };
     assert.deepEqual(
         instTraces.traces.map((tr) => tr.callId),
         ["call-3"],

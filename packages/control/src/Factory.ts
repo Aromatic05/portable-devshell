@@ -458,8 +458,7 @@ export class ControlFactory {
             };
             const extensions = createExtensionRuntime({
                 isExtensionEnabled: isExtensionEnabledOnInstance,
-                listExtensionSecrets: (id) =>
-                    persistentSecrets.list({ extensionId: id, kind: "extension" }),
+                listExtensionSecrets: (id) => persistentSecrets.list({ scope: `extension:${id}` }),
                 objectDispatcher: objectCore.dispatcher,
                 objectRegistry: objectCore.registry,
                 onPurgeExtension: (id) => {

@@ -155,7 +155,7 @@ function summarizeFailures(records: readonly ToolCallRecord[]): JsonValue {
         if (record.status === "completed" || record.status === "running") continue;
         failed += 1;
         byTool[record.toolName] = (byTool[record.toolName] ?? 0) + 1;
-        const code = record.error?.code ?? record.status;
+        const code = record.error ?? record.status;
         byErrorCode[code] = (byErrorCode[code] ?? 0) + 1;
     }
     return {
