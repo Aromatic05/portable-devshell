@@ -266,7 +266,12 @@ export function syncCapabilityObjectHandlers(options: {
     ): CodeObjectInvocationContext => {
         const isOwner = isOwnerPrincipal(context.principal);
         const space = context.principal.effectiveSpace;
-        const ctxId = space.kind === "context" ? space.ctxId : handle.ctxId;
+        const ctxId =
+            space.kind === "context"
+                ? space.stateless === true
+                    ? undefined
+                    : space.ctxId
+                : handle.ctxId;
         const entryInstance = space.kind === "context" ? space.entryInstanceName : undefined;
         const meta = context.invocation;
         return Object.freeze({

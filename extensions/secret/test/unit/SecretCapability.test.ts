@@ -94,6 +94,17 @@ test("SecretCapability descriptor declares instance scope, no workspace requirem
             ?.maintenanceWhenDisabled,
         true,
     );
+    for (const name of ["set", "setFromFile", "put", "putToFile", "list", "delete"]) {
+        assert.equal(
+            secretCapabilityDescriptor.methods.find((m) => m.name === name)?.visibility,
+            "context",
+            `expected ${name} to require stateful context visibility`,
+        );
+    }
+    assert.equal(
+        secretCapabilityDescriptor.methods.find((m) => m.name === "scan")?.visibility,
+        "caller",
+    );
 });
 
 test("Native CLI scan resolves relative cwd, honors cancellation, and rejects non-owner or missing cwd", async () => {
@@ -282,6 +293,14 @@ test("Model CLI and Code Mode enforce ctxId, worker-only scan, owner vault gatin
     // 2. Stateless model rejected; persistent vault & slots denied
     await assert.rejects(
         async () => await modelCli(["list"], modelCtx({ ctxId: undefined, secretStore })),
+        /secret\.contextRequired/u,
+    );
+    await assert.rejects(
+        async () => await modelCli(["list"], modelCtx({ ctxId: "stateless-abc", secretStore })),
+        /secret\.contextRequired/u,
+    );
+    await assert.rejects(
+        async () => await modelCli(["list"], modelCtx({ ctxId: "stateless", secretStore })),
         /secret\.contextRequired/u,
     );
     await assert.rejects(

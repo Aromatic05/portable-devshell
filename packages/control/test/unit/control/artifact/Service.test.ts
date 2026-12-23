@@ -389,7 +389,7 @@ test("owner artifact transport uses the extension methods and reveals only a req
     const { shareId, url } = share;
     assert.deepEqual(await objects.invoke(path, "shares"), [{ ...share, url: "[redacted]" }]);
     assert.deepEqual(await objects.invoke(path, "shareUrl", { shareId }), { shareId, url });
-    assert.deepEqual((await transport.snapshot()).shares, [share]);
+    assert.deepEqual((await transport.snapshot()).shares, [{ ...share, url: "[redacted]" }]);
     await transport.revokeShare(shareId);
     await assert.rejects(objects.invoke(path, "shareUrl", { shareId }), {
         code: "artifact.shareNotFound",
