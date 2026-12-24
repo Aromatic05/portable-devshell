@@ -1,7 +1,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, vi } from "vitest";
-import type { McpAppSnapshot } from "./Connection.js";
+import type { McpAppSnapshot } from "../src/Connection.js";
 
 type Call = { name: string; arguments: Record<string, unknown> };
 const hostState = vi.hoisted(() => ({

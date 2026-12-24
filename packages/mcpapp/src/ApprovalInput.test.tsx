@@ -10,7 +10,7 @@ import {
     response,
     serve,
     snapshot,
-} from "./BetaMatrixRound5Harness.js";
+} from "../test/BetaMatrixRound5Harness.js";
 import { AppView } from "./App.js";
 
 test("authorized pending full input is fetched on demand and tail is readable before approve", async () => {

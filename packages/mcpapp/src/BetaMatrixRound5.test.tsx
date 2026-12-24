@@ -20,7 +20,7 @@ import {
     serveSnapshot,
     snapshot,
     unmount,
-} from "./BetaMatrixRound5Harness.js";
+} from "../test/BetaMatrixRound5Harness.js";
 import { AppView } from "./App.js";
 
 test("round5: destroying Inline wait aborts observation without dispatching a process stop; audit restores independently", async () => {
