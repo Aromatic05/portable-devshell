@@ -17,7 +17,6 @@ import {
     type ControlInstanceAdminOperation,
     type ControlInstanceConfig,
 } from "@portable-devshell/shared";
-
 import type { InstanceRegistry } from "./Registry.js";
 
 type RemoteInstanceAclLookup = Pick<InstanceRegistry, "get">;
@@ -56,45 +55,22 @@ export type InstanceManageOperation =
     | "stop"
     | "validateCreate";
 
-const instanceManageScopeStorage = new AsyncLocalStorage<InstanceManageScope>();
+const scopeStorage = new AsyncLocalStorage<InstanceManageScope>();
+export const runWithInstanceManageScope = <T>(s: InstanceManageScope | undefined, fn: () => T) =>
+    s === undefined ? fn() : scopeStorage.run(s, fn);
+export const currentInstanceManageScope = () => scopeStorage.getStore();
 
-export function runWithInstanceManageScope<T>(
-    scope: InstanceManageScope | undefined,
-    fn: () => T,
-): T {
-    return scope === undefined ? fn() : instanceManageScopeStorage.run(scope, fn);
-}
-
-export function currentInstanceManageScope(): InstanceManageScope | undefined {
-    return instanceManageScopeStorage.getStore();
-}
-
-export function readInstanceRemoteAcl(
+export const readInstanceRemoteAcl = (instances: RemoteInstanceAclLookup, entry: string) => {
+    const rt = instances.get(entry);
+    return rt === undefined ? [] : resolveRemoteInstanceAcl(rt.config.remoteAcl);
+};
+export const isEntryInstanceRemoteEnabled = (instances: RemoteInstanceAclLookup, entry: string) =>
+    hasRemoteInstanceAccess(readInstanceRemoteAcl(instances, entry));
+export const isEntryInstanceAllowedTarget = (
     instances: RemoteInstanceAclLookup,
-    entryInstance: string,
-): readonly string[] {
-    const runtime = instances.get(entryInstance);
-    return runtime === undefined ? [] : resolveRemoteInstanceAcl(runtime.config.remoteAcl);
-}
-
-export function isEntryInstanceRemoteEnabled(
-    instances: RemoteInstanceAclLookup,
-    entryInstance: string,
-): boolean {
-    return hasRemoteInstanceAccess(readInstanceRemoteAcl(instances, entryInstance));
-}
-
-export function isEntryInstanceAllowedTarget(
-    instances: RemoteInstanceAclLookup,
-    entryInstance: string,
-    targetInstance: string,
-): boolean {
-    return isRemoteInstanceAllowed(
-        entryInstance,
-        targetInstance,
-        readInstanceRemoteAcl(instances, entryInstance),
-    );
-}
+    entry: string,
+    target: string,
+) => isRemoteInstanceAllowed(entry, target, readInstanceRemoteAcl(instances, entry));
 
 export function assertEntryInstanceAllowedTarget(
     instances: RemoteInstanceAclLookup,
@@ -110,39 +86,33 @@ export function assertEntryInstanceAllowedTarget(
     });
 }
 
-export function filterAllowedRemoteInstances<T extends { readonly name: string }>(
+export const filterAllowedRemoteInstances = <T extends { readonly name: string }>(
     instances: RemoteInstanceAclLookup,
-    entryInstance: string,
+    entry: string,
     candidates: readonly T[],
-): T[] {
-    const acl = readInstanceRemoteAcl(instances, entryInstance);
-    return candidates.filter((candidate) =>
-        isRemoteInstanceAllowed(entryInstance, candidate.name, acl),
-    );
-}
+) => {
+    const acl = readInstanceRemoteAcl(instances, entry);
+    return candidates.filter((c) => isRemoteInstanceAllowed(entry, c.name, acl));
+};
 
 export function createInstanceAccessors(
     instances: RemoteInstanceAclLookup,
     config?: () => ControlConfig,
 ) {
-    const findConfigured = (name: string) =>
-        config?.().instances.find((item) => item.name === name);
+    const findConfigured = (name: string) => config?.().instances.find((i) => i.name === name);
     return {
         findConfigured,
-        isExtensionEnabled:
-            config === undefined
-                ? undefined
-                : (instanceName: string, extensionId: string): boolean => {
-                      const configured = findConfigured(instanceName);
-                      return configured === undefined
-                          ? true
-                          : isInstanceExtensionEnabled(configured.extensions, extensionId);
-                  },
-        resolveInstanceId: (instanceName: string): string | undefined => {
-            const runtime = instances.get(instanceName);
-            if (runtime?.config?.id !== undefined) return runtime.config.id;
-            const configured = findConfigured(instanceName);
-            return configured === undefined ? undefined : resolveEffectiveInstanceId(configured);
+        isExtensionEnabled: config
+            ? (name: string, extId: string) => {
+                  const cfg = findConfigured(name);
+                  return cfg ? isInstanceExtensionEnabled(cfg.extensions, extId) : true;
+              }
+            : undefined,
+        resolveInstanceId: (name: string) => {
+            const rt = instances.get(name);
+            if (rt?.config?.id !== undefined) return rt.config.id;
+            const cfg = findConfigured(name);
+            return cfg ? resolveEffectiveInstanceId(cfg) : undefined;
         },
     };
 }
@@ -158,91 +128,105 @@ export function resolveEntryInstanceControlPermissions(input: {
         };
     };
 }): readonly ControlInstanceAdminOperation[] {
-    if (input.configured !== undefined) {
+    if (input.configured) {
         return input.configured.enabled
             ? resolveInstanceControlPermissions(input.configured.security)
             : [];
     }
-    if (input.runtime !== undefined) {
+    if (input.runtime) {
         return (
             input.runtime.config.controlInstances ??
             resolveInstanceControlPermissions({ remote: input.runtime.config.remoteAcl })
         );
     }
-    if (input.fallbackMounts !== undefined) {
+    if (input.fallbackMounts)
         return input.fallbackMounts as readonly ControlInstanceAdminOperation[];
-    }
-    return input.remoteAcl !== undefined
-        ? resolveInstanceControlPermissions({ remote: input.remoteAcl })
-        : [];
+    return input.remoteAcl ? resolveInstanceControlPermissions({ remote: input.remoteAcl }) : [];
 }
 
-const MCP_AUTH_STRENGTH: Readonly<Record<InstanceMcpAuthMode, number>> = {
+export function buildDelegatedInstancePolicy(input: {
+    readonly controlInstances: readonly ControlInstanceAdminOperation[];
+    readonly entryConfig?: Pick<ControlInstanceConfig, "extensions" | "mcp" | "security">;
+    readonly remoteAcl?: readonly string[];
+    readonly runtimeDisabledExtensions?: readonly string[];
+}): DelegatedInstancePolicy {
+    const disabled = [
+        ...listDisabledInstanceExtensions(input.entryConfig?.extensions),
+        ...(input.runtimeDisabledExtensions ?? []),
+    ];
+    const scopes =
+        input.entryConfig?.mcp.auth.mode === "oauth2"
+            ? input.entryConfig.mcp.auth.oauth2.requiredScopes
+            : undefined;
+    return {
+        controlInstances: input.controlInstances,
+        ...(disabled.length ? { disabledExtensions: disabled } : {}),
+        ...(input.entryConfig?.mcp.auth.mode
+            ? { mcpAuthMode: input.entryConfig.mcp.auth.mode }
+            : {}),
+        ...(scopes?.length ? { mcpOAuthRequiredScopes: scopes } : {}),
+        ...(input.remoteAcl ? { remoteAcl: input.remoteAcl } : {}),
+        ...(input.entryConfig?.security.mode
+            ? { securityMode: input.entryConfig.security.mode }
+            : {}),
+    };
+}
+
+const MCP_AUTH_RANK: Readonly<Record<InstanceMcpAuthMode, number>> = {
     none: 0,
     oauth2: 2,
     token: 1,
 };
-const VALID_SECURITY_MODES = new Set<InstanceSecurityMode>(["disabled", "workspace"]);
-const DELEGATED_CREATE_FIELDS = new Set([
-    "container",
-    "description",
-    "enabled",
-    "extensions",
-    "mcp",
-    "name",
-    "provider",
-    "security",
-    "tags",
-]);
-const DELEGATED_CREATE_PROVIDERS = new Set(["docker", "local", "podman"]);
-const DELEGATED_CREATE_CONTAINER_MODES = new Set(["existingImage", "preset"]);
-const DELEGATED_CREATE_CONTAINER_FIELDS = new Set(["containerName", "image", "mode", "preset"]);
-const DELEGATED_CREATE_MCP_FIELDS = new Set(["auth", "enabled", "oauth2"]);
-const DELEGATED_CREATE_MCP_OAUTH2_FIELDS = new Set([
-    "documentationUrl",
-    "requiredScopes",
-    "resourceName",
-]);
-const DELEGATED_UPDATE_FIELDS = new Set([
-    "description",
-    "enabled",
-    "extensions",
-    "mcp",
-    "security",
-    "tags",
-]);
-const DELEGATED_UPDATE_MCP_FIELDS = new Set(["auth"]);
-const SECURITY_FIELDS = new Set(["control", "mode", "remote"]);
+const setOf = (...items: readonly string[]) => new Set<string>(items);
+const KEYS = {
+    container: setOf("containerName", "image", "mode", "preset"),
+    containerModes: setOf("existingImage", "preset"),
+    create: setOf(
+        "container",
+        "description",
+        "enabled",
+        "extensions",
+        "mcp",
+        "name",
+        "provider",
+        "security",
+        "tags",
+    ),
+    mcpCreate: setOf("auth", "enabled", "oauth2"),
+    mcpOAuth2: setOf("documentationUrl", "requiredScopes", "resourceName"),
+    mcpUpdate: setOf("auth"),
+    providers: setOf("docker", "local", "podman"),
+    security: setOf("control", "mode", "remote"),
+    securityModes: new Set<InstanceSecurityMode>(["disabled", "workspace"]),
+    update: setOf("description", "enabled", "extensions", "mcp", "security", "tags"),
+} as const;
 
-const denyField = (field: string, message: string): DelegatedValidationViolation => ({
-    code: "ownerAccessDenied",
+type Violation = DelegatedValidationViolation;
+const fail = (code: Violation["code"], field: string, message: string): Violation => ({
+    code,
     field,
     message,
 });
-const invalidField = (field: string, message: string): DelegatedValidationViolation => ({
-    code: "invalidTarget",
-    field,
-    message,
-});
+const deny = (field: string, msg: string) => fail("ownerAccessDenied", field, msg);
+const bad = (field: string, msg: string) => fail("invalidTarget", field, msg);
+const trimList = (list?: readonly string[]) => (list ?? []).map((s) => s.trim()).filter(Boolean);
+const trimmed = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
-function checkAllowedKeys(
-    record: Record<string, unknown>,
+function checkKeys(
+    rec: Record<string, unknown>,
     allowed: ReadonlySet<string>,
     prefix: string,
-    opLabel: string,
-    code: "invalidTarget" | "ownerAccessDenied" = "ownerAccessDenied",
-): DelegatedValidationViolation | undefined {
-    for (const key of Object.keys(record)) {
-        if (record[key] === undefined || allowed.has(key)) continue;
-        const field = prefix ? `${prefix}.${key}` : key;
-        return {
-            code,
-            field,
-            message:
-                code === "ownerAccessDenied"
-                    ? `Delegated ${opLabel} cannot set privileged field "${field}".`
-                    : `Unknown delegated ${opLabel} field "${field}".`,
-        };
+    op: string,
+    code: Violation["code"] = "ownerAccessDenied",
+): Violation | undefined {
+    for (const k of Object.keys(rec)) {
+        if (rec[k] === undefined || allowed.has(k)) continue;
+        const field = prefix ? `${prefix}.${k}` : k;
+        const msg =
+            code === "ownerAccessDenied"
+                ? `Delegated ${op} cannot set privileged field "${field}".`
+                : `Unknown delegated ${op} field "${field}".`;
+        return fail(code, field, msg);
     }
     return undefined;
 }
@@ -251,12 +235,12 @@ export function validateDelegatedInstanceSecurity(
     security: unknown,
     entryInstance: string | undefined,
     policy: Pick<DelegatedInstancePolicy, "controlInstances" | "remoteAcl">,
-): DelegatedValidationViolation | undefined {
+): Violation | undefined {
     let parsed: ReturnType<typeof parseDelegatedInstanceSecurity>;
     try {
         parsed = parseDelegatedInstanceSecurity(security);
     } catch (err) {
-        return invalidField(
+        return bad(
             "security",
             err instanceof Error
                 ? err.message
@@ -265,289 +249,230 @@ export function validateDelegatedInstanceSecurity(
     }
     const label = entryInstance ?? "entry";
     if (!isRemoteAclSubsetOf(parsed.remote, policy.remoteAcl)) {
-        return denyField(
+        return deny(
             "security.remote",
             `Created instance security.remote cannot exceed ${label}'s remote ACL.`,
         );
     }
     const child = {
-        ...(parsed.controlInstances === undefined
-            ? {}
-            : { control: { instances: parsed.controlInstances } }),
-        ...(parsed.remote === undefined ? {} : { remote: parsed.remote }),
+        ...(parsed.controlInstances !== undefined
+            ? { control: { instances: parsed.controlInstances } }
+            : {}),
+        ...(parsed.remote !== undefined ? { remote: parsed.remote } : {}),
     };
     const parent = {
         control: { instances: policy.controlInstances },
-        ...(policy.remoteAcl === undefined ? {} : { remote: policy.remoteAcl }),
+        ...(policy.remoteAcl !== undefined ? { remote: policy.remoteAcl } : {}),
     };
-    if (!isInstanceControlPermissionsSubsetOf(child, parent)) {
-        return denyField(
-            "security.control.instances",
-            `Created instance security.control.instances cannot exceed ${label}'s mounted instance administration permissions.`,
-        );
-    }
-    return undefined;
+    return isInstanceControlPermissionsSubsetOf(child, parent)
+        ? undefined
+        : deny(
+              "security.control.instances",
+              `Created instance security.control.instances cannot exceed ${label}'s mounted instance administration permissions.`,
+          );
 }
 
-function validateSecurityModeValue(
-    rawMode: unknown,
-): InstanceSecurityMode | DelegatedValidationViolation {
-    const mode = typeof rawMode === "string" ? rawMode.trim() : "";
-    if (!VALID_SECURITY_MODES.has(mode as InstanceSecurityMode)) {
-        return invalidField("security.mode", 'security.mode must be "disabled" or "workspace".');
-    }
-    return mode as InstanceSecurityMode;
-}
-
-function validateMcpSection(
+function validateMcp(
     mcp: unknown,
-    allowedKeys: ReadonlySet<string>,
+    allowed: ReadonlySet<string>,
     minAuth: InstanceMcpAuthMode,
-    opLabel: string,
-    minOAuthRequiredScopes?: readonly string[],
-): DelegatedValidationViolation | undefined {
-    if (!Input.isRecord(mcp))
-        return invalidField("mcp", `Instance ${opLabel} mcp must be an object.`);
-    const forbidden = checkAllowedKeys(mcp, allowedKeys, "mcp", opLabel);
-    if (forbidden) return forbidden;
+    op: string,
+    minScopes?: readonly string[],
+): Violation | undefined {
+    if (!Input.isRecord(mcp)) return bad("mcp", `Instance ${op} mcp must be an object.`);
+    const keyErr = checkKeys(mcp, allowed, "mcp", op);
+    if (keyErr) return keyErr;
     if (mcp.auth !== undefined) {
-        const rawAuth = typeof mcp.auth === "string" ? mcp.auth.trim() : "";
-        if (!Object.hasOwn(MCP_AUTH_STRENGTH, rawAuth)) {
-            return invalidField("mcp.auth", 'mcp.auth must be "none", "token", or "oauth2".');
+        const raw = trimmed(mcp.auth);
+        if (!Object.hasOwn(MCP_AUTH_RANK, raw)) {
+            return bad("mcp.auth", 'mcp.auth must be "none", "token", or "oauth2".');
         }
-        const nextAuth = rawAuth as InstanceMcpAuthMode;
-        if (MCP_AUTH_STRENGTH[nextAuth] < MCP_AUTH_STRENGTH[minAuth]) {
-            return denyField(
+        const next = raw as InstanceMcpAuthMode;
+        if (MCP_AUTH_RANK[next] < MCP_AUTH_RANK[minAuth]) {
+            return deny(
                 "mcp.auth",
-                `Delegated ${opLabel} cannot weaken mcp.auth from "${minAuth}" to "${nextAuth}".`,
+                `Delegated ${op} cannot weaken mcp.auth from "${minAuth}" to "${next}".`,
             );
         }
     }
-    if (mcp.oauth2 !== undefined) {
-        if (!Input.isRecord(mcp.oauth2)) {
-            return invalidField("mcp.oauth2", `Instance ${opLabel} mcp.oauth2 must be an object.`);
-        }
-        const badOAuthKey = checkAllowedKeys(
-            mcp.oauth2,
-            DELEGATED_CREATE_MCP_OAUTH2_FIELDS,
-            "mcp.oauth2",
-            opLabel,
+    if (mcp.oauth2 === undefined) return undefined;
+    if (!Input.isRecord(mcp.oauth2))
+        return bad("mcp.oauth2", `Instance ${op} mcp.oauth2 must be an object.`);
+    const oauthErr = checkKeys(mcp.oauth2, KEYS.mcpOAuth2, "mcp.oauth2", op);
+    if (oauthErr || mcp.oauth2.requiredScopes === undefined) return oauthErr;
+    const reqScopes = mcp.oauth2.requiredScopes;
+    if (
+        !Array.isArray(reqScopes) ||
+        !reqScopes.every((s) => typeof s === "string" && s.trim().length > 0)
+    ) {
+        return bad(
+            "mcp.oauth2.requiredScopes",
+            "mcp.oauth2.requiredScopes must be an array of non-empty strings.",
         );
-        if (badOAuthKey) return badOAuthKey;
-        const requiredEntryScopes = (minOAuthRequiredScopes ?? [])
-            .map((s) => s.trim())
-            .filter((s) => s.length > 0);
-        if (mcp.oauth2.requiredScopes !== undefined) {
-            if (
-                !Array.isArray(mcp.oauth2.requiredScopes) ||
-                !mcp.oauth2.requiredScopes.every(
-                    (scope) => typeof scope === "string" && scope.trim().length > 0,
-                )
-            ) {
-                return invalidField(
-                    "mcp.oauth2.requiredScopes",
-                    "mcp.oauth2.requiredScopes must be an array of non-empty strings.",
-                );
-            }
-            const childScopes = new Set(
-                (mcp.oauth2.requiredScopes as string[]).map((scope) => scope.trim()),
-            );
-            if (requiredEntryScopes.length > 0) {
-                for (const requiredScope of requiredEntryScopes) {
-                    if (!childScopes.has(requiredScope)) {
-                        return denyField(
-                            "mcp.oauth2.requiredScopes",
-                            `Delegated ${opLabel} cannot omit entry-required OAuth scope "${requiredScope}".`,
-                        );
-                    }
-                }
-            }
-        }
     }
-    return undefined;
+    const childScopes = new Set((reqScopes as string[]).map((s) => s.trim()));
+    const missing = trimList(minScopes).find((req) => !childScopes.has(req));
+    return missing
+        ? deny(
+              "mcp.oauth2.requiredScopes",
+              `Delegated ${op} cannot omit entry-required OAuth scope "${missing}".`,
+          )
+        : undefined;
 }
 
-function validateExtensionsSection(
-    extensions: unknown,
+function validateExtensions(
+    ext: unknown,
     restricted: ReadonlySet<string>,
     allowNull: boolean,
-    opLabel: string,
-): DelegatedValidationViolation | undefined {
-    if (extensions === null) {
-        if (!allowNull)
-            return invalidField("extensions", `Instance ${opLabel} extensions must be an object.`);
-        return restricted.size > 0
-            ? denyField("extensions", `Delegated ${opLabel} cannot clear disabled extensions.`)
-            : undefined;
+    op: string,
+): Violation | undefined {
+    const orNull = allowNull ? " or null" : "";
+    if (ext === null) {
+        return !allowNull
+            ? bad("extensions", `Instance ${op} extensions must be an object.`)
+            : restricted.size > 0
+              ? deny("extensions", `Delegated ${op} cannot clear disabled extensions.`)
+              : undefined;
     }
-    if (!Input.isRecord(extensions)) {
-        return invalidField(
-            "extensions",
-            `Instance ${opLabel} extensions must be an object${allowNull ? " or null" : ""}.`,
-        );
-    }
-    for (const [extId, toggle] of Object.entries(extensions)) {
+    if (!Input.isRecord(ext))
+        return bad("extensions", `Instance ${op} extensions must be an object${orNull}.`);
+    for (const [id, toggle] of Object.entries(ext)) {
         if (toggle === undefined) continue;
-        const isRestricted = restricted.has(extId);
+        const locked = restricted.has(id);
         if (toggle === null) {
-            if (!allowNull)
-                return invalidField(
-                    `extensions.${extId}`,
-                    `extensions.${extId} must be an object.`,
-                );
-            if (isRestricted)
-                return denyField(
-                    `extensions.${extId}`,
-                    `Delegated ${opLabel} cannot clear disabled extension "${extId}".`,
+            if (!allowNull) return bad(`extensions.${id}`, `extensions.${id} must be an object.`);
+            if (locked)
+                return deny(
+                    `extensions.${id}`,
+                    `Delegated ${op} cannot clear disabled extension "${id}".`,
                 );
             continue;
         }
         if (!Input.isRecord(toggle)) {
-            return invalidField(
-                `extensions.${extId}`,
-                `Instance ${opLabel} extensions.${extId} must be an object${allowNull ? " or null" : ""}.`,
+            return bad(
+                `extensions.${id}`,
+                `Instance ${op} extensions.${id} must be an object${orNull}.`,
             );
         }
-        for (const key of Object.keys(toggle)) {
-            if (toggle[key] !== undefined && key !== "enabled") {
-                return invalidField(
-                    `extensions.${extId}.${key}`,
-                    `Unknown delegated extension toggle field "${key}".`,
-                );
-            }
+        const extraKey = Object.keys(toggle).find(
+            (k) => toggle[k] !== undefined && k !== "enabled",
+        );
+        if (extraKey) {
+            return bad(
+                `extensions.${id}.${extraKey}`,
+                `Unknown delegated extension toggle field "${extraKey}".`,
+            );
         }
-        if (toggle.enabled === true && isRestricted) {
-            return denyField(
-                `extensions.${extId}`,
-                `Delegated ${opLabel} cannot enable disabled extension "${extId}".`,
+        if (toggle.enabled === true && locked) {
+            return deny(
+                `extensions.${id}`,
+                `Delegated ${op} cannot enable disabled extension "${id}".`,
             );
         }
     }
     return undefined;
+}
+
+function parseSecurity(
+    raw: unknown,
+    op: string,
+    noun: string,
+): { mode?: InstanceSecurityMode; rec: Record<string, unknown> } | Violation {
+    if (!Input.isRecord(raw))
+        return bad("security", `Instance ${noun} security must be an object.`);
+    const err = checkKeys(raw, KEYS.security, "security", op, "invalidTarget");
+    if (err) return err;
+    if (raw.mode === undefined) return { rec: raw };
+    const mode = trimmed(raw.mode) as InstanceSecurityMode;
+    return KEYS.securityModes.has(mode)
+        ? { mode, rec: raw }
+        : bad("security.mode", 'security.mode must be "disabled" or "workspace".');
 }
 
 export function validateDelegatedInstanceCreate(
     draft: unknown,
     entryInstance: string | undefined,
     policy: DelegatedInstancePolicy,
-): DelegatedValidationViolation | undefined {
-    if (!Input.isRecord(draft)) {
-        return invalidField("draft", "Instance create draft must be an object.");
-    }
-    const forbidden = checkAllowedKeys(draft, DELEGATED_CREATE_FIELDS, "", "create");
-    if (forbidden) return forbidden;
+): Violation | undefined {
+    if (!Input.isRecord(draft)) return bad("draft", "Instance create draft must be an object.");
+    const keyErr = checkKeys(draft, KEYS.create, "", "create");
+    if (keyErr) return keyErr;
     const label = entryInstance ?? "entry";
-
-    if (draft.provider !== undefined) {
-        const provider = typeof draft.provider === "string" ? draft.provider.trim() : "";
-        if (!DELEGATED_CREATE_PROVIDERS.has(provider)) {
-            return denyField(
-                "provider",
-                `Delegated create only permits providers "local", "docker", or "podman".`,
-            );
-        }
+    if (draft.provider !== undefined && !KEYS.providers.has(trimmed(draft.provider))) {
+        return deny(
+            "provider",
+            'Delegated create only permits providers "local", "docker", or "podman".',
+        );
     }
     if (draft.container !== undefined) {
-        if (!Input.isRecord(draft.container)) {
-            return invalidField("container", "Instance create container must be an object.");
-        }
-        const badContainerKey = checkAllowedKeys(
-            draft.container,
-            DELEGATED_CREATE_CONTAINER_FIELDS,
-            "container",
-            "create",
-        );
-        if (badContainerKey) return badContainerKey;
-        const mode = typeof draft.container.mode === "string" ? draft.container.mode.trim() : "";
-        if (!DELEGATED_CREATE_CONTAINER_MODES.has(mode)) {
-            return denyField(
+        if (!Input.isRecord(draft.container))
+            return bad("container", "Instance create container must be an object.");
+        const cErr = checkKeys(draft.container, KEYS.container, "container", "create");
+        if (cErr) return cErr;
+        if (!KEYS.containerModes.has(trimmed(draft.container.mode))) {
+            return deny(
                 "container.mode",
-                `Delegated create only permits container modes "preset" or "existingImage".`,
+                'Delegated create only permits container modes "preset" or "existingImage".',
             );
         }
     }
-
-    let requestedMode: InstanceSecurityMode | undefined;
+    let reqMode: InstanceSecurityMode | undefined;
     if (draft.security !== undefined) {
-        if (!Input.isRecord(draft.security)) {
-            return invalidField("security", "Instance create security must be an object.");
-        }
-        const badSecKey = checkAllowedKeys(
-            draft.security,
-            SECURITY_FIELDS,
-            "security",
-            "create",
-            "invalidTarget",
-        );
-        if (badSecKey) return badSecKey;
-        if (draft.security.mode !== undefined) {
-            const parsedMode = validateSecurityModeValue(draft.security.mode);
-            if (typeof parsedMode !== "string") return parsedMode;
-            requestedMode = parsedMode;
-        }
+        const sec = parseSecurity(draft.security, "create", "create");
+        if ("code" in sec) return sec;
+        reqMode = sec.mode;
     }
-    const secViolation = validateDelegatedInstanceSecurity(draft.security, label, policy);
-    if (secViolation) return secViolation;
-    if (policy.securityMode === "workspace" && requestedMode !== "workspace") {
-        return denyField(
+    const secErr = validateDelegatedInstanceSecurity(draft.security, label, policy);
+    if (secErr) return secErr;
+    if (policy.securityMode === "workspace" && reqMode !== "workspace") {
+        return deny(
             "security.mode",
             `Delegated create from "${label}" cannot widen security.mode beyond "workspace".`,
         );
     }
-
     if (draft.mcp !== undefined) {
-        const mcpViolation = validateMcpSection(
+        const err = validateMcp(
             draft.mcp,
-            DELEGATED_CREATE_MCP_FIELDS,
+            KEYS.mcpCreate,
             policy.mcpAuthMode ?? "none",
             "create",
             policy.mcpOAuthRequiredScopes,
         );
-        if (mcpViolation) return mcpViolation;
+        if (err) return err;
     }
     if (draft.extensions !== undefined) {
-        const extViolation = validateExtensionsSection(
+        return validateExtensions(
             draft.extensions,
             new Set(policy.disabledExtensions ?? []),
             false,
             "create",
         );
-        if (extViolation) return extViolation;
     }
     return undefined;
 }
 
 export function applyDelegatedCreateDefaults<T>(draft: T, policy: DelegatedInstancePolicy): T {
     if (!Input.isRecord(draft)) return draft;
-    const disabled = policy.disabledExtensions;
-    const requiredScopes = (policy.mcpOAuthRequiredScopes ?? [])
-        .map((s) => s.trim())
-        .filter((s) => s.length > 0);
     let next: Record<string, unknown> | undefined;
-    if (disabled !== undefined && disabled.length > 0) {
-        const existing = Input.isRecord(draft.extensions) ? draft.extensions : {};
-        const nextExtensions: Record<string, unknown> = { ...existing };
-        for (const extId of disabled) {
-            nextExtensions[extId] = { enabled: false };
-        }
-        next = { ...draft, extensions: nextExtensions };
+    if (policy.disabledExtensions?.length) {
+        const ext: Record<string, unknown> = {
+            ...(Input.isRecord(draft.extensions) ? draft.extensions : {}),
+        };
+        for (const id of policy.disabledExtensions) ext[id] = { enabled: false };
+        next = { ...draft, extensions: ext };
     }
-    if (requiredScopes.length > 0) {
-        const current = next ?? draft;
-        if (Input.isRecord(current.mcp) && Input.isRecord(current.mcp.oauth2)) {
-            if (current.mcp.oauth2.requiredScopes === undefined) {
-                next = {
-                    ...current,
-                    mcp: {
-                        ...current.mcp,
-                        oauth2: {
-                            ...current.mcp.oauth2,
-                            requiredScopes: [...requiredScopes],
-                        },
-                    },
-                };
-            }
-        }
+    const scopes = trimList(policy.mcpOAuthRequiredScopes);
+    const cur = next ?? draft;
+    if (
+        scopes.length &&
+        Input.isRecord(cur.mcp) &&
+        Input.isRecord(cur.mcp.oauth2) &&
+        cur.mcp.oauth2.requiredScopes === undefined
+    ) {
+        next = {
+            ...cur,
+            mcp: { ...cur.mcp, oauth2: { ...cur.mcp.oauth2, requiredScopes: [...scopes] } },
+        };
     }
     return (next ?? draft) as T;
 }
@@ -561,104 +486,73 @@ export function validateDelegatedInstanceUpdate(
         readonly targetConfig?: Pick<ControlInstanceConfig, "extensions" | "mcp" | "security">;
         readonly targetDisabledExtensions?: readonly string[];
     },
-): DelegatedValidationViolation | undefined {
-    if (!Input.isRecord(patch)) {
-        return invalidField("patch", "Instance update patch must be an object.");
-    }
-    const forbidden = checkAllowedKeys(patch, DELEGATED_UPDATE_FIELDS, "", "update");
-    if (forbidden) return forbidden;
-
+): Violation | undefined {
+    if (!Input.isRecord(patch)) return bad("patch", "Instance update patch must be an object.");
+    const keyErr = checkKeys(patch, KEYS.update, "", "update");
+    if (keyErr) return keyErr;
     const { policy, targetConfig } = options;
     const label = options.entryInstance ?? "entry";
 
     if (patch.enabled !== undefined) {
-        if (typeof patch.enabled !== "boolean") {
-            return invalidField("enabled", "Instance patch enabled must be a boolean.");
-        }
-        const requiredOp: ControlInstanceAdminOperation = patch.enabled ? "enable" : "disable";
-        const allowed =
-            policy.controlInstances.includes(requiredOp) ||
-            (policy.controlInstances as readonly string[]).includes("*");
-        if (!allowed) {
-            return denyField(
+        if (typeof patch.enabled !== "boolean")
+            return bad("enabled", "Instance patch enabled must be a boolean.");
+        const reqOp: ControlInstanceAdminOperation = patch.enabled ? "enable" : "disable";
+        if (
+            !policy.controlInstances.includes(reqOp) &&
+            !(policy.controlInstances as readonly string[]).includes("*")
+        ) {
+            return deny(
                 "enabled",
-                `Delegated update cannot set enabled=${String(patch.enabled)} without "${requiredOp}" permission on ${label}.`,
+                `Delegated update cannot set enabled=${String(patch.enabled)} without "${reqOp}" permission on ${label}.`,
             );
         }
     }
-
     if (patch.security !== undefined) {
-        if (!Input.isRecord(patch.security)) {
-            return invalidField("security", "Instance patch security must be an object.");
-        }
-        const badSecKey = checkAllowedKeys(
-            patch.security,
-            SECURITY_FIELDS,
-            "security",
-            "update",
-            "invalidTarget",
-        );
-        if (badSecKey) return badSecKey;
-        if (patch.security.mode !== undefined) {
-            const parsedMode = validateSecurityModeValue(patch.security.mode);
-            if (typeof parsedMode !== "string") return parsedMode;
-            const currentMode: InstanceSecurityMode = targetConfig?.security.mode ?? "workspace";
-            if (
-                parsedMode === "disabled" &&
-                (currentMode !== "disabled" || policy.securityMode === "workspace")
-            ) {
-                return denyField(
-                    "security.mode",
-                    `Delegated update cannot widen security.mode from "${currentMode}" to "disabled".`,
-                );
-            }
-        }
-        const mergedRemote =
-            patch.security.remote !== undefined
-                ? patch.security.remote
-                : targetConfig?.security.remote;
-        let mergedControl: unknown;
-        if (!("control" in patch.security) || patch.security.control === undefined) {
-            mergedControl = targetConfig?.security.control;
-        } else if (patch.security.control === null) {
-            mergedControl = undefined;
-        } else if (
-            Input.isRecord(patch.security.control) &&
-            Object.keys(patch.security.control).every((key) => key === "instances") &&
-            patch.security.control.instances === null
+        const sec = parseSecurity(patch.security, "update", "patch");
+        if ("code" in sec) return sec;
+        const curMode: InstanceSecurityMode = targetConfig?.security.mode ?? "workspace";
+        if (
+            sec.mode === "disabled" &&
+            (curMode !== "disabled" || policy.securityMode === "workspace")
         ) {
-            mergedControl = undefined;
-        } else if (
-            Input.isRecord(patch.security.control) &&
-            Object.keys(patch.security.control).every((key) => key === "instances") &&
-            patch.security.control.instances === undefined
-        ) {
-            mergedControl = targetConfig?.security.control;
-        } else {
-            mergedControl = patch.security.control;
+            return deny(
+                "security.mode",
+                `Delegated update cannot widen security.mode from "${curMode}" to "disabled".`,
+            );
         }
-        const securityViolation = validateDelegatedInstanceSecurity(
+        const rawCtrl = sec.rec.control;
+        const onlyInst =
+            Input.isRecord(rawCtrl) && Object.keys(rawCtrl).every((k) => k === "instances");
+        const control =
+            !("control" in sec.rec) ||
+            rawCtrl === undefined ||
+            (onlyInst && rawCtrl.instances === undefined)
+                ? targetConfig?.security.control
+                : rawCtrl === null || (onlyInst && rawCtrl.instances === null)
+                  ? undefined
+                  : rawCtrl;
+        const remote =
+            sec.rec.remote !== undefined ? sec.rec.remote : targetConfig?.security.remote;
+        const secErr = validateDelegatedInstanceSecurity(
             {
-                ...(mergedControl === undefined ? {} : { control: mergedControl }),
-                ...(mergedRemote === undefined ? {} : { remote: mergedRemote }),
+                ...(control !== undefined ? { control } : {}),
+                ...(remote !== undefined ? { remote } : {}),
             },
             label,
             policy,
         );
-        if (securityViolation) return securityViolation;
+        if (secErr) return secErr;
     }
-
     if (patch.mcp !== undefined) {
-        const mcpViolation = validateMcpSection(
+        const mcpErr = validateMcp(
             patch.mcp,
-            DELEGATED_UPDATE_MCP_FIELDS,
+            KEYS.mcpUpdate,
             targetConfig?.mcp.auth.mode ?? policy.mcpAuthMode ?? "oauth2",
             "update",
             policy.mcpOAuthRequiredScopes,
         );
-        if (mcpViolation) return mcpViolation;
+        if (mcpErr) return mcpErr;
     }
-
     if (patch.extensions !== undefined) {
         const restricted = new Set<string>([
             ...listDisabledInstanceExtensions(targetConfig?.extensions),
@@ -666,13 +560,7 @@ export function validateDelegatedInstanceUpdate(
             ...(options.entryDisabledExtensions ?? []),
             ...(policy.disabledExtensions ?? []),
         ]);
-        const extViolation = validateExtensionsSection(
-            patch.extensions,
-            restricted,
-            true,
-            "update",
-        );
-        if (extViolation) return extViolation;
+        return validateExtensions(patch.extensions, restricted, true, "update");
     }
     return undefined;
 }
@@ -685,39 +573,30 @@ export function assertDelegatedInstanceManageAuthorized(input: {
     readonly scope: InstanceManageScope | undefined;
 }): void {
     const { arg, isInstanceMasked, op, resolveInstancePolicy, scope } = input;
-    if (scope === undefined) {
-        throw new Error(`instanceManage.${op} requires an active authorized invocation.`);
-    }
+    if (!scope) throw new Error(`instanceManage.${op} requires an active authorized invocation.`);
     if (scope.localOwner) return;
-    const entryInstance = scope.entryInstance ?? scope.instance;
-    const entryPolicy =
-        entryInstance === undefined ? undefined : resolveInstancePolicy?.(entryInstance);
-    if (entryInstance === undefined || entryPolicy === undefined) {
-        throw new Error(`instanceManage.${op} is not authorized in this space.`);
-    }
+    const entry = scope.entryInstance ?? scope.instance;
+    const policy = entry ? resolveInstancePolicy?.(entry) : undefined;
+    if (!entry || !policy) throw new Error(`instanceManage.${op} is not authorized in this space.`);
     if (op === "create" || op === "createSchema" || op === "validateCreate") {
-        if (!entryPolicy.controlInstances.includes("create")) {
-            throw new Error(`Instance administration (create) is not mounted on ${entryInstance}.`);
+        if (!policy.controlInstances.includes("create")) {
+            throw new Error(`Instance administration (create) is not mounted on ${entry}.`);
         }
         if (arg?.draft !== undefined) {
-            const violation = validateDelegatedInstanceCreate(
-                arg.draft,
-                entryInstance,
-                entryPolicy,
-            );
-            if (violation !== undefined) throw new Error(violation.message);
+            const v = validateDelegatedInstanceCreate(arg.draft, entry, policy);
+            if (v) throw new Error(v.message);
         }
         return;
     }
-    const requiredOp: ControlInstanceAdminOperation =
+    const reqOp: ControlInstanceAdminOperation =
         op === "start" ? "enable" : op === "stop" ? "disable" : op;
-    if (!entryPolicy.controlInstances.includes(requiredOp)) {
-        throw new Error(`Instance administration (${op}) is not mounted on ${entryInstance}.`);
+    if (!policy.controlInstances.includes(reqOp)) {
+        throw new Error(`Instance administration (${op}) is not mounted on ${entry}.`);
     }
     const target = arg?.targetName;
     if (target !== undefined) {
-        if (!isRemoteInstanceAllowed(entryInstance, target, entryPolicy.remoteAcl)) {
-            throw new Error(`Target instance ${target} is not accessible from ${entryInstance}.`);
+        if (!isRemoteInstanceAllowed(entry, target, policy.remoteAcl)) {
+            throw new Error(`Target instance ${target} is not accessible from ${entry}.`);
         }
         if (scope.ctxId !== undefined && isInstanceMasked?.(scope.ctxId, target) === true) {
             throw new Error(`Instance ${target} is masked in this Context.`);

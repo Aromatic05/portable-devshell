@@ -35,22 +35,16 @@ const norm = (v: number) => (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
 const pct = (v: number) => Math.round(Math.max(0, Math.min(100, v)) * 10) / 10;
 const usedPct = (used: number, total: number) => (total <= 0 ? 0 : pct((used * 100) / total));
 
-function pressureAlert(
-    kind: "controller.diskPressure" | "controller.memoryPressure",
-    title: string,
-    detail: string,
-    percent: number,
-    attention: number,
-    critical: number,
-): OperationalOverviewAlert | undefined {
-    if (percent < attention) return undefined;
-    return {
-        detail: `${percent}% used; ${detail}`,
-        id: kind,
-        kind,
-        severity: percent >= critical ? "critical" : "attention",
-        title,
-    };
+function readLinuxAvailableMemory(): number | undefined {
+    if (process.platform !== "linux") return undefined;
+    try {
+        const m = readFileSync("/proc/meminfo", "utf8").match(
+            /^MemAvailable:\s+(\d+)\s+kB$/mu,
+        )?.[1];
+        return m === undefined ? undefined : Number(m) * 1024;
+    } catch {
+        return undefined;
+    }
 }
 
 export class OperationalOverviewSystemCollector {
@@ -74,7 +68,6 @@ export class OperationalOverviewSystemCollector {
         const cpu = { idle: norm(rawCpu.idle), total: norm(rawCpu.total) };
         const prev = this.#previousCpu;
         this.#previousCpu = cpu;
-
         const cpuTotal = prev === undefined ? cpu.total : cpu.total - prev.total;
         const cpuIdle = prev === undefined ? cpu.idle : cpu.idle - prev.idle;
         const cpuPercent =
@@ -83,37 +76,24 @@ export class OperationalOverviewSystemCollector {
                 : pct(((cpuTotal - cpuIdle) * 100) / cpuTotal);
 
         const diskPath = this.#options.diskPath ?? homedir();
-        let disk: OperationalOverviewDiskUsage | undefined;
-        try {
-            if (this.#options.diskUsage !== undefined) {
-                disk = await this.#options.diskUsage(diskPath);
-            } else {
+        const disk = await (async (): Promise<OperationalOverviewDiskUsage | undefined> => {
+            try {
+                if (this.#options.diskUsage !== undefined) {
+                    return await this.#options.diskUsage(diskPath);
+                }
                 const stats = await statfs(diskPath);
                 const blockSize = Number(stats.bsize);
-                disk = {
+                return {
                     availableBytes: blockSize * Number(stats.bavail),
                     totalBytes: blockSize * Number(stats.blocks),
                 };
+            } catch {
+                return undefined;
             }
-        } catch {
-            // Disk metrics are optional on platforms without statfs support.
-        }
+        })();
 
-        let freeMem = this.#options.freeMemoryBytes?.();
-        if (freeMem === undefined) {
-            if (process.platform === "linux") {
-                try {
-                    const m = readFileSync("/proc/meminfo", "utf8").match(
-                        /^MemAvailable:\s+(\d+)\s+kB$/mu,
-                    )?.[1];
-                    if (m !== undefined) freeMem = Number(m) * 1024;
-                } catch {
-                    // Fall through to portable freemem().
-                }
-            }
-            freeMem ??= freemem();
-        }
-
+        const freeMem =
+            this.#options.freeMemoryBytes?.() ?? readLinuxAvailableMemory() ?? freemem();
         const memoryTotalBytes = norm((this.#options.totalMemoryBytes ?? totalmem)());
         const memoryAvailableBytes = Math.min(memoryTotalBytes, norm(freeMem));
         const memoryPercent = usedPct(memoryTotalBytes - memoryAvailableBytes, memoryTotalBytes);
@@ -127,14 +107,33 @@ export class OperationalOverviewSystemCollector {
             memoryPercent,
             memoryTotalBytes,
         };
+
         const alerts: OperationalOverviewAlert[] = [];
+        const pushPressure = (
+            kind: "controller.diskPressure" | "controller.memoryPressure",
+            title: string,
+            detail: string,
+            percent: number,
+            attention: number,
+            critical: number,
+        ) => {
+            if (percent >= attention) {
+                alerts.push({
+                    detail: `${percent}% used; ${detail}`,
+                    id: kind,
+                    kind,
+                    severity: percent >= critical ? "critical" : "attention",
+                    title,
+                });
+            }
+        };
 
         if (disk !== undefined) {
             const diskTotalBytes = norm(disk.totalBytes);
             const diskAvailableBytes = Math.min(diskTotalBytes, norm(disk.availableBytes));
             const diskPercent = usedPct(diskTotalBytes - diskAvailableBytes, diskTotalBytes);
             Object.assign(system, { diskAvailableBytes, diskPercent, diskTotalBytes });
-            const alert = pressureAlert(
+            pushPressure(
                 "controller.diskPressure",
                 "Controller disk pressure",
                 `${diskPath} has ${diskAvailableBytes} bytes available.`,
@@ -142,9 +141,8 @@ export class OperationalOverviewSystemCollector {
                 85,
                 95,
             );
-            if (alert !== undefined) alerts.push(alert);
         }
-        const memAlert = pressureAlert(
+        pushPressure(
             "controller.memoryPressure",
             "Controller memory pressure",
             `${memoryAvailableBytes} of ${memoryTotalBytes} bytes available.`,
@@ -152,8 +150,6 @@ export class OperationalOverviewSystemCollector {
             90,
             97,
         );
-        if (memAlert !== undefined) alerts.push(memAlert);
-
         return { alerts, system };
     }
 }

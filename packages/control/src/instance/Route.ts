@@ -14,30 +14,32 @@ import type {
     WorkspaceEnvTarget,
 } from "@portable-devshell/shared";
 import {
-    createPortClient,
-    listDisabledInstanceExtensions,
     asInstanceName,
     controlErrorCodes,
-    createRemoteError,
-    isRemoteInstanceAllowed,
-    requirePort,
-    resolveEffectiveInstanceId,
     ControlObject,
+    createPortClient,
+    createRemoteError,
     Errors,
     Input,
+    isRemoteInstanceAllowed,
+    listDisabledInstanceExtensions,
+    requirePort,
+    resolveEffectiveInstanceId,
     type ControlObjectInvocationContext,
     type ControlObjectSpec,
 } from "@portable-devshell/shared";
-import { attachObjectChangeStream, isOwnerPrincipal } from "../object/Public.js";
 import type { Principal } from "../object/Api.js";
+import { attachObjectChangeStream, isOwnerPrincipal } from "../object/Public.js";
 import {
     applyDelegatedCreateDefaults,
+    buildDelegatedInstancePolicy,
     validateDelegatedInstanceCreate,
     validateDelegatedInstanceUpdate,
+    type DelegatedValidationViolation,
 } from "./Access.js";
-import type { DelegatedInstancePolicy } from "./Api.js";
-
 import type { InstanceConfigControlObjectOptions } from "./Api.js";
+
+const safeInt = (v: unknown): number => (typeof v === "number" && Number.isSafeInteger(v) ? v : 0);
 
 export function createInstanceConfigControlObject(
     options: InstanceConfigControlObjectOptions & {
@@ -54,22 +56,23 @@ export function createInstanceConfigControlObject(
     const editor = () => requirePort(options.editor, "Config editing is not available.");
     const envStore = () =>
         requirePort(options.envStore, "Workspace environment store is not available.");
+
     const toPortContext = (
         inst: string,
         context: ControlObjectInvocationContext,
-    ): ControlPortContext => {
-        const base = context.portContext;
-        if (base !== undefined) return { ...base, host: inst };
-        return {
-            afterReply: () => undefined,
-            connectionId: "control-internal",
-            host: inst,
-            peer: "web",
-            requestId: randomUUID(),
-            signal: context.signal ?? new AbortController().signal,
-            sourceHost: "@control",
-        };
-    };
+    ): ControlPortContext =>
+        context.portContext !== undefined
+            ? { ...context.portContext, host: inst }
+            : {
+                  afterReply: () => undefined,
+                  connectionId: "control-internal",
+                  host: inst,
+                  peer: "web",
+                  requestId: randomUUID(),
+                  signal: context.signal ?? new AbortController().signal,
+                  sourceHost: "@control",
+              };
+
     const callInstancePort = async (
         inst: string,
         portName: string,
@@ -77,9 +80,9 @@ export function createInstanceConfigControlObject(
         payload: JsonValue | undefined,
         context: ControlObjectInvocationContext,
     ): Promise<JsonValue> => {
-        const host = options.resolveHost?.(inst);
-        const op = host?.ports
-            .find((p) => p.name === portName)
+        const op = options
+            .resolveHost?.(inst)
+            ?.ports.find((p) => p.name === portName)
             ?.operations.find((o) => o.name === opName);
         if (op !== undefined) {
             const portCtx = toPortContext(inst, context);
@@ -99,10 +102,8 @@ export function createInstanceConfigControlObject(
             portName,
         ).request<JsonValue>(opName, payload, context.signal);
     };
-    const forwardEnvelope = async (
-        stream: MessageStream,
-        env: ControlStreamMessage,
-    ): Promise<void> => {
+
+    const forwardEnvelope = async (stream: MessageStream, env: ControlStreamMessage) => {
         if (env.name === "seed") {
             const events =
                 Input.isRecord(env.payload) && Array.isArray(env.payload.events)
@@ -128,18 +129,15 @@ export function createInstanceConfigControlObject(
             });
         }
     };
+
     const streamInstancePort = async (
         inst: string,
         portName: string,
         stream: MessageStream,
         input: JsonValue,
         context: ControlObjectInvocationContext,
-    ): Promise<void> => {
-        const rec = Input.isRecord(input) ? input : {};
-        const fromSeq =
-            typeof rec.fromSeq === "number" && Number.isSafeInteger(rec.fromSeq) && rec.fromSeq >= 0
-                ? rec.fromSeq
-                : 0;
+    ) => {
+        const fromSeq = Math.max(0, safeInt(Input.isRecord(input) ? input.fromSeq : 0));
         const streamOp = options
             .resolveHost?.(inst)
             ?.ports.find((p) => p.name === portName)
@@ -149,8 +147,8 @@ export function createInstanceConfigControlObject(
             const relay = new Proxy(stream, {
                 get(target, prop) {
                     if (prop === "send") {
-                        return (message: unknown) =>
-                            forwardEnvelope(target, message as ControlStreamMessage);
+                        return (msg: unknown) =>
+                            forwardEnvelope(target, msg as ControlStreamMessage);
                     }
                     const value = Reflect.get(target, prop, target);
                     return typeof value === "function" ? value.bind(target) : value;
@@ -187,10 +185,9 @@ export function createInstanceConfigControlObject(
             stop();
         }
     };
-    const knownInstanceNames = (): Set<string> => {
-        const names = new Set<string>(
-            (options.configuredInstances?.() ?? []).map((item) => item.name),
-        );
+
+    const knownInstanceNames = () => {
+        const names = new Set((options.configuredInstances?.() ?? []).map((i) => i.name));
         for (const item of options.registry.list()) names.add(item.config.name);
         return names;
     };
@@ -203,65 +200,38 @@ export function createInstanceConfigControlObject(
         const principal = (context as { readonly principal?: Principal }).principal;
         if (!principal || isOwnerPrincipal(principal)) return input;
         const space = principal.effectiveSpace;
-        if (space.kind !== "context") {
-            throw createRemoteError({
+        const denyOp = (message: string, details?: Record<string, JsonValue>) =>
+            createRemoteError({
                 code: controlErrorCodes.ownerAccessDenied,
-                message: `/instances.${op} requires Owner or mounted Context authority.`,
+                ...(details ? { details } : {}),
+                message,
                 retryable: false,
             });
+        if (space.kind !== "context") {
+            throw denyOp(`/instances.${op} requires Owner or mounted Context authority.`);
         }
         const entry = options.objectRegistry.getInstanceById(space.entryInstanceId);
         if (!entry || !entry.enabled || entry.status !== "active") {
-            throw createRemoteError({
-                code: controlErrorCodes.ownerAccessDenied,
-                message: `Entry instance for /instances.${op} is inactive or unavailable.`,
-                retryable: false,
-            });
+            throw denyOp(`Entry instance for /instances.${op} is inactive or unavailable.`);
         }
         const configured = options.configuredInstances?.() ?? [];
         const entryConfig = configured.find((item) => item.name === entry.name);
-        const entryDisabledExtensions = [
-            ...listDisabledInstanceExtensions(entryConfig?.extensions),
-            ...(options.registry.get(entry.name)?.config.disabledExtensions ?? []),
-        ];
-        const entryOAuthScopes =
-            entryConfig?.mcp.auth.mode === "oauth2"
-                ? entryConfig.mcp.auth.oauth2.requiredScopes
-                : undefined;
-        const policy: DelegatedInstancePolicy = {
+        const policy = buildDelegatedInstancePolicy({
             controlInstances: (entry.controlMounts?.instances ??
                 []) as readonly ControlInstanceAdminOperation[],
-            ...(entryDisabledExtensions.length > 0
-                ? { disabledExtensions: entryDisabledExtensions }
-                : {}),
-            ...(entryConfig?.mcp.auth.mode === undefined
-                ? {}
-                : { mcpAuthMode: entryConfig.mcp.auth.mode }),
-            ...(entryOAuthScopes !== undefined && entryOAuthScopes.length > 0
-                ? { mcpOAuthRequiredScopes: entryOAuthScopes }
-                : {}),
-            ...(entry.remoteAcl === undefined ? {} : { remoteAcl: entry.remoteAcl }),
-            ...(entryConfig?.security.mode === undefined
-                ? {}
-                : { securityMode: entryConfig.security.mode }),
-        };
-        const throwViolation = (
-            violation:
-                | {
-                      readonly code: "invalidTarget" | "ownerAccessDenied";
-                      readonly field: string;
-                      readonly message: string;
-                  }
-                | undefined,
-        ): void => {
-            if (!violation) return;
+            entryConfig,
+            remoteAcl: entry.remoteAcl,
+            runtimeDisabledExtensions: options.registry.get(entry.name)?.config.disabledExtensions,
+        });
+        const throwViolation = (v: DelegatedValidationViolation | undefined) => {
+            if (!v) return;
             throw createRemoteError({
                 code:
-                    violation.code === "invalidTarget"
+                    v.code === "invalidTarget"
                         ? controlErrorCodes.invalidTarget
                         : controlErrorCodes.ownerAccessDenied,
-                details: { field: violation.field, operation: `instances.${op}` },
-                message: violation.message,
+                details: { field: v.field, operation: `instances.${op}` },
+                message: v.message,
                 retryable: false,
             });
         };
@@ -277,36 +247,34 @@ export function createInstanceConfigControlObject(
             throw Errors.invalidTarget(`/instances.${op} requires a non-empty instanceName.`);
         }
         if (!isRemoteInstanceAllowed(entry.name, targetName, entry.remoteAcl)) {
-            throw createRemoteError({
-                code: controlErrorCodes.ownerAccessDenied,
-                details: { instance: targetName, operation: `instances.${op}` },
-                message: `Instance "${targetName}" is not permitted by ${entry.name}'s remote ACL.`,
-                retryable: false,
-            });
+            throw denyOp(
+                `Instance "${targetName}" is not permitted by ${entry.name}'s remote ACL.`,
+                {
+                    instance: targetName,
+                    operation: `instances.${op}`,
+                },
+            );
         }
         const ctx = options.objectRegistry.getContext(space.ctxId);
         const target = options.objectRegistry.getInstanceByName(targetName);
         if (target && ctx?.maskedInstanceIds?.includes(target.id)) {
-            throw createRemoteError({
-                code: controlErrorCodes.ownerAccessDenied,
-                details: { instance: targetName, operation: `instances.${op}` },
-                message: `Instance "${targetName}" is masked in context "${space.ctxId}".`,
-                retryable: false,
+            throw denyOp(`Instance "${targetName}" is masked in context "${space.ctxId}".`, {
+                instance: targetName,
+                operation: `instances.${op}`,
             });
         }
         if (op === "update" && Input.isRecord(input) && "patch" in input) {
             const targetConfig = configured.find((item) => item.name === targetName);
-            const targetDisabledExtensions = [
-                ...listDisabledInstanceExtensions(targetConfig?.extensions),
-                ...(options.registry.get(targetName)?.config.disabledExtensions ?? []),
-            ];
             throwViolation(
                 validateDelegatedInstanceUpdate(input.patch, {
-                    entryDisabledExtensions,
+                    entryDisabledExtensions: policy.disabledExtensions,
                     entryInstance: entry.name,
                     policy,
                     ...(targetConfig === undefined ? {} : { targetConfig }),
-                    targetDisabledExtensions,
+                    targetDisabledExtensions: [
+                        ...listDisabledInstanceExtensions(targetConfig?.extensions),
+                        ...(options.registry.get(targetName)?.config.disabledExtensions ?? []),
+                    ],
                 }),
             );
         }
@@ -321,12 +289,93 @@ export function createInstanceConfigControlObject(
             input: JsonValue | undefined,
             context: ControlObjectInvocationContext,
             targetHandle: Parameters<Parameters<typeof ControlObject.ownerWrite>[0]>[2],
-        ) => {
-            const normalizedInput = assertDelegatedAdmin(op, input, context);
-            return handle(normalizedInput, context, targetHandle);
-        },
+        ) => handle(assertDelegatedAdmin(op, input, context), context, targetHandle),
         mutating: true,
         visibility: "caller" as const,
+    });
+
+    const workspaceEnvOps = {
+        delete: async (input?: JsonValue) =>
+            (await envStore().delete(readWorkspaceEnvLookupPayload(input))) as never,
+        get: async (input?: JsonValue) => {
+            const p = readWorkspaceEnvLookupPayload(input);
+            return ((await envStore().resolve(p.instance, p.workspace)) ?? null) as never;
+        },
+        list: async () => (await envStore().list()) as never,
+        set: async (input?: JsonValue) =>
+            (await envStore().set(readWorkspaceEnvSetPayload(input))) as never,
+        unset: async (input: JsonValue | undefined, opName: string) => {
+            const base = readWorkspaceEnvLookupPayload(input);
+            const record = input as Record<string, JsonValue>;
+            return (await envStore().unset({
+                ...base,
+                targetInstance: Input.string(
+                    record.targetInstance,
+                    "targetInstance",
+                    { trim: true },
+                    () => Errors.invalidTarget(`${opName} requires targetInstance.`),
+                ),
+            })) as never;
+        },
+        validate: async (input?: JsonValue) =>
+            (await envStore().validate(
+                readWorkspaceEnvLookupPayload(input),
+                knownInstanceNames(),
+            )) as never,
+    };
+
+    const ownerMethods = (names: readonly string[], mutating: readonly string[] = []) =>
+        names.map((name) => ({
+            ...(mutating.includes(name) ? { mutating: true } : {}),
+            name,
+            visibility: "owner" as const,
+        }));
+
+    const instancePortDef = (
+        suffix: string,
+        portName: string,
+        methods: readonly string[],
+        mutating: readonly string[],
+        dispatch: (
+            inst: string,
+            method: string,
+            rec: Record<string, JsonValue>,
+            context: ControlObjectInvocationContext,
+        ) => Promise<JsonValue>,
+        streamable = false,
+    ) => ({
+        definition: {
+            id: `instance.${suffix}`,
+            kind: "control" as const,
+            methods: ownerMethods(streamable ? [...methods, "subscribe"] : methods, mutating),
+            scope: "control" as const,
+        },
+        handler: async (
+            handle: { readonly path: string },
+            method: string,
+            input: JsonValue | undefined,
+            context: ControlObjectInvocationContext,
+        ) => {
+            const inst = parseInstanceChildPath(handle.path, suffix);
+            return await dispatch(inst, method, Input.isRecord(input) ? input : {}, context);
+        },
+        ...(streamable
+            ? {
+                  streamHandler: (
+                      handle: { readonly path: string },
+                      stream: MessageStream,
+                      input: JsonValue,
+                      context: ControlObjectInvocationContext,
+                  ) =>
+                      streamInstancePort(
+                          parseInstanceChildPath(handle.path, suffix),
+                          portName,
+                          stream,
+                          input,
+                          context,
+                      ),
+              }
+            : {}),
     });
 
     return ControlObject.define({
@@ -339,31 +388,25 @@ export function createInstanceConfigControlObject(
                     kind: "instance-bundle",
                     methods: [
                         { maintenanceWhenDisabled: true, name: "get", visibility: "owner" },
-                        { mutating: true, name: "start", visibility: "owner" },
-                        { mutating: true, name: "stop", visibility: "owner" },
-                        { mutating: true, name: "refresh", visibility: "owner" },
+                        ...ownerMethods(["start", "stop", "refresh"], ["start", "stop", "refresh"]),
                     ],
                     scope: "instance",
                 },
                 handler: async (handle, method, _input, { signal }) => {
-                    const instanceName = handle.objectId;
+                    const name = handle.objectId;
                     if (method === "get") {
-                        const found = readInstances(options).find(
-                            (item) => item.name === instanceName,
-                        );
-                        if (!found)
-                            throw Errors.invalidTarget(`Instance not found: ${instanceName}`);
+                        const found = readInstances(options).find((item) => item.name === name);
+                        if (!found) throw Errors.invalidTarget(`Instance not found: ${name}`);
                         return found as unknown as JsonValue;
                     }
-                    const process = processFor(instanceName);
-                    if (method === "start") {
-                        const start = await process.start({ signal });
-                        return (await start.snapshot) as unknown as JsonValue;
-                    }
-                    if (method === "stop")
-                        return (await process.stop(signal)) as unknown as JsonValue;
+                    const proc = processFor(name);
+                    if (method === "start")
+                        return (await (
+                            await proc.start({ signal })
+                        ).snapshot) as unknown as JsonValue;
+                    if (method === "stop") return (await proc.stop(signal)) as unknown as JsonValue;
                     if (method === "refresh")
-                        return (await process.refresh(signal)).snapshot as unknown as JsonValue;
+                        return (await proc.refresh(signal)).snapshot as unknown as JsonValue;
                     throw Errors.invalidTarget(`Unknown instance method: ${method}`);
                 },
             },
@@ -371,7 +414,7 @@ export function createInstanceConfigControlObject(
                 definition: {
                     id: "instance.logs",
                     kind: "control",
-                    methods: [{ name: "read", visibility: "owner" }],
+                    methods: ownerMethods(["read"]),
                     scope: "instance",
                 },
                 handler: async (handle, method, input, context) => {
@@ -388,87 +431,55 @@ export function createInstanceConfigControlObject(
                     )) as never;
                 },
             },
-            {
-                definition: {
-                    id: "instance.approvals",
-                    kind: "control",
-                    methods: [
-                        { name: "list", visibility: "owner" },
-                        { name: "get", visibility: "owner" },
-                        { mutating: true, name: "decide", visibility: "owner" },
-                        { name: "subscribe", visibility: "owner" },
-                    ],
-                    scope: "control",
-                },
-                handler: async (handle, method, input, context) => {
-                    const inst = parseInstanceChildPath(handle.path, "approvals");
-                    const rec = Input.isRecord(input) ? input : {};
+            instancePortDef(
+                "approvals",
+                "approval",
+                ["list", "get", "decide"],
+                ["decide"],
+                async (inst, method, rec, context) => {
                     if (method === "list") {
-                        const payload =
-                            rec.pendingOnly === true ? { pendingOnly: true } : undefined;
-                        return await callInstancePort(inst, "approval", "list", payload, context);
-                    }
-                    if (method === "get") {
-                        const approvalId = Input.string(rec.approvalId ?? rec.id, "approvalId", {
-                            trim: true,
-                        });
                         return await callInstancePort(
                             inst,
                             "approval",
-                            "get",
-                            { approvalId },
+                            "list",
+                            rec.pendingOnly === true ? { pendingOnly: true } : undefined,
                             context,
                         );
                     }
-                    if (method === "decide") {
+                    if (method === "get" || method === "decide") {
                         const approvalId = Input.string(rec.approvalId ?? rec.id, "approvalId", {
                             trim: true,
                         });
-                        const decision = Input.string(rec.decision, "decision", { trim: true });
-                        return await callInstancePort(
-                            inst,
-                            "approval",
-                            "decide",
-                            {
-                                approvalId,
-                                decision,
-                                ...(rec.policyPatch === undefined
-                                    ? {}
-                                    : { policyPatch: rec.policyPatch }),
-                                ...(typeof rec.reason === "string" ? { reason: rec.reason } : {}),
-                                ...(typeof rec.remember === "boolean"
-                                    ? { remember: rec.remember }
-                                    : {}),
-                            },
-                            context,
-                        );
+                        const payload: JsonValue =
+                            method === "get"
+                                ? { approvalId }
+                                : {
+                                      approvalId,
+                                      decision: Input.string(rec.decision, "decision", {
+                                          trim: true,
+                                      }),
+                                      ...(rec.policyPatch === undefined
+                                          ? {}
+                                          : { policyPatch: rec.policyPatch }),
+                                      ...(typeof rec.reason === "string"
+                                          ? { reason: rec.reason }
+                                          : {}),
+                                      ...(typeof rec.remember === "boolean"
+                                          ? { remember: rec.remember }
+                                          : {}),
+                                  };
+                        return await callInstancePort(inst, "approval", method, payload, context);
                     }
                     throw Errors.invalidTarget(`Unknown instance.approvals method: ${method}`);
                 },
-                streamHandler: (handle, stream, input, context) =>
-                    streamInstancePort(
-                        parseInstanceChildPath(handle.path, "approvals"),
-                        "approval",
-                        stream,
-                        input,
-                        context,
-                    ),
-            },
-            {
-                definition: {
-                    id: "instance.tasks",
-                    kind: "control",
-                    methods: [
-                        { name: "list", visibility: "owner" },
-                        { name: "getWaits", visibility: "owner" },
-                        { name: "getGoals", visibility: "owner" },
-                        { name: "subscribe", visibility: "owner" },
-                    ],
-                    scope: "control",
-                },
-                handler: async (handle, method, input, context) => {
-                    const inst = parseInstanceChildPath(handle.path, "tasks");
-                    const rec = Input.isRecord(input) ? input : {};
+                true,
+            ),
+            instancePortDef(
+                "tasks",
+                "task",
+                ["list", "getWaits", "getGoals"],
+                [],
+                async (inst, method, rec, context) => {
                     if (method === "list" || method === "getGoals") {
                         const result = await callInstancePort(
                             inst,
@@ -480,12 +491,12 @@ export function createInstanceConfigControlObject(
                         if (Input.isRecord(result) && Array.isArray(result.goals)) {
                             return {
                                 ...result,
-                                goals: result.goals.map((goal) =>
-                                    Input.isRecord(goal) &&
-                                    typeof goal.ctxId !== "string" &&
-                                    typeof goal.createdByCtxId === "string"
-                                        ? { ...goal, ctxId: goal.createdByCtxId }
-                                        : goal,
+                                goals: result.goals.map((g) =>
+                                    Input.isRecord(g) &&
+                                    typeof g.ctxId !== "string" &&
+                                    typeof g.createdByCtxId === "string"
+                                        ? { ...g, ctxId: g.createdByCtxId }
+                                        : g,
                                 ),
                             };
                         }
@@ -497,122 +508,60 @@ export function createInstanceConfigControlObject(
                     }
                     throw Errors.invalidTarget(`Unknown instance.tasks method: ${method}`);
                 },
-                streamHandler: (handle, stream, input, context) =>
-                    streamInstancePort(
-                        parseInstanceChildPath(handle.path, "tasks"),
-                        "task",
-                        stream,
-                        input,
-                        context,
-                    ),
-            },
-            {
-                definition: {
-                    id: "instance.terminals",
-                    kind: "control",
-                    methods: [
-                        { name: "list", visibility: "owner" },
-                        { name: "get", visibility: "owner" },
-                        { mutating: true, name: "kill", visibility: "owner" },
-                    ],
-                    scope: "control",
-                },
-                handler: async (handle, method, input, context) => {
-                    const inst = parseInstanceChildPath(handle.path, "terminals");
-                    const rec = Input.isRecord(input) ? input : {};
+                true,
+            ),
+            instancePortDef(
+                "terminals",
+                "terminal",
+                ["list", "get", "kill"],
+                ["kill"],
+                async (inst, method, rec, context) => {
                     if (method === "list") {
                         return await callInstancePort(inst, "terminal", "list", undefined, context);
                     }
-                    if (method === "get") {
+                    if (method === "get" || method === "kill") {
                         const terminalId = Input.string(rec.terminalId ?? rec.id, "terminalId", {
                             trim: true,
                         });
-                        const generation =
-                            typeof rec.generation === "number" &&
-                            Number.isSafeInteger(rec.generation)
-                                ? rec.generation
-                                : 0;
-                        return await callInstancePort(
-                            inst,
-                            "terminal",
-                            "get",
-                            { generation, terminalId },
-                            context,
-                        );
-                    }
-                    if (method === "kill") {
-                        const terminalId = Input.string(rec.terminalId ?? rec.id, "terminalId", {
-                            trim: true,
-                        });
-                        const generation =
-                            typeof rec.generation === "number" &&
-                            Number.isSafeInteger(rec.generation)
-                                ? rec.generation
-                                : 0;
-                        const version =
-                            typeof rec.version === "number" && Number.isSafeInteger(rec.version)
-                                ? rec.version
-                                : 0;
-                        return await callInstancePort(
-                            inst,
-                            "terminal",
-                            "kill",
-                            { generation, terminalId, version },
-                            context,
-                        );
+                        const payload: JsonValue =
+                            method === "get"
+                                ? { generation: safeInt(rec.generation), terminalId }
+                                : {
+                                      generation: safeInt(rec.generation),
+                                      terminalId,
+                                      version: safeInt(rec.version),
+                                  };
+                        return await callInstancePort(inst, "terminal", method, payload, context);
                     }
                     throw Errors.invalidTarget(`Unknown instance.terminals method: ${method}`);
                 },
-            },
+            ),
             {
                 definition: {
                     id: "instances.workspaceEnvs",
                     kind: "control",
-                    methods: [
-                        { name: "list", visibility: "owner" },
-                        { name: "get", visibility: "owner" },
-                        { mutating: true, name: "set", visibility: "owner" },
-                        { mutating: true, name: "unset", visibility: "owner" },
-                        { mutating: true, name: "delete", visibility: "owner" },
-                        { name: "validate", visibility: "owner" },
-                    ],
+                    methods: ownerMethods(
+                        ["list", "get", "set", "unset", "delete", "validate"],
+                        ["set", "unset", "delete"],
+                    ),
                     scope: "control",
                 },
                 handler: async (_handle, method, input) => {
-                    if (method === "list") return (await envStore().list()) as never;
-                    if (method === "get") {
-                        const payload = readWorkspaceEnvLookupPayload(input);
-                        return ((await envStore().resolve(payload.instance, payload.workspace)) ??
-                            null) as never;
+                    if (method === "unset") return await workspaceEnvOps.unset(input, "unset");
+                    const op =
+                        method === "list" ||
+                        method === "get" ||
+                        method === "set" ||
+                        method === "delete" ||
+                        method === "validate"
+                            ? workspaceEnvOps[method]
+                            : undefined;
+                    if (!op) {
+                        throw Errors.invalidTarget(
+                            `Unknown instances.workspaceEnvs method: ${method}`,
+                        );
                     }
-                    if (method === "set") {
-                        return (await envStore().set(readWorkspaceEnvSetPayload(input))) as never;
-                    }
-                    if (method === "unset") {
-                        const base = readWorkspaceEnvLookupPayload(input);
-                        const record = input as Record<string, JsonValue>;
-                        return (await envStore().unset({
-                            ...base,
-                            targetInstance: Input.string(
-                                record.targetInstance,
-                                "targetInstance",
-                                { trim: true },
-                                () => Errors.invalidTarget("unset requires targetInstance."),
-                            ),
-                        })) as never;
-                    }
-                    if (method === "delete") {
-                        return (await envStore().delete(
-                            readWorkspaceEnvLookupPayload(input),
-                        )) as never;
-                    }
-                    if (method === "validate") {
-                        return (await envStore().validate(
-                            readWorkspaceEnvLookupPayload(input),
-                            knownInstanceNames(),
-                        )) as never;
-                    }
-                    throw Errors.invalidTarget(`Unknown instances.workspaceEnvs method: ${method}`);
+                    return await op(input);
                 },
             },
         ],
@@ -623,33 +572,26 @@ export function createInstanceConfigControlObject(
             ),
             createSchema: ControlObject.ownerRead(() => create().getSchema() as never),
             delete: callerWrite("delete", async (input) => await editor().deleteInstance(input)),
-            deleteWorkspaceEnv: ControlObject.ownerWrite(
-                async (input) =>
-                    (await envStore().delete(readWorkspaceEnvLookupPayload(input))) as never,
-            ),
+            deleteWorkspaceEnv: ControlObject.ownerWrite((input) => workspaceEnvOps.delete(input)),
             disable: callerWrite("disable", async (input) => await editor().disableInstance(input)),
             enable: callerWrite("enable", async (input) => await editor().enableInstance(input)),
-            getWorkspaceEnv: ControlObject.ownerRead(async (input) => {
-                const payload = readWorkspaceEnvLookupPayload(input);
-                return ((await envStore().resolve(payload.instance, payload.workspace)) ??
-                    null) as never;
-            }),
+            getWorkspaceEnv: ControlObject.ownerRead((input) => workspaceEnvOps.get(input)),
+            list: ControlObject.ownerRead(() => readInstances(options) as never),
             listCleanupDebts: ControlObject.ownerRead(
                 async () => (await editor().listCleanupDebts()) as never,
             ),
-            list: ControlObject.ownerRead(() => readInstances(options) as never),
-            listWorkspaceEnvs: ControlObject.ownerRead(
-                async () => (await envStore().list()) as never,
-            ),
+            listWorkspaceEnvs: ControlObject.ownerRead(() => workspaceEnvOps.list()),
             retryCleanupDebt: ControlObject.ownerWrite(async (input) => {
                 const payload = input as { instanceName?: string } | undefined;
-                if (typeof payload?.instanceName !== "string" || payload.instanceName.length === 0)
+                if (
+                    typeof payload?.instanceName !== "string" ||
+                    payload.instanceName.length === 0
+                ) {
                     throw new Error("An instance name is required to retry cleanup.");
+                }
                 const name = asInstanceName(payload.instanceName);
-                const record = (await editor().listCleanupDebts()).find(
-                    (entry) => entry.instance === name,
-                );
-                if (record?.state === "orphaned")
+                const record = (await editor().listCleanupDebts()).find((e) => e.instance === name);
+                if (record?.state === "orphaned") {
                     throw createRemoteError({
                         code: "instance.cleanupManualRequired",
                         details: {
@@ -661,12 +603,11 @@ export function createInstanceConfigControlObject(
                             "Old remote resources need manual inspection; retry cannot safely retire an orphaned generation by instance name.",
                         retryable: false,
                     });
+                }
                 await editor().reconcileCleanupDebt(name);
                 return (await editor().listCleanupDebts()) as never;
             }),
-            setWorkspaceEnv: ControlObject.ownerWrite(
-                async (input) => (await envStore().set(readWorkspaceEnvSetPayload(input))) as never,
-            ),
+            setWorkspaceEnv: ControlObject.ownerWrite((input) => workspaceEnvOps.set(input)),
             snapshot: ControlObject.ownerRead(
                 () =>
                     ({
@@ -674,19 +615,9 @@ export function createInstanceConfigControlObject(
                         revision: options.objectRegistry.revision,
                     }) as never,
             ),
-            unsetWorkspaceEnv: ControlObject.ownerWrite(async (input) => {
-                const base = readWorkspaceEnvLookupPayload(input);
-                const record = input as Record<string, JsonValue>;
-                return (await envStore().unset({
-                    ...base,
-                    targetInstance: Input.string(
-                        record.targetInstance,
-                        "targetInstance",
-                        { trim: true },
-                        () => Errors.invalidTarget("unsetWorkspaceEnv requires targetInstance."),
-                    ),
-                })) as never;
-            }),
+            unsetWorkspaceEnv: ControlObject.ownerWrite((input) =>
+                workspaceEnvOps.unset(input, "unsetWorkspaceEnv"),
+            ),
             update: callerWrite(
                 "update",
                 async (input) => await editor().updateInstanceConfig(input),
@@ -694,12 +625,8 @@ export function createInstanceConfigControlObject(
             validateCreate: ControlObject.ownerRead(
                 (input) => create().validateDraft(input) as never,
             ),
-            validateWorkspaceEnv: ControlObject.ownerRead(
-                async (input) =>
-                    (await envStore().validate(
-                        readWorkspaceEnvLookupPayload(input),
-                        knownInstanceNames(),
-                    )) as never,
+            validateWorkspaceEnv: ControlObject.ownerRead((input) =>
+                workspaceEnvOps.validate(input),
             ),
         },
         subscribe: (stream, request, context) => {
@@ -708,12 +635,10 @@ export function createInstanceConfigControlObject(
                 stream,
                 options.objectRegistry,
                 fromRevision,
-                (change) =>
-                    change.kind === "instance" &&
-                    (change.detail === "registry" || change.detail === "config"),
-                (change) => ({
-                    kind: change.detail === "config" ? "config" : "registry",
-                    revision: change.revision,
+                (c) => c.kind === "instance" && (c.detail === "registry" || c.detail === "config"),
+                (c) => ({
+                    kind: c.detail === "config" ? "config" : "registry",
+                    revision: c.revision,
                 }),
                 context.signal,
             );
@@ -758,10 +683,9 @@ function readInstances(options: InstanceConfigControlObjectOptions): InstanceLis
 }
 
 function readWorkspaceEnvLookupPayload(payload?: JsonValue): WorkspaceEnvLookupInput {
-    if (!Input.isRecord(payload))
-        throw Errors.invalidTarget("Workspace env operation requires instance and workspace.");
     const fail = () =>
         Errors.invalidTarget("Workspace env operation requires instance and workspace.");
+    if (!Input.isRecord(payload)) throw fail();
     return {
         instance: Input.string(payload.instance, "instance", { trim: true }, fail),
         workspace: Input.string(payload.workspace, "workspace", { trim: true }, fail),
@@ -771,8 +695,9 @@ function readWorkspaceEnvLookupPayload(payload?: JsonValue): WorkspaceEnvLookupI
 function readWorkspaceEnvSetPayload(payload?: JsonValue): WorkspaceEnvSetInput {
     const base = readWorkspaceEnvLookupPayload(payload);
     const record = payload as Record<string, JsonValue>;
-    if (!Array.isArray(record.environments))
+    if (!Array.isArray(record.environments)) {
         throw Errors.invalidTarget("setWorkspaceEnv requires an environments array.");
+    }
     const environments: WorkspaceEnvTarget[] = record.environments.map((item, index) => {
         if (
             !Input.isRecord(item) ||
