@@ -5,6 +5,7 @@ import { BrowserCredentials } from "./Credentials.js";
 import { BrowserSession } from "./Session.js";
 import { BrowserStore, type BrowserTarget } from "./Store.js";
 import type { BrowserSource } from "./Source.js";
+import { assertSafeBrowserUrl } from "./UrlGuard.js";
 
 export function identity(target: BrowserTarget): string {
     if (!/^[A-Za-z0-9_-]+$/.test(target.profile)) throw new Error("Invalid browser profile name.");
@@ -232,10 +233,19 @@ export class BrowserRuntime {
         );
     }
 
+    async allowPrivateHosts(): Promise<string[]> {
+        const configured = await this.context.config
+            ?.get("allowPrivateHosts")
+            .catch(() => undefined);
+        if (!Array.isArray(configured)) return [];
+        return configured.filter((entry): entry is string => typeof entry === "string");
+    }
+
     async #start(target: BrowserTarget, signal?: AbortSignal): Promise<BrowserSession> {
         signal?.throwIfAborted();
         await this.store.ensureProfile(target);
         const source = await this.store.profileSource(target);
+        const allowPrivateHosts = await this.allowPrivateHosts();
         const session = await this.#helper(target, signal);
         try {
             if (source.kind === "extension") {
@@ -250,7 +260,7 @@ export class BrowserRuntime {
             }
             await session.request(
                 "open",
-                { source, credentials: await this.credentials.read(target) },
+                { allowPrivateHosts, source, credentials: await this.credentials.read(target) },
                 { signal },
             );
             return session;
@@ -311,6 +321,16 @@ export class BrowserRuntime {
             await this.store.ensureProfile(created);
             return created.profile;
         }
+        const allowPrivateHosts = await this.allowPrivateHosts();
+        if (command === "open" && argv[1] !== undefined) {
+            assertSafeBrowserUrl(argv[1], allowPrivateHosts);
+        } else if (command === "goto") {
+            if (argv[1] === undefined) throw new Error("goto requires an http(s) URL.");
+            assertSafeBrowserUrl(argv[1], allowPrivateHosts);
+        } else if (command === "tab-new") {
+            const urlArg = argv.slice(1).find((token) => !token.startsWith("-"));
+            if (urlArg !== undefined) assertSafeBrowserUrl(urlArg, allowPrivateHosts);
+        }
         try {
             const session =
                 command === "open"
@@ -334,18 +354,34 @@ export class BrowserRuntime {
 
     async renderExtract(
         target: BrowserTarget,
-        input: { timeoutMs?: number; url: string; waitMs?: number },
+        input: {
+            allowPrivateHosts?: readonly string[];
+            timeoutMs?: number;
+            url: string;
+            waitMs?: number;
+        },
         signal?: AbortSignal,
     ): Promise<ExtensionJsonValue> {
         identity(target);
         signal?.throwIfAborted();
-        if (!/^https?:\/\//i.test(input.url)) {
-            throw new Error("renderExtract requires an http(s) URL.");
-        }
+        const allowPrivateHosts =
+            input.allowPrivateHosts !== undefined
+                ? [...input.allowPrivateHosts]
+                : await this.allowPrivateHosts();
+        assertSafeBrowserUrl(input.url, allowPrivateHosts);
         const session = await this.session(target, signal);
         const reqOptions = signal === undefined ? undefined : { signal };
         try {
-            const result = await session.request("render-extract", input, reqOptions);
+            const result = await session.request(
+                "render-extract",
+                {
+                    allowPrivateHosts,
+                    ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+                    url: input.url,
+                    ...(input.waitMs === undefined ? {} : { waitMs: input.waitMs }),
+                },
+                reqOptions,
+            );
             await this.store.action(target, "service:render-extract", true);
             return result;
         } catch (error) {

@@ -3,7 +3,13 @@ import { join } from "node:path";
 
 export const playwrightCliVersion = "0.1.25";
 export const playwrightCoreVersion = "1.66.0-alpha-2026-11-18";
-export const runtimeHelperFiles = ["helper.mjs", "Browser.mjs", "Attached.mjs", "Files.mjs"];
+export const runtimeHelperFiles = [
+    "helper.mjs",
+    "Browser.mjs",
+    "Attached.mjs",
+    "Files.mjs",
+    "UrlGuard.mjs",
+];
 
 /** Temporary upstream compatibility fix for fractional CDP device dimensions.
  * The pinned Playwright frame protocol accepts only integer viewport sizes.
@@ -27,7 +33,7 @@ async function normalizeScreencast(root) {
 
 export async function stageRuntime(root) {
     await normalizeScreencast(root);
-    for (const file of ["helper.mjs", "Browser.mjs", "Attached.mjs", "Files.mjs"])
+    for (const file of runtimeHelperFiles)
         await copyFile(new URL("../runtime/" + file, import.meta.url), join(root, file));
     await copyFile(new URL("../dist/Wire.js", import.meta.url), join(root, "Wire.js"));
 }

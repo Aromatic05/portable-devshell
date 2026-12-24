@@ -283,6 +283,7 @@ export const browserCapability = defineCapabilityObject({
         },
         {
             input: strictObj({
+                allowPrivateHosts: Type.Optional(Type.Array(nonEmpty)),
                 profile: optStr,
                 timeoutMs: Type.Optional(Type.Integer({ maximum: 60000, minimum: 1000 })),
                 url: nonEmpty,
@@ -290,7 +291,7 @@ export const browserCapability = defineCapabilityObject({
             }),
             name: "renderExtract",
             summary:
-                "Render a JS-heavy HTTP(S) page in an isolated temporary tab and return HTML and metadata.",
+                "Render a JS-heavy HTTP(S) page in an isolated ephemeral context and return HTML and metadata.",
         },
     ],
     requiresWorkspace: false,
@@ -416,6 +417,71 @@ function resolveRuntimeTarget(
     const value = second ?? target;
     if (value === undefined) throw new Error(`Usage: ${usage}`);
     return { instance: requireInstance(ctx), value };
+}
+
+const BLOCKED_EXEC_SUBCOMMANDS = new Set([
+    "attach",
+    "detach",
+    "close-all",
+    "kill-all",
+    "show",
+    "install",
+    "delete-data",
+    "run-code",
+    "upload",
+    "state-save",
+    "state-load",
+]);
+
+function validateExecArgv(argv: readonly string[], isModelCaller: boolean): void {
+    const cmd = argv[0];
+    if (cmd === undefined || BLOCKED_EXEC_SUBCOMMANDS.has(cmd)) {
+        throw new Error(`Browser exec subcommand "${cmd ?? ""}" is not permitted.`);
+    }
+    if (argv.some((token) => /^(?:-s(?:=|$)|--session(?:=|$)|--all(?:=|$))/.test(token))) {
+        throw new Error("Browser sessions and runtimes are owned by DevShell.");
+    }
+    for (let i = 1; i < argv.length; i += 1) {
+        const token = argv[i]!;
+        if (token === "--") break;
+        const isFileFlag =
+            token === "--filename" ||
+            token.startsWith("--filename=") ||
+            token === "--output" ||
+            token.startsWith("--output=") ||
+            token === "-o" ||
+            token.startsWith("-o");
+        if (isFileFlag) {
+            if (isModelCaller) {
+                throw new Error(
+                    `Browser exec flag "${token}" is not permitted for model callers; use structured browser methods instead.`,
+                );
+            }
+            if (
+                token === "--output" ||
+                token.startsWith("--output=") ||
+                token === "-o" ||
+                token.startsWith("-o")
+            ) {
+                throw new Error(`Browser exec flag "${token}" is not permitted.`);
+            }
+            if (token === "--filename") {
+                const next = argv[i + 1];
+                if (typeof next !== "string") {
+                    throw new TypeError('Browser option "--filename" requires a file name.');
+                }
+                validateSafeFilename(next);
+                i += 1;
+            } else if (token.startsWith("--filename=")) {
+                validateSafeFilename(token.slice("--filename=".length));
+            }
+        }
+    }
+    if ((cmd === "tab-select" || cmd === "tab-close") && argv[1] !== undefined) {
+        if (!/^\d+$/.test(argv[1]) || !Number.isSafeInteger(Number(argv[1]))) {
+            throw new TypeError(`Browser "${cmd}" index must be a non-negative integer.`);
+        }
+    }
 }
 
 function hasInstanceFlag(argv: readonly string[]): boolean {
@@ -640,6 +706,7 @@ export function createBrowserCapabilityBinding(
                     assertOwner(ctx, "Profile deletion");
                     throw new Error("Usage: devshell browser profile delete [--profile <name>]");
                 }
+                validateExecArgv(argv, ctx.audience === "model");
                 return await runBrowserCommand(
                     browser,
                     scopes,
@@ -681,15 +748,40 @@ export function createBrowserCapabilityBinding(
             },
             renderExtract: async (args, ctx) => {
                 ctx.signal.throwIfAborted();
+                assertNativeOwner(ctx, "browser.renderExtract");
                 const target = targetOf(args, ctx);
                 const url = reqStr(args, "url");
                 const waitMs = typeof args.waitMs === "number" ? args.waitMs : undefined;
                 const timeoutMs = typeof args.timeoutMs === "number" ? args.timeoutMs : undefined;
+                const configuredAllow = await browser.allowPrivateHosts();
+                const requestedAllow = Array.isArray(args.allowPrivateHosts)
+                    ? args.allowPrivateHosts.filter(
+                          (item): item is string => typeof item === "string",
+                      )
+                    : undefined;
+                let effectiveAllowPrivateHosts: string[];
+                if (requestedAllow === undefined) {
+                    effectiveAllowPrivateHosts = configuredAllow;
+                } else if (ctx.localOwner) {
+                    effectiveAllowPrivateHosts = [
+                        ...new Set([...configuredAllow, ...requestedAllow]),
+                    ];
+                } else {
+                    const allowedSet = new Set(
+                        configuredAllow.map((item) => item.trim().toLowerCase()),
+                    );
+                    effectiveAllowPrivateHosts = allowedSet.has("*")
+                        ? requestedAllow
+                        : requestedAllow.filter((item) =>
+                              allowedSet.has(item.trim().toLowerCase()),
+                          );
+                }
                 return await scopes.run(target.instance, ctx.ctxId, ctx.signal, async (signal) => {
                     scopes.attachSession(identity(target), target.instance, ctx.ctxId);
                     return await browser.renderExtract(
                         target,
                         {
+                            allowPrivateHosts: effectiveAllowPrivateHosts,
                             url,
                             ...(timeoutMs === undefined ? {} : { timeoutMs }),
                             ...(waitMs === undefined ? {} : { waitMs }),
