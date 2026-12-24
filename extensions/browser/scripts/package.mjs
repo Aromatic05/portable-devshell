@@ -26,6 +26,13 @@ await cp(new URL("../skills/", import.meta.url), new URL("../dist/skills/", impo
 const runtimeDir = new URL("../dist/runtime/", import.meta.url);
 await mkdir(runtimeDir, { recursive: true });
 for (const file of runtimeHelperFiles) {
+    if (file === "UrlGuard.mjs") {
+        await copyFile(
+            new URL("../dist/UrlGuard.js", import.meta.url),
+            new URL(`../dist/runtime/${file}`, import.meta.url),
+        );
+        continue;
+    }
     await copyFile(
         new URL(`../runtime/${file}`, import.meta.url),
         new URL(`../dist/runtime/${file}`, import.meta.url),

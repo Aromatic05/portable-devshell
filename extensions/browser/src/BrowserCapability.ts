@@ -444,9 +444,17 @@ function validateExecArgv(argv: readonly string[], isModelCaller: boolean): void
     for (let i = 1; i < argv.length; i += 1) {
         const token = argv[i]!;
         if (token === "--") break;
+        if (token === "--config" || token.startsWith("--config=")) {
+            throw new Error(`Browser exec flag "${token}" is not permitted.`);
+        }
+        const isShortFilenameFlag =
+            token === "-f" ||
+            token.startsWith("-f=") ||
+            (token.startsWith("-f") && token.length > 2);
         const isFileFlag =
             token === "--filename" ||
             token.startsWith("--filename=") ||
+            isShortFilenameFlag ||
             token === "--output" ||
             token.startsWith("--output=") ||
             token === "-o" ||
@@ -465,15 +473,19 @@ function validateExecArgv(argv: readonly string[], isModelCaller: boolean): void
             ) {
                 throw new Error(`Browser exec flag "${token}" is not permitted.`);
             }
-            if (token === "--filename") {
+            if (token === "--filename" || token === "-f") {
                 const next = argv[i + 1];
                 if (typeof next !== "string") {
-                    throw new TypeError('Browser option "--filename" requires a file name.');
+                    throw new TypeError(`Browser option "${token}" requires a file name.`);
                 }
                 validateSafeFilename(next);
                 i += 1;
             } else if (token.startsWith("--filename=")) {
                 validateSafeFilename(token.slice("--filename=".length));
+            } else if (token.startsWith("-f=")) {
+                validateSafeFilename(token.slice(3));
+            } else if (token.startsWith("-f")) {
+                validateSafeFilename(token.slice(2));
             }
         }
     }

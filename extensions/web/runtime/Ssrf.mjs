@@ -151,15 +151,20 @@ function isPrivateIpv6(ip) {
     return false;
 }
 
+function normalizeHostname(hostname) {
+    return hostname
+        .trim()
+        .toLowerCase()
+        .replace(/^\[|\]$/g, "")
+        .replace(/\.+$/g, "");
+}
+
 function isHostAllowlisted(hostname, allowPrivateHosts) {
     if (!Array.isArray(allowPrivateHosts) || allowPrivateHosts.length === 0) return false;
-    const normalized = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    const normalized = normalizeHostname(hostname);
     for (const pattern of allowPrivateHosts) {
         if (typeof pattern !== "string") continue;
-        const entry = pattern
-            .trim()
-            .toLowerCase()
-            .replace(/^\[|\]$/g, "");
+        const entry = normalizeHostname(pattern);
         if (!entry) continue;
         if (entry === "*") return true;
         if (entry === normalized) return true;
@@ -187,14 +192,13 @@ export async function assertSafeUrl(rawUrl, options = {}) {
     if (parsed.username || parsed.password) {
         throw new Error("Blocked URL containing embedded credentials.");
     }
-    const hostname = parsed.hostname.toLowerCase();
-    if (!hostname) throw new Error("URL must include a hostname.");
-    if (METADATA_HOSTNAMES.has(hostname)) {
-        throw new Error(`Blocked cloud metadata hostname: ${hostname}`);
+    const bareHost = normalizeHostname(parsed.hostname);
+    if (!bareHost) throw new Error("URL must include a hostname.");
+    if (METADATA_HOSTNAMES.has(bareHost)) {
+        throw new Error(`Blocked cloud metadata hostname: ${bareHost}`);
     }
 
-    const allowPrivate = isHostAllowlisted(hostname, options.allowPrivateHosts);
-    const bareHost = hostname.replace(/^\[|\]$/g, "");
+    const allowPrivate = isHostAllowlisted(bareHost, options.allowPrivateHosts);
     if (isIP(bareHost) !== 0) {
         if (!allowPrivate && isPrivateOrReservedIp(bareHost)) {
             throw new Error(`Blocked private or reserved IP address: ${bareHost}`);
@@ -202,11 +206,10 @@ export async function assertSafeUrl(rawUrl, options = {}) {
         return { url: parsed, resolvedIps: [bareHost] };
     }
 
-    if (hostname === "localhost" || hostname.endsWith(".localhost")) {
+    if (bareHost === "localhost" || bareHost.endsWith(".localhost")) {
         if (!allowPrivate) {
-            throw new Error(`Blocked localhost destination: ${hostname}`);
+            throw new Error(`Blocked localhost destination: ${bareHost}`);
         }
-        return { url: parsed, resolvedIps: ["127.0.0.1"] };
     }
 
     const lookup = options.lookup ?? dnsLookup;
@@ -258,7 +261,7 @@ function stripBodyHeaders(headers) {
 }
 
 function createPinnedLookup(expectedHost, resolvedIps) {
-    const normalizedExpected = expectedHost.toLowerCase().replace(/^\[|\]$/g, "");
+    const normalizedExpected = normalizeHostname(expectedHost);
     const records = resolvedIps.map((address) => ({
         address,
         family: isIP(address) || 4,
@@ -266,9 +269,7 @@ function createPinnedLookup(expectedHost, resolvedIps) {
     return (hostname, opts, callback) => {
         const cb = typeof opts === "function" ? opts : callback;
         const optionsObj = typeof opts === "object" && opts !== null ? opts : {};
-        const requested = String(hostname)
-            .toLowerCase()
-            .replace(/^\[|\]$/g, "");
+        const requested = normalizeHostname(String(hostname));
         if (requested !== normalizedExpected) {
             cb(new Error(`Pinned DNS lookup rejected unexpected host: ${requested}`));
             return;
@@ -317,6 +318,12 @@ function pinnedNodeFetch(parsedUrl, resolvedIps, { method, headers, body, maxByt
         );
         if (!hasAcceptEncoding) {
             requestHeaders["accept-encoding"] = "gzip, deflate, br";
+        }
+        if (
+            (typeof body === "string" || body instanceof Uint8Array) &&
+            !Object.keys(requestHeaders).some((key) => key.toLowerCase() === "content-length")
+        ) {
+            requestHeaders["content-length"] = String(Buffer.byteLength(body));
         }
         const reqOptions = {
             method,
@@ -486,7 +493,7 @@ export async function safeFetch(rawUrl, options = {}) {
             const response = await customFetch(currentUrl, {
                 method: currentMethod,
                 headers: { ...currentHeaders },
-                body: hop === 0 ? currentBody : currentBody,
+                body: currentBody,
                 redirect: "manual",
                 signal,
             });

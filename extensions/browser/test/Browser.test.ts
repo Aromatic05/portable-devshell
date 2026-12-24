@@ -756,8 +756,11 @@ describe("Browser extension capability and index.ts handlers", () => {
             "http://127.0.0.1:8080/",
             "http://[::1]:8080/",
             "http://localhost:3000/",
+            "http://localhost.:3000/",
+            "http://sub.localhost./",
             "http://169.254.169.254/latest/meta-data/",
             "http://metadata.google.internal/",
+            "http://metadata.google.internal./",
             "http://[64:ff9b::127.0.0.1]/",
         ]) {
             await assert.rejects(
@@ -803,14 +806,19 @@ describe("Browser extension capability and index.ts handlers", () => {
             /Owner authority/u,
         );
 
-        // browser.exec blocks run-code, upload, state-save, state-load, and file path flags for models
+        // browser.exec blocks run-code, upload, state-save, state-load, --config, and file path flags for models
         for (const blockedArgv of [
             ["run-code", "async () => {}"],
             ["upload", "/etc/passwd"],
             ["state-save", "/tmp/cookies.json"],
             ["state-load", "/tmp/cookies.json"],
+            ["screenshot", "--config", "/tmp/evil.json"],
+            ["screenshot", "--config=/tmp/evil.json"],
             ["screenshot", "--filename=/tmp/out.png"],
             ["screenshot", "--filename", "out.png"],
+            ["screenshot", "-f", "out.png"],
+            ["screenshot", "-f=out.png"],
+            ["screenshot", "-f/tmp/out.png"],
             ["screenshot", "-o", "/tmp/out.png"],
             ["screenshot", "--output=/tmp/out.png"],
             ["tab-select", "-1"],
@@ -820,6 +828,22 @@ describe("Browser extension capability and index.ts handlers", () => {
                 () => Promise.resolve(binding.invoke("exec", { args: blockedArgv }, mCtx)),
                 /not permitted|non-negative integer/u,
                 `expected exec to block ${JSON.stringify(blockedArgv)}`,
+            );
+        }
+
+        // Owners are also blocked from --config and unsafe -f paths
+        const ownerCtx = { ...mCtx, audience: "native" as const, localOwner: true };
+        for (const ownerBlockedArgv of [
+            ["screenshot", "--config", "/tmp/evil.json"],
+            ["screenshot", "--config=/tmp/evil.json"],
+            ["screenshot", "-f", "/tmp/out.png"],
+            ["screenshot", "-f=../out.png"],
+            ["screenshot", "-f/tmp/out.png"],
+        ]) {
+            await assert.rejects(
+                () => Promise.resolve(binding.invoke("exec", { args: ownerBlockedArgv }, ownerCtx)),
+                /not permitted|safe file name/u,
+                `expected owner exec to block ${JSON.stringify(ownerBlockedArgv)}`,
             );
         }
 

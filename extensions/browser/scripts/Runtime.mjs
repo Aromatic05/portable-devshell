@@ -33,7 +33,12 @@ async function normalizeScreencast(root) {
 
 export async function stageRuntime(root) {
     await normalizeScreencast(root);
-    for (const file of runtimeHelperFiles)
+    for (const file of runtimeHelperFiles) {
+        if (file === "UrlGuard.mjs") {
+            await copyFile(new URL("../dist/UrlGuard.js", import.meta.url), join(root, file));
+            continue;
+        }
         await copyFile(new URL("../runtime/" + file, import.meta.url), join(root, file));
+    }
     await copyFile(new URL("../dist/Wire.js", import.meta.url), join(root, "Wire.js"));
 }

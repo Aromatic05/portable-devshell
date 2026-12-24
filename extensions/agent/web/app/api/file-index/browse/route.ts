@@ -1,18 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
+import { stat } from "fs/promises";
+import {
+  getAllowedFileRoots,
+  isExistingFilePathAllowed,
+  isFilePathAllowed,
+} from "@/lib/file-access";
 import { isWindowsAbsolutePath } from "@/lib/paths";
-import { listAtPath } from "@/lib/path-listing";
+import { listAtPath, parseAtPath } from "@/lib/path-listing";
 
 const MAX_PATH_LENGTH = 500;
 /** Mid-typing prefixes name no directory yet; without entries that is not an error. */
 const UNLISTABLE_CODE = new Set(["ENOENT", "ENOTDIR", "EACCES", "EPERM", "ELOOP", "ENAMETOOLONG"]);
 
 // GET /api/file-index/browse?cwd=/abs/path&path=../other/src
-// The project index holds only the cwd's files; this lists one directory
-// outside it, for the @ menu: file and folder names under the typed prefix,
-// capped at PATH_LISTING_LIMIT (`truncated`). Reading one still goes through
-// /api/files and its allow-list. Like the cwd picker's /api/cwd/browse it
-// lists any readable directory, with no allow-list — the user names the path,
-// the menu never wanders on its own — and, unlike it, names files too.
+// Lists one directory for the @ menu, strictly bounded to allowed file roots.
 export async function GET(req: NextRequest) {
   const cwd = req.nextUrl.searchParams.get("cwd") ?? "";
   if (!cwd || (!cwd.startsWith("/") && !isWindowsAbsolutePath(cwd))) {
@@ -28,6 +29,32 @@ export async function GET(req: NextRequest) {
   }
 
   try {
+    const allowedRoots = await getAllowedFileRoots();
+    if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
+      return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    }
+
+    const atPath = parseAtPath(cwd, raw);
+    if (!atPath) {
+      return NextResponse.json({ entries: [], truncated: false });
+    }
+
+    if (!isFilePathAllowed(atPath.directory, allowedRoots)) {
+      return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    }
+
+    try {
+      await stat(atPath.directory);
+    } catch (error) {
+      const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
+      if (UNLISTABLE_CODE.has(code)) return NextResponse.json({ entries: [], truncated: false });
+      throw error;
+    }
+
+    if (!isExistingFilePathAllowed(atPath.directory, allowedRoots)) {
+      return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    }
+
     return NextResponse.json(await listAtPath(cwd, raw));
   } catch (error) {
     const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";

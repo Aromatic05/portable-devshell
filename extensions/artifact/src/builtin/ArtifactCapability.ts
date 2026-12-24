@@ -233,6 +233,7 @@ export function createArtifactCapabilityBinding(
         },
 
         shareUrl: async (args, ctx) => {
+            assertNativeOwnerIfNative(ctx, "shareUrl");
             const { share, shareId } = await findVisibleShare(args, ctx, "artifact.shareUrl");
             if (
                 share === undefined ||

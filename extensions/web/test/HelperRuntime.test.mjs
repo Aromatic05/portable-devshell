@@ -92,11 +92,14 @@ describe("SSRF guard and safeFetch", () => {
         await assert.rejects(() => assertSafeUrl("file:///etc/passwd"), /non-HTTP\(S\)/u);
         await assert.rejects(() => assertSafeUrl("https://user:pass@example.com/"), /credentials/u);
         await assert.rejects(() => assertSafeUrl("http://metadata.google.internal/"), /metadata/u);
+        await assert.rejects(() => assertSafeUrl("http://metadata.google.internal./"), /metadata/u);
         await assert.rejects(
             () => assertSafeUrl("http://169.254.169.254/latest/meta-data/"),
             /private or reserved/u,
         );
         await assert.rejects(() => assertSafeUrl("http://localhost:8080/"), /localhost/u);
+        await assert.rejects(() => assertSafeUrl("http://localhost.:8080/"), /localhost/u);
+        await assert.rejects(() => assertSafeUrl("http://sub.localhost./"), /localhost/u);
         await assert.rejects(
             () =>
                 assertSafeUrl("https://rebind.example/", {
@@ -109,6 +112,13 @@ describe("SSRF guard and safeFetch", () => {
             allowPrivateHosts: ["127.0.0.1"],
         });
         assert.equal(allowed.url.hostname, "127.0.0.1");
+
+        // Allowlisted localhost resolves via lookup (supports IPv6-only ::1 servers)
+        const allowedLocalhostV6 = await assertSafeUrl("http://localhost.:8080/ok", {
+            allowPrivateHosts: ["localhost"],
+            lookup: async () => [{ address: "::1", family: 6 }],
+        });
+        assert.deepEqual(allowedLocalhostV6.resolvedIps, ["::1"]);
     });
 
     it("re-checks SSRF on redirects and enforces byte budget", async () => {
@@ -173,7 +183,7 @@ describe("SSRF guard and safeFetch", () => {
         // resolves ONLY through our lookup callback to 127.0.0.1.
         const server = createServer((req, res) => {
             res.writeHead(200, { "content-type": "text/plain" });
-            res.end(`host=${req.headers.host}`);
+            res.end(`host=${req.headers.host};cl=${req.headers["content-length"] ?? ""}`);
         });
         await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
         const port = server.address().port;
@@ -181,6 +191,8 @@ describe("SSRF guard and safeFetch", () => {
             let lookupCalls = 0;
             const pinned = await safeFetch(`http://pinned-test.invalid:${port}/hello`, {
                 allowPrivateHosts: ["pinned-test.invalid"],
+                body: '{"ok":true}',
+                method: "POST",
                 lookup: async () => {
                     lookupCalls += 1;
                     return [{ address: "127.0.0.1", family: 4 }];
@@ -190,7 +202,7 @@ describe("SSRF guard and safeFetch", () => {
             assert.equal(lookupCalls, 1);
             assert.equal(
                 new TextDecoder().decode(pinned.bytes),
-                `host=pinned-test.invalid:${port}`,
+                `host=pinned-test.invalid:${port};cl=11`,
             );
         } finally {
             await new Promise((resolve) => server.close(() => resolve()));

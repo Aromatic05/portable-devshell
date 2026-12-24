@@ -521,6 +521,7 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::{create_restricted_artifact_dir, MAX_RETAINED_SCREENSHOTS};
     use crate::backend::{
         crop_screenshot_region, extract_region, extract_window_id, parse_jpeg_dimensions,
