@@ -22,18 +22,24 @@ import { assertSafeUrl, isPrivateOrReservedIp, safeFetch } from "../runtime/Ssrf
 import { WebSession } from "../dist/Session.js";
 
 const tempDirs = [];
-
 afterEach(async () => {
     while (tempDirs.length > 0) {
-        const dir = tempDirs.pop();
-        await rm(dir, { force: true, recursive: true }).catch(() => undefined);
+        await rm(tempDirs.pop(), { force: true, recursive: true }).catch(() => undefined);
     }
 });
 
-/** Build a valid single-page PDF containing the given ASCII text. */
+const mkWorkDir = async (prefix) => {
+    const dir = await mkdtemp(join(tmpdir(), prefix));
+    tempDirs.push(dir);
+    return dir;
+};
+
+const publicLookup = () => async () => [{ address: "93.184.216.34", family: 4 }];
+const jsonRes = (body, status = 200) =>
+    new Response(JSON.stringify(body), { headers: { "content-type": "application/json" }, status });
+
 function buildMinimalPdf(text) {
-    const escaped = text.replace(/[()\\]/g, "\\$&");
-    const stream = `BT /F1 14 Tf 50 720 Td (${escaped}) Tj ET`;
+    const stream = `BT /F1 14 Tf 50 720 Td (${text.replace(/[()\\]/g, "\\$&")}) Tj ET`;
     const objects = [
         "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj",
         "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj",
@@ -42,23 +48,16 @@ function buildMinimalPdf(text) {
         "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj",
     ];
     let pdf = "%PDF-1.4\n";
-    const offsets = [];
-    for (const obj of objects) {
-        offsets.push(Buffer.byteLength(pdf, "ascii"));
+    const offsets = objects.map((obj) => {
+        const off = Buffer.byteLength(pdf, "ascii");
         pdf += `${obj}\n`;
-    }
-    const xrefOffset = Buffer.byteLength(pdf, "ascii");
-    pdf += `xref\n0 ${objects.length + 1}\n`;
-    pdf += "0000000000 65535 f \n";
-    for (const offset of offsets) {
-        pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
-    }
-    pdf += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+        return off;
+    });
+    const xref = Buffer.byteLength(pdf, "ascii");
+    pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+    for (const off of offsets) pdf += `${String(off).padStart(10, "0")} 00000 n \n`;
+    pdf += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
     return new Uint8Array(Buffer.from(pdf, "ascii"));
-}
-
-function publicLookup() {
-    return async () => [{ address: "93.184.216.34", family: 4 }];
 }
 
 describe("SSRF guard and safeFetch", () => {
@@ -89,66 +88,71 @@ describe("SSRF guard and safeFetch", () => {
         assert.equal(isPrivateOrReservedIp("93.184.216.34"), false);
         assert.equal(isPrivateOrReservedIp("2606:2800:220:1:248:1893:25c8:1946"), false);
 
-        await assert.rejects(() => assertSafeUrl("file:///etc/passwd"), /non-HTTP\(S\)/u);
-        await assert.rejects(() => assertSafeUrl("https://user:pass@example.com/"), /credentials/u);
-        await assert.rejects(() => assertSafeUrl("http://metadata.google.internal/"), /metadata/u);
-        await assert.rejects(() => assertSafeUrl("http://metadata.google.internal./"), /metadata/u);
-        await assert.rejects(
-            () => assertSafeUrl("http://169.254.169.254/latest/meta-data/"),
-            /private or reserved/u,
-        );
-        await assert.rejects(() => assertSafeUrl("http://localhost:8080/"), /localhost/u);
-        await assert.rejects(() => assertSafeUrl("http://localhost.:8080/"), /localhost/u);
-        await assert.rejects(() => assertSafeUrl("http://sub.localhost./"), /localhost/u);
-        await assert.rejects(
-            () =>
-                assertSafeUrl("https://rebind.example/", {
-                    lookup: async () => [{ address: "10.0.0.4", family: 4 }],
-                }),
-            /private or reserved IP 10\.0\.0\.4/u,
-        );
+        for (const [url, re, opts] of [
+            ["file:///etc/passwd", /non-HTTP\(S\)/u],
+            ["https://user:pass@example.com/", /credentials/u],
+            ["http://metadata.google.internal/", /metadata/u],
+            ["http://metadata.google.internal./", /metadata/u],
+            ["http://169.254.169.254/latest/meta-data/", /private or reserved/u],
+            ["http://localhost:8080/", /localhost/u],
+            ["http://localhost.:8080/", /localhost/u],
+            ["http://sub.localhost./", /localhost/u],
+            [
+                "https://rebind.example/",
+                /private or reserved IP 10\.0\.0\.4/u,
+                { lookup: async () => [{ address: "10.0.0.4", family: 4 }] },
+            ],
+        ]) {
+            await assert.rejects(() => assertSafeUrl(url, opts), re);
+        }
 
         const allowed = await assertSafeUrl("http://127.0.0.1:8080/ok", {
             allowPrivateHosts: ["127.0.0.1"],
         });
         assert.equal(allowed.url.hostname, "127.0.0.1");
-
-        // Allowlisted localhost resolves via lookup (supports IPv6-only ::1 servers)
-        const allowedLocalhostV6 = await assertSafeUrl("http://localhost.:8080/ok", {
+        const allowedV6 = await assertSafeUrl("http://localhost.:8080/ok", {
             allowPrivateHosts: ["localhost"],
             lookup: async () => [{ address: "::1", family: 6 }],
         });
-        assert.deepEqual(allowedLocalhostV6.resolvedIps, ["::1"]);
+        assert.deepEqual(allowedV6.resolvedIps, ["::1"]);
     });
 
     it("re-checks SSRF on redirects and enforces byte budget", async () => {
         await assert.rejects(
             () =>
                 safeFetch("https://public.example/start", {
-                    lookup: publicLookup(),
                     fetch: async () =>
                         new Response("", {
                             headers: { location: "http://169.254.169.254/latest/meta-data/" },
                             status: 302,
                         }),
+                    lookup: publicLookup(),
                 }),
             /private or reserved IP/u,
         );
-
         await assert.rejects(
             () =>
                 safeFetch("https://public.example/huge", {
+                    fetch: async () => new Response("x".repeat(500), { status: 200 }),
                     lookup: publicLookup(),
                     maxBytes: 100,
-                    fetch: async () => new Response("x".repeat(500), { status: 200 }),
                 }),
             /byte budget/u,
         );
     });
 
     it("strips sensitive headers on cross-origin redirects and pins DNS for real HTTP requests", async () => {
-        const seenRequests = [];
+        const seen = [];
         const res = await safeFetch("https://origin-a.example/start", {
+            fetch: async (url, init) => {
+                seen.push({ headers: init?.headers ?? {}, url });
+                return url.includes("origin-a")
+                    ? new Response("", {
+                          headers: { location: "https://origin-b.example/final" },
+                          status: 302,
+                      })
+                    : new Response("ok", { status: 200 });
+            },
             headers: {
                 authorization: "Bearer secret-token",
                 cookie: "sid=secret",
@@ -158,91 +162,85 @@ describe("SSRF guard and safeFetch", () => {
                 "x-subscription-token": "brave-secret",
             },
             lookup: publicLookup(),
-            fetch: async (url, init) => {
-                seenRequests.push({ headers: init?.headers ?? {}, url });
-                if (url === "https://origin-a.example/start") {
-                    return new Response("", {
-                        headers: { location: "https://origin-b.example/final" },
-                        status: 302,
-                    });
-                }
-                return new Response("ok", { status: 200 });
-            },
         });
-        assert.equal(res.status, 200);
-        assert.equal(seenRequests.length, 2);
-        assert.equal(seenRequests[0].headers.authorization, "Bearer secret-token");
-        assert.equal(seenRequests[1].headers.authorization, undefined);
-        assert.equal(seenRequests[1].headers.cookie, undefined);
-        assert.equal(seenRequests[1].headers["proxy-authorization"], undefined);
-        assert.equal(seenRequests[1].headers["x-api-key"], undefined);
-        assert.equal(seenRequests[1].headers["x-subscription-token"], undefined);
-        assert.equal(seenRequests[1].headers["x-custom"], "keep-me");
+        assert.deepEqual(
+            [res.status, seen.length, seen[0].headers.authorization],
+            [200, 2, "Bearer secret-token"],
+        );
+        for (const h of [
+            "authorization",
+            "cookie",
+            "proxy-authorization",
+            "x-api-key",
+            "x-subscription-token",
+        ]) {
+            assert.equal(seen[1].headers[h], undefined);
+        }
+        assert.equal(seen[1].headers["x-custom"], "keep-me");
 
-        // Real DNS-pinned HTTP fetch: synthetic hostname never resolvable in real DNS
-        // resolves ONLY through our lookup callback to 127.0.0.1.
         const server = createServer((req, res) => {
             res.writeHead(200, { "content-type": "text/plain" });
             res.end(`host=${req.headers.host};cl=${req.headers["content-length"] ?? ""}`);
         });
-        await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+        await new Promise((r) => server.listen(0, "127.0.0.1", r));
         const port = server.address().port;
         try {
             let lookupCalls = 0;
             const pinned = await safeFetch(`http://pinned-test.invalid:${port}/hello`, {
                 allowPrivateHosts: ["pinned-test.invalid"],
                 body: '{"ok":true}',
-                method: "POST",
                 lookup: async () => {
                     lookupCalls += 1;
                     return [{ address: "127.0.0.1", family: 4 }];
                 },
+                method: "POST",
             });
-            assert.equal(pinned.status, 200);
-            assert.equal(lookupCalls, 1);
-            assert.equal(
-                new TextDecoder().decode(pinned.bytes),
-                `host=pinned-test.invalid:${port};cl=11`,
+            assert.deepEqual(
+                [pinned.status, lookupCalls, new TextDecoder().decode(pinned.bytes)],
+                [200, 1, `host=pinned-test.invalid:${port};cl=11`],
             );
         } finally {
-            await new Promise((resolve) => server.close(() => resolve()));
+            await new Promise((r) => server.close(() => r()));
         }
     });
 
     it("passes EXA_API_KEY via x-api-key header instead of URL query string", async () => {
-        const workDir = await mkdtemp(join(tmpdir(), "devshell-web-exa-"));
-        tempDirs.push(workDir);
+        const workDir = await mkWorkDir("devshell-web-exa-");
         const exaSecret = "EXA_SECRET_HEADER_ONLY_123";
-        let capturedUrl = "";
-        let capturedHeaders = {};
-        const fakeFetch = async (url, init) => {
-            capturedUrl = url;
-            capturedHeaders = init?.headers ?? {};
-            return new Response(
-                JSON.stringify({
-                    jsonrpc: "2.0",
-                    id: 1,
-                    result: {
-                        content: [
-                            {
-                                type: "text",
-                                text: "Title: Example\nURL: https://example.com/a\nText: Hello",
-                            },
-                        ],
-                    },
-                }),
-                { headers: { "content-type": "application/json" }, status: 200 },
-            );
-        };
+        let capturedUrl = "",
+            capturedHeaders = {};
         const result = await runSearch(
             workDir,
             { backend: "exa", query: "hello", secrets: { EXA_API_KEY: exaSecret } },
-            { fetch: fakeFetch, lookup: publicLookup() },
+            {
+                fetch: async (url, init) => {
+                    capturedUrl = url;
+                    capturedHeaders = init?.headers ?? {};
+                    return jsonRes({
+                        id: 1,
+                        jsonrpc: "2.0",
+                        result: {
+                            content: [
+                                {
+                                    text: "Title: Example\nURL: https://example.com/a\nText: Hello",
+                                    type: "text",
+                                },
+                            ],
+                        },
+                    });
+                },
+                lookup: publicLookup(),
+            },
         );
-        assert.equal(result.results.length, 1);
-        assert.equal(capturedUrl.includes(exaSecret), false);
-        assert.equal(capturedUrl.includes("exaApiKey"), false);
-        assert.equal(capturedHeaders["x-api-key"], exaSecret);
+        assert.deepEqual(
+            [
+                result.results.length,
+                capturedUrl.includes(exaSecret),
+                capturedUrl.includes("exaApiKey"),
+                capturedHeaders["x-api-key"],
+            ],
+            [1, false, false, exaSecret],
+        );
     });
 });
 
@@ -252,8 +250,7 @@ describe("HTML, PDF, and arXiv parsing + directory artifact staging", () => {
             `<!doctype html><html><head><title>Landlock Guide</title></head><body><article><h1>Landlock Sandbox</h1><p>Landlock enables unprivileged sandboxing on Linux kernels with deterministic path rules.</p><h2>Path Rules</h2><p>Read-only roots restrict write operations safely.</p></article></body></html>`,
             "https://docs.example/landlock",
         );
-        assert.equal(parsed.title, "Landlock Guide");
-        assert.equal(parsed.needsBrowser, false);
+        assert.deepEqual([parsed.title, parsed.needsBrowser], ["Landlock Guide", false]);
         assert.match(parsed.markdown, /Landlock enables unprivileged sandboxing/u);
         assert.ok(parsed.outline.some((h) => h.text === "Path Rules"));
 
@@ -266,35 +263,41 @@ describe("HTML, PDF, and arXiv parsing + directory artifact staging", () => {
     });
 
     it("extracts page-indexed Markdown from a real PDF and preserves original bytes in source/", async () => {
-        const workDir = await mkdtemp(join(tmpdir(), "devshell-web-pdf-"));
-        tempDirs.push(workDir);
+        const workDir = await mkWorkDir("devshell-web-pdf-");
         const pdfBytes = buildMinimalPdf("Hello Portable DevShell PDF");
         const direct = await parsePdfToMarkdown(pdfBytes, "https://papers.example/demo.pdf");
         assert.equal(direct.pageCount, 1);
-        assert.match(direct.markdown, /## Page 1/u);
-        assert.match(direct.markdown, /Hello Portable DevShell PDF/u);
+        assert.match(direct.markdown, /## Page 1[\s\S]*Hello Portable DevShell PDF/u);
 
-        const cache = new WebFetchCache(workDir);
         const staged = await runFetch(
             workDir,
-            cache,
+            new WebFetchCache(workDir),
             { url: "https://papers.example/demo.pdf" },
             {
-                lookup: publicLookup(),
                 fetch: async () =>
                     new Response(pdfBytes, {
                         headers: { "content-type": "application/pdf" },
                         status: 200,
                     }),
+                lookup: publicLookup(),
             },
         );
-        assert.equal(staged.meta.parser, "pdfjs-dist");
-        assert.equal(staged.meta.pageCount, 1);
-        assert.ok(staged.files.includes("source/original.pdf"));
-        const original = await readFile(join(staged.stagingPath, "source/original.pdf"));
-        assert.deepEqual(new Uint8Array(original), pdfBytes);
-        const indexMd = await readFile(join(staged.stagingPath, "index.md"), "utf8");
-        assert.match(indexMd, /source\/original\.pdf/u);
+        assert.deepEqual(
+            [
+                staged.meta.parser,
+                staged.meta.pageCount,
+                staged.files.includes("source/original.pdf"),
+            ],
+            ["pdfjs-dist", 1, true],
+        );
+        assert.deepEqual(
+            new Uint8Array(await readFile(join(staged.stagingPath, "source/original.pdf"))),
+            pdfBytes,
+        );
+        assert.match(
+            await readFile(join(staged.stagingPath, "index.md"), "utf8"),
+            /source\/original\.pdf/u,
+        );
     });
 
     it("normalizes arXiv URLs and uses URL cache cleanly", async () => {
@@ -306,40 +309,35 @@ describe("HTML, PDF, and arXiv parsing + directory artifact staging", () => {
         assert.deepEqual(normalizeFetchTargets("https://arxiv.org/abs/2301.00001", "pdf"), [
             "https://arxiv.org/pdf/2301.00001.pdf",
         ]);
-
-        const workDir = await mkdtemp(join(tmpdir(), "devshell-web-cache-"));
-        tempDirs.push(workDir);
+        const workDir = await mkWorkDir("devshell-web-cache-");
         const cache = new WebFetchCache(workDir);
         let calls = 0;
         const fakeFetch = async (url) => {
             calls += 1;
-            if (url.includes("/html/")) {
-                return new Response("Not Found", { status: 404 });
-            }
-            return new Response(buildMinimalPdf("Arxiv Fallback PDF"), {
-                headers: { "content-type": "application/pdf" },
-                status: 200,
-            });
+            return url.includes("/html/")
+                ? new Response("Not Found", { status: 404 })
+                : new Response(buildMinimalPdf("Arxiv Fallback PDF"), {
+                      headers: { "content-type": "application/pdf" },
+                      status: 200,
+                  });
         };
-
         const first = await runFetch(
             workDir,
             cache,
             { url: "https://arxiv.org/abs/2301.00001" },
             { fetch: fakeFetch, lookup: publicLookup() },
         );
-        assert.equal(first.meta.cached, false);
-        assert.equal(first.meta.finalUrl, "https://arxiv.org/pdf/2301.00001.pdf");
-        assert.equal(calls, 2);
-
+        assert.deepEqual(
+            [first.meta.cached, first.meta.finalUrl, calls],
+            [false, "https://arxiv.org/pdf/2301.00001.pdf", 2],
+        );
         const second = await runFetch(
             workDir,
             cache,
             { url: "https://arxiv.org/abs/2301.00001" },
             { fetch: fakeFetch, lookup: publicLookup() },
         );
-        assert.equal(second.meta.cached, true);
-        assert.equal(calls, 2);
+        assert.deepEqual([second.meta.cached, calls], [true, 2]);
     });
 });
 
@@ -347,50 +345,50 @@ describe("Deterministic search fallback chain, circuit breaker, and repo researc
     it("parses Exa MCP SSE, DuckDuckGo HTML, and Bing RSS payloads", () => {
         const exa = parseExaMcpPayload(
             `event: message\ndata: ${JSON.stringify({
-                jsonrpc: "2.0",
                 id: 1,
+                jsonrpc: "2.0",
                 result: {
                     content: [
                         {
-                            type: "text",
                             text: "Title: Landlock Docs\nURL: https://docs.kernel.org/userspace-api/landlock.html\nText: Linux Landlock LSM documentation.",
+                            type: "text",
                         },
                     ],
                 },
             })}\n`,
         );
-        assert.equal(exa.length, 1);
-        assert.equal(exa[0].url, "https://docs.kernel.org/userspace-api/landlock.html");
-
         const ddg = parseDuckDuckGoHtml(
             `<div class="result"><a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fpage">Example Page</a><a class="result__snippet">Snippet text</a></div>`,
         );
-        assert.equal(ddg.length, 1);
-        assert.equal(ddg[0].url, "https://example.org/page");
-
         const bing = parseBingRssXml(
             `<rss><channel><item><title>Bing Result</title><link>https://bing-hit.example/a</link><description>Hello &amp; welcome</description></item></channel></rss>`,
         );
-        assert.equal(bing.length, 1);
-        assert.equal(bing[0].snippet, "Hello & welcome");
+        assert.deepEqual(
+            [exa.length, exa[0].url, ddg.length, ddg[0].url, bing.length, bing[0].snippet],
+            [
+                1,
+                "https://docs.kernel.org/userspace-api/landlock.html",
+                1,
+                "https://example.org/page",
+                1,
+                "Hello & welcome",
+            ],
+        );
     });
 
     it("falls back through Brave -> Exa (429 circuit breaker) -> DDGS and never writes secrets to disk", async () => {
-        const workDir = await mkdtemp(join(tmpdir(), "devshell-web-search-"));
-        tempDirs.push(workDir);
+        const workDir = await mkWorkDir("devshell-web-search-");
         const breaker = new SearchCircuitBreaker();
         const secretToken = "SUPER_SECRET_BRAVE_KEY_999";
         const seenUrls = [];
-
         const fakeFetch = async (url, init) => {
             seenUrls.push(url);
             if (url.startsWith("https://api.search.brave.com/")) {
                 assert.equal(init?.headers?.["x-subscription-token"], secretToken);
                 return new Response("Forbidden", { status: 503 });
             }
-            if (url.startsWith("https://mcp.exa.ai/")) {
+            if (url.startsWith("https://mcp.exa.ai/"))
                 return new Response("Too Many Requests", { status: 429 });
-            }
             if (url.startsWith("https://html.duckduckgo.com/")) {
                 return new Response(
                     `<div class="result"><a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.example%2Fguide">Guide</a><a class="result__snippet">Clean guide</a></div>`,
@@ -405,14 +403,16 @@ describe("Deterministic search fallback chain, circuit breaker, and repo researc
             { query: "landlock", secrets: { BRAVE_API_KEY: secretToken } },
             { breaker, fetch: fakeFetch, lookup: publicLookup() },
         );
-        assert.equal(first.meta.backend, "ddgs");
-        assert.equal(first.results.length, 1);
-        assert.equal(breaker.isOpen("exa"), true);
-
-        const metaText = await readFile(join(first.stagingPath, "meta.json"), "utf8");
-        const indexText = await readFile(join(first.stagingPath, "index.md"), "utf8");
-        assert.equal(metaText.includes(secretToken), false);
-        assert.equal(indexText.includes(secretToken), false);
+        assert.deepEqual(
+            [first.meta.backend, first.results.length, breaker.isOpen("exa")],
+            ["ddgs", 1, true],
+        );
+        for (const f of ["meta.json", "index.md"]) {
+            assert.equal(
+                (await readFile(join(first.stagingPath, f), "utf8")).includes(secretToken),
+                false,
+            );
+        }
 
         seenUrls.length = 0;
         const second = await runSearch(
@@ -420,10 +420,9 @@ describe("Deterministic search fallback chain, circuit breaker, and repo researc
             { query: "landlock 2" },
             { breaker, fetch: fakeFetch, lookup: publicLookup() },
         );
-        assert.equal(second.meta.backend, "ddgs");
-        assert.equal(
-            seenUrls.some((u) => u.includes("mcp.exa.ai")),
-            false,
+        assert.deepEqual(
+            [second.meta.backend, seenUrls.some((u) => u.includes("mcp.exa.ai"))],
+            ["ddgs", false],
         );
     });
 
@@ -432,50 +431,35 @@ describe("Deterministic search fallback chain, circuit breaker, and repo researc
             parseRepoSlug("https://github.com/Aromatic05/portable-devshell.git"),
             "Aromatic05/portable-devshell",
         );
-        const workDir = await mkdtemp(join(tmpdir(), "devshell-web-repo-"));
-        tempDirs.push(workDir);
+        const workDir = await mkWorkDir("devshell-web-repo-");
         const ghToken = "ghp_test_token_123";
-
         const fakeFetch = async (url, init) => {
-            if (url.startsWith("https://mcp.deepwiki.com/")) {
+            if (url.startsWith("https://mcp.deepwiki.com/"))
                 return new Response("Unavailable", { status: 503 });
-            }
             if (url === "https://api.github.com/repos/acme/demo") {
                 assert.equal(init?.headers?.authorization, `Bearer ${ghToken}`);
-                return new Response(
-                    JSON.stringify({
-                        default_branch: "main",
-                        description: "Demo repository",
-                        full_name: "acme/demo",
-                        html_url: "https://github.com/acme/demo",
-                        language: "TypeScript",
-                        stargazers_count: 42,
-                    }),
-                    { headers: { "content-type": "application/json" }, status: 200 },
-                );
+                return jsonRes({
+                    default_branch: "main",
+                    description: "Demo repository",
+                    full_name: "acme/demo",
+                    html_url: "https://github.com/acme/demo",
+                    language: "TypeScript",
+                    stargazers_count: 42,
+                });
             }
             if (url === "https://api.github.com/repos/acme/demo/contents") {
-                return new Response(
-                    JSON.stringify([
-                        { name: "README.md", type: "file" },
-                        { name: "src", type: "dir" },
-                    ]),
-                    { headers: { "content-type": "application/json" }, status: 200 },
-                );
+                return jsonRes([
+                    { name: "README.md", type: "file" },
+                    { name: "src", type: "dir" },
+                ]);
             }
             if (url === "https://api.github.com/repos/acme/demo/readme") {
-                return new Response(
-                    JSON.stringify({
-                        content: Buffer.from("# Demo\n\nHello from README.").toString("base64"),
-                        html_url: "https://github.com/acme/demo/blob/main/README.md",
-                    }),
-                    { headers: { "content-type": "application/json" }, status: 200 },
-                );
+                return jsonRes({
+                    content: Buffer.from("# Demo\n\nHello from README.").toString("base64"),
+                    html_url: "https://github.com/acme/demo/blob/main/README.md",
+                });
             }
-            return new Response("{}", {
-                headers: { "content-type": "application/json" },
-                status: 200,
-            });
+            return jsonRes({});
         };
 
         const inline = await runRepo(
@@ -483,8 +467,7 @@ describe("Deterministic search fallback chain, circuit breaker, and repo researc
             { mode: "structure", repo: "acme/demo", secrets: { GITHUB_TOKEN: ghToken } },
             { fetch: fakeFetch, lookup: publicLookup() },
         );
-        assert.equal(inline.backend, "github");
-        assert.equal(inline.overflowed, false);
+        assert.deepEqual([inline.backend, inline.overflowed], ["github", false]);
         assert.match(inline.answer ?? "", /Hello from README/u);
 
         const asArtifact = await runRepo(
@@ -498,75 +481,63 @@ describe("Deterministic search fallback chain, circuit breaker, and repo researc
             { fetch: fakeFetch, lookup: publicLookup() },
         );
         assert.equal(asArtifact.overflowed, true);
-        assert.ok(typeof asArtifact.stagingPath === "string");
-        const content = await readFile(join(asArtifact.stagingPath, "content.md"), "utf8");
-        assert.match(content, /Demo repository/u);
+        assert.match(
+            await readFile(join(asArtifact.stagingPath, "content.md"), "utf8"),
+            /Demo repository/u,
+        );
     });
 });
 
 describe("Real Worker Node helper subprocess over framed stdio", () => {
     it("probes and fetches a local allowlisted HTTP page into a real staging directory", async () => {
-        const workDir = await mkdtemp(join(tmpdir(), "devshell-web-proc-"));
-        tempDirs.push(workDir);
-
+        const workDir = await mkWorkDir("devshell-web-proc-");
         const server = createServer((_req, res) => {
             res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
             res.end(
                 "<html><head><title>Local Fixture</title></head><body><article><h1>Fixture Heading</h1><p>This is a real end-to-end helper fetch test.</p></article></body></html>",
             );
         });
-        await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-        const address = server.address();
-        const port = typeof address === "object" && address ? address.port : 0;
-
-        const helperPath = fileURLToPath(new URL("../runtime/helper.mjs", import.meta.url));
-        const child = spawn(process.execPath, [helperPath, workDir], {
-            stdio: ["pipe", "pipe", "pipe"],
-        });
-
-        const chunks = [];
-        const waiters = [];
-        const push = (chunk) => {
-            const w = waiters.shift();
-            if (w) w(chunk);
-            else chunks.push(chunk);
-        };
+        await new Promise((r) => server.listen(0, "127.0.0.1", r));
+        const port = server.address().port;
+        const child = spawn(
+            process.execPath,
+            [fileURLToPath(new URL("../runtime/helper.mjs", import.meta.url)), workDir],
+            {
+                stdio: ["pipe", "pipe", "pipe"],
+            },
+        );
+        const chunks = [],
+            waiters = [];
+        const push = (c) => (waiters.length ? waiters.shift()(c) : chunks.push(c));
         child.stdout.on("data", (buf) => push(new Uint8Array(buf)));
         child.stdout.on("end", () => push(undefined));
-
-        const proc = {
-            async read() {
-                if (chunks.length > 0) return chunks.shift();
-                return await new Promise((resolve) => waiters.push(resolve));
+        const session = new WebSession(
+            {
+                close: async () => child.kill(),
+                finish: async () => child.stdin.end(),
+                read: async () =>
+                    chunks.length ? chunks.shift() : new Promise((r) => waiters.push(r)),
+                write: async (bytes) =>
+                    new Promise((res, rej) =>
+                        child.stdin.write(bytes, (e) => (e ? rej(e) : res())),
+                    ),
             },
-            async write(bytes) {
-                await new Promise((resolve, reject) => {
-                    child.stdin.write(bytes, (err) => (err ? reject(err) : resolve()));
-                });
-            },
-            async finish() {
-                child.stdin.end();
-            },
-            async close() {
-                child.kill();
-            },
-        };
-
-        const session = new WebSession(proc, () => {});
+            () => {},
+        );
         try {
-            const probe = await session.request("probe");
-            assert.ok(probe.capabilities.includes("fetch"));
-
+            assert.ok((await session.request("probe")).capabilities.includes("fetch"));
             const fetched = await session.request("fetch", {
                 allowPrivateHosts: ["127.0.0.1"],
                 url: `http://127.0.0.1:${port}/article`,
             });
             assert.equal(fetched.meta.title, "Local Fixture");
-            const contentMd = await readFile(join(fetched.stagingPath, "content.md"), "utf8");
-            assert.match(contentMd, /real end-to-end helper fetch test/u);
+            assert.match(
+                await readFile(join(fetched.stagingPath, "content.md"), "utf8"),
+                /real end-to-end helper fetch test/u,
+            );
         } finally {
             await session.close();
-            await new Promise((resolve) => server.close(() => resolve()));
+            await new Promise((r) => server.close(() => r()));
         }
     });
 });

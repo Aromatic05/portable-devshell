@@ -4,9 +4,9 @@ import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { mkdir, readFile, readlink, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
 import { createContainerWorkerEnvironment } from "../../../src/instance/transport/endpoint/channel/worker/Container.ts";
 import { resolveStableWorkerProcessWorkingDirectory } from "../../../src/instance/transport/endpoint/channel/worker/Process.ts";
@@ -31,11 +31,55 @@ import {
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 import { existingId, existingInspect } from "./provision/ExistingHarness.ts";
 
-function createContainerRuntime(
+const DEFAULT_BIN = "/usr/local/bin/devshell-worker";
+const WORKER_BIN = "/worker/bin";
+const SSH_BATCH_FLAGS = [
+    "-oBatchMode=yes",
+    "-oNumberOfPasswordPrompts=0",
+    "-oKbdInteractiveAuthentication=no",
+    "-oPasswordAuthentication=no",
+] as const;
+const STDIO_CMD = ["ignore", "pipe", "pipe"] as const;
+const STDIO_PIPE = ["pipe", "pipe", "pipe"] as const;
+const workerBinaryPath = resolveTestWorkerBinary();
+const shellEscape = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
+const sha256 = (data: Buffer): string => createHash("sha256").update(data).digest("hex");
+
+const inspectStatusArgs = (name = "worker-container") => [
+    "inspect",
+    "--type",
+    "container",
+    "--format",
+    "{{.State.Status}}",
+    name,
+];
+const sshExecArgs = (script: string, extraFlags: string[] = []) => [
+    ...SSH_BATCH_FLAGS,
+    ...extraFlags,
+    "devbox",
+    "--",
+    "sh",
+    "-lc",
+    shellEscape(script),
+];
+const expectedCall = (
+    command: string,
+    args: string[],
+    opts?: { cwd?: string; env?: NodeJS.ProcessEnv; stdio?: readonly string[] },
+) => ({
+    command,
+    args,
+    options: {
+        cwd: opts?.cwd ?? resolveStableWorkerProcessWorkingDirectory(),
+        env: opts?.env,
+        stdio: opts?.stdio ? [...opts.stdio] : [...STDIO_CMD],
+    },
+});
+const createContainerRuntime = (
     provider: "docker" | "podman",
     options: Omit<ContainerInstallOptions, "binary" | "provider"> & { binary?: string },
-) {
-    return new ContainerExecution(
+) =>
+    new ContainerExecution(
         new ContainerInstall({
             ...options,
             binary: options.binary ?? provider,
@@ -43,11 +87,89 @@ function createContainerRuntime(
             keepIdUserNamespace: provider === "podman",
         }),
     );
-}
-
-const workerBinaryPath = resolveTestWorkerBinary();
-
-const shellEscape = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
+const makeLocal = (spawnFunction: SpawnFunctionLike, worker: string | null = WORKER_BIN) =>
+    new LocalExecution({
+        ...(worker === null ? {} : { workerBinary: new WorkerBinary(worker) }),
+        spawnFunction,
+    });
+const makeSsh = (
+    spawnFunction: SpawnFunctionLike,
+    opts: { command?: string; worker?: string | null } = {},
+) =>
+    new SshExecution({
+        command: opts.command ?? "ssh-bin devbox",
+        ...(opts.worker === null
+            ? {}
+            : { workerBinary: new WorkerBinary(opts.worker ?? DEFAULT_BIN) }),
+        spawnFunction,
+    });
+const makeContainer = (
+    provider: "docker" | "podman",
+    spawnFunction: SpawnFunctionLike,
+    opts: {
+        adoption?: ContainerInstallOptions["adoption"];
+        binary?: string;
+        container?: ContainerInstallOptions["container"];
+        worker?: string | null;
+    } = {},
+) =>
+    createContainerRuntime(provider, {
+        container: opts.container ?? createManagedContainerConfig(),
+        ...(opts.binary ? { binary: opts.binary } : {}),
+        ...(opts.adoption ? { adoption: opts.adoption } : {}),
+        ...(opts.worker === null
+            ? {}
+            : { workerBinary: new WorkerBinary(opts.worker ?? DEFAULT_BIN) }),
+        spawnFunction,
+    });
+const onRunningInspect = (_c: RecordedCall, child: RecordedChild, i: number) => {
+    if (i !== 0) return false;
+    closeRecordedChild(child, { stdout: "running\n" });
+    return true;
+};
+const onMissingInspect = (call: RecordedCall, child: RecordedChild) => {
+    if (call.args[0] !== "inspect") return false;
+    closeRecordedChild(child, { code: 1, stderr: "No such container\n" });
+    return true;
+};
+const makeScriptedRecorder = (
+    steps: Record<number, { code?: number; onFinish?: true; stderr?: string; stdout?: string }>,
+    fallback?: { stdout?: string },
+) =>
+    createSpawnRecorder((_call, child, i) => {
+        const step = steps[i];
+        if (!step) {
+            if (!fallback) return false;
+            closeRecordedChild(child, fallback);
+            return true;
+        }
+        if (step.onFinish) {
+            child.stdin.once("finish", () => closeRecordedChild(child));
+        } else {
+            closeRecordedChild(child, step);
+        }
+        return true;
+    });
+const withTempEnv = async (
+    overrides: Record<string, string>,
+    fn: () => Promise<void>,
+): Promise<void> => {
+    const prev = Object.fromEntries(Object.keys(overrides).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, overrides);
+    try {
+        await fn();
+    } finally {
+        for (const [k, v] of Object.entries(prev)) restoreEnv(k, v);
+    }
+};
+const bindWorkerAssetEnv = async (t: TestContext, envKey: string, tag?: string) => {
+    const worker = await createDummyWorkerBinary(tag);
+    t.after(worker.cleanup);
+    const prev = process.env[envKey];
+    process.env[envKey] = worker.path;
+    t.after(() => restoreEnv(envKey, prev));
+    return worker;
+};
 
 function sanitizedWorkerEnv(): NodeJS.ProcessEnv {
     const env = { ...process.env };
@@ -59,34 +181,24 @@ function sanitizedWorkerEnv(): NodeJS.ProcessEnv {
 
 test("local transport builds start command and transport channel", async () => {
     const recorder = createSpawnRecorder();
-    const transport = new LocalExecution({
-        workerBinary: new WorkerBinary("/worker/bin"),
-        spawnFunction: recorder.spawn,
-    });
-
-    const startResult = await transport.runWorkerCommand("start", {
-        instanceName: "task-3-local",
-    });
-
-    const expectedCwd = resolveStableWorkerProcessWorkingDirectory(
-        "task-3-local",
-        sanitizedWorkerEnv(),
-    );
+    const transport = makeLocal(recorder.spawn);
+    const startResult = await transport.runWorkerCommand("start", { instanceName: "task-3-local" });
+    const env = sanitizedWorkerEnv();
+    const cwd = resolveStableWorkerProcessWorkingDirectory("task-3-local", env);
     assert.equal(startResult.exitCode, 0);
-    assert.equal(recorder.calls[0]?.command, "/worker/bin");
-    assert.deepEqual(recorder.calls[0]?.args, ["start", "--instance", "task-3-local"]);
-    assert.equal(recorder.calls[0]?.options.cwd, expectedCwd);
-    assert.deepEqual(recorder.calls[0]?.options.env, sanitizedWorkerEnv());
-    assert.deepEqual(recorder.calls[0]?.options.stdio, ["ignore", "pipe", "pipe"]);
-
-    const channel = await transport.connectChannel({
-        instanceName: "task-3-local",
-    });
-    assert.equal(recorder.calls[1]?.command, "/worker/bin");
-    assert.deepEqual(recorder.calls[1]?.args, ["transport", "--instance", "task-3-local"]);
-    assert.equal(recorder.calls[1]?.options.cwd, expectedCwd);
-    assert.deepEqual(recorder.calls[1]?.options.env, sanitizedWorkerEnv());
-    assert.deepEqual(recorder.calls[1]?.options.stdio, ["pipe", "pipe", "pipe"]);
+    assert.deepEqual(
+        recorder.calls[0],
+        expectedCall(WORKER_BIN, ["start", "--instance", "task-3-local"], { cwd, env }),
+    );
+    const channel = await transport.connectChannel({ instanceName: "task-3-local" });
+    assert.deepEqual(
+        recorder.calls[1],
+        expectedCall(WORKER_BIN, ["transport", "--instance", "task-3-local"], {
+            cwd,
+            env,
+            stdio: STDIO_PIPE,
+        }),
+    );
     channel.close();
 });
 
@@ -104,47 +216,37 @@ test("local transport uses an explicit stable cwd instead of inheriting an ephem
         } catch {
             // Best-effort restore.
         }
-        await rm(ephemeralCwd, { force: true, recursive: true });
-        await rm(homeWithInstance, { force: true, recursive: true });
-        await rm(bareHome, { force: true, recursive: true });
+        for (const dir of [ephemeralCwd, homeWithInstance, bareHome]) {
+            await rm(dir, { force: true, recursive: true });
+        }
     });
 
     process.chdir(ephemeralCwd);
     const recorder = createSpawnRecorder();
-    const transport = new LocalExecution({
-        workerBinary: new WorkerBinary("/worker/bin"),
-        spawnFunction: recorder.spawn,
-    });
-
+    const transport = makeLocal(recorder.spawn);
     const envWithInstance = {
         HOME: homeWithInstance,
         PORTABLE_DEVSHELL_HOME: devshellHome,
         USERPROFILE: homeWithInstance,
     };
-    const existingChannel = await transport.connectChannel({
-        env: envWithInstance,
-        instanceName: "stable-inst",
-    });
-    assert.equal(recorder.calls[0]?.options.cwd, instanceDir);
-    existingChannel.close();
-
-    const missingInstanceChannel = await transport.connectChannel({
-        env: envWithInstance,
-        instanceName: "not-created-yet",
-    });
-    assert.equal(recorder.calls[1]?.options.cwd, devshellHome);
-    missingInstanceChannel.close();
-
-    const bareChannel = await transport.connectChannel({
-        env: {
-            HOME: bareHome,
-            PORTABLE_DEVSHELL_HOME: join(bareHome, ".devshell"),
-            USERPROFILE: bareHome,
+    const cases = [
+        { env: envWithInstance, expected: instanceDir, instanceName: "stable-inst" },
+        { env: envWithInstance, expected: devshellHome, instanceName: "not-created-yet" },
+        {
+            env: {
+                HOME: bareHome,
+                PORTABLE_DEVSHELL_HOME: join(bareHome, ".devshell"),
+                USERPROFILE: bareHome,
+            },
+            expected: bareHome,
+            instanceName: "not-created-yet",
         },
-        instanceName: "not-created-yet",
-    });
-    assert.equal(recorder.calls[2]?.options.cwd, bareHome);
-    bareChannel.close();
+    ];
+    for (const [i, tc] of cases.entries()) {
+        const ch = await transport.connectChannel({ env: tc.env, instanceName: tc.instanceName });
+        assert.equal(recorder.calls[i]?.options.cwd, tc.expected);
+        ch.close();
+    }
 });
 
 test(
@@ -175,9 +277,7 @@ test(
         const address = server.address();
         assert.ok(address !== null && typeof address !== "string");
 
-        const transport = new LocalExecution({
-            workerBinary: new WorkerBinary(workerBinaryPath),
-        });
+        const transport = new LocalExecution({ workerBinary: new WorkerBinary(workerBinaryPath) });
         assert.equal(
             (await transport.runWorkerCommand("start", { env, instanceName })).exitCode,
             0,
@@ -199,10 +299,7 @@ test(
             await rm(runtimeDirectory, { force: true, recursive: true });
         });
 
-        const tcp = await services.connectTcp({
-            host: "127.0.0.1",
-            port: address.port,
-        });
+        const tcp = await services.connectTcp({ host: "127.0.0.1", port: address.port });
         await tcp.write(Buffer.from("ping"));
         await tcp.finish();
         assert.equal(Buffer.from((await tcp.read()) ?? []).toString(), "pong");
@@ -243,8 +340,10 @@ test(
             receiveId: receive.receiveId,
         });
         assert.equal(written.nextOffsetBytes, artifactBytes.byteLength);
-        const finished = await artifact.finishArtifactReceive(receive.receiveId);
-        assert.equal(finished.bytes, artifactBytes.byteLength);
+        assert.equal(
+            (await artifact.finishArtifactReceive(receive.receiveId)).bytes,
+            artifactBytes.byteLength,
+        );
         assert.deepEqual(await readFile(join(homeDirectory, "artifact-copy.bin")), artifactBytes);
         await artifact.closeArtifactPayload(payload.payloadId);
 
@@ -253,7 +352,7 @@ test(
             args: ["-e", "setInterval(() => {}, 1000)"],
         });
         await stalled.write(Buffer.alloc(2 * 1024 * 1024, 0x61));
-        await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
+        await new Promise((r) => setTimeout(r, 20));
 
         const responsive = await services.execProcess({
             executable: process.execPath,
@@ -263,29 +362,21 @@ test(
         await responsive.finish();
         assert.equal(Buffer.from((await responsive.read()) ?? []).toString(), "still-responsive\n");
         assert.equal(await responsive.read(), undefined);
-
         await stalled.cancel({ message: "test complete" });
     },
 );
 
 test("local transport runs installWorker probe", async () => {
     const recorder = createSpawnRecorder();
-    const transport = new LocalExecution({
-        workerBinary: new WorkerBinary("/worker/bin"),
-        spawnFunction: recorder.spawn,
-    });
-
-    await transport.installWorker();
-
-    assert.deepEqual(recorder.calls[0], {
-        command: "/worker/bin",
-        args: ["--version"],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(undefined, sanitizedWorkerEnv()),
-            env: sanitizedWorkerEnv(),
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
+    await makeLocal(recorder.spawn).installWorker();
+    const env = sanitizedWorkerEnv();
+    assert.deepEqual(
+        recorder.calls[0],
+        expectedCall(WORKER_BIN, ["--version"], {
+            cwd: resolveStableWorkerProcessWorkingDirectory(undefined, env),
+            env,
+        }),
+    );
 });
 
 test("local transport honors command PORTABLE_DEVSHELL_HOME for worker lookup and installation", async (t) => {
@@ -298,21 +389,15 @@ test("local transport honors command PORTABLE_DEVSHELL_HOME for worker lookup an
     });
 
     const target = probeLocalWorkerTarget();
-    const workerPathEnvironmentName = `PORTABLE_DEVSHELL_WORKER_${target.key.replaceAll("-", "_").toUpperCase()}_PATH`;
+    const envKey = `PORTABLE_DEVSHELL_WORKER_${target.key.replaceAll("-", "_").toUpperCase()}_PATH`;
     const recorder = createSpawnRecorder();
-    const transport = new LocalExecution({
-        spawnFunction: recorder.spawn,
-    });
-    const result = await transport.runWorkerCommand("status", {
-        env: {
-            PORTABLE_DEVSHELL_HOME: devshellHome,
-            [workerPathEnvironmentName]: worker.path,
-        },
+    const result = await makeLocal(recorder.spawn, null).runWorkerCommand("status", {
+        env: { PORTABLE_DEVSHELL_HOME: devshellHome, [envKey]: worker.path },
         instanceName: "custom-home-local",
     });
 
     assert.equal(result.exitCode, 0);
-    const workerSha = createHash("sha256").update(worker.contents).digest("hex");
+    const workerSha = sha256(worker.contents);
     const targetAlias = join(
         devshellHome,
         "bin",
@@ -320,12 +405,7 @@ test("local transport honors command PORTABLE_DEVSHELL_HOME for worker lookup an
     );
     const executedWorker = recorder.calls[0]?.command;
     assert.equal(typeof executedWorker, "string");
-    assert.equal(
-        createHash("sha256")
-            .update(await readFile(executedWorker!))
-            .digest("hex"),
-        workerSha,
-    );
+    assert.equal(sha256(await readFile(executedWorker!)), workerSha);
     assert.equal(await installedWorkerSha(targetAlias), workerSha);
 });
 
@@ -341,14 +421,12 @@ test("local start upgrades a changed worker while status keeps the active worker
     });
 
     const target = probeLocalWorkerTarget();
-    const workerPathEnvironmentName = `PORTABLE_DEVSHELL_WORKER_${target.key.replaceAll("-", "_").toUpperCase()}_PATH`;
-    const oldSha = createHash("sha256").update(oldWorker.contents).digest("hex");
-    const newSha = createHash("sha256").update(newWorker.contents).digest("hex");
+    const envKey = `PORTABLE_DEVSHELL_WORKER_${target.key.replaceAll("-", "_").toUpperCase()}_PATH`;
+    const oldSha = sha256(oldWorker.contents);
+    const newSha = sha256(newWorker.contents);
     let daemonSha = oldSha;
     const recorder = createSpawnRecorder((call, child) => {
-        if (call.args[0] !== "status") {
-            return false;
-        }
+        if (call.args[0] !== "status") return false;
         closeRecordedChild(child, {
             stdout: JSON.stringify({
                 state: "running",
@@ -358,116 +436,78 @@ test("local start upgrades a changed worker while status keeps the active worker
         });
         return true;
     });
-    const transport = new LocalExecution({
-        spawnFunction: recorder.spawn,
-    });
-    const baseOptions = {
-        instanceName: "local-upgrade",
-    };
-    const oldEnv = {
-        PORTABLE_DEVSHELL_HOME: devshellHome,
-        [workerPathEnvironmentName]: oldWorker.path,
-    };
-    const newEnv = {
-        PORTABLE_DEVSHELL_HOME: devshellHome,
-        [workerPathEnvironmentName]: newWorker.path,
-    };
-
-    await transport.runWorkerCommand("status", { ...baseOptions, env: oldEnv });
+    const transport = makeLocal(recorder.spawn, null);
+    const envFor = (path: string) => ({ PORTABLE_DEVSHELL_HOME: devshellHome, [envKey]: path });
     const targetAlias = join(
         devshellHome,
         "bin",
         `devshell-worker-${target.key}${target.os === "windows" ? ".exe" : ""}`,
     );
-    assert.equal(await installedWorkerSha(targetAlias), oldSha);
 
-    recorder.calls.length = 0;
-    await transport.runWorkerCommand("status", { ...baseOptions, env: newEnv });
-    assert.deepEqual(
-        recorder.calls.map((call) => call.args[0]),
-        ["status"],
-    );
-    assert.equal(await installedWorkerSha(targetAlias), oldSha);
-
-    recorder.calls.length = 0;
-    await transport.runWorkerCommand("start", { ...baseOptions, env: newEnv });
-    assert.deepEqual(
-        recorder.calls.map((call) => call.args[0]),
-        ["status", "stop", "start"],
-    );
-    assert.equal(await installedWorkerSha(targetAlias), newSha);
-
-    recorder.calls.length = 0;
-    await transport.runWorkerCommand("start", { ...baseOptions, env: newEnv });
-    assert.deepEqual(
-        recorder.calls.map((call) => call.args[0]),
-        ["status", "stop", "start"],
-    );
-
-    daemonSha = newSha;
-    recorder.calls.length = 0;
-    await transport.runWorkerCommand("start", { ...baseOptions, env: newEnv });
-    assert.deepEqual(
-        recorder.calls.map((call) => call.args[0]),
-        ["status", "start"],
-    );
+    const steps: Array<{
+        cmd: "start" | "status";
+        daemon?: string;
+        expectedArgs?: string[];
+        expectedSha?: string;
+        path: string;
+    }> = [
+        { cmd: "status", expectedSha: oldSha, path: oldWorker.path },
+        { cmd: "status", expectedArgs: ["status"], expectedSha: oldSha, path: newWorker.path },
+        {
+            cmd: "start",
+            expectedArgs: ["status", "stop", "start"],
+            expectedSha: newSha,
+            path: newWorker.path,
+        },
+        { cmd: "start", expectedArgs: ["status", "stop", "start"], path: newWorker.path },
+        { cmd: "start", daemon: newSha, expectedArgs: ["status", "start"], path: newWorker.path },
+    ];
+    for (const step of steps) {
+        if (step.daemon) daemonSha = step.daemon;
+        recorder.calls.length = 0;
+        await transport.runWorkerCommand(step.cmd, {
+            instanceName: "local-upgrade",
+            env: envFor(step.path),
+        });
+        if (step.expectedArgs)
+            assert.deepEqual(
+                recorder.calls.map((c) => c.args[0]),
+                step.expectedArgs,
+            );
+        if (step.expectedSha) assert.equal(await installedWorkerSha(targetAlias), step.expectedSha);
+    }
 });
 
 test("provider installWorker failures keep diagnostic details across local ssh docker and podman", async () => {
     const cases = [
         {
-            build: (spawnFunction: SpawnFunctionLike) =>
-                new LocalExecution({
-                    workerBinary: new WorkerBinary("/worker/bin"),
-                    spawnFunction,
-                }),
-            expectedCommandPart: "/worker/bin",
+            build: (s: SpawnFunctionLike) => makeLocal(s),
+            expectedCommandPart: WORKER_BIN,
             provider: "local",
         },
         {
-            build: (spawnFunction: SpawnFunctionLike) =>
-                new SshExecution({
-                    command: "ssh-bin devbox",
-                    workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-                    spawnFunction,
-                }),
+            build: (s: SpawnFunctionLike) => makeSsh(s),
             expectedCommandPart: "ssh-bin",
             provider: "ssh",
         },
         {
-            build: (spawnFunction: SpawnFunctionLike) =>
-                createContainerRuntime("docker", {
-                    container: createManagedContainerConfig(),
-                    binary: "docker-bin",
-                    workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-                    spawnFunction,
-                }),
-            expectedCommandPart: "/usr/local/bin/devshell-worker",
+            build: (s: SpawnFunctionLike) => makeContainer("docker", s, { binary: "docker-bin" }),
+            expectedCommandPart: DEFAULT_BIN,
             provider: "docker",
         },
         {
-            build: (spawnFunction: SpawnFunctionLike) =>
-                createContainerRuntime("podman", {
-                    container: createManagedContainerConfig(),
-                    binary: "podman-bin",
-                    workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-                    spawnFunction,
-                }),
-            expectedCommandPart: "/usr/local/bin/devshell-worker",
+            build: (s: SpawnFunctionLike) => makeContainer("podman", s, { binary: "podman-bin" }),
+            expectedCommandPart: DEFAULT_BIN,
             provider: "podman",
         },
     ] as const;
 
-    for (const testCase of cases) {
-        const recorder = createSpawnRecorder((_call, child, callIndex) => {
-            if (
-                (testCase.provider === "docker" || testCase.provider === "podman") &&
-                callIndex === 0
-            ) {
+    for (const tc of cases) {
+        const recorder = createSpawnRecorder((_call, child, i) => {
+            if ((tc.provider === "docker" || tc.provider === "podman") && i === 0) {
                 closeRecordedChild(child, { stdout: "running\n" });
                 return true;
             }
-
             closeRecordedChild(child, {
                 code: 23,
                 stderr: "fatal stderr\n",
@@ -475,25 +515,31 @@ test("provider installWorker failures keep diagnostic details across local ssh d
             });
             return true;
         });
-        const transport = testCase.build(recorder.spawn);
-
-        await assert.rejects(transport.installWorker(), (error: unknown) => {
+        await assert.rejects(tc.build(recorder.spawn).installWorker(), (error: unknown) => {
             assert.ok(typeof error === "object" && error !== null);
             assert.equal((error as { code?: string }).code, "core.workerProvisionFailed");
-
-            const details = (error as { details?: Record<string, unknown> }).details;
-            assert.equal(details?.provider, testCase.provider);
-            assert.equal(details?.operation, "installWorker");
-            assert.equal(details?.exitCode, 23);
-            assert.equal(details?.stderrTail, "fatal stderr\n");
-            assert.equal(details?.stdoutTail, "fatal stdout\n");
-            assert.equal(details?.causeMessage, "fatal stderr\n");
+            const d = (error as { details?: Record<string, unknown> }).details;
+            assert.deepEqual(
+                [
+                    d?.provider,
+                    d?.operation,
+                    d?.exitCode,
+                    d?.stderrTail,
+                    d?.stdoutTail,
+                    d?.causeMessage,
+                ],
+                [
+                    tc.provider,
+                    "installWorker",
+                    23,
+                    "fatal stderr\n",
+                    "fatal stdout\n",
+                    "fatal stderr\n",
+                ],
+            );
             assert.match(
-                String(details?.commandDisplay ?? ""),
-                new RegExp(
-                    testCase.expectedCommandPart.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"),
-                    "u",
-                ),
+                String(d?.commandDisplay ?? ""),
+                new RegExp(tc.expectedCommandPart.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "u"),
             );
             return true;
         });
@@ -502,94 +548,42 @@ test("provider installWorker failures keep diagnostic details across local ssh d
 
 test("local transport preserves base process env when instance env is provided", async () => {
     const recorder = createSpawnRecorder();
-    const transport = new LocalExecution({
-        workerBinary: new WorkerBinary("/worker/bin"),
-        spawnFunction: recorder.spawn,
-    });
-    const previousPath = process.env.PATH;
-    const previousHome = process.env.HOME;
-    const previousXdgRuntimeDir = process.env.XDG_RUNTIME_DIR;
-
-    process.env.PATH = "/base/path";
-    process.env.HOME = "/base/home";
-    process.env.XDG_RUNTIME_DIR = "/base/runtime";
-    const expectedEnv = {
-        ...sanitizedWorkerEnv(),
-        FOO: "bar",
-    };
-
-    let expectedCwd: string;
-    try {
-        expectedCwd = resolveStableWorkerProcessWorkingDirectory("task-3-local", expectedEnv);
-        await transport.runWorkerCommand("start", {
-            env: { FOO: "bar" },
-            instanceName: "task-3-local",
-        });
-    } finally {
-        restoreEnv("PATH", previousPath);
-        restoreEnv("HOME", previousHome);
-        restoreEnv("XDG_RUNTIME_DIR", previousXdgRuntimeDir);
-    }
-
-    assert.deepEqual(recorder.calls[0], {
-        command: "/worker/bin",
-        args: ["start", "--instance", "task-3-local"],
-        options: {
+    const transport = makeLocal(recorder.spawn);
+    let expectedEnv!: NodeJS.ProcessEnv;
+    let expectedCwd!: string;
+    await withTempEnv(
+        { PATH: "/base/path", HOME: "/base/home", XDG_RUNTIME_DIR: "/base/runtime" },
+        async () => {
+            expectedEnv = { ...sanitizedWorkerEnv(), FOO: "bar" };
+            expectedCwd = resolveStableWorkerProcessWorkingDirectory("task-3-local", expectedEnv);
+            await transport.runWorkerCommand("start", {
+                env: { FOO: "bar" },
+                instanceName: "task-3-local",
+            });
+        },
+    );
+    assert.deepEqual(
+        recorder.calls[0],
+        expectedCall(WORKER_BIN, ["start", "--instance", "task-3-local"], {
             cwd: expectedCwd,
             env: expectedEnv,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
+        }),
+    );
 });
 
 test("ssh transport starts the worker without a workspace cwd", async () => {
     const recorder = createSpawnRecorder();
-    const transport = new SshExecution({
-        command: "ssh-bin devbox",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    const result = await transport.runWorkerCommand("start", {
+    const result = await makeSsh(recorder.spawn).runWorkerCommand("start", {
         instanceName: "task-3-ssh",
     });
-
+    const args = sshExecArgs(`'${DEFAULT_BIN}' 'start' '--instance' 'task-3-ssh'`);
     assert.equal(result.exitCode, 0);
-    assert.deepEqual(recorder.calls[0], {
-        command: "ssh-bin",
-        args: [
-            "-oBatchMode=yes",
-            "-oNumberOfPasswordPrompts=0",
-            "-oKbdInteractiveAuthentication=no",
-            "-oPasswordAuthentication=no",
-            "devbox",
-            "--",
-            "sh",
-            "-lc",
-            shellEscape("'/usr/local/bin/devshell-worker' 'start' '--instance' 'task-3-ssh'"),
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
+    assert.deepEqual(recorder.calls[0], expectedCall("ssh-bin", args));
     assert.deepEqual(result.details, {
-        command: [
-            "ssh-bin",
-            "-oBatchMode=yes",
-            "-oNumberOfPasswordPrompts=0",
-            "-oKbdInteractiveAuthentication=no",
-            "-oPasswordAuthentication=no",
-            "devbox",
-            "--",
-            "sh",
-            "-lc",
-            shellEscape("'/usr/local/bin/devshell-worker' 'start' '--instance' 'task-3-ssh'"),
-        ],
+        command: ["ssh-bin", ...args],
         commandDisplay:
-            `ssh-bin -oBatchMode=yes -oNumberOfPasswordPrompts=0 -oKbdInteractiveAuthentication=no -oPasswordAuthentication=no devbox -- sh -lc ` +
-            shellEscape("'/usr/local/bin/devshell-worker' 'start' '--instance' 'task-3-ssh'"),
+            `ssh-bin ${SSH_BATCH_FLAGS.join(" ")} devbox -- sh -lc ` +
+            shellEscape(`'${DEFAULT_BIN}' 'start' '--instance' 'task-3-ssh'`),
         exitCode: 0,
         instance: "task-3-ssh",
         operation: "start",
@@ -599,21 +593,11 @@ test("ssh transport starts the worker without a workspace cwd", async () => {
 
 test("ssh transport preserves provider routing options from ssh.command", async () => {
     const recorder = createSpawnRecorder();
-    const transport = new SshExecution({
+    await makeSsh(recorder.spawn, {
         command: "ssh-bin -J bastion -o 'ProxyCommand=nc -x 127.0.0.1:1080 %h %p' devbox",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    await transport.runWorkerCommand("status", {
-        instanceName: "routed-ssh",
-    });
-
+    }).runWorkerCommand("status", { instanceName: "routed-ssh" });
     assert.deepEqual(recorder.calls[0]?.args.slice(0, 9), [
-        "-oBatchMode=yes",
-        "-oNumberOfPasswordPrompts=0",
-        "-oKbdInteractiveAuthentication=no",
-        "-oPasswordAuthentication=no",
+        ...SSH_BATCH_FLAGS,
         "-J",
         "bastion",
         "-o",
@@ -623,20 +607,8 @@ test("ssh transport preserves provider routing options from ssh.command", async 
 });
 
 test("ssh transport uploads instance environment without replacing the local ssh environment", async () => {
-    const recorder = createSpawnRecorder((call, child, callIndex) => {
-        if (callIndex === 0) {
-            child.stdin.once("finish", () => closeRecordedChild(child));
-            return true;
-        }
-        return false;
-    });
-    const transport = new SshExecution({
-        command: "ssh-bin devbox",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    const result = await transport.runWorkerCommand("start", {
+    const recorder = makeScriptedRecorder({ 0: { onFinish: true } });
+    const result = await makeSsh(recorder.spawn).runWorkerCommand("start", {
         env: {
             API_TOKEN: "remote-secret",
             DEVSHELL_WORKER_INTERNAL_SECURITY_MODE: "workspace",
@@ -649,23 +621,25 @@ test("ssh transport uploads instance environment without replacing the local ssh
 
     assert.equal(result.exitCode, 0);
     assert.equal(recorder.calls.length, 2);
-    const upload = recorder.calls[0];
-    const start = recorder.calls[1];
-    assert.ok(upload);
-    assert.ok(start);
+    const [upload, start] = recorder.calls;
+    assert.ok(upload && start);
     assert.equal(upload.command, "ssh-bin");
     assert.equal(upload.options.env, undefined);
-    assert.deepEqual(upload.options.stdio, ["pipe", "pipe", "pipe"]);
+    assert.deepEqual(upload.options.stdio, [...STDIO_PIPE]);
     assert.match(upload.args.at(-1) ?? "", /umask 077; cat > .*portable-devshell-env-/u);
     const uploaded = Buffer.concat(recorder.children[0]?.stdinChunks ?? []).toString("utf8");
-    assert.match(uploaded, /API_TOKEN='remote-secret'/u);
-    assert.match(uploaded, /DEVSHELL_WORKER_SECURITY_MODE='workspace'/u);
-    assert.match(uploaded, /HOME='\/remote\/home'/u);
-    assert.match(uploaded, /PATH='\/remote\/bin'/u);
+    for (const re of [
+        /API_TOKEN='remote-secret'/u,
+        /DEVSHELL_WORKER_SECURITY_MODE='workspace'/u,
+        /HOME='\/remote\/home'/u,
+        /PATH='\/remote\/bin'/u,
+    ]) {
+        assert.match(uploaded, re);
+    }
     assert.doesNotMatch(uploaded, /DEVSHELL_WORKER_INTERNAL_SECURITY_MODE/u);
 
     assert.equal(start.options.env, undefined);
-    assert.deepEqual(start.options.stdio, ["ignore", "pipe", "pipe"]);
+    assert.deepEqual(start.options.stdio, [...STDIO_CMD]);
     assert.match(start.args.at(-1) ?? "", /env_file=.*portable-devshell-env-/u);
     assert.match(start.args.at(-1) ?? "", /exec .*devshell-worker/u);
     assert.doesNotMatch(JSON.stringify(start.args), /remote-secret|\/remote\/home|\/remote\/bin/u);
@@ -676,29 +650,20 @@ test("ssh transport uploads instance environment without replacing the local ssh
 });
 
 test("ssh transport channel exit cleans an uploaded environment file after an early local termination", async () => {
-    const recorder = createSpawnRecorder((_call, child, callIndex) => {
-        if (callIndex === 0) {
+    const recorder = createSpawnRecorder((_call, child, i) => {
+        if (i === 0) {
             child.stdin.once("finish", () => closeRecordedChild(child));
             return true;
         }
-        if (callIndex === 1) {
-            return true;
-        }
-        return false;
+        return i === 1;
     });
-    const transport = new SshExecution({
-        command: "ssh-bin devbox",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    const channel = await transport.connectChannel({
+    const channel = await makeSsh(recorder.spawn).connectChannel({
         env: { API_TOKEN: "remote-secret" },
         instanceName: "task-3-ssh",
     });
     assert.equal(recorder.calls.length, 2);
     channel.close();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((r) => setImmediate(r));
     assert.equal(recorder.calls.length, 3);
     const cleanup = recorder.calls[2];
     assert.ok(cleanup);
@@ -709,14 +674,8 @@ test("ssh transport channel exit cleans an uploaded environment file after an ea
 
 test("ssh transport rejects environment keys that cannot be represented safely", async () => {
     const recorder = createSpawnRecorder();
-    const transport = new SshExecution({
-        command: "ssh-bin devbox",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
     await assert.rejects(
-        transport.runWorkerCommand("start", {
+        makeSsh(recorder.spawn).runWorkerCommand("start", {
             env: { "INVALID-KEY": "value" },
             instanceName: "task-3-ssh",
         }),
@@ -731,193 +690,72 @@ test("ssh transport rejects environment keys that cannot be represented safely",
 
 test("ssh transport runs installWorker probe via remote shell", async () => {
     const recorder = createSpawnRecorder();
-    const transport = new SshExecution({
-        command: "ssh-bin devbox",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    await transport.installWorker();
-
-    assert.deepEqual(recorder.calls[0], {
-        command: "ssh-bin",
-        args: [
-            "-oBatchMode=yes",
-            "-oNumberOfPasswordPrompts=0",
-            "-oKbdInteractiveAuthentication=no",
-            "-oPasswordAuthentication=no",
-            "devbox",
-            "--",
-            "sh",
-            "-lc",
-            shellEscape("'/usr/local/bin/devshell-worker' '--version'"),
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
+    await makeSsh(recorder.spawn).installWorker();
+    assert.deepEqual(
+        recorder.calls[0],
+        expectedCall("ssh-bin", sshExecArgs(`'${DEFAULT_BIN}' '--version'`)),
+    );
 });
 
 test("ssh transport probes remote target before installing default worker", async (t) => {
-    const worker = await createDummyWorkerBinary();
-    t.after(worker.cleanup);
-    const previousWorkerPath = process.env.PORTABLE_DEVSHELL_WORKER_DARWIN_ARM64_PATH;
-    process.env.PORTABLE_DEVSHELL_WORKER_DARWIN_ARM64_PATH = worker.path;
-    t.after(() => {
-        restoreEnv("PORTABLE_DEVSHELL_WORKER_DARWIN_ARM64_PATH", previousWorkerPath);
+    const worker = await bindWorkerAssetEnv(t, "PORTABLE_DEVSHELL_WORKER_DARWIN_ARM64_PATH");
+    const recorder = makeScriptedRecorder({
+        0: { stdout: "Darwin\narm64\n" },
+        1: { stdout: "/home/dev" },
+        2: { stdout: "missing" },
+        3: { onFinish: true },
+        4: { stdout: "running\n" },
     });
+    await makeSsh(recorder.spawn, { worker: null }).installWorker();
 
-    const recorder = createSpawnRecorder((call, child, callIndex) => {
-        if (callIndex === 0) {
-            closeRecordedChild(child, { stdout: "Darwin\narm64\n" });
-            return true;
-        }
-
-        if (callIndex === 1) {
-            closeRecordedChild(child, { stdout: "/home/dev" });
-            return true;
-        }
-
-        if (callIndex === 2) {
-            closeRecordedChild(child, { stdout: "missing" });
-            return true;
-        }
-
-        if (callIndex === 3) {
-            child.stdin.once("finish", () => {
-                closeRecordedChild(child);
-            });
-            return true;
-        }
-
-        if (callIndex === 4) {
-            closeRecordedChild(child, { stdout: "running\n" });
-            return true;
-        }
-
-        return false;
-    });
-    const transport = new SshExecution({
-        command: "ssh-bin devbox",
-        spawnFunction: recorder.spawn,
-    });
-
-    await transport.installWorker();
-
-    assert.deepEqual(recorder.calls[0], {
-        command: "ssh-bin",
-        args: [
-            "-oBatchMode=yes",
-            "-oNumberOfPasswordPrompts=0",
-            "-oKbdInteractiveAuthentication=no",
-            "-oPasswordAuthentication=no",
-            "devbox",
-            "--",
-            "sh",
-            "-lc",
-            shellEscape("'sh' '-lc' 'uname -s && uname -m'"),
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
-    assert.deepEqual(recorder.calls[1], {
-        command: "ssh-bin",
-        args: [
-            "-oBatchMode=yes",
-            "-oNumberOfPasswordPrompts=0",
-            "-oKbdInteractiveAuthentication=no",
-            "-oPasswordAuthentication=no",
-            "devbox",
-            "--",
-            "sh",
-            "-lc",
-            shellEscape(
+    assert.deepEqual(
+        recorder.calls[0],
+        expectedCall("ssh-bin", sshExecArgs("'sh' '-lc' 'uname -s && uname -m'")),
+    );
+    assert.deepEqual(
+        recorder.calls[1],
+        expectedCall(
+            "ssh-bin",
+            sshExecArgs(
                 "'sh' '-lc' " +
                     shellEscape('printf %s "${HOME:?HOME is required to install the worker}"'),
             ),
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
+        ),
+    );
     assert.equal(recorder.calls[2]?.command, "ssh-bin");
     assert.equal(
         recorder.calls[2]?.args[8]?.includes("/home/dev/.devshell/workers/darwin-arm64/"),
         true,
     );
     assert.equal(recorder.calls[2]?.args[8]?.includes("missing"), true);
-    assert.deepEqual(recorder.calls[2]?.options.stdio, ["ignore", "pipe", "pipe"]);
+    assert.deepEqual(recorder.calls[2]?.options.stdio, [...STDIO_CMD]);
     assert.equal(recorder.calls[3]?.command, "ssh-bin");
     assert.equal(recorder.calls[3]?.args[8]?.includes("tmp_binary_path"), true);
-    assert.deepEqual(recorder.calls[3]?.options.stdio, ["pipe", "pipe", "pipe"]);
-    assert.deepEqual(recorder.calls[4], {
-        command: "ssh-bin",
-        args: [
-            "-oBatchMode=yes",
-            "-oNumberOfPasswordPrompts=0",
-            "-oKbdInteractiveAuthentication=no",
-            "-oPasswordAuthentication=no",
-            "devbox",
-            "--",
-            "sh",
-            "-lc",
-            shellEscape("'/home/dev/.devshell/bin/devshell-worker' '--version'"),
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
+    assert.deepEqual(recorder.calls[3]?.options.stdio, [...STDIO_PIPE]);
+    assert.deepEqual(
+        recorder.calls[4],
+        expectedCall(
+            "ssh-bin",
+            sshExecArgs("'/home/dev/.devshell/bin/devshell-worker' '--version'"),
+        ),
+    );
     assert.deepEqual(Buffer.concat(recorder.children[3]?.stdinChunks ?? []), worker.contents);
 });
 
 test("ssh transport reuses a matching remote worker without uploading the binary", async (t) => {
-    const worker = await createDummyWorkerBinary();
-    t.after(worker.cleanup);
-    const previousWorkerPath = process.env.PORTABLE_DEVSHELL_WORKER_DARWIN_ARM64_PATH;
-    process.env.PORTABLE_DEVSHELL_WORKER_DARWIN_ARM64_PATH = worker.path;
-    t.after(() => {
-        restoreEnv("PORTABLE_DEVSHELL_WORKER_DARWIN_ARM64_PATH", previousWorkerPath);
-    });
-
-    const recorder = createSpawnRecorder((_call, child, callIndex) => {
-        if (callIndex === 0) {
-            closeRecordedChild(child, { stdout: "Darwin\narm64\n" });
-            return true;
-        }
-        if (callIndex === 1) {
-            closeRecordedChild(child, { stdout: "/home/dev" });
-            return true;
-        }
-        if (callIndex === 2) {
-            closeRecordedChild(child, { stdout: "ready" });
-            return true;
-        }
-
-        closeRecordedChild(child, { stdout: "running\n" });
-        return true;
-    });
-    const transport = new SshExecution({
-        command: "ssh-bin devbox",
-        spawnFunction: recorder.spawn,
-    });
-
-    await transport.installWorker();
+    await bindWorkerAssetEnv(t, "PORTABLE_DEVSHELL_WORKER_DARWIN_ARM64_PATH");
+    const recorder = makeScriptedRecorder(
+        { 0: { stdout: "Darwin\narm64\n" }, 1: { stdout: "/home/dev" }, 2: { stdout: "ready" } },
+        { stdout: "running\n" },
+    );
+    await makeSsh(recorder.spawn, { worker: null }).installWorker();
 
     assert.equal(recorder.calls.length, 4);
-    assert.deepEqual(recorder.calls[2]?.options.stdio, ["ignore", "pipe", "pipe"]);
+    assert.deepEqual(recorder.calls[2]?.options.stdio, [...STDIO_CMD]);
     assert.equal(recorder.calls[2]?.args[8]?.includes("ready"), true);
     assert.equal(Buffer.concat(recorder.children[2]?.stdinChunks ?? []).length, 0);
     assert.equal(
-        recorder.calls.some((call) => call.args.some((arg) => arg.includes("tmp_binary_path"))),
+        recorder.calls.some((c) => c.args.some((a) => a.includes("tmp_binary_path"))),
         false,
     );
 });
@@ -938,17 +776,13 @@ test("remote installer surfaces missing target-specific asset as structured erro
             async resolve() {
                 throw createRemoteError({
                     code: runtimeErrorCodes.workerAssetUnavailable,
-                    details: {
-                        searchedPaths: [],
-                        targetKey: "darwin-arm64",
-                    },
+                    details: { searchedPaths: [], targetKey: "darwin-arm64" },
                     message: "Worker asset is unavailable for target darwin-arm64.",
                     retryable: false,
                 });
             },
         } as never,
     });
-
     await assert.rejects(installer.ensure("devshell-worker"), (error: unknown) => {
         assert.ok(typeof error === "object" && error !== null);
         assert.equal((error as { code?: string }).code, "core.workerAssetUnavailable");
@@ -961,48 +795,27 @@ test("remote installer surfaces missing target-specific asset as structured erro
 });
 
 test("ssh transport reinstalls default worker when target asset changes", async (t) => {
-    const firstWorker = await createDummyWorkerBinary("first");
+    const firstWorker = await bindWorkerAssetEnv(
+        t,
+        "PORTABLE_DEVSHELL_WORKER_DARWIN_ARM64_PATH",
+        "first",
+    );
     const secondWorker = await createDummyWorkerBinary("second");
-    t.after(firstWorker.cleanup);
     t.after(secondWorker.cleanup);
 
-    const previousWorkerPath = process.env.PORTABLE_DEVSHELL_WORKER_DARWIN_ARM64_PATH;
-    process.env.PORTABLE_DEVSHELL_WORKER_DARWIN_ARM64_PATH = firstWorker.path;
-    t.after(() => {
-        restoreEnv("PORTABLE_DEVSHELL_WORKER_DARWIN_ARM64_PATH", previousWorkerPath);
-    });
-
-    const recorder = createSpawnRecorder((_call, child, callIndex) => {
-        if (callIndex === 0 || callIndex === 5) {
-            closeRecordedChild(child, { stdout: "Darwin\narm64\n" });
-            return true;
-        }
-
-        if (callIndex === 1) {
-            closeRecordedChild(child, { stdout: "/home/dev" });
-            return true;
-        }
-
-        if (callIndex === 2 || callIndex === 6) {
-            closeRecordedChild(child, { stdout: "missing" });
-            return true;
-        }
-
-        if (callIndex === 3 || callIndex === 7) {
-            child.stdin.once("finish", () => {
-                closeRecordedChild(child);
-            });
-            return true;
-        }
-
-        closeRecordedChild(child);
-        return true;
-    });
-    const transport = new SshExecution({
-        command: "ssh-bin devbox",
-        spawnFunction: recorder.spawn,
-    });
-
+    const recorder = makeScriptedRecorder(
+        {
+            0: { stdout: "Darwin\narm64\n" },
+            1: { stdout: "/home/dev" },
+            2: { stdout: "missing" },
+            3: { onFinish: true },
+            5: { stdout: "Darwin\narm64\n" },
+            6: { stdout: "missing" },
+            7: { onFinish: true },
+        },
+        {},
+    );
+    const transport = makeSsh(recorder.spawn, { worker: null });
     await transport.installWorker();
     process.env.PORTABLE_DEVSHELL_WORKER_DARWIN_ARM64_PATH = secondWorker.path;
     await transport.installWorker();
@@ -1026,16 +839,12 @@ test("ssh transport appends interactive-auth hint when batch mode authentication
         });
         return true;
     });
-    const transport = new SshExecution({
-        command: "ssh demo",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    const result = await transport.runWorkerCommand("status", {
-        instanceName: "demo-ssh",
-    });
-
+    const result = await makeSsh(recorder.spawn, { command: "ssh demo" }).runWorkerCommand(
+        "status",
+        {
+            instanceName: "demo-ssh",
+        },
+    );
     assert.equal(result.exitCode, 255);
     assert.match(result.stderr, /requires interactive authentication or host confirmation/u);
     assert.equal(
@@ -1048,21 +857,8 @@ test("ssh transport appends interactive-auth hint when batch mode authentication
 
 test("ssh transport interactive start establishes a reusable control socket", async () => {
     const outputs: string[] = [];
-    const recorder = createSpawnRecorder((_call, child, callIndex) => {
-        if (callIndex === 0) {
-            closeRecordedChild(child, { stdout: "Password: " });
-            return true;
-        }
-
-        closeRecordedChild(child);
-        return true;
-    });
-    const transport = new SshExecution({
-        command: "ssh-bin devbox",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
+    const recorder = makeScriptedRecorder({ 0: { stdout: "Password: " } }, {});
+    const transport = makeSsh(recorder.spawn);
     const startResult = await transport.runWorkerCommand(
         "start",
         { instanceName: "demo-ssh" },
@@ -1075,9 +871,7 @@ test("ssh transport interactive start establishes a reusable control socket", as
             },
         },
     );
-    const channel = await transport.connectChannel({
-        instanceName: "demo-ssh",
-    });
+    const channel = await transport.connectChannel({ instanceName: "demo-ssh" });
     channel.close();
 
     assert.equal(startResult.exitCode, 0);
@@ -1088,374 +882,184 @@ test("ssh transport interactive start establishes a reusable control socket", as
     assert.match(String(recorder.calls[0]?.args[1] ?? ""), /-oControlPersist=600/u);
 
     const controlPath = String(
-        recorder.calls[1]?.args.find((arg) => arg.startsWith("-oControlPath=")) ?? "",
+        recorder.calls[1]?.args.find((a) => a.startsWith("-oControlPath=")) ?? "",
     ).slice("-oControlPath=".length);
     assert.match(controlPath, /pds-ssh-/u);
-    assert.deepEqual(recorder.calls[1], {
-        command: "ssh-bin",
-        args: [
-            "-oBatchMode=yes",
-            "-oNumberOfPasswordPrompts=0",
-            "-oKbdInteractiveAuthentication=no",
-            "-oPasswordAuthentication=no",
-            `-oControlPath=${controlPath}`,
-            "-oControlMaster=auto",
-            "-oControlPersist=600",
-            "devbox",
-            "--",
-            "sh",
-            "-lc",
-            shellEscape("'/usr/local/bin/devshell-worker' 'start' '--instance' 'demo-ssh'"),
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
-    assert.deepEqual(recorder.calls[2], {
-        command: "ssh-bin",
-        args: [
-            "-oBatchMode=yes",
-            "-oNumberOfPasswordPrompts=0",
-            "-oKbdInteractiveAuthentication=no",
-            "-oPasswordAuthentication=no",
-            `-oControlPath=${controlPath}`,
-            "-oControlMaster=auto",
-            "-oControlPersist=600",
-            "devbox",
-            "--",
-            "sh",
-            "-lc",
-            shellEscape("'/usr/local/bin/devshell-worker' 'transport' '--instance' 'demo-ssh'"),
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["pipe", "pipe", "pipe"],
-        },
-    });
-});
-
-test("docker transport builds exec command", async () => {
-    const recorder = createSpawnRecorder((call, child, callIndex) => {
-        if (callIndex === 0) {
-            closeRecordedChild(child, { stdout: "running\n" });
-            return true;
-        }
-
-        return false;
-    });
-    const transport = createContainerRuntime("docker", {
-        container: createManagedContainerConfig(),
-        binary: "docker-bin",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    const result = await transport.runWorkerCommand("logs", {
-        instanceName: "task-3-docker",
-    });
-
-    assert.equal(result.exitCode, 0);
-    assert.deepEqual(recorder.calls[0], {
-        command: "docker-bin",
-        args: [
-            "inspect",
-            "--type",
-            "container",
-            "--format",
-            "{{.State.Status}}",
-            "worker-container",
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
-    assert.deepEqual(recorder.calls[1], {
-        command: "docker-bin",
-        args: [
-            "exec",
-            "-i",
-            "worker-container",
-            "/usr/local/bin/devshell-worker",
-            "logs",
-            "--instance",
-            "task-3-docker",
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
-});
-
-test("docker transport runs installWorker probe via exec", async () => {
-    const recorder = createSpawnRecorder((call, child, callIndex) => {
-        if (callIndex === 0) {
-            closeRecordedChild(child, { stdout: "running\n" });
-            return true;
-        }
-
-        return false;
-    });
-    const transport = createContainerRuntime("docker", {
-        container: createManagedContainerConfig(),
-        binary: "docker-bin",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    await transport.installWorker();
-
-    assert.deepEqual(recorder.calls[0], {
-        command: "docker-bin",
-        args: [
-            "inspect",
-            "--type",
-            "container",
-            "--format",
-            "{{.State.Status}}",
-            "worker-container",
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
-    assert.deepEqual(recorder.calls[1], {
-        command: "docker-bin",
-        args: ["exec", "-i", "worker-container", "/usr/local/bin/devshell-worker", "--version"],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
-});
-
-test("docker transport installs default worker before exec command", async (t) => {
-    const worker = await createDummyWorkerBinary();
-    t.after(worker.cleanup);
-    const previousWorkerPath = process.env.PORTABLE_DEVSHELL_WORKER_LINUX_ARM64_PATH;
-    process.env.PORTABLE_DEVSHELL_WORKER_LINUX_ARM64_PATH = worker.path;
-    t.after(() => {
-        restoreEnv("PORTABLE_DEVSHELL_WORKER_LINUX_ARM64_PATH", previousWorkerPath);
-    });
-
-    const recorder = createSpawnRecorder((_call, child, callIndex) => {
-        if (callIndex === 0) {
-            closeRecordedChild(child, { stdout: "running\n" });
-            return true;
-        }
-
-        if (callIndex === 1) {
-            closeRecordedChild(child, { stdout: "Linux\naarch64\n" });
-            return true;
-        }
-
-        if (callIndex === 2) {
-            closeRecordedChild(child, { stdout: "/home/dev" });
-            return true;
-        }
-
-        if (callIndex === 3) {
-            closeRecordedChild(child, { stdout: "missing" });
-            return true;
-        }
-
-        if (callIndex === 4) {
-            child.stdin.once("finish", () => {
-                closeRecordedChild(child);
-            });
-            return true;
-        }
-
-        return false;
-    });
-    const transport = createContainerRuntime("docker", {
-        container: createManagedContainerConfig(),
-        binary: "docker-bin",
-        spawnFunction: recorder.spawn,
-    });
-
-    const result = await transport.runWorkerCommand("logs", {
-        instanceName: "task-3-docker",
-    });
-
-    assert.equal(result.exitCode, 0);
-    assert.deepEqual(recorder.calls[0], {
-        command: "docker-bin",
-        args: [
-            "inspect",
-            "--type",
-            "container",
-            "--format",
-            "{{.State.Status}}",
-            "worker-container",
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
-    assert.deepEqual(recorder.calls[1], {
-        command: "docker-bin",
-        args: ["exec", "-i", "worker-container", "sh", "-lc", "uname -s && uname -m"],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
-    assert.deepEqual(recorder.calls[2], {
-        command: "docker-bin",
-        args: [
-            "exec",
-            "-i",
-            "worker-container",
-            "sh",
-            "-lc",
-            'printf %s "${HOME:?HOME is required to install the worker}"',
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
-    assert.equal(
-        recorder.calls[3]?.args[5]?.includes("/home/dev/.devshell/workers/linux-arm64/"),
-        true,
+    const ctlFlags = [
+        `-oControlPath=${controlPath}`,
+        "-oControlMaster=auto",
+        "-oControlPersist=600",
+    ];
+    assert.deepEqual(
+        recorder.calls[1],
+        expectedCall(
+            "ssh-bin",
+            sshExecArgs(`'${DEFAULT_BIN}' 'start' '--instance' 'demo-ssh'`, ctlFlags),
+        ),
     );
-    assert.deepEqual(recorder.calls[3]?.options.stdio, ["ignore", "pipe", "pipe"]);
-    assert.equal(recorder.calls[4]?.args[5]?.includes('cat > "$tmp_binary_path"'), true);
-    assert.deepEqual(recorder.calls[4]?.options.stdio, ["pipe", "pipe", "pipe"]);
-    assert.deepEqual(recorder.calls[5], {
-        command: "docker-bin",
-        args: [
-            "exec",
-            "-i",
-            "worker-container",
-            "/home/dev/.devshell/bin/devshell-worker",
-            "logs",
-            "--instance",
-            "task-3-docker",
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
-    assert.deepEqual(Buffer.concat(recorder.children[4]?.stdinChunks ?? []), worker.contents);
+    assert.deepEqual(
+        recorder.calls[2],
+        expectedCall(
+            "ssh-bin",
+            sshExecArgs(`'${DEFAULT_BIN}' 'transport' '--instance' 'demo-ssh'`, ctlFlags),
+            { stdio: STDIO_PIPE },
+        ),
+    );
 });
 
-test("podman transport builds exec command", async () => {
-    const recorder = createSpawnRecorder((call, child, callIndex) => {
-        if (callIndex === 0) {
-            closeRecordedChild(child, { stdout: "running\n" });
-            return true;
-        }
-
-        return false;
-    });
-    const transport = createContainerRuntime("podman", {
-        container: createManagedContainerConfig(),
-        binary: "podman-bin",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    const result = await transport.runWorkerCommand("stop", {
-        instanceName: "task-3-podman",
-    });
-
-    assert.equal(result.exitCode, 0);
-    assert.deepEqual(recorder.calls[0], {
-        command: "podman-bin",
-        args: [
-            "inspect",
-            "--type",
-            "container",
-            "--format",
-            "{{.State.Status}}",
-            "worker-container",
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
+test("docker and podman transports build exec commands and installWorker probes", async () => {
+    for (const tc of [
+        {
+            binary: "docker-bin",
+            cmd: "logs" as const,
+            extraCalls: [] as ReturnType<typeof expectedCall>[],
+            instance: "task-3-docker",
+            provider: "docker" as const,
         },
-    });
-    assert.deepEqual(recorder.calls[1], {
-        command: "podman-bin",
-        args: [
-            "exec",
-            "-i",
-            "worker-container",
-            "/usr/local/bin/devshell-worker",
-            "stop",
-            "--instance",
-            "task-3-podman",
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
+        {
+            binary: "podman-bin",
+            cmd: "stop" as const,
+            extraCalls: [expectedCall("podman-bin", ["stop", "worker-container"])],
+            instance: "task-3-podman",
+            provider: "podman" as const,
         },
-    });
-    assert.deepEqual(recorder.calls[2], {
-        command: "podman-bin",
-        args: ["stop", "worker-container"],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
+    ]) {
+        const rec1 = createSpawnRecorder(onRunningInspect);
+        const res = await makeContainer(tc.provider, rec1.spawn, {
+            binary: tc.binary,
+        }).runWorkerCommand(tc.cmd, { instanceName: tc.instance });
+        assert.equal(res.exitCode, 0);
+        assert.deepEqual(rec1.calls, [
+            expectedCall(tc.binary, inspectStatusArgs()),
+            expectedCall(tc.binary, [
+                "exec",
+                "-i",
+                "worker-container",
+                DEFAULT_BIN,
+                tc.cmd,
+                "--instance",
+                tc.instance,
+            ]),
+            ...tc.extraCalls,
+        ]);
+
+        const rec2 = createSpawnRecorder(onRunningInspect);
+        await makeContainer(tc.provider, rec2.spawn, { binary: tc.binary }).installWorker();
+        assert.deepEqual(rec2.calls, [
+            expectedCall(tc.binary, inspectStatusArgs()),
+            expectedCall(tc.binary, ["exec", "-i", "worker-container", DEFAULT_BIN, "--version"]),
+        ]);
+    }
+});
+
+test("docker and podman transports install default worker before exec command or rpc", async (t) => {
+    const worker = await bindWorkerAssetEnv(t, "PORTABLE_DEVSHELL_WORKER_LINUX_ARM64_PATH");
+    for (const tc of [
+        {
+            binary: "docker-bin",
+            finalArgs: [
+                "exec",
+                "-i",
+                "worker-container",
+                "/home/dev/.devshell/bin/devshell-worker",
+                "logs",
+                "--instance",
+                "task-3-docker",
+            ],
+            finalStdio: STDIO_CMD,
+            provider: "docker" as const,
+            run: async (tr: ContainerExecution) => {
+                assert.equal(
+                    (await tr.runWorkerCommand("logs", { instanceName: "task-3-docker" })).exitCode,
+                    0,
+                );
+            },
         },
-    });
+        {
+            binary: "podman-bin",
+            finalArgs: [
+                "exec",
+                "-i",
+                "worker-container",
+                "/home/dev/.devshell/bin/devshell-worker",
+                "transport",
+                "--instance",
+                "task-3-podman",
+            ],
+            finalStdio: STDIO_PIPE,
+            provider: "podman" as const,
+            run: async (tr: ContainerExecution) => {
+                const ch = await tr.connectChannel({ instanceName: "task-3-podman" });
+                t.after(() => ch.close());
+                ch.close();
+            },
+        },
+    ]) {
+        const recorder = makeScriptedRecorder({
+            0: { stdout: "running\n" },
+            1: { stdout: "Linux\naarch64\n" },
+            2: { stdout: "/home/dev" },
+            3: { stdout: "missing" },
+            4: { onFinish: true },
+        });
+        await tc.run(
+            makeContainer(tc.provider, recorder.spawn, { binary: tc.binary, worker: null }),
+        );
+
+        assert.deepEqual(recorder.calls[0], expectedCall(tc.binary, inspectStatusArgs()));
+        assert.deepEqual(
+            recorder.calls[1],
+            expectedCall(tc.binary, [
+                "exec",
+                "-i",
+                "worker-container",
+                "sh",
+                "-lc",
+                "uname -s && uname -m",
+            ]),
+        );
+        assert.deepEqual(
+            recorder.calls[2],
+            expectedCall(tc.binary, [
+                "exec",
+                "-i",
+                "worker-container",
+                "sh",
+                "-lc",
+                'printf %s "${HOME:?HOME is required to install the worker}"',
+            ]),
+        );
+        assert.equal(
+            recorder.calls[3]?.args[5]?.includes("/home/dev/.devshell/workers/linux-arm64/"),
+            true,
+        );
+        assert.deepEqual(recorder.calls[3]?.options.stdio, [...STDIO_CMD]);
+        assert.equal(recorder.calls[4]?.args[5]?.includes('cat > "$tmp_binary_path"'), true);
+        assert.deepEqual(recorder.calls[4]?.options.stdio, [...STDIO_PIPE]);
+        assert.deepEqual(
+            recorder.calls[5],
+            expectedCall(tc.binary, tc.finalArgs, { stdio: tc.finalStdio }),
+        );
+        assert.deepEqual(Buffer.concat(recorder.children[4]?.stdinChunks ?? []), worker.contents);
+    }
 });
 
 test("podman transport preserves provider storage environment and forwards worker environment", async () => {
-    const recorder = createSpawnRecorder((call, child, callIndex) => {
-        if (callIndex === 0) {
-            closeRecordedChild(child, { stdout: "running\n" });
-            return true;
-        }
-        return false;
-    });
-    const transport = createContainerRuntime("podman", {
-        container: createManagedContainerConfig(),
-        binary: "podman-bin",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-    const previousHome = process.env.HOME;
-    const previousPath = process.env.PATH;
-    const previousRuntime = process.env.XDG_RUNTIME_DIR;
-    process.env.HOME = "/control/home";
-    process.env.PATH = "/provider/bin";
-    process.env.XDG_RUNTIME_DIR = "/control/runtime";
-
-    try {
-        await transport.runWorkerCommand("stop", {
-            env: {
-                DEVSHELL_WORKER_INTERNAL_SECURITY_MODE: "workspace",
-                DEVSHELL_WORKER_SECURITY_MODE: "workspace",
-                FOO: "bar",
-            },
-            instanceName: "task-3-podman",
-        });
-    } finally {
-        restoreEnv("HOME", previousHome);
-        restoreEnv("PATH", previousPath);
-        restoreEnv("XDG_RUNTIME_DIR", previousRuntime);
-    }
+    const recorder = createSpawnRecorder(onRunningInspect);
+    const transport = makeContainer("podman", recorder.spawn, { binary: "podman-bin" });
+    await withTempEnv(
+        { HOME: "/control/home", PATH: "/provider/bin", XDG_RUNTIME_DIR: "/control/runtime" },
+        async () => {
+            await transport.runWorkerCommand("stop", {
+                env: {
+                    DEVSHELL_WORKER_INTERNAL_SECURITY_MODE: "workspace",
+                    DEVSHELL_WORKER_SECURITY_MODE: "workspace",
+                    FOO: "bar",
+                },
+                instanceName: "task-3-podman",
+            });
+        },
+    );
 
     const exec = recorder.calls[1];
     assert.ok(exec);
@@ -1469,11 +1073,16 @@ test("podman transport preserves provider storage environment and forwards worke
         "worker-container",
     ]);
     assert.equal(exec.args.includes("DEVSHELL_WORKER_INTERNAL_SECURITY_MODE"), false);
-    assert.equal(exec.options.env?.HOME, "/control/home");
-    assert.equal(exec.options.env?.PATH, "/provider/bin");
-    assert.equal(exec.options.env?.XDG_RUNTIME_DIR, "/control/runtime");
-    assert.equal(exec.options.env?.FOO, "bar");
-    assert.equal(exec.options.env?.DEVSHELL_WORKER_SECURITY_MODE, "workspace");
+    assert.deepEqual(
+        [
+            exec.options.env?.HOME,
+            exec.options.env?.PATH,
+            exec.options.env?.XDG_RUNTIME_DIR,
+            exec.options.env?.FOO,
+            exec.options.env?.DEVSHELL_WORKER_SECURITY_MODE,
+        ],
+        ["/control/home", "/provider/bin", "/control/runtime", "bar", "workspace"],
+    );
 });
 
 test("Windows container provider environment canonicalizes reserved keys case-insensitively", () => {
@@ -1487,12 +1096,16 @@ test("Windows container provider environment canonicalizes reserved keys case-in
         },
         provider: "podman",
     });
-
-    assert.equal(environment.processEnv?.PATH, "C:\\provider\\bin");
-    assert.equal(environment.processEnv?.XDG_RUNTIME_DIR, "C:\\runtime");
-    assert.equal(environment.processEnv?.Path, undefined);
-    assert.equal(environment.processEnv?.Xdg_Runtime_Dir, undefined);
-    assert.equal(environment.processEnv?.FOO, "bar");
+    assert.deepEqual(
+        [
+            environment.processEnv?.PATH,
+            environment.processEnv?.XDG_RUNTIME_DIR,
+            environment.processEnv?.Path,
+            environment.processEnv?.Xdg_Runtime_Dir,
+            environment.processEnv?.FOO,
+        ],
+        ["C:\\provider\\bin", "C:\\runtime", undefined, undefined, "bar"],
+    );
     assert.throws(
         () =>
             createContainerWorkerEnvironment({
@@ -1507,13 +1120,7 @@ test("Windows container provider environment canonicalizes reserved keys case-in
 
 test("podman transport rejects provider-reserved instance environment before provisioning", async () => {
     const recorder = createSpawnRecorder();
-    const transport = createContainerRuntime("podman", {
-        container: createManagedContainerConfig(),
-        binary: "podman-bin",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
+    const transport = makeContainer("podman", recorder.spawn, { binary: "podman-bin" });
     await assert.rejects(
         transport.runWorkerCommand("start", {
             env: { HOME: "/worker/home", PATH: "/worker/bin" },
@@ -1533,206 +1140,20 @@ test("podman transport rejects provider-reserved instance environment before pro
     assert.equal(recorder.calls.length, 0);
 });
 
-test("podman transport runs installWorker probe via exec", async () => {
-    const recorder = createSpawnRecorder((call, child, callIndex) => {
-        if (callIndex === 0) {
-            closeRecordedChild(child, { stdout: "running\n" });
-            return true;
-        }
-
-        return false;
-    });
-    const transport = createContainerRuntime("podman", {
-        container: createManagedContainerConfig(),
-        binary: "podman-bin",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    await transport.installWorker();
-
-    assert.deepEqual(recorder.calls[0], {
-        command: "podman-bin",
-        args: [
-            "inspect",
-            "--type",
-            "container",
-            "--format",
-            "{{.State.Status}}",
-            "worker-container",
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
-    assert.deepEqual(recorder.calls[1], {
-        command: "podman-bin",
-        args: ["exec", "-i", "worker-container", "/usr/local/bin/devshell-worker", "--version"],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
-});
-
-test("podman transport installs default worker before spawning rpc", async (t) => {
-    const worker = await createDummyWorkerBinary();
-    t.after(worker.cleanup);
-    const previousWorkerPath = process.env.PORTABLE_DEVSHELL_WORKER_LINUX_ARM64_PATH;
-    process.env.PORTABLE_DEVSHELL_WORKER_LINUX_ARM64_PATH = worker.path;
-    t.after(() => {
-        restoreEnv("PORTABLE_DEVSHELL_WORKER_LINUX_ARM64_PATH", previousWorkerPath);
-    });
-
-    const recorder = createSpawnRecorder((_call, child, callIndex) => {
-        if (callIndex === 0) {
-            closeRecordedChild(child, { stdout: "running\n" });
-            return true;
-        }
-
-        if (callIndex === 1) {
-            closeRecordedChild(child, { stdout: "Linux\naarch64\n" });
-            return true;
-        }
-
-        if (callIndex === 2) {
-            closeRecordedChild(child, { stdout: "/home/dev" });
-            return true;
-        }
-
-        if (callIndex === 3) {
-            closeRecordedChild(child, { stdout: "missing" });
-            return true;
-        }
-
-        if (callIndex === 4) {
-            child.stdin.once("finish", () => {
-                closeRecordedChild(child);
-            });
-            return true;
-        }
-
-        return false;
-    });
-    const transport = createContainerRuntime("podman", {
-        container: createManagedContainerConfig(),
-        binary: "podman-bin",
-        spawnFunction: recorder.spawn,
-    });
-
-    const channel = await transport.connectChannel({
-        instanceName: "task-3-podman",
-    });
-    t.after(() => channel.close());
-    assert.deepEqual(recorder.calls[0], {
-        command: "podman-bin",
-        args: [
-            "inspect",
-            "--type",
-            "container",
-            "--format",
-            "{{.State.Status}}",
-            "worker-container",
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
-    assert.deepEqual(recorder.calls[1], {
-        command: "podman-bin",
-        args: ["exec", "-i", "worker-container", "sh", "-lc", "uname -s && uname -m"],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
-    assert.deepEqual(recorder.calls[2], {
-        command: "podman-bin",
-        args: [
-            "exec",
-            "-i",
-            "worker-container",
-            "sh",
-            "-lc",
-            'printf %s "${HOME:?HOME is required to install the worker}"',
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["ignore", "pipe", "pipe"],
-        },
-    });
-    assert.equal(
-        recorder.calls[3]?.args[5]?.includes("/home/dev/.devshell/workers/linux-arm64/"),
-        true,
-    );
-    assert.deepEqual(recorder.calls[3]?.options.stdio, ["ignore", "pipe", "pipe"]);
-    assert.equal(recorder.calls[4]?.args[5]?.includes('cat > "$tmp_binary_path"'), true);
-    assert.deepEqual(recorder.calls[4]?.options.stdio, ["pipe", "pipe", "pipe"]);
-    assert.deepEqual(recorder.calls[5], {
-        command: "podman-bin",
-        args: [
-            "exec",
-            "-i",
-            "worker-container",
-            "/home/dev/.devshell/bin/devshell-worker",
-            "transport",
-            "--instance",
-            "task-3-podman",
-        ],
-        options: {
-            cwd: resolveStableWorkerProcessWorkingDirectory(),
-            env: undefined,
-            stdio: ["pipe", "pipe", "pipe"],
-        },
-    });
-    assert.deepEqual(Buffer.concat(recorder.children[4]?.stdinChunks ?? []), worker.contents);
-    channel.close();
-});
-
 test("docker transport creates and starts managed containers before starting the worker", async () => {
-    const recorder = createSpawnRecorder((call, child, callIndex) => {
-        if (callIndex === 0) {
-            closeRecordedChild(child, {
-                stderr: "No such container\n",
-                code: 1,
-            });
-            return true;
-        }
-
-        return false;
-    });
-    const transport = createContainerRuntime("docker", {
+    const recorder = createSpawnRecorder(onMissingInspect);
+    const result = await makeContainer("docker", recorder.spawn, {
+        binary: "docker-bin",
         container: {
             containerName: "worker-container",
             image: "archlinux:latest",
             mode: "preset",
             preset: "arch",
         },
-        binary: "docker-bin",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    const result = await transport.runWorkerCommand("start", {
-        instanceName: "task-3-docker",
-    });
+    }).runWorkerCommand("start", { instanceName: "task-3-docker" });
 
     assert.equal(result.exitCode, 0);
-    assert.deepEqual(recorder.calls[0]?.args, [
-        "inspect",
-        "--type",
-        "container",
-        "--format",
-        "{{.State.Status}}",
-        "worker-container",
-    ]);
+    assert.deepEqual(recorder.calls[0]?.args, inspectStatusArgs());
     assert.deepEqual(recorder.calls[1]?.args.slice(0, 3), ["create", "--name", "worker-container"]);
     assert.equal(recorder.calls[1]?.args.includes("/workspace:/workspace:rw"), false);
     assert.equal(recorder.calls[1]?.args.includes("archlinux:latest"), true);
@@ -1741,7 +1162,7 @@ test("docker transport creates and starts managed containers before starting the
         "exec",
         "-i",
         "worker-container",
-        "/usr/local/bin/devshell-worker",
+        DEFAULT_BIN,
         "start",
         "--instance",
         "task-3-docker",
@@ -1750,42 +1171,25 @@ test("docker transport creates and starts managed containers before starting the
 
 test("managed container retirement removes the devshell-owned container", async () => {
     const recorder = createSpawnRecorder();
-    const transport = createContainerRuntime("docker", {
-        container: createManagedContainerConfig(),
+    await makeContainer("docker", recorder.spawn, {
         binary: "docker-bin",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    await transport.retireProviderResources();
-
+    }).retireProviderResources();
     assert.deepEqual(
-        recorder.calls.map((call) => call.args),
-        [
-            ["inspect", "--type", "container", "--format", "{{.State.Status}}", "worker-container"],
-            ["rm", "-f", "worker-container"],
-        ],
+        recorder.calls.map((c) => c.args),
+        [inspectStatusArgs(), ["rm", "-f", "worker-container"]],
     );
 });
 
 test("dockerfile container mode builds the image before creating the managed container", async () => {
     const recorder = createSpawnRecorder((call, child) => {
         if (call.args[0] === "image" && call.args[1] === "inspect") {
-            closeRecordedChild(child, { stderr: "image missing\n", code: 1 });
+            closeRecordedChild(child, { code: 1, stderr: "image missing\n" });
             return true;
         }
-
-        if (call.args[0] === "inspect" && call.args[1] === "--type") {
-            closeRecordedChild(child, {
-                stderr: "No such container\n",
-                code: 1,
-            });
-            return true;
-        }
-
-        return false;
+        return onMissingInspect(call, child);
     });
-    const transport = createContainerRuntime("docker", {
+    await makeContainer("docker", recorder.spawn, {
+        binary: "docker-bin",
         container: {
             build: {
                 context: "/project",
@@ -1795,28 +1199,14 @@ test("dockerfile container mode builds the image before creating the managed con
             containerName: "dockerfile-container",
             mode: "dockerfile",
         },
-        binary: "docker-bin",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    await transport.runWorkerCommand("start", {
-        instanceName: "task-3-dockerfile",
-    });
+    }).runWorkerCommand("start", { instanceName: "task-3-dockerfile" });
 
     assert.deepEqual(
-        recorder.calls.map((call) => call.args),
+        recorder.calls.map((c) => c.args),
         [
             ["image", "inspect", "devshell-test:latest"],
             ["build", "-t", "devshell-test:latest", "-f", "/project/Containerfile", "/project"],
-            [
-                "inspect",
-                "--type",
-                "container",
-                "--format",
-                "{{.State.Status}}",
-                "dockerfile-container",
-            ],
+            inspectStatusArgs("dockerfile-container"),
             [
                 "create",
                 "--name",
@@ -1831,7 +1221,7 @@ test("dockerfile container mode builds the image before creating the managed con
                 "exec",
                 "-i",
                 "dockerfile-container",
-                "/usr/local/bin/devshell-worker",
+                DEFAULT_BIN,
                 "start",
                 "--instance",
                 "task-3-dockerfile",
@@ -1840,59 +1230,33 @@ test("dockerfile container mode builds the image before creating the managed con
     );
 });
 
+const composeCfg = (projectName?: string) => ({
+    compose: {
+        file: "/project/compose.yaml",
+        ...(projectName ? { projectName } : {}),
+        service: "workspace",
+    },
+    mode: "compose" as const,
+});
+const composePrefix = ["compose", "-f", "/project/compose.yaml", "-p", "devshell-test"];
+
 test("compose container mode starts the configured service and executes the worker through compose", async () => {
     const recorder = createSpawnRecorder();
-    const transport = createContainerRuntime("docker", {
-        container: {
-            compose: {
-                file: "/project/compose.yaml",
-                projectName: "devshell-test",
-                service: "workspace",
-            },
-            mode: "compose",
-        },
+    await makeContainer("docker", recorder.spawn, {
         binary: "docker-bin",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    await transport.runWorkerCommand("start", {
-        instanceName: "task-3-compose",
-    });
-
+        container: composeCfg("devshell-test"),
+    }).runWorkerCommand("start", { instanceName: "task-3-compose" });
     assert.deepEqual(
-        recorder.calls.map((call) => call.args),
+        recorder.calls.map((c) => c.args),
         [
+            [...composePrefix, "ps", "-q", "workspace"],
+            [...composePrefix, "up", "-d", "workspace"],
             [
-                "compose",
-                "-f",
-                "/project/compose.yaml",
-                "-p",
-                "devshell-test",
-                "ps",
-                "-q",
-                "workspace",
-            ],
-            [
-                "compose",
-                "-f",
-                "/project/compose.yaml",
-                "-p",
-                "devshell-test",
-                "up",
-                "-d",
-                "workspace",
-            ],
-            [
-                "compose",
-                "-f",
-                "/project/compose.yaml",
-                "-p",
-                "devshell-test",
+                ...composePrefix,
                 "exec",
                 "-T",
                 "workspace",
-                "/usr/local/bin/devshell-worker",
+                DEFAULT_BIN,
                 "start",
                 "--instance",
                 "task-3-compose",
@@ -1903,79 +1267,59 @@ test("compose container mode starts the configured service and executes the work
 
 test("container retirement leaves compose and user-owned stopped containers intact", async () => {
     const composeRecorder = createSpawnRecorder();
-    const compose = createContainerRuntime("docker", {
-        container: {
-            compose: {
-                file: "/project/compose.yaml",
-                projectName: "devshell-test",
-                service: "workspace",
-            },
-            mode: "compose",
-        },
+    await makeContainer("docker", composeRecorder.spawn, {
         binary: "docker-bin",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: composeRecorder.spawn,
-    });
+        container: composeCfg("devshell-test"),
+    }).retireProviderResources();
     const adoptedRecorder = createSpawnRecorder();
-    const adopted = createContainerRuntime("podman", {
+    await makeContainer("podman", adoptedRecorder.spawn, {
+        binary: "podman-bin",
         container: {
             adoptLifecycle: true,
             containerName: "user-container",
             mode: "existingStoppedContainer",
         },
-        binary: "podman-bin",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: adoptedRecorder.spawn,
-    });
-
-    await compose.retireProviderResources();
-    await adopted.retireProviderResources();
-
+    }).retireProviderResources();
     assert.deepEqual(composeRecorder.calls, []);
     assert.deepEqual(adoptedRecorder.calls, []);
 });
 
-test("runtime retirement temporarily starts and restores an adopted stopped container", async () => {
-    let status = "stopped";
+const createAdoptedRecorder = (
+    initialStatus: "stopped" | "exited",
+    stoppedState = initialStatus,
+) => {
+    let status: string = initialStatus;
     const recorder = createSpawnRecorder((call, child) => {
         if (call.args[0] === "inspect") {
             closeRecordedChild(child, { stdout: existingInspect(status) });
             return true;
         }
         if (call.args[0] === "start") status = "running";
-        if (call.args[0] === "stop") status = "stopped";
+        if (call.args[0] === "stop") status = stoppedState;
         return false;
     });
-    const transport = createContainerRuntime("podman", {
+    return { getStatus: () => status, recorder };
+};
+
+test("runtime retirement temporarily starts and restores an adopted stopped container", async () => {
+    const { getStatus, recorder } = createAdoptedRecorder("stopped");
+    const res = await makeContainer("podman", recorder.spawn, {
+        binary: "podman-bin",
         container: {
             adoptLifecycle: true,
             containerName: "user-container",
             mode: "existingStoppedContainer",
         },
-        binary: "podman-bin",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-    assert.equal(
-        (await transport.runWorkerCommand("retire", { instanceName: "task-3-adopted" })).exitCode,
-        0,
-    );
-    assert.equal(status, "stopped");
+    }).runWorkerCommand("retire", { instanceName: "task-3-adopted" });
+    assert.equal(res.exitCode, 0);
+    assert.equal(getStatus(), "stopped");
     assert.deepEqual(
-        recorder.calls.map((call) => call.args),
+        recorder.calls.map((c) => c.args),
         [
             ["inspect", "--type", "container", "user-container"],
             ["start", existingId],
             ["inspect", "--type", "container", existingId],
-            [
-                "exec",
-                "-i",
-                existingId,
-                "/usr/local/bin/devshell-worker",
-                "retire",
-                "--instance",
-                "task-3-adopted",
-            ],
+            ["exec", "-i", existingId, DEFAULT_BIN, "retire", "--instance", "task-3-adopted"],
             ["inspect", "--type", "container", "user-container"],
             ["stop", existingId],
             ["inspect", "--type", "container", existingId],
@@ -1991,96 +1335,42 @@ test("runtime retirement temporarily starts and restores a stopped compose servi
         }
         return false;
     });
-    const transport = createContainerRuntime("docker", {
-        container: {
-            compose: {
-                file: "/project/compose.yaml",
-                projectName: "devshell-test",
-                service: "workspace",
-            },
-            mode: "compose",
-        },
+    const res = await makeContainer("docker", recorder.spawn, {
         binary: "docker-bin",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    const result = await transport.runWorkerCommand("retire", {
-        instanceName: "task-3-compose",
-    });
-
-    assert.equal(result.exitCode, 0);
+        container: composeCfg("devshell-test"),
+    }).runWorkerCommand("retire", { instanceName: "task-3-compose" });
+    assert.equal(res.exitCode, 0);
     assert.deepEqual(
-        recorder.calls.map((call) => call.args),
+        recorder.calls.map((c) => c.args),
         [
+            [...composePrefix, "ps", "-q", "workspace"],
+            [...composePrefix, "ps", "-a", "-q", "workspace"],
+            [...composePrefix, "start", "workspace"],
             [
-                "compose",
-                "-f",
-                "/project/compose.yaml",
-                "-p",
-                "devshell-test",
-                "ps",
-                "-q",
-                "workspace",
-            ],
-            [
-                "compose",
-                "-f",
-                "/project/compose.yaml",
-                "-p",
-                "devshell-test",
-                "ps",
-                "-a",
-                "-q",
-                "workspace",
-            ],
-            ["compose", "-f", "/project/compose.yaml", "-p", "devshell-test", "start", "workspace"],
-            [
-                "compose",
-                "-f",
-                "/project/compose.yaml",
-                "-p",
-                "devshell-test",
+                ...composePrefix,
                 "exec",
                 "-T",
                 "workspace",
-                "/usr/local/bin/devshell-worker",
+                DEFAULT_BIN,
                 "retire",
                 "--instance",
                 "task-3-compose",
             ],
-            ["compose", "-f", "/project/compose.yaml", "-p", "devshell-test", "stop", "workspace"],
+            [...composePrefix, "stop", "workspace"],
         ],
     );
 });
 
 test("existing image container mode creates a dedicated managed container", async () => {
-    const recorder = createSpawnRecorder((call, child) => {
-        if (call.args[0] === "inspect") {
-            closeRecordedChild(child, {
-                stderr: "No such container\n",
-                code: 1,
-            });
-            return true;
-        }
-
-        return false;
-    });
-    const transport = createContainerRuntime("podman", {
+    const recorder = createSpawnRecorder(onMissingInspect);
+    await makeContainer("podman", recorder.spawn, {
+        binary: "podman-bin",
         container: {
             containerName: "existing-image-container",
             image: "registry.example/devshell:latest",
             mode: "existingImage",
         },
-        binary: "podman-bin",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    await transport.runWorkerCommand("start", {
-        instanceName: "task-3-existing-image",
-    });
-
+    }).runWorkerCommand("start", { instanceName: "task-3-existing-image" });
     assert.deepEqual(recorder.calls[1]?.args.slice(0, 4), [
         "create",
         "--name",
@@ -2098,88 +1388,45 @@ test("existing image container mode creates a dedicated managed container", asyn
 });
 
 test("managed container uses an explicit workspace mount without adding a duplicate", async () => {
-    const recorder = createSpawnRecorder((call, child) => {
-        if (call.args[0] === "inspect") {
-            closeRecordedChild(child, {
-                stderr: "No such container\n",
-                code: 1,
-            });
-            return true;
-        }
-        return false;
-    });
-    const transport = createContainerRuntime("podman", {
+    const recorder = createSpawnRecorder(onMissingInspect);
+    await makeContainer("podman", recorder.spawn, {
+        binary: "podman-bin",
         container: {
             containerName: "mounted-container",
             image: "registry.example/devshell:latest",
             mode: "existingImage",
             mounts: [{ mode: "ro", source: "/host/project", target: "/workspace" }],
         },
-        binary: "podman-bin",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    await transport.runWorkerCommand("start", {
-        instanceName: "task-3-mounted-image",
-    });
-
-    assert.equal(recorder.calls[1]?.args.filter((arg) => arg.endsWith(":/workspace:rw")).length, 0);
+    }).runWorkerCommand("start", { instanceName: "task-3-mounted-image" });
+    assert.equal(recorder.calls[1]?.args.filter((a) => a.endsWith(":/workspace:rw")).length, 0);
     assert.equal(
-        recorder.calls[1]?.args.filter((arg) => arg === "/host/project:/workspace:ro").length,
+        recorder.calls[1]?.args.filter((a) => a === "/host/project:/workspace:ro").length,
         1,
     );
 });
 
 test("existing stopped container mode adopts and restores the configured lifecycle", async () => {
-    let status = "stopped";
-    const recorder = createSpawnRecorder((call, child) => {
-        if (call.args[0] === "inspect") {
-            closeRecordedChild(child, { stdout: existingInspect(status) });
-            return true;
-        }
-        if (call.args[0] === "start") status = "running";
-        if (call.args[0] === "stop") status = "stopped";
-        return false;
-    });
-    const transport = createContainerRuntime("podman", {
+    const { getStatus, recorder } = createAdoptedRecorder("stopped");
+    const transport = makeContainer("podman", recorder.spawn, {
+        binary: "podman-bin",
         container: {
             adoptLifecycle: true,
             containerName: "adopted-container",
             mode: "existingStoppedContainer",
         },
-        binary: "podman-bin",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
     });
     await transport.runWorkerCommand("start", { instanceName: "task-3-adopted" });
     await transport.runWorkerCommand("stop", { instanceName: "task-3-adopted" });
-    assert.equal(status, "stopped");
+    assert.equal(getStatus(), "stopped");
     assert.deepEqual(
-        recorder.calls.map((call) => call.args),
+        recorder.calls.map((c) => c.args),
         [
             ["inspect", "--type", "container", "adopted-container"],
             ["start", existingId],
             ["inspect", "--type", "container", existingId],
-            [
-                "exec",
-                "-i",
-                existingId,
-                "/usr/local/bin/devshell-worker",
-                "start",
-                "--instance",
-                "task-3-adopted",
-            ],
+            ["exec", "-i", existingId, DEFAULT_BIN, "start", "--instance", "task-3-adopted"],
             ["inspect", "--type", "container", "adopted-container"],
-            [
-                "exec",
-                "-i",
-                existingId,
-                "/usr/local/bin/devshell-worker",
-                "stop",
-                "--instance",
-                "task-3-adopted",
-            ],
+            ["exec", "-i", existingId, DEFAULT_BIN, "stop", "--instance", "task-3-adopted"],
             ["inspect", "--type", "container", "adopted-container"],
             ["stop", existingId],
             ["inspect", "--type", "container", existingId],
@@ -2188,27 +1435,16 @@ test("existing stopped container mode adopts and restores the configured lifecyc
 });
 
 test("podman transport rejects already running existing stopped containers", async () => {
-    const recorder = createSpawnRecorder((call, child, callIndex) => {
-        if (callIndex === 0) {
-            closeRecordedChild(child, { stdout: existingInspect("running") });
-            return true;
-        }
-
-        return false;
-    });
-    const transport = createContainerRuntime("podman", {
-        container: {
-            adoptLifecycle: true,
-            containerName: "worker-container",
-            mode: "existingStoppedContainer",
-        },
-        binary: "podman-bin",
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
+    const recorder = makeScriptedRecorder({ 0: { stdout: existingInspect("running") } });
     await assert.rejects(
-        transport.runWorkerCommand("start", { instanceName: "task-3-podman" }),
+        makeContainer("podman", recorder.spawn, {
+            binary: "podman-bin",
+            container: {
+                adoptLifecycle: true,
+                containerName: "worker-container",
+                mode: "existingStoppedContainer",
+            },
+        }).runWorkerCommand("start", { instanceName: "task-3-podman" }),
         /Running container attach is not a supported instance mode/u,
     );
 });
@@ -2218,33 +1454,20 @@ test("dockerfile transport reuses an existing image without building or recreati
         closeRecordedChild(child, { stdout: call.args[0] === "inspect" ? "running\n" : "" });
         return true;
     });
-    const transport = createContainerRuntime("docker", {
+    const result = await makeContainer("docker", recorder.spawn, {
         container: {
             mode: "dockerfile",
             containerName: "cached-container",
             build: { context: "/project" },
         },
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    const result = await transport.runWorkerCommand("start", { instanceName: "cached" });
-
+    }).runWorkerCommand("start", { instanceName: "cached" });
     assert.equal(result.exitCode, 0);
     assert.deepEqual(
-        recorder.calls.map((call) => call.args),
+        recorder.calls.map((c) => c.args),
         [
             ["image", "inspect", "cached-container:latest"],
-            ["inspect", "--type", "container", "--format", "{{.State.Status}}", "cached-container"],
-            [
-                "exec",
-                "-i",
-                "cached-container",
-                "/usr/local/bin/devshell-worker",
-                "start",
-                "--instance",
-                "cached",
-            ],
+            inspectStatusArgs("cached-container"),
+            ["exec", "-i", "cached-container", DEFAULT_BIN, "start", "--instance", "cached"],
         ],
     );
 });
@@ -2257,54 +1480,52 @@ test("dockerfile transport isolates a failed build and retries provisioning on t
             return true;
         }
         if (call.args[0] === "build") {
-            buildAttempts += 1;
             closeRecordedChild(
                 child,
-                buildAttempts === 1 ? { code: 17, stderr: "registry temporarily unavailable" } : {},
+                ++buildAttempts === 1
+                    ? { code: 17, stderr: "registry temporarily unavailable" }
+                    : {},
             );
             return true;
         }
-        if (call.args[0] === "inspect") {
-            closeRecordedChild(child, { code: 1, stderr: "No such container" });
-            return true;
-        }
-        return false;
+        return onMissingInspect(call, child);
     });
-    const transport = createContainerRuntime("docker", {
+    const transport = makeContainer("docker", recorder.spawn, {
         container: {
             mode: "dockerfile",
             containerName: "retry-container",
             build: { context: "/project" },
         },
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
     });
-
     await assert.rejects(
         transport.runWorkerCommand("start", { instanceName: "retry" }),
         (error: unknown) => {
-            const failure = error as {
+            const f = error as {
                 code: string;
                 details: { operation: string; exitCode: number; stderrTail: string };
             };
-            assert.equal(failure.code, runtimeErrorCodes.providerFailed);
-            assert.equal(failure.details.operation, "buildImage");
-            assert.equal(failure.details.exitCode, 17);
-            assert.equal(failure.details.stderrTail, "registry temporarily unavailable");
+            assert.deepEqual(
+                [f.code, f.details.operation, f.details.exitCode, f.details.stderrTail],
+                [
+                    runtimeErrorCodes.providerFailed,
+                    "buildImage",
+                    17,
+                    "registry temporarily unavailable",
+                ],
+            );
             return true;
         },
     );
     assert.deepEqual(
-        recorder.calls.map((call) => call.args[0]),
+        recorder.calls.map((c) => c.args[0]),
         ["image", "build"],
     );
-
     assert.equal(
         (await transport.runWorkerCommand("start", { instanceName: "retry" })).exitCode,
         0,
     );
     assert.deepEqual(
-        recorder.calls.map((call) => call.args[0]),
+        recorder.calls.map((c) => c.args[0]),
         ["image", "build", "image", "build", "inspect", "create", "start", "exec"],
     );
 });
@@ -2323,33 +1544,18 @@ test("compose transport restores a temporarily started service after a failed wo
         }
         return false;
     });
-    const transport = createContainerRuntime("docker", {
-        container: {
-            mode: "compose",
-            compose: { file: "/project/compose.yaml", service: "workspace" },
-        },
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    const result = await transport.runWorkerCommand("retire", { instanceName: "compose-retry" });
-    assert.equal(result.exitCode, 19);
-    assert.equal(result.stderr, "worker retirement failed");
+    const res = await makeContainer("docker", recorder.spawn, {
+        container: composeCfg(),
+    }).runWorkerCommand("retire", { instanceName: "compose-retry" });
+    assert.equal(res.exitCode, 19);
+    assert.equal(res.stderr, "worker retirement failed");
     assert.deepEqual(
-        recorder.calls.map((call) => call.args.slice(3)),
+        recorder.calls.map((c) => c.args.slice(3)),
         [
             ["ps", "-q", "workspace"],
             ["ps", "-a", "-q", "workspace"],
             ["start", "workspace"],
-            [
-                "exec",
-                "-T",
-                "workspace",
-                "/usr/local/bin/devshell-worker",
-                "retire",
-                "--instance",
-                "compose-retry",
-            ],
+            ["exec", "-T", "workspace", DEFAULT_BIN, "retire", "--instance", "compose-retry"],
             ["stop", "workspace"],
         ],
     );
@@ -2357,19 +1563,12 @@ test("compose transport restores a temporarily started service after a failed wo
 
 test("compose transport does not create a missing service during runtime retirement", async () => {
     const recorder = createSpawnRecorder();
-    const transport = createContainerRuntime("docker", {
-        container: {
-            mode: "compose",
-            compose: { file: "/project/compose.yaml", service: "workspace" },
-        },
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
-
-    const result = await transport.runWorkerCommand("retire", { instanceName: "missing" });
-    assert.deepEqual(JSON.parse(result.stdout), { retired: false });
+    const res = await makeContainer("docker", recorder.spawn, {
+        container: composeCfg(),
+    }).runWorkerCommand("retire", { instanceName: "missing" });
+    assert.deepEqual(JSON.parse(res.stdout), { retired: false });
     assert.deepEqual(
-        recorder.calls.map((call) => call.args.slice(3)),
+        recorder.calls.map((c) => c.args.slice(3)),
         [
             ["ps", "-q", "workspace"],
             ["ps", "-a", "-q", "workspace"],
@@ -2378,50 +1577,32 @@ test("compose transport does not create a missing service during runtime retirem
 });
 
 test("adopted container retirement after runtime reconstruction preserves an already running container", async () => {
-    let status = "exited";
-    const recorder = createSpawnRecorder((call, child) => {
-        if (call.args[0] === "inspect") {
-            closeRecordedChild(child, { stdout: existingInspect(status) });
-            return true;
-        }
-        if (call.args[0] === "start") status = "running";
-        return false;
-    });
+    const { recorder } = createAdoptedRecorder("exited");
     const root = await createTestTempDirectory("adopted-reconstruction");
-    const options = {
+    const opts = {
         adoption: { databaseFile: join(root, "adoption.sqlite3"), owner: "adopted/config-1" },
         container: {
             mode: "existingStoppedContainer" as const,
             containerName: "user-container",
             adoptLifecycle: true,
         },
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
     };
-    await createContainerRuntime("podman", options).runWorkerCommand("start", {
+    await makeContainer("podman", recorder.spawn, opts).runWorkerCommand("start", {
         instanceName: "adopted",
     });
     recorder.calls.length = 0;
 
-    const restarted = createContainerRuntime("podman", options);
+    const restarted = makeContainer("podman", recorder.spawn, opts);
     assert.equal(
         (await restarted.runWorkerCommand("retire", { instanceName: "adopted" })).exitCode,
         0,
     );
     await restarted.retireProviderResources();
     assert.deepEqual(
-        recorder.calls.map((call) => call.args),
+        recorder.calls.map((c) => c.args),
         [
             ["inspect", "--type", "container", "user-container"],
-            [
-                "exec",
-                "-i",
-                existingId,
-                "/usr/local/bin/devshell-worker",
-                "retire",
-                "--instance",
-                "adopted",
-            ],
+            ["exec", "-i", existingId, DEFAULT_BIN, "retire", "--instance", "adopted"],
         ],
     );
 });
@@ -2431,18 +1612,16 @@ test("container transport replaces a worker channel after its provider process e
     const transport = new ContainerExecution(
         new ContainerInstall({
             container: createManagedContainerConfig(),
-            workerBinary: new WorkerBinary("/worker/bin"),
+            workerBinary: new WorkerBinary(WORKER_BIN),
             binary: "docker",
             provider: "docker",
             spawnFunction: recorder.spawn,
         }),
     );
-
     const first = await transport.connectChannel({ instanceName: "channel-restart" });
     recorder.children.at(-1)?.emit("exit", 9, null);
     assert.equal(first.closed, true);
     const second = await transport.connectChannel({ instanceName: "channel-restart" });
-
     assert.notEqual(second, first);
     assert.ok(recorder.calls.at(-1)?.args.includes("transport"));
     second.close();
@@ -2453,90 +1632,63 @@ test("container channel closes its child when the caller closes the channel", as
     const transport = new ContainerExecution(
         new ContainerInstall({
             container: createManagedContainerConfig(),
-            workerBinary: new WorkerBinary("/worker/bin"),
+            workerBinary: new WorkerBinary(WORKER_BIN),
             binary: "podman",
             provider: "podman",
             spawnFunction: recorder.spawn,
         }),
     );
-
     const channel = await transport.connectChannel({ instanceName: "channel-cancel" });
     channel.close();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-
+    await new Promise<void>((r) => setImmediate(r));
     assert.equal(channel.closed, true);
     assert.equal(recorder.children.at(-1)?.signalCode, "SIGTERM");
 });
 
 test("adopted container can be started and stopped repeatedly within one runtime", async () => {
-    let status = "exited";
-    const recorder = createSpawnRecorder((call, child) => {
-        if (call.args[0] === "inspect") {
-            closeRecordedChild(child, { stdout: existingInspect(status) });
-            return true;
-        }
-        if (call.args[0] === "start") status = "running";
-        if (call.args[0] === "stop") status = "exited";
-        return false;
-    });
-    const runtime = createContainerRuntime("docker", {
+    const { recorder } = createAdoptedRecorder("exited");
+    const runtime = makeContainer("docker", recorder.spawn, {
         container: {
             mode: "existingStoppedContainer",
             containerName: "cycle",
             adoptLifecycle: true,
         },
-        workerBinary: new WorkerBinary("/worker/bin"),
-        spawnFunction: recorder.spawn,
+        worker: WORKER_BIN,
     });
-
-    await runtime.runWorkerCommand("start", { instanceName: "cycle" });
-    await runtime.runWorkerCommand("stop", { instanceName: "cycle" });
-    await runtime.runWorkerCommand("start", { instanceName: "cycle" });
-
+    for (const cmd of ["start", "stop", "start"] as const) {
+        await runtime.runWorkerCommand(cmd, { instanceName: "cycle" });
+    }
     assert.deepEqual(
-        recorder.calls.filter((call) => call.args[0] === "start").map((call) => call.args),
+        recorder.calls.filter((c) => c.args[0] === "start").map((c) => c.args),
         [
             ["start", existingId],
             ["start", existingId],
         ],
     );
-    assert.equal(recorder.calls.filter((call) => call.args[0] === "stop").length, 1);
+    assert.equal(recorder.calls.filter((c) => c.args[0] === "stop").length, 1);
 });
 
 test("missing adopted container fails before worker execution", async () => {
-    const recorder = createSpawnRecorder((call, child) => {
-        if (call.args[0] === "inspect") {
-            closeRecordedChild(child, { code: 1, stderr: "No such container" });
-            return true;
-        }
-        return false;
-    });
-    const runtime = createContainerRuntime("podman", {
+    const recorder = createSpawnRecorder(onMissingInspect);
+    const runtime = makeContainer("podman", recorder.spawn, {
         container: {
             mode: "existingStoppedContainer",
             containerName: "gone",
             adoptLifecycle: true,
         },
-        workerBinary: new WorkerBinary("/worker/bin"),
-        spawnFunction: recorder.spawn,
+        worker: WORKER_BIN,
     });
-
     await assert.rejects(runtime.runWorkerCommand("start", { instanceName: "missing" }));
     assert.deepEqual(
-        recorder.calls.map((call) => call.args[0]),
+        recorder.calls.map((c) => c.args[0]),
         ["inspect"],
     );
 });
 
 test("rootless podman environment rejects storage and socket overrides before any provider command", async () => {
     const recorder = createSpawnRecorder();
-    const transport = createContainerRuntime("podman", {
-        container: createManagedContainerConfig(),
-        workerBinary: new WorkerBinary("/usr/local/bin/devshell-worker"),
-        spawnFunction: recorder.spawn,
-    });
     await assert.rejects(
-        transport.runWorkerCommand("start", {
+        makeContainer("podman", recorder.spawn).runWorkerCommand("start", {
             instanceName: "rootless",
             env: {
                 CONTAINERS_STORAGE_CONF: "/other/storage.conf",
@@ -2572,7 +1724,6 @@ test(
             workerBinary: new WorkerBinary(workerBinaryPath!),
             spawnFunction: nodeSpawn,
         });
-
         t.after(async () => {
             await transport.runWorkerCommand("stop", { env, instanceName });
             await rm(homeDirectory, { recursive: true, force: true });
@@ -2580,26 +1731,13 @@ test(
         });
 
         await transport.installWorker();
-
-        const startResult = await transport.runWorkerCommand("start", {
-            env,
-            instanceName,
-        });
+        const startResult = await transport.runWorkerCommand("start", { env, instanceName });
         assert.equal(startResult.exitCode, 0);
         assert.equal("workspace" in JSON.parse(startResult.stdout), false);
-
-        const statusResult = await transport.runWorkerCommand("status", {
-            env,
-            instanceName,
-        });
+        const statusResult = await transport.runWorkerCommand("status", { env, instanceName });
         assert.equal(statusResult.exitCode, 0);
         assert.equal(JSON.parse(statusResult.stdout).running, true);
-
-        const logsResult = await transport.runWorkerCommand("logs", {
-            env,
-            instanceName,
-        });
-        assert.equal(logsResult.exitCode, 0);
+        assert.equal((await transport.runWorkerCommand("logs", { env, instanceName })).exitCode, 0);
 
         const connection = new TransportConnection(() =>
             transport.connectChannel({ env, instanceName }),
@@ -2617,10 +1755,7 @@ test(
         endpoint.close();
         connection.close();
 
-        const stopResult = await transport.runWorkerCommand("stop", {
-            env,
-            instanceName,
-        });
+        const stopResult = await transport.runWorkerCommand("stop", { env, instanceName });
         assert.equal(stopResult.exitCode, 0);
         assert.equal(JSON.parse(stopResult.stdout).stopped, true);
     },
@@ -2629,11 +1764,7 @@ test(
 interface RecordedCall {
     command: string;
     args: string[];
-    options: {
-        cwd?: string;
-        env?: NodeJS.ProcessEnv;
-        stdio: readonly string[];
-    };
+    options: { cwd?: string; env?: NodeJS.ProcessEnv; stdio: readonly string[] };
 }
 
 type SpawnFunctionLike = (
@@ -2650,12 +1781,8 @@ interface RecordedChild extends ChildProcess {
 }
 
 function restoreEnv(name: keyof NodeJS.ProcessEnv, value: string | undefined): void {
-    if (value === undefined) {
-        delete process.env[name];
-        return;
-    }
-
-    process.env[name] = value;
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
 }
 
 function createManagedContainerConfig() {
@@ -2675,7 +1802,6 @@ function createSpawnRecorder(
 } {
     const calls: RecordedCall[] = [];
     const children: RecordedChild[] = [];
-
     return {
         calls,
         children,
@@ -2697,11 +1823,9 @@ function createSpawnRecorder(
                 signalCode: { get: () => signalCode },
             });
             child.stdinChunks = stdinChunks;
-            stdin.end = ((...args: Parameters<PassThrough["end"]>) => {
-                const result = originalEnd(...args);
-                setImmediate(() => {
-                    stdin.emit("finish");
-                });
+            stdin.end = ((...endArgs: Parameters<PassThrough["end"]>) => {
+                const result = originalEnd(...endArgs);
+                setImmediate(() => stdin.emit("finish"));
                 return result;
             }) as PassThrough["end"];
             child.kill = (signal?: NodeJS.Signals | number) => {
@@ -2722,9 +1846,7 @@ function createSpawnRecorder(
                 options: {
                     cwd: options.cwd?.toString(),
                     env: options.env,
-                    stdio: Array.isArray(options.stdio)
-                        ? options.stdio.map((item) => String(item))
-                        : [],
+                    stdio: Array.isArray(options.stdio) ? options.stdio.map(String) : [],
                 },
             });
             stdin.on("data", (chunk) => {
@@ -2733,7 +1855,6 @@ function createSpawnRecorder(
             children.push(child);
 
             const handled = onSpawn?.(calls[calls.length - 1]!, child, calls.length - 1) ?? false;
-
             if (!handled && options.stdio?.[0] === "ignore") {
                 setImmediate(() => {
                     exitCode = 0;
@@ -2744,38 +1865,25 @@ function createSpawnRecorder(
                     child.emit("close", 0, null);
                 });
             }
-
             return child;
         },
     };
 }
 
-async function createDummyWorkerBinary(tag: string = "remote"): Promise<{
-    path: string;
-    contents: Buffer;
-    cleanup: () => Promise<void>;
-}> {
+async function createDummyWorkerBinary(tag = "remote") {
     const directory = await createTestTempDirectory("core-worker");
     const path = join(directory, "devshell-worker");
     const contents = Buffer.from(`#!/bin/sh\necho remote worker ${tag}\n`, "utf8");
-
     await writeFile(path, contents, { mode: 0o755 });
-
     return {
         path,
         contents,
-        cleanup: async () => {
-            await rm(directory, { recursive: true, force: true });
-        },
+        cleanup: () => rm(directory, { recursive: true, force: true }),
     };
 }
 
 async function installedWorkerSha(path: string): Promise<string> {
-    if (process.platform === "win32") {
-        return createHash("sha256")
-            .update(await readFile(path))
-            .digest("hex");
-    }
+    if (process.platform === "win32") return sha256(await readFile(path));
     const target = await readlink(path);
     const match = target.match(/[a-f0-9]{64}/u);
     assert.notEqual(match, null, `installed worker symlink does not contain a sha256: ${target}`);
@@ -2793,14 +1901,9 @@ function closeRecordedChild(
 ): void {
     const code = options.code ?? 0;
     const signal = options.signal ?? null;
-
     setImmediate(() => {
-        if (options.stdout !== undefined) {
-            child.stdout.write(options.stdout);
-        }
-        if (options.stderr !== undefined) {
-            child.stderr.write(options.stderr);
-        }
+        if (options.stdout !== undefined) child.stdout.write(options.stdout);
+        if (options.stderr !== undefined) child.stderr.write(options.stderr);
         child.stdout.end();
         child.stderr.end();
         child.emit("exit", code, signal);

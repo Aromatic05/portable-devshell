@@ -6,14 +6,14 @@ import type { Instance } from "@portable-devshell/core";
 import {
     compileCapabilityToObjectDefinition,
     defineCapabilityObject,
-    objects as capabilityObjects,
 } from "@portable-devshell/extension/capability";
 import {
     Endpoint,
     Rpc,
+    asInstanceName,
     controlErrorCodes,
     createDefaultControlConfig,
-    isInstanceExtensionEnabled,
+    createToolCallRuntime,
     isLocalHostControlSubject,
     isOwnerControlSubject,
     isRemoteAclSubsetOf,
@@ -25,24 +25,35 @@ import {
 import { InstanceToolCatalog } from "../../../../core/src/instance/model/Tools.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 import type { CodeObjectDescriptor, CodeObjectProvider } from "../../../src/object/Api.ts";
-import { installCodeTools } from "../../../src/object/Public.ts";
+import {
+    createObjectCore,
+    installCodeTools,
+    ownerPrincipalFromControlSubject,
+    statelessContextIdForInstance,
+} from "../../../src/object/Public.ts";
 import {
     createControlCodeObjectProvider,
     createObjectCoreCapabilityProvider,
     syncWorkerCapabilities,
 } from "../../../src/object/route/Providers.ts";
 import { CodeService } from "../../../src/object/sandbox/Eval.ts";
+import { QuickJsEngine } from "../../../src/object/sandbox/Engine.ts";
 import { createCodeTargetRouting } from "../../../src/object/sandbox/TargetRouting.ts";
 import { ContextRegistry } from "../../../src/context/registry/index.ts";
+import { ExtensionInstanceManageCapabilityControl } from "../../../src/extension/api/cap/instance/index.ts";
+import { ExtensionObjectCapabilityControl } from "../../../src/extension/api/cap/object/index.ts";
+import { syncCapabilityObjectHandlers } from "../../../src/extension/api/point/capability/Guard.ts";
 import { ModelCommandBroker } from "../../../src/extension/api/point/cli/command/Broker.ts";
+import { ToolCallExtensionBinding } from "../../../src/extension/api/point/toolcall/index.ts";
 import { SandboxCapabilityDispatcher } from "../../../src/extension/sandbox/bridge/CapabilityDispatcher.ts";
-import { InstanceRegistry } from "../../../src/instance/Registry.ts";
-import type { ObjectRegistry, Principal } from "../../../src/object/Api.js";
 import {
-    createObjectCore,
-    ownerPrincipalFromControlSubject,
-    statelessContextIdForInstance,
-} from "../../../src/object/Public.ts";
+    runWithInstanceManageScope,
+    validateDelegatedInstanceCreate,
+} from "../../../src/instance/Public.ts";
+import { InstanceRegistry } from "../../../src/instance/Registry.ts";
+import { createInstanceConfigControlObject } from "../../../src/instance/Route.ts";
+import type { ObjectRegistry, Principal } from "../../../src/object/Api.js";
+import { SecretService } from "../../../src/secret/Service.ts";
 import { ToolCallRegistryState } from "../../../src/toolcall/Registry.ts";
 import {
     BASE_DEFS,
@@ -62,26 +73,62 @@ import {
     upsertBox,
 } from "./ObjectTestHarness.js";
 
-function mountTestInstancesControl(core: ReturnType<typeof createObjectCore>) {
+type DraftInput = Parameters<typeof normalizeConfigInstanceDraft>[0];
+const sig = () => new AbortController().signal;
+const makeCfg = (...drafts: DraftInput[]) => {
+    const cfg = createDefaultControlConfig();
+    cfg.instances.push(...drafts.map((d) => normalizeConfigInstanceDraft(d)));
+    return cfg;
+};
+const mockInst = (
+    name: string,
+    remoteAcl: readonly string[] = [],
+    extra?: Record<string, unknown>,
+) => ({ config: { mcpEnabled: true, name, remoteAcl }, ...extra }) as unknown as Instance;
+const makeToolDef = (name: string, group: string, description: string): ToolDefinition => ({
+    description,
+    group,
+    inputSchema: { type: "object" },
+    name,
+    outputSchema: { type: "object" },
+    requiredCapabilities: [],
+});
+const makeCodePrincipal = (
+    instance: string,
+    extra: Partial<{
+        allowedExtensions: readonly string[];
+        audience: "model" | "native";
+        autoRemote: boolean;
+        ctxId: string;
+        entryInstance: string;
+        localOwner: boolean;
+        requestId: string;
+        workspace: string;
+    }> = {},
+) => ({
+    audience: extra.audience ?? ("model" as const),
+    instance,
+    localOwner: extra.localOwner ?? false,
+    requestId: extra.requestId ?? "req-1",
+    workspace: extra.workspace ?? "/ws-a",
+    ...extra,
+});
+const mountTestInstancesControl = (core: ReturnType<typeof createObjectCore>) => {
     core.registry.registerDefinition({
         id: "control.instances",
         kind: "control",
-        methods: [
-            { mutating: true, name: "create", visibility: "caller" },
-            { mutating: true, name: "delete", visibility: "caller" },
-            { mutating: true, name: "disable", visibility: "caller" },
-            { mutating: true, name: "enable", visibility: "caller" },
-            { name: "list", visibility: "caller" },
-            { mutating: true, name: "update", visibility: "caller" },
-        ],
+        methods: ["create", "delete", "disable", "enable", "list", "update"].map((name) => ({
+            ...(name === "list" ? {} : { mutating: true }),
+            name,
+            visibility: "caller" as const,
+        })),
         scope: "control",
     });
     core.registry.upsertControlObject("/instances", "control.instances");
-    core.dispatcher.registerHandler("control.instances", (_handle, method) => ({
+    core.dispatcher.registerHandler("control.instances", (_h, method) => ({
         controlMethod: method,
     }));
-}
-
+};
 async function createTempCtxRegistry(
     t: TestContext,
     prefix: string,
@@ -92,15 +139,9 @@ async function createTempCtxRegistry(
         ttlMs?: number;
     } = {},
 ) {
-    const dir = await createTestTempDirectory(prefix),
-        filePath = join(dir, "contexts.json");
-    const registry = new ContextRegistry({
-        filePath,
-        ...(opts.now ? { now: opts.now } : {}),
-        ...(opts.objectRegistry ? { objectRegistry: opts.objectRegistry } : {}),
-        ...(opts.remoteAcl ? { remoteAcl: opts.remoteAcl } : {}),
-        ...(opts.ttlMs !== undefined ? { ttlMs: opts.ttlMs } : {}),
-    });
+    const dir = await createTestTempDirectory(prefix);
+    const filePath = join(dir, "contexts.json");
+    const registry = new ContextRegistry({ filePath, ...opts });
     t.after(async () => {
         registry.close();
         await rm(dir, { force: true, recursive: true });
@@ -109,22 +150,80 @@ async function createTempCtxRegistry(
     return { dir, filePath, registry };
 }
 function bindRunningToolCall(t: TestContext, host: string, call: Record<string, unknown>) {
-    const endpoint = new Endpoint({ host }),
-        rpc = new Rpc(endpoint.bind("tool"), { listCalls: async () => [call] });
+    const endpoint = new Endpoint({ host });
+    const rpc = new Rpc(endpoint.bind("tool"), { listCalls: async () => [call] });
     t.after(() => {
         rpc.close();
         endpoint.close();
     });
     return endpoint;
 }
-const makeToolDef = (name: string, group: string, description: string): ToolDefinition => ({
-    description,
-    group,
-    inputSchema: { type: "object" },
-    name,
-    outputSchema: { type: "object" },
-    requiredCapabilities: [],
-});
+function mountBroker(
+    t: TestContext,
+    opts: {
+        callId: string;
+        cfg?: ReturnType<typeof createDefaultControlConfig>;
+        commandId?: string;
+        contexts?: unknown;
+        ctxId: string;
+        entry: ReturnType<typeof createBrokerInstance>;
+        host: string;
+        instances?: { list(): readonly Instance[] } | InstanceRegistry;
+        objectCore?: ReturnType<typeof createObjectCore>;
+        onCommand?: (
+            id: string,
+            argv: readonly string[],
+            inv: { entryInstance?: string },
+        ) => unknown;
+        workspace?: string;
+    },
+) {
+    const ws = opts.workspace ?? "/ws-entry";
+    const endpoint = bindRunningToolCall(t, opts.host, {
+        callId: opts.callId,
+        ctxId: opts.ctxId,
+        source: "mcp",
+        status: "running",
+        toolName: "bash_run",
+        workspace: ws,
+    });
+    const cmdId = opts.commandId ?? "instance";
+    const broker = new ModelCommandBroker({
+        changes: { onChange: () => () => {} },
+        commands: {
+            async command(id: string, argv: readonly string[], inv: { entryInstance?: string }) {
+                return (await opts.onCommand?.(id, argv, inv)) ?? { kind: "text", text: "ok" };
+            },
+            list: () => [{ extensionId: cmdId, id: cmdId }],
+        } as never,
+        ...(opts.cfg ? { configuredInstances: () => opts.cfg!.instances } : {}),
+        contexts: (opts.contexts ?? {
+            environment: {} as never,
+            registry: {
+                assertInstanceAvailable: async () => {},
+                getEntryInstance: () => opts.host,
+                validateForInstance: async () => ({
+                    environments: [{ instance: opts.host, workspace: ws }],
+                }),
+            },
+        }) as never,
+        endpoint,
+        instances: opts.instances ?? new InstanceRegistry([opts.entry.instance]),
+        ...(opts.objectCore ? { objectCore: opts.objectCore } : {}),
+    });
+    t.after(() => broker.close());
+    return { broker, endpoint };
+}
+const makeSandboxDisp = (
+    scope: Record<string, unknown>,
+    extra: Record<string, unknown>,
+    policy: (name: string) => unknown = () => ({ controlInstances: [], remoteAcl: [] }),
+) =>
+    new SandboxCapabilityDispatcher({
+        ...extra,
+        resolveInstancePolicy: policy,
+        resolveInvocationToken: () => ({ aborted: false, scope }),
+    } as never);
 
 async function setupHandleRevalHarness(t: TestContext, autoRemote: boolean) {
     let entryAcl: readonly string[] = ["box-b"],
@@ -156,26 +255,17 @@ async function setupHandleRevalHarness(t: TestContext, autoRemote: boolean) {
             name: "box-a",
         },
     } as unknown as Instance;
-    const boxB = {
-        config: { mcpEnabled: true, name: "box-b", remoteAcl: [] },
-        retire: async () => {},
-    } as unknown as Instance;
-    const instances = new InstanceRegistry([boxA, boxB]),
-        cfg = createDefaultControlConfig();
-    cfg.instances.push(
-        normalizeConfigInstanceDraft({
+    const boxB = mockInst("box-b", [], { retire: async () => {} });
+    const instances = new InstanceRegistry([boxA, boxB]);
+    const cfg = makeCfg(
+        {
             enabled: true,
             id: UUID_A,
             name: "box-a",
             provider: "local",
             security: { remote: ["box-b"] },
-        }),
-        normalizeConfigInstanceDraft({
-            enabled: true,
-            id: UUID_B,
-            name: "box-b",
-            provider: "local",
-        }),
+        },
+        { enabled: true, id: UUID_B, name: "box-b", provider: "local" },
     );
     const contextsApi = {
         environment: autoRemote
@@ -186,9 +276,6 @@ async function setupHandleRevalHarness(t: TestContext, autoRemote: boolean) {
     const desc: CodeObjectDescriptor = {
         callable: true,
         extensionId: "session",
-        id: "session",
-        scopeLevel: "instance",
-        summary: "Session",
         handleMethods: [
             {
                 audiences: ["native", "model"],
@@ -197,6 +284,7 @@ async function setupHandleRevalHarness(t: TestContext, autoRemote: boolean) {
                 summary: "Ping.",
             },
         ],
+        id: "session",
         methods: [
             {
                 audiences: ["native", "model"],
@@ -214,14 +302,12 @@ async function setupHandleRevalHarness(t: TestContext, autoRemote: boolean) {
                 summary: "Mutate.",
             },
         ],
+        scopeLevel: "instance",
+        summary: "Session",
     };
     const provider: CodeObjectProvider = {
         describe: () => [desc],
         describeGlobal: () => [desc],
-        openHandle: async () => ({
-            close: async () => {},
-            invoke: async () => ({ pingCount: ++pingCount }),
-        }),
         invoke: async (_ns, method, input) => {
             if (method !== "mutate") return { ok: false };
             const mode = (input as { mode?: string }).mode;
@@ -234,14 +320,18 @@ async function setupHandleRevalHarness(t: TestContext, autoRemote: boolean) {
                     name: "box-b",
                     provider: "local",
                 });
-            } else if (mode === "mask")
+            } else if (mode === "mask") {
                 await ctxRegistry.maskRemoteInstance(
                     ctxRecord.ctxId,
                     (await ctxRegistry.referenceInstance(ctxRecord.ctxId, "box-b"))!.handle!,
                 );
-            else if (mode === "tightenAcl") entryAcl = [];
+            } else if (mode === "tightenAcl") entryAcl = [];
             return { ok: true };
         },
+        openHandle: async () => ({
+            close: async () => {},
+            invoke: async () => ({ pingCount: ++pingCount }),
+        }),
     };
     const code = new CodeService({
         config: () => cfg,
@@ -258,16 +348,6 @@ async function setupHandleRevalHarness(t: TestContext, autoRemote: boolean) {
             }),
         ],
     });
-    const principal = {
-        allowedExtensions: ["instance", "session"],
-        audience: "model" as const,
-        autoRemote,
-        ctxId: ctxRecord.ctxId,
-        instance: "box-a",
-        localOwner: false,
-        requestId: "req-reval",
-        workspace: "/ws-a",
-    };
     return {
         boxB,
         cfg,
@@ -276,7 +356,12 @@ async function setupHandleRevalHarness(t: TestContext, autoRemote: boolean) {
         ctxRegistry,
         getPingCount: () => pingCount,
         instances,
-        principal,
+        principal: makeCodePrincipal("box-a", {
+            allowedExtensions: ["instance", "session"],
+            autoRemote,
+            ctxId: ctxRecord.ctxId,
+            requestId: "req-reval",
+        }),
         refBHandle: refB!.handle!,
         setEntryAcl: (n: readonly string[]) => {
             entryAcl = n;
@@ -308,8 +393,8 @@ test("entry ACL tightening invalidates bindings/handles while explicit mask surv
         workspace: "/ws-b",
     });
     core.registry.upsertContext({ ctxId: ctx1.ctxId, entryInstanceId: UUID_A });
-    const p1 = modelInContext(ctx1.ctxId, UUID_A, "box-a"),
-        oldHandle = core.dispatcher.resolve(p1, "/instances/box-b/file");
+    const p1 = modelInContext(ctx1.ctxId, UUID_A, "box-a");
+    const oldHandle = core.dispatcher.resolve(p1, "/instances/box-b/file");
     assert.ok(await core.dispatcher.invoke(p1, oldHandle.path, "read", {}));
 
     entryAcl = [];
@@ -382,10 +467,17 @@ test("owner control subjects map uniformly to Root while extensions stay bounded
             [isOwnerControlSubject(sub), isLocalHostControlSubject(sub)],
             [true, sub.kind === "local-owner"],
         );
-        const owner = ownerPrincipalFromControlSubject(sub)!;
-        assert.deepEqual(await core.dispatcher.invoke(owner, "/instances", "create", {}), {
-            controlMethod: "create",
-        });
+        assert.deepEqual(
+            await core.dispatcher.invoke(
+                ownerPrincipalFromControlSubject(sub)!,
+                "/instances",
+                "create",
+                {},
+            ),
+            {
+                controlMethod: "create",
+            },
+        );
     }
     for (const [sec, exp] of [
         [{ remote: ["*"] }, ["create"]],
@@ -394,14 +486,16 @@ test("owner control subjects map uniformly to Root while extensions stay bounded
             { control: { instances: ["disable", "enable"] }, remote: ["box-b"] },
             ["disable", "enable"],
         ],
-    ] as const)
+    ] as const) {
         assert.deepEqual(resolveInstanceControlPermissions(sec as never), [...exp]);
+    }
     for (const [c, p, exp] of [
         [["box-b"], ["box-b"], true],
         [["*"], ["box-b"], false],
         [["box-b", "box-c"], ["box-b"], false],
-    ] as const)
+    ] as const) {
         assert.equal(isRemoteAclSubsetOf(c, p), exp);
+    }
     core.dispose();
 });
 
@@ -419,15 +513,14 @@ test("shared ObjectCore drives CodeService, ModelCommandBroker, and stable Lark 
     t.after(() => objectCore.dispose());
     mountTestInstancesControl(objectCore);
 
-    const cfg = createDefaultControlConfig();
-    cfg.instances.push(
-        normalizeConfigInstanceDraft({
+    const cfg = makeCfg(
+        {
             id: UUID_A,
             name: "entry-box",
             provider: "local",
             security: { control: { instances: ["create", "disable"] }, remote: ["peer-a"] },
-        }),
-        normalizeConfigInstanceDraft({ id: UUID_B, name: "peer-a", provider: "local" }),
+        },
+        { id: UUID_B, name: "peer-a", provider: "local" },
     );
     const ctxRecord = await ctxRegistry.create({
         autoRemote: true,
@@ -460,16 +553,13 @@ test("shared ObjectCore drives CodeService, ModelCommandBroker, and stable Lark 
         name: "entry-box",
         remoteAcl: ["peer-a"],
     });
-    const instances = new InstanceRegistry([entry.instance]),
-        contextsApi = {
-            environment: {
-                attachRemoteEnvironment: async () => ({
-                    instance: "peer-a",
-                    workspace: "/ws-peer",
-                }),
-            },
-            registry: ctxRegistry,
-        } as never;
+    const instances = new InstanceRegistry([entry.instance]);
+    const contextsApi = {
+        environment: {
+            attachRemoteEnvironment: async () => ({ instance: "peer-a", workspace: "/ws-peer" }),
+        },
+        registry: ctxRegistry,
+    } as never;
     const nativeProvider = createControlCodeObjectProvider({
         config: () => cfg,
         contexts: contextsApi,
@@ -484,42 +574,29 @@ test("shared ObjectCore drives CodeService, ModelCommandBroker, and stable Lark 
         instances,
         providers: [nativeProvider],
     });
-    const brokerEp = bindRunningToolCall(t, "entry-box", {
+    mountBroker(t, {
         callId: "call-broker",
-        ctxId: ctxRecord.ctxId,
-        source: "mcp",
-        status: "running",
-        toolName: "bash_run",
-        workspace: "/ws-entry",
-    });
-    const broker = new ModelCommandBroker({
-        changes: { onChange: () => () => {} },
-        commands: {
-            async command(_id: string, argv: readonly string[]) {
-                actions.push(`broker:${argv.join(" ")}`);
-                return 0;
-            },
-            list: () => [{ extensionId: "instance", id: "instance" }],
-        } as never,
-        configuredInstances: () => cfg.instances,
+        cfg,
         contexts: contextsApi,
-        endpoint: brokerEp,
+        ctxId: ctxRecord.ctxId,
+        entry,
+        host: "entry-box",
         instances,
         objectCore,
+        onCommand: (_id, argv) => {
+            actions.push(`broker:${argv.join(" ")}`);
+            return 0;
+        },
     });
-    t.after(() => broker.close());
 
-    const principal = {
-        audience: "model" as const,
+    const principal = makeCodePrincipal("entry-box", {
         autoRemote: true,
         ctxId: ctxRecord.ctxId,
-        instance: "entry-box",
-        localOwner: false,
         requestId: "req-shared",
         workspace: "/ws-entry",
-    };
-    const cfgBefore = code.larkGrammar(),
-        dtsBefore = code.describe({ target: "instance" }, principal).dts;
+    });
+    const cfgBefore = code.larkGrammar();
+    const dtsBefore = code.describe({ target: "instance" }, principal).dts;
     assert.ok(
         /\bcreate\b/u.test(dtsBefore) &&
             /\bdisable\b/u.test(dtsBefore) &&
@@ -566,7 +643,7 @@ test("shared ObjectCore drives CodeService, ModelCommandBroker, and stable Lark 
                     provider: "local",
                     security: { control: { instances: [] }, remote: ["peer-a"] },
                 },
-                { ...principal, parentCallId: "u-cre", signal: new AbortController().signal },
+                { ...principal, parentCallId: "u-cre", signal: sig() },
             ),
         hasCode(controlErrorCodes.ownerAccessDenied),
     );
@@ -609,8 +686,8 @@ test("HandleSession + TargetRouting + ContextRegistry revokes open remote handle
         assert.equal(auto.getPingCount(), tc.expectedPings);
     }
 
-    const man = await setupHandleRevalHarness(t, false),
-        openExpr = `const h = await devshell.instance({ handle: ${JSON.stringify(man.refBHandle)} }).session("default");`;
+    const man = await setupHandleRevalHarness(t, false);
+    const openExpr = `const h = await devshell.instance({ handle: ${JSON.stringify(man.refBHandle)} }).session("default");`;
     assert.deepEqual(
         (
             await man.code.eval(
@@ -718,10 +795,10 @@ test("ToolCallRegistryState + installCodeTools materializes stateless-ctx, keeps
         },
     };
     const unbind = toolRegistry.bind({ changes, instances: instanceRegistry });
-    const mountedWorkers = new Map<string, string>();
-    const workerDisposers: (() => void)[] = [];
+    const mountedWorkers = new Map<string, string>(),
+        workerDisposers: (() => void)[] = [];
     const syncWorkers = () => {
-        for (const dispose of workerDisposers.splice(0)) dispose();
+        for (const d of workerDisposers.splice(0)) d();
         const synced = syncWorkerCapabilities({
             endpoint,
             instances: [{ id: UUID_A, name: "solo-entry" }],
@@ -763,8 +840,8 @@ test("ToolCallRegistryState + installCodeTools materializes stateless-ctx, keeps
         assert.match(code.larkGrammar(), /"sample"/u);
         dynamicReg.dispose();
         assert.doesNotMatch(code.larkGrammar(), /"sample"/u);
-        const cfgBefore = code.larkGrammar(),
-            statelessId = statelessContextIdForInstance(UUID_A);
+        const cfgBefore = code.larkGrammar();
+        const statelessId = statelessContextIdForInstance(UUID_A);
         assert.match(cfgBefore, /"file"/u);
         assert.equal(objectCore.registry.getContext(statelessId), undefined);
         assert.ok(
@@ -797,7 +874,7 @@ test("ToolCallRegistryState + installCodeTools materializes stateless-ctx, keeps
     } finally {
         stopInstSync();
         stopWorkerSync();
-        for (const dispose of workerDisposers.splice(0)) dispose();
+        for (const d of workerDisposers.splice(0)) d();
         uninstall();
         unbind();
         endpoint.close();
@@ -806,29 +883,13 @@ test("ToolCallRegistryState + installCodeTools materializes stateless-ctx, keeps
 });
 
 test("delegated create rejects array-wildcard, whitespace-padded, and malformed security.control.instances across Code Mode, CLI Broker, and Sandbox", async (t) => {
-    const endpoint = bindRunningToolCall(t, "entry-guard", {
-        callId: "call-guard",
-        ctxId: "ctx-guard",
-        source: "mcp",
-        status: "running",
-        toolName: "bash_run",
-        workspace: "/ws-entry",
+    const cfg = makeCfg({
+        id: UUID_A,
+        name: "entry-guard",
+        provider: "local",
+        security: { remote: ["*"] },
     });
-    const cfg = createDefaultControlConfig(),
-        created: string[] = [];
-    cfg.instances.push(
-        normalizeConfigInstanceDraft({
-            id: UUID_A,
-            name: "entry-guard",
-            provider: "local",
-            security: { remote: ["*"] },
-        }),
-    );
-    const provider = createControlCodeObjectProvider({
-        config: () => cfg,
-        endpoint,
-        instances: new InstanceRegistry([]),
-    });
+    const created: string[] = [];
     const entry = createBrokerInstance({
         controlInstances: ["create"],
         id: UUID_A,
@@ -837,50 +898,42 @@ test("delegated create rejects array-wildcard, whitespace-padded, and malformed 
         name: "entry-guard",
         remoteAcl: ["*"],
     });
-    const broker = new ModelCommandBroker({
-        changes: { onChange: () => () => {} },
-        commands: {
-            async command() {
-                created.push("broker");
-                return { kind: "text", text: "ok" };
-            },
-            list: () => [{ extensionId: "instance", id: "instance" }],
-        } as never,
-        configuredInstances: () => cfg.instances,
-        contexts: {
-            environment: {} as never,
-            registry: {
-                getEntryInstance: () => "entry-guard",
-                validateForInstance: async () => ({
-                    environments: [{ instance: "entry-guard", workspace: "/ws-entry" }],
-                }),
-            },
-        } as never,
-        endpoint,
-        instances: new InstanceRegistry([entry.instance]),
+    const { endpoint } = mountBroker(t, {
+        callId: "call-guard",
+        cfg,
+        ctxId: "ctx-guard",
+        entry,
+        host: "entry-guard",
+        onCommand: () => {
+            created.push("broker");
+            return { kind: "text", text: "ok" };
+        },
     });
-    t.after(() => broker.close());
+    const provider = createControlCodeObjectProvider({
+        config: () => cfg,
+        endpoint,
+        instances: new InstanceRegistry([]),
+    });
     const makeDisp = (ci: readonly string[]) =>
-        new SandboxCapabilityDispatcher({
-            instanceManage: {
-                create: async () => {
-                    created.push("sandbox");
-                    return { ok: true };
+        makeSandboxDisp(
+            { entryInstance: "entry-guard", instance: "entry-guard", localOwner: false },
+            {
+                instanceManage: {
+                    create: async () => {
+                        created.push("sandbox");
+                        return { ok: true };
+                    },
+                    createSchema: async () => ({}),
+                    delete: async () => {},
+                    disable: async () => {},
+                    enable: async () => {},
+                    start: async () => ({}),
+                    stop: async () => {},
+                    validateCreate: async () => ({}),
                 },
-                createSchema: async () => ({}),
-                delete: async () => {},
-                disable: async () => {},
-                enable: async () => {},
-                start: async () => ({}),
-                stop: async () => {},
-                validateCreate: async () => ({}),
-            } as never,
-            resolveInstancePolicy: () => ({ controlInstances: [...ci], remoteAcl: ["*"] }),
-            resolveInvocationToken: () => ({
-                aborted: false,
-                scope: { entryInstance: "entry-guard", instance: "entry-guard", localOwner: false },
-            }),
-        } as never);
+            },
+            () => ({ controlInstances: [...ci], remoteAcl: ["*"] }),
+        );
     const bypassDrafts: Array<Record<string, unknown>> = [
         { name: "e1", provider: "local", security: { control: { instances: ["*"] } } },
         { name: "e2", provider: "local", security: { control: { instances: ["create", "*"] } } },
@@ -889,8 +942,8 @@ test("delegated create rejects array-wildcard, whitespace-padded, and malformed 
         { name: "e5", provider: "local", security: { control: { instances: 123 } } },
         { name: "e6", provider: "local", security: { remote: " * " } },
     ];
-    const fullAdminPolicy = ["create", "delete", "disable", "enable", "rename", "update"] as const,
-        rejectRe = /security\.control\.instances|must be|cannot exceed|whitespace/iu;
+    const fullAdminPolicy = ["create", "delete", "disable", "enable", "rename", "update"] as const;
+    const rejectRe = /security\.control\.instances|must be|cannot exceed|whitespace/iu;
     for (const fullAdmin of [false, true]) {
         const tag = fullAdmin ? "full" : "min";
         cfg.instances[0] = normalizeConfigInstanceDraft({
@@ -906,16 +959,15 @@ test("delegated create rejects array-wildcard, whitespace-padded, and malformed 
             await assert.rejects(
                 () =>
                     provider.invoke("instance", "create", draft as never, {
-                        audience: "model",
-                        autoRemote: true,
-                        ctxId: "ctx-guard",
-                        entryInstance: "entry-guard",
-                        instance: "entry-guard",
-                        localOwner: false,
+                        ...makeCodePrincipal("entry-guard", {
+                            autoRemote: true,
+                            ctxId: "ctx-guard",
+                            entryInstance: "entry-guard",
+                            requestId: `r-${tag}-${idx}`,
+                            workspace: "/ws-entry",
+                        }),
                         parentCallId: `c-${tag}-${idx}`,
-                        requestId: `r-${tag}-${idx}`,
-                        signal: new AbortController().signal,
-                        workspace: "/ws-entry",
+                        signal: sig(),
                     }),
                 rejectRe,
             );
@@ -941,7 +993,7 @@ test("delegated create rejects array-wildcard, whitespace-padded, and malformed 
                         `cap-${tag}-${idx}`,
                         "instanceManage.create",
                         { draft: draft as never },
-                        new AbortController().signal,
+                        sig(),
                         "tok",
                     ),
                 rejectRe,
@@ -952,8 +1004,8 @@ test("delegated create rejects array-wildcard, whitespace-padded, and malformed 
 });
 
 test("unattached mask syncs into ObjectCore, discarded ctx fails closed, TargetRouting & Broker enforce immutable entry, and sync handles UUID swap", async (t) => {
-    const endpoint = new Endpoint({ host: "sync-control" }),
-        core = createObjectCore();
+    const endpoint = new Endpoint({ host: "sync-control" });
+    const core = createObjectCore();
     t.after(() => {
         endpoint.close();
         core.dispose();
@@ -998,15 +1050,12 @@ test("unattached mask syncs into ObjectCore, discarded ctx fails closed, TargetR
 
     await ctxReg.discard(ctxRecord.ctxId);
     assert.equal(core.registry.getContext(ctxRecord.ctxId), undefined);
-    const cfg = createDefaultControlConfig();
-    cfg.instances.push(
-        normalizeConfigInstanceDraft({
-            id: UUID_A,
-            name: "box-a",
-            provider: "local",
-            security: { control: { instances: ["create"] }, remote: ["box-b", "box-c"] },
-        }),
-    );
+    const cfg = makeCfg({
+        id: UUID_A,
+        name: "box-a",
+        provider: "local",
+        security: { control: { instances: ["create"] }, remote: ["box-b", "box-c"] },
+    });
     const nativeProv = createControlCodeObjectProvider({
         config: () => cfg,
         endpoint,
@@ -1024,50 +1073,39 @@ test("unattached mask syncs into ObjectCore, discarded ctx fails closed, TargetR
                     security: { control: { instances: [] }, remote: ["box-b"] },
                 },
                 {
-                    audience: "model",
-                    autoRemote: true,
-                    ctxId: ctxRecord.ctxId,
-                    entryInstance: "box-a",
-                    instance: "box-a",
-                    localOwner: false,
+                    ...makeCodePrincipal("box-a", {
+                        autoRemote: true,
+                        ctxId: ctxRecord.ctxId,
+                        entryInstance: "box-a",
+                        requestId: "rd",
+                    }),
                     parentCallId: "dc",
-                    requestId: "rd",
-                    signal: new AbortController().signal,
-                    workspace: "/ws-a",
+                    signal: sig(),
                 },
             ),
         hasCode(controlErrorCodes.ownerAccessDenied),
     );
 
-    const cfgTR = createDefaultControlConfig();
-    cfgTR.instances.push(
-        normalizeConfigInstanceDraft({
-            enabled: false,
-            name: "disabled-entry",
-            provider: "local",
-            security: { remote: ["*"] },
-        }),
-        normalizeConfigInstanceDraft({
+    const cfgTR = makeCfg(
+        { enabled: false, name: "disabled-entry", provider: "local", security: { remote: ["*"] } },
+        {
             enabled: true,
             name: "running-entry",
             provider: "local",
             security: { remote: ["peer-a"] },
-        }),
+        },
     );
     const resolver = createCodeTargetRouting({
         config: () => cfgTR,
-        instances: new InstanceRegistry([
-            {
-                config: { mcpEnabled: true, name: "running-entry", remoteAcl: ["peer-a"] },
-            } as unknown as Instance,
-        ]),
+        instances: new InstanceRegistry([mockInst("running-entry", ["peer-a"])]),
     });
     assert.deepEqual(resolver.entryRemoteAcl("running-entry"), ["peer-a"]);
-    for (const absent of ["disabled-entry", "deleted-entry"])
+    for (const absent of ["disabled-entry", "deleted-entry"]) {
         assert.deepEqual(
             [resolver.entryRemoteAcl(absent), resolver.isRemoteAllowed(absent, "peer-a")],
             [[], false],
         );
+    }
 
     const ctx2 = await ctxReg.create({
         autoRemote: true,
@@ -1081,14 +1119,6 @@ test("unattached mask syncs into ObjectCore, discarded ctx fails closed, TargetR
     });
     await ctxReg.detachEnvironment(ctx2.ctxId, "box-a");
     assert.equal(ctxReg.getEntryInstance(ctx2.ctxId), "box-a");
-    const epB = bindRunningToolCall(t, "box-b", {
-        callId: "call-d",
-        ctxId: ctx2.ctxId,
-        source: "mcp",
-        status: "running",
-        toolName: "bash_run",
-        workspace: "/ws-b",
-    });
     const seenEntries: Array<string | undefined> = [];
     const boxA = createBrokerInstance({
         controlInstances: [],
@@ -1105,28 +1135,20 @@ test("unattached mask syncs into ObjectCore, discarded ctx fails closed, TargetR
         remoteAcl: ["*"],
     });
     let activeInsts: Instance[] = [boxA.instance, boxB.instance];
-    const broker = new ModelCommandBroker({
-        changes: { onChange: () => () => {} },
-        commands: {
-            async command(_id: string, _argv: readonly string[], inv: { entryInstance?: string }) {
-                seenEntries.push(inv.entryInstance);
-                return { kind: "text", text: "ok" };
-            },
-            list: () => [{ extensionId: "instance", id: "instance" }],
-        } as never,
-        contexts: { environment: {} as never, registry: ctxReg } as never,
-        endpoint: epB,
+    mountBroker(t, {
+        callId: "call-d",
+        contexts: { environment: {} as never, registry: ctxReg },
+        ctxId: ctx2.ctxId,
+        entry: boxB,
+        host: "box-b",
         instances: { list: () => activeInsts },
+        onCommand: (_id, _argv, inv) => {
+            seenEntries.push(inv.entryInstance);
+        },
+        workspace: "/ws-b",
     });
-    const brokerMissing = new ModelCommandBroker({
-        changes: { onChange: () => () => {} },
-        commands: {
-            async command() {
-                seenEntries.push("NO");
-                return { kind: "text", text: "ok" };
-            },
-            list: () => [{ extensionId: "instance", id: "instance" }],
-        } as never,
+    mountBroker(t, {
+        callId: "call-d",
         contexts: {
             environment: {} as never,
             registry: {
@@ -1135,13 +1157,15 @@ test("unattached mask syncs into ObjectCore, discarded ctx fails closed, TargetR
                     environments: [{ instance: "box-b", workspace: "/ws-b" }],
                 }),
             },
-        } as never,
-        endpoint: epB,
+        },
+        ctxId: ctx2.ctxId,
+        entry: boxB,
+        host: "box-b",
         instances: { list: () => [boxB.instance] },
-    });
-    t.after(() => {
-        broker.close();
-        brokerMissing.close();
+        onCommand: () => {
+            seenEntries.push("NO");
+        },
+        workspace: "/ws-b",
     });
     const runB = (argv: readonly string[], sessionId: string, idx = 0) =>
         boxB.run(
@@ -1159,26 +1183,21 @@ test("unattached mask syncs into ObjectCore, discarded ctx fails closed, TargetR
     assert.equal((await runB(["instance", "list"], "s4", 1))?.exitCode, 1);
     assert.deepEqual(seenEntries, ["box-a"]);
 
-    const live = new Set<string>(["box-a"]),
-        statusOf = (i: { enabled: boolean; name: string }) =>
-            !i.enabled ? "disabled" : live.has(i.name) ? "active" : "stopped";
+    const live = new Set<string>(["box-a"]);
+    const statusOf = (i: { enabled: boolean; name: string }) =>
+        !i.enabled ? "disabled" : live.has(i.name) ? "active" : "stopped";
     syncTestInstances(
         core,
-        [
-            normalizeConfigInstanceDraft({
-                enabled: true,
-                id: UUID_A,
-                name: "box-a",
-                provider: "local",
-            }),
-            normalizeConfigInstanceDraft({
+        makeCfg(
+            { enabled: true, id: UUID_A, name: "box-a", provider: "local" },
+            {
                 enabled: true,
                 id: UUID_B,
                 name: "box-b",
                 provider: "ssh",
                 ssh: { command: "ssh box-b" },
-            }),
-        ],
+            },
+        ).instances,
         statusOf,
     );
     assert.deepEqual(
@@ -1190,21 +1209,16 @@ test("unattached mask syncs into ObjectCore, discarded ctx fails closed, TargetR
     );
     syncTestInstances(
         core,
-        [
-            normalizeConfigInstanceDraft({
-                enabled: true,
-                id: UUID_B_NEW,
-                name: "box-a",
-                provider: "local",
-            }),
-            normalizeConfigInstanceDraft({
+        makeCfg(
+            { enabled: true, id: UUID_B_NEW, name: "box-a", provider: "local" },
+            {
                 enabled: false,
                 id: UUID_B,
                 name: "box-b",
                 provider: "ssh",
                 ssh: { command: "ssh box-b" },
-            }),
-        ],
+            },
+        ).instances,
         statusOf,
     );
     assert.deepEqual(
@@ -1219,24 +1233,18 @@ test("unattached mask syncs into ObjectCore, discarded ctx fails closed, TargetR
 });
 
 test("per-instance [extensions.<id>] hot-disable via capability.objects keeps Lark CFG byte-stable, hides from Model Code/CLI, invalidates handles, and retains Owner maintenance facet", async (t) => {
-    const core = createObjectCore(),
-        cfg = createDefaultControlConfig();
+    const core = createObjectCore();
     t.after(() => core.dispose());
     mountTestInstancesControl(core);
-    cfg.instances.push(
-        normalizeConfigInstanceDraft({
-            enabled: true,
-            id: UUID_A,
-            name: "box-a",
-            provider: "local",
-            security: { remote: [] },
-        }),
-    );
+    const cfg = makeCfg({
+        enabled: true,
+        id: UUID_A,
+        name: "box-a",
+        provider: "local",
+        security: { remote: [] },
+    });
     const artifactCap = defineCapabilityObject({
         id: "artifact",
-        requiresWorkspace: false,
-        scopeLevel: "instance",
-        summary: "Artifact capability",
         methods: [
             { mutating: true, name: "share", summary: "Create share.", visibility: "caller" },
             {
@@ -1254,6 +1262,9 @@ test("per-instance [extensions.<id>] hot-disable via capability.objects keeps La
                 visibility: "caller",
             },
         ],
+        requiresWorkspace: false,
+        scopeLevel: "instance",
+        summary: "Artifact capability",
     });
     const syncAll = () => {
         syncTestInstances(core, cfg.instances);
@@ -1267,36 +1278,27 @@ test("per-instance [extensions.<id>] hot-disable via capability.objects keeps La
     };
     syncAll();
     core.registry.upsertContext({ ctxId: "ctx-ext-toggle", entryInstanceId: UUID_A });
-    core.dispatcher.registerHandler("artifact", (h, method) => ({
-        maintenance: h.disabledMaintenanceFacet === true,
-        method,
-    }));
-
     const calls: string[] = [];
     core.dispatcher.registerHandler("artifact", (h, method) => {
         calls.push(method);
         return { maintenance: h.disabledMaintenanceFacet === true, method, ok: true };
     });
     const extProvider = createObjectCoreCapabilityProvider(core);
-    const code = new CodeService({ providers: [extProvider] }),
-        modelObj = modelInContext("ctx-ext-toggle", UUID_A, "box-a");
-    const modelCodeP = {
-        audience: "model" as const,
+    const code = new CodeService({ providers: [extProvider] });
+    const modelObj = modelInContext("ctx-ext-toggle", UUID_A, "box-a");
+    const modelCodeP = makeCodePrincipal("box-a", {
         ctxId: "ctx-ext-toggle",
-        instance: "box-a",
-        localOwner: false,
         requestId: "req-m",
         workspace: "/ws",
-    };
-    const ownerCodeP = {
-        audience: "native" as const,
-        instance: "box-a",
+    });
+    const ownerCodeP = makeCodePrincipal("box-a", {
+        audience: "native",
         localOwner: true,
         requestId: "req-o",
         workspace: "/ws",
-    };
-    const cfgBefore = code.larkGrammar(),
-        oldModelHandle = core.dispatcher.resolve(modelObj, "/instances/box-a/artifact");
+    });
+    const cfgBefore = code.larkGrammar();
+    const oldModelHandle = core.dispatcher.resolve(modelObj, "/instances/box-a/artifact");
     assert.deepEqual(code.describe({ instance: "box-a" }, modelCodeP).namespaces, ["artifact"]);
 
     cfg.instances[0] = normalizeConfigInstanceDraft({
@@ -1320,7 +1322,7 @@ test("per-instance [extensions.<id>] hot-disable via capability.objects keeps La
                 "artifact",
                 "share",
                 {},
-                { ...modelCodeP, parentCallId: "m-dis", signal: new AbortController().signal },
+                { ...modelCodeP, parentCallId: "m-dis", signal: sig() },
             ),
         NOT_FOUND,
     );
@@ -1340,9 +1342,13 @@ test("per-instance [extensions.<id>] hot-disable via capability.objects keeps La
             "artifact",
             "revoke",
             {},
-            { ...ownerCodeP, parentCallId: "o-maint", signal: new AbortController().signal },
+            { ...ownerCodeP, parentCallId: "o-maint", signal: sig() },
         ),
-        { maintenance: true, method: "revoke", ok: true },
+        {
+            maintenance: true,
+            method: "revoke",
+            ok: true,
+        },
     );
     await assert.rejects(
         () =>
@@ -1350,48 +1356,30 @@ test("per-instance [extensions.<id>] hot-disable via capability.objects keeps La
                 "artifact",
                 "share",
                 {},
-                { ...ownerCodeP, parentCallId: "o-deny", signal: new AbortController().signal },
+                { ...ownerCodeP, parentCallId: "o-deny", signal: sig() },
             ),
         DENIED,
     );
 
-    const brokerEp = bindRunningToolCall(t, "box-a", {
-        callId: "call-t",
-        ctxId: "ctx-ext-toggle",
-        source: "mcp",
-        status: "running",
-        toolName: "bash_run",
-        workspace: "/ws",
-    });
     const boxA = createBrokerInstance({
         disabledExtensions: ["artifact"],
         mcpEnabled: true,
         name: "box-a",
         remoteAcl: [],
     });
-    const broker = new ModelCommandBroker({
-        changes: { onChange: () => () => {} },
-        commands: {
-            async command() {
-                calls.push("broker:artifact");
-                return { kind: "text", text: "ok" };
-            },
-            list: () => [{ extensionId: "artifact", id: "artifact" }],
-        } as never,
-        configuredInstances: () => cfg.instances,
-        contexts: {
-            environment: {} as never,
-            registry: {
-                getEntryInstance: () => "box-a",
-                validateForInstance: async () => ({
-                    environments: [{ instance: "box-a", workspace: "/ws" }],
-                }),
-            },
-        } as never,
-        endpoint: brokerEp,
+    mountBroker(t, {
+        callId: "call-t",
+        cfg,
+        commandId: "artifact",
+        ctxId: "ctx-ext-toggle",
+        entry: boxA,
+        host: "box-a",
         instances: { list: () => [boxA.instance] },
+        onCommand: () => {
+            calls.push("broker:artifact");
+        },
+        workspace: "/ws",
     });
-    t.after(() => broker.close());
     assert.equal(
         (
             await boxA.run({
@@ -1408,17 +1396,16 @@ test("per-instance [extensions.<id>] hot-disable via capability.objects keeps La
 });
 
 test("stateless context cannot invoke context-scoped secret methods and CapabilityDispatcher treats stateless-* as stateless", async () => {
-    const { syncCapabilityObjectHandlers } =
-        await import("../../../src/extension/api/point/capability/Guard.ts");
     const core = createObjectCore();
+    const methods = [
+        { name: "scan", visibility: "caller" as const },
+        { mutating: true, name: "set", visibility: "context" as const },
+        { name: "list", visibility: "context" as const },
+    ];
     core.registry.registerDefinition({
         id: "secret",
         kind: "capability",
-        methods: [
-            { name: "scan", visibility: "caller" },
-            { mutating: true, name: "set", visibility: "context" },
-            { name: "list", visibility: "context" },
-        ],
+        methods,
         scope: "instance",
     });
     const inst = core.registry.upsertInstance({
@@ -1436,6 +1423,7 @@ test("stateless context cannot invoke context-scoped secret methods and Capabili
         status: "active",
     });
     const observedCtxIds: Array<string | undefined> = [];
+    const decl = { id: "secret", irVersion: 1, methods };
     syncCapabilityObjectHandlers({
         dispatcher: core.dispatcher,
         extensions: {
@@ -1450,29 +1438,13 @@ test("stateless context cannot invoke context-scoped secret methods and Capabili
                                 return { ok: true };
                             },
                         },
-                        declaration: {
-                            id: "secret",
-                            irVersion: 1,
-                            methods: [
-                                { name: "scan", visibility: "caller" },
-                                { mutating: true, name: "set", visibility: "context" },
-                                { name: "list", visibility: "context" },
-                            ],
-                        },
+                        declaration: decl,
                         extensionId: "secret",
                     },
                 }) as never,
             listDeclarations: () => [
                 {
-                    declaration: {
-                        id: "secret",
-                        irVersion: 1,
-                        methods: [
-                            { name: "scan", visibility: "caller" },
-                            { mutating: true, name: "set", visibility: "context" },
-                            { name: "list", visibility: "context" },
-                        ],
-                    },
+                    declaration: decl,
                     extensionId: "secret",
                     id: "secret",
                     pointId: "capability.objects",
@@ -1496,7 +1468,6 @@ test("stateless context cannot invoke context-scoped secret methods and Capabili
             stateless: true,
         },
     };
-    // Context-scoped secret methods are blocked in stateless mode
     const listExplain = core.dispatcher.explain(
         statelessPrincipal,
         "/instances/box-a/secret",
@@ -1505,45 +1476,31 @@ test("stateless context cannot invoke context-scoped secret methods and Capabili
     assert.equal(listExplain.allowed, false);
     assert.equal(listExplain.layer, "visibility");
     assert.match(listExplain.reason, /stateful Context/u);
-    await assert.rejects(
-        () => core.dispatcher.invoke(statelessPrincipal, "/instances/box-a/secret", "list", {}),
-        NOT_FOUND,
-    );
-    await assert.rejects(
-        () => core.dispatcher.invoke(statelessPrincipal, "/instances/box-a/secret", "set", {}),
-        NOT_FOUND,
-    );
-    // Caller-scoped scan works and Guard does NOT leak synthetic stateless-* ctxId
+    for (const m of ["list", "set"]) {
+        await assert.rejects(
+            () => core.dispatcher.invoke(statelessPrincipal, "/instances/box-a/secret", m, {}),
+            NOT_FOUND,
+        );
+    }
     await core.dispatcher.invoke(statelessPrincipal, "/instances/box-a/secret", "scan", {});
     assert.deepEqual(observedCtxIds, [undefined]);
 
-    // CapabilityDispatcher treats stateless-<uuid> ctxId as stateless for artifact isolation
     let createdWithContextId: string | undefined;
-    const sandboxDispatcher = new SandboxCapabilityDispatcher({
-        artifacts: {
-            createShare: async (
-                _input: unknown,
-                meta?: { readonly createdByContextId?: string },
-            ) => {
-                createdWithContextId = meta?.createdByContextId;
-                return { shareId: "s1" };
+    const sandboxDispatcher = makeSandboxDisp(
+        { ctxId: "stateless-forged", entryInstance: "box-a", instance: "box-a", localOwner: false },
+        {
+            artifacts: {
+                createShare: async (
+                    _i: unknown,
+                    meta?: { readonly createdByContextId?: string },
+                ) => {
+                    createdWithContextId = meta?.createdByContextId;
+                    return { shareId: "s1" };
+                },
             },
-        } as never,
-        resolveInstancePolicy: () => ({
-            controlInstances: [],
-            instanceId: UUID_A,
-            remoteAcl: [],
-        }),
-        resolveInvocationToken: () => ({
-            aborted: false,
-            scope: {
-                ctxId: "stateless-forged",
-                entryInstance: "box-a",
-                instance: "box-a",
-                localOwner: false,
-            },
-        }),
-    } as never);
+        },
+        () => ({ controlInstances: [], instanceId: UUID_A, remoteAcl: [] }),
+    );
     await sandboxDispatcher.dispatch(
         "share-stateless",
         "artifacts.createShare",
@@ -1551,36 +1508,31 @@ test("stateless context cannot invoke context-scoped secret methods and Capabili
             authorityInstance: "box-a",
             source: { instance: "box-a", path: "a.txt", workspace: "/ws" },
         },
-        new AbortController().signal,
+        sig(),
         "tok",
     );
     assert.equal(createdWithContextId, `stateless-${UUID_A.toLowerCase()}`);
 });
 
 test("delegated /instances.update enforces monotonic tightening and merges partial security patches", async () => {
-    const { createInstanceConfigControlObject } = await import("../../../src/instance/Route.ts");
     const core = createObjectCore();
-    const cfg = createDefaultControlConfig();
-    const entryCfg = normalizeConfigInstanceDraft({
-        extensions: { web: { enabled: false } },
-        id: UUID_A,
-        name: "entry-admin",
-        provider: "local",
-        security: { control: { instances: ["update"] }, remote: ["*"] },
-    });
-    const targetCfg = normalizeConfigInstanceDraft({
-        extensions: { artifact: { enabled: false } },
-        id: UUID_B,
-        mcp: { auth: "oauth2", oauth2: { resourceName: "target" } },
-        name: "target-box",
-        provider: "local",
-        security: {
-            control: { instances: ["update"] },
-            mode: "workspace",
-            remote: ["*"],
+    const cfg = makeCfg(
+        {
+            extensions: { web: { enabled: false } },
+            id: UUID_A,
+            name: "entry-admin",
+            provider: "local",
+            security: { control: { instances: ["update"] }, remote: ["*"] },
         },
-    });
-    cfg.instances.push(entryCfg, targetCfg);
+        {
+            extensions: { artifact: { enabled: false } },
+            id: UUID_B,
+            mcp: { auth: "oauth2", oauth2: { resourceName: "target" } },
+            name: "target-box",
+            provider: "local",
+            security: { control: { instances: ["update"] }, mode: "workspace", remote: ["*"] },
+        },
+    );
     const entryObj = core.registry.upsertInstance({
         controlMounts: { instances: ["update"] },
         enabled: true,
@@ -1598,10 +1550,7 @@ test("delegated /instances.update enforces monotonic tightening and merges parti
         remoteAcl: [],
         status: "active",
     });
-    const ctx = core.registry.upsertContext({
-        ctxId: "ctx-upd",
-        entryInstanceId: entryObj.id,
-    });
+    const ctx = core.registry.upsertContext({ ctxId: "ctx-upd", entryInstanceId: entryObj.id });
     const applied: unknown[] = [];
     const spec = createInstanceConfigControlObject({
         configuredInstances: () => cfg.instances,
@@ -1618,63 +1567,32 @@ test("delegated /instances.update enforces monotonic tightening and merges parti
     core.registry.upsertControlObject("/instances", spec.definition.id);
     core.dispatcher.registerHandler(spec.definition.id, spec.handler);
 
-    const principal: Principal = {
-        actor: {
-            entryInstanceId: entryObj.id,
-            entryInstanceName: entryObj.name,
-            kind: "mcp-client",
-            subjectId: "delegated-upd",
-        },
-        audience: "model",
-        effectiveSpace: {
-            ctxId: ctx.ctxId,
-            entryInstanceId: entryObj.id,
-            entryInstanceName: entryObj.name,
-            kind: "context",
-        },
-    };
+    const principal = modelInContext(ctx.ctxId, entryObj.id, entryObj.name);
     const update = (patch: Record<string, unknown>) =>
         core.dispatcher.invoke(principal, "/instances", "update", {
             instanceName: "target-box",
             patch: patch as never,
         });
 
-    // 1. Rejects patch.enabled without enable/disable permission
-    await assert.rejects(() => update({ enabled: false }), /disable.*permission/u);
-    await assert.rejects(() => update({ enabled: true }), /enable.*permission/u);
+    for (const [patch, re] of [
+        [{ enabled: false }, /disable.*permission/u],
+        [{ enabled: true }, /enable.*permission/u],
+        [{ security: { mode: "disabled" } }, /widen security\.mode/u],
+        [{ mcp: { auth: "none" } }, /weaken mcp\.auth/u],
+        [{ mcp: { auth: "token" } }, /weaken mcp\.auth/u],
+        [{ extensions: null }, /clear disabled extensions/u],
+        [{ extensions: { artifact: { enabled: true } } }, /enable disabled extension/u],
+        [{ extensions: { artifact: null } }, /clear disabled extension/u],
+        [{ extensions: { web: { enabled: true } } }, /enable disabled extension/u],
+        [{ security: { control: null } }, /cannot exceed/u],
+    ] as const) {
+        await assert.rejects(() => update(patch as Record<string, unknown>), re);
+    }
 
-    // 2. Rejects widening security.mode (workspace -> disabled)
-    await assert.rejects(() => update({ security: { mode: "disabled" } }), /widen security\.mode/u);
-
-    // 3. Rejects weakening mcp.auth (oauth2 -> none or token)
-    await assert.rejects(() => update({ mcp: { auth: "none" } }), /weaken mcp\.auth/u);
-    await assert.rejects(() => update({ mcp: { auth: "token" } }), /weaken mcp\.auth/u);
-
-    // 4. Rejects enabling or clearing disabled extensions (target or entry policy)
-    await assert.rejects(() => update({ extensions: null }), /clear disabled extensions/u);
-    await assert.rejects(
-        () => update({ extensions: { artifact: { enabled: true } } }),
-        /enable disabled extension/u,
-    );
-    await assert.rejects(
-        () => update({ extensions: { artifact: null } }),
-        /clear disabled extension/u,
-    );
-    await assert.rejects(
-        () => update({ extensions: { web: { enabled: true } } }),
-        /enable disabled extension/u,
-    );
-
-    // 5. Rejects clearing control to regain implicit ["create"] when remote=["*"]
-    await assert.rejects(() => update({ security: { control: null } }), /cannot exceed/u);
-
-    // 6. Accepts valid partial security update (merges target's existing control=["update"] with remote=["*"])
     await update({ security: { remote: ["*"] } });
-    // 7. Accepts valid tightening (disabling another extension, keeping workspace mode)
     await update({ extensions: { secret: { enabled: false } }, security: { mode: "workspace" } });
-    // 8. Accepts safe metadata fields (description, tags)
     await update({ description: "safe note", tags: ["team-a"] });
-    // 9. Rejects ALL privileged/host fields on delegated update via strict allowlist
+
     for (const badPatch of [
         { provider: "ssh" },
         { ssh: { command: "ssh evil" } },
@@ -1697,11 +1615,6 @@ test("delegated /instances.update enforces monotonic tightening and merges parti
 });
 
 test("delegated create allowlist blocks host RCE, security.mode/mcp.auth widening, disabled extensions, and in-process manage bypass", async () => {
-    const { runWithInstanceManageScope, validateDelegatedInstanceCreate } =
-        await import("../../../src/instance/Public.ts");
-    const { ExtensionInstanceManageCapabilityControl } =
-        await import("../../../src/extension/api/cap/instance/index.ts");
-
     const policy = {
         controlInstances: ["create" as const],
         disabledExtensions: ["browser"],
@@ -1710,8 +1623,6 @@ test("delegated create allowlist blocks host RCE, security.mode/mcp.auth widenin
         remoteAcl: ["box-b"],
         securityMode: "workspace" as const,
     };
-
-    // Valid delegated create draft (workspace mode, safe existingImage container)
     assert.equal(
         validateDelegatedInstanceCreate(
             {
@@ -1731,124 +1642,56 @@ test("delegated create allowlist blocks host RCE, security.mode/mcp.auth widenin
         undefined,
     );
 
-    // Rejects host RCE / privileged / escalation fields
+    const ws = (extra: Record<string, unknown>, provider = "local") => ({
+        name: "c",
+        provider,
+        security: { mode: "workspace" },
+        ...extra,
+    });
     for (const draft of [
-        { name: "c1", provider: "local" }, // omits security.mode when entry is workspace
+        { name: "c1", provider: "local" },
         { name: "c2", provider: "local", security: { mode: "disabled" } },
-        { name: "c3", provider: "ssh", security: { mode: "workspace" } },
-        {
-            name: "c4",
-            provider: "local",
-            security: { mode: "workspace" },
-            ssh: { command: "id" },
-        },
-        {
-            dockerBinary: "/tmp/pwn",
-            name: "c5",
-            provider: "docker",
-            security: { mode: "workspace" },
-        },
-        {
-            name: "c6",
-            podmanBinary: "/tmp/pwn",
-            provider: "podman",
-            security: { mode: "workspace" },
-        },
-        {
-            container: {
-                image: "alpine",
-                mode: "existingImage",
-                mounts: [{ mode: "rw", source: "/", target: "/host" }],
+        ws({}, "ssh"),
+        ws({ ssh: { command: "id" } }),
+        ws({ dockerBinary: "/tmp/pwn" }, "docker"),
+        ws({ podmanBinary: "/tmp/pwn" }, "podman"),
+        ws(
+            {
+                container: {
+                    image: "alpine",
+                    mode: "existingImage",
+                    mounts: [{ mode: "rw", source: "/", target: "/host" }],
+                },
             },
-            name: "c7",
-            provider: "docker",
-            security: { mode: "workspace" },
-        },
-        {
-            container: { image: "alpine", mode: "existingImage", user: "root" },
-            name: "c8",
-            provider: "docker",
-            security: { mode: "workspace" },
-        },
-        {
-            container: { build: { context: "/etc" }, mode: "dockerfile" },
-            name: "c9",
-            provider: "docker",
-            security: { mode: "workspace" },
-        },
-        {
-            container: { compose: { file: "/tmp/c.yml", service: "app" }, mode: "compose" },
-            name: "c10",
-            provider: "docker",
-            security: { mode: "workspace" },
-        },
-        {
-            alerts: { scripts: [{ command: ["sh", "-c", "id"], id: "x" }] },
-            name: "c11",
-            provider: "local",
-            security: { mode: "workspace" },
-        },
-        {
-            env: { PATH: "/tmp" },
-            name: "c12",
-            provider: "local",
-            security: { mode: "workspace" },
-        },
-        {
-            approvalPolicy: { mode: "disabled" },
-            name: "c13",
-            provider: "local",
-            security: { mode: "workspace" },
-        },
-        {
-            execution: { sandbox: undefined },
-            name: "c14",
-            provider: "local",
-            security: { mode: "workspace" },
-        },
-        {
-            mcp: { auth: "none" },
-            name: "c15",
-            provider: "local",
-            security: { mode: "workspace" },
-        },
-        {
-            mcp: { auth: "token", token: "secret" },
-            name: "c16",
-            provider: "local",
-            security: { mode: "workspace" },
-        },
-        {
-            extensions: { browser: { enabled: true } },
-            name: "c17",
-            provider: "local",
-            security: { mode: "workspace" },
-        },
-        {
-            name: "c18",
-            provider: "reverse",
-            security: { mode: "workspace" },
-        },
-        {
-            mcp: { auth: "oauth2", oauth2: { requiredScopes: [], resourceName: "child" } },
-            name: "c19",
-            provider: "local",
-            security: { mode: "workspace" },
-        },
+            "docker",
+        ),
+        ws({ container: { image: "alpine", mode: "existingImage", user: "root" } }, "docker"),
+        ws({ container: { build: { context: "/etc" }, mode: "dockerfile" } }, "docker"),
+        ws(
+            { container: { compose: { file: "/tmp/c.yml", service: "app" }, mode: "compose" } },
+            "docker",
+        ),
+        ws({ alerts: { scripts: [{ command: ["sh", "-c", "id"], id: "x" }] } }),
+        ws({ env: { PATH: "/tmp" } }),
+        ws({ approvalPolicy: { mode: "disabled" } }),
+        ws({ execution: { sandbox: undefined } }),
+        ws({ mcp: { auth: "none" } }),
+        ws({ mcp: { auth: "token", token: "secret" } }),
+        ws({ extensions: { browser: { enabled: true } } }),
+        ws({}, "reverse"),
+        ws({ mcp: { auth: "oauth2", oauth2: { requiredScopes: [], resourceName: "child" } } }),
     ]) {
         const v = validateDelegatedInstanceCreate(draft, "entry-box", policy);
         assert.ok(v !== undefined, `expected rejection for ${JSON.stringify(draft)}`);
         assert.equal(v.code, "ownerAccessDenied", `expected ownerAccessDenied for ${v.field}`);
     }
 
-    // In-process ExtensionInstanceManageCapabilityControl enforces ACL, fails closed without policy resolver,
-    // and inherits entry-disabled extensions into delegated create drafts
-    let called = 0;
-    let lastCreatedDraft: unknown;
-    const manage = new ExtensionInstanceManageCapabilityControl({
+    let called = 0,
+        lastCreatedDraft: unknown;
+    const baseManage = {
         allowed: true,
         create: {
-            createInstance: async (draft) => {
+            createInstance: async (draft: unknown) => {
                 called += 1;
                 lastCreatedDraft = draft;
                 return { enabled: true, name: "child-ok" };
@@ -1865,82 +1708,46 @@ test("delegated create allowlist blocks host RCE, security.mode/mcp.auth widenin
             enableInstance: async () => ({}),
         },
         extensionId: "instance",
-        isInstanceMasked: (_ctx, inst) => inst === "masked-box",
         process: () => ({}) as never,
+    };
+    const manage = new ExtensionInstanceManageCapabilityControl({
+        ...baseManage,
+        isInstanceMasked: (_ctx, inst) => inst === "masked-box",
         resolveInstancePolicy: (entry) => (entry === "entry-box" ? policy : undefined),
     });
+    const unconfiguredManage = new ExtensionInstanceManageCapabilityControl(baseManage);
+    const modelScope = {
+        ctxId: "ctx-1",
+        entryInstance: "entry-box",
+        instance: "entry-box",
+        localOwner: false,
+    };
 
-    // No active scope -> fails closed
     await assert.rejects(
         () => manage.create({ name: "child-ok" }),
         /active authorized invocation/u,
     );
-    // Model scope without delete perm -> rejected
     await assert.rejects(
-        () =>
-            runWithInstanceManageScope(
-                {
-                    ctxId: "ctx-1",
-                    entryInstance: "entry-box",
-                    instance: "entry-box",
-                    localOwner: false,
-                },
-                () => manage.delete("box-b"),
-            ),
+        () => runWithInstanceManageScope(modelScope, () => manage.delete("box-b")),
         /not mounted on entry-box/u,
     );
-    // Model scope with create perm but privileged draft -> rejected
     await assert.rejects(
         () =>
-            runWithInstanceManageScope(
-                {
-                    ctxId: "ctx-1",
-                    entryInstance: "entry-box",
-                    instance: "entry-box",
-                    localOwner: false,
-                },
-                () => manage.create({ name: "bad", provider: "local", ssh: { command: "id" } }),
+            runWithInstanceManageScope(modelScope, () =>
+                manage.create({ name: "bad", provider: "local", ssh: { command: "id" } }),
             ),
         /privileged field/u,
     );
-    // Missing resolveInstancePolicy fails closed for non-owner callers
-    const unconfiguredManage = new ExtensionInstanceManageCapabilityControl({
-        allowed: true,
-        create: {
-            createInstance: async () => ({ enabled: true, name: "x" }),
-            getSchema: () => ({}) as never,
-            validateDraft: () => ({}) as never,
-        },
-        editor: {
-            deleteInstance: async () => ({}),
-            disableInstance: async () => ({}),
-            enableInstance: async () => ({}),
-        },
-        extensionId: "instance",
-        process: () => ({}) as never,
-    });
     await assert.rejects(
-        () =>
-            runWithInstanceManageScope(
-                {
-                    ctxId: "ctx-1",
-                    entryInstance: "entry-box",
-                    instance: "entry-box",
-                    localOwner: false,
-                },
-                () => unconfiguredManage.delete("box-b"),
-            ),
+        () => runWithInstanceManageScope(modelScope, () => unconfiguredManage.delete("box-b")),
         /requires Owner authority or an instance policy resolver/u,
     );
-    // Model scope with compliant draft -> succeeds and inherits entry-disabled extension ("browser": { enabled: false })
-    await runWithInstanceManageScope(
-        { ctxId: "ctx-1", entryInstance: "entry-box", instance: "entry-box", localOwner: false },
-        () =>
-            manage.create({
-                name: "child-ok",
-                provider: "local",
-                security: { mode: "workspace", remote: ["box-b"] },
-            }),
+    await runWithInstanceManageScope(modelScope, () =>
+        manage.create({
+            name: "child-ok",
+            provider: "local",
+            security: { mode: "workspace", remote: ["box-b"] },
+        }),
     );
     assert.deepEqual((lastCreatedDraft as { extensions?: unknown })?.extensions, {
         browser: { enabled: false },
@@ -1949,37 +1756,34 @@ test("delegated create allowlist blocks host RCE, security.mode/mcp.auth widenin
 });
 
 test("CapabilityDispatcher locks bound artifact workspace and Broker validates flag-style instance create args", async (t) => {
-    const shareCalls: unknown[] = [];
-    const transferCalls: unknown[] = [];
-    const dispatcher = new SandboxCapabilityDispatcher({
-        artifacts: {
-            createShare: async (input: unknown) => {
-                shareCalls.push(input);
-                return { shareId: "s1" };
+    const shareCalls: unknown[] = [],
+        transferCalls: unknown[] = [];
+    const dispatcher = makeSandboxDisp(
+        {
+            ctxId: "ctx-ws-lock",
+            entryInstance: "box-a",
+            instance: "box-a",
+            localOwner: false,
+            workspace: "/ws/a",
+        },
+        {
+            artifacts: {
+                createShare: async (input: unknown) => {
+                    shareCalls.push(input);
+                    return { shareId: "s1" };
+                },
+                startTransfer: async (input: unknown) => {
+                    transferCalls.push(input);
+                    return { operation: "start", transfer: { transferId: "t1" } };
+                },
             },
-            startTransfer: async (input: unknown) => {
-                transferCalls.push(input);
-                return { operation: "start", transfer: { transferId: "t1" } };
-            },
-        } as never,
-        resolveInstancePolicy: (name: string) => ({
+        },
+        (name) => ({
             controlInstances: [],
             instanceId: name === "box-a" ? UUID_A : UUID_B,
             remoteAcl: ["*"],
         }),
-        resolveInvocationToken: () => ({
-            aborted: false,
-            scope: {
-                ctxId: "ctx-ws-lock",
-                entryInstance: "box-a",
-                instance: "box-a",
-                localOwner: false,
-                workspace: "/ws/a",
-            },
-        }),
-    } as never);
-
-    // Rejects overridden source.workspace on bound instance
+    );
     await assert.rejects(
         () =>
             dispatcher.dispatch(
@@ -1989,12 +1793,11 @@ test("CapabilityDispatcher locks bound artifact workspace and Broker validates f
                     authorityInstance: "box-a",
                     source: { instance: "box-a", path: "a.txt", workspace: "/etc" },
                 },
-                new AbortController().signal,
+                sig(),
                 "tok",
             ),
         /cannot override bound workspace/u,
     );
-    // Rejects overridden target.workspace on bound instance
     await assert.rejects(
         () =>
             dispatcher.dispatch(
@@ -2005,15 +1808,12 @@ test("CapabilityDispatcher locks bound artifact workspace and Broker validates f
                     source: { instance: "box-a", path: "a.txt", workspace: "/ws/a" },
                     target: { instance: "box-a", path: "b.txt", workspace: "/tmp" },
                 },
-                new AbortController().signal,
+                sig(),
                 "tok",
             ),
         /cannot override bound workspace/u,
     );
-    assert.equal(shareCalls.length, 0);
-    assert.equal(transferCalls.length, 0);
-
-    // Allows matching bound workspace and remote target workspace
+    assert.deepEqual([shareCalls.length, transferCalls.length], [0, 0]);
     await dispatcher.dispatch(
         "ws-xfer-ok",
         "artifacts.startTransfer",
@@ -2022,29 +1822,17 @@ test("CapabilityDispatcher locks bound artifact workspace and Broker validates f
             source: { instance: "box-a", path: "a.txt", workspace: "/ws/a/" },
             target: { instance: "box-b", path: "b.txt", workspace: "/ws/b" },
         },
-        new AbortController().signal,
+        sig(),
         "tok",
     );
     assert.equal(transferCalls.length, 1);
 
-    // Broker validates flag-style instance create arguments
-    const endpoint = bindRunningToolCall(t, "entry-flags", {
-        callId: "call-flags",
-        ctxId: "ctx-flags",
-        source: "mcp",
-        status: "running",
-        toolName: "bash_run",
-        workspace: "/ws-entry",
+    const cfg = makeCfg({
+        id: UUID_A,
+        name: "entry-flags",
+        provider: "local",
+        security: { control: { instances: ["create"] }, remote: ["box-b"] },
     });
-    const cfg = createDefaultControlConfig();
-    cfg.instances.push(
-        normalizeConfigInstanceDraft({
-            id: UUID_A,
-            name: "entry-flags",
-            provider: "local",
-            security: { control: { instances: ["create"] }, remote: ["box-b"] },
-        }),
-    );
     const entry = createBrokerInstance({
         controlInstances: ["create"],
         id: UUID_A,
@@ -2054,31 +1842,17 @@ test("CapabilityDispatcher locks bound artifact workspace and Broker validates f
         remoteAcl: ["box-b"],
     });
     let brokerCommandCalls = 0;
-    const broker = new ModelCommandBroker({
-        changes: { onChange: () => () => {} },
-        commands: {
-            async command() {
-                brokerCommandCalls += 1;
-                return { kind: "text", text: "ok" };
-            },
-            list: () => [{ extensionId: "instance", id: "instance" }],
-        } as never,
-        configuredInstances: () => cfg.instances,
-        contexts: {
-            environment: {} as never,
-            registry: {
-                getEntryInstance: () => "entry-flags",
-                validateForInstance: async () => ({
-                    environments: [{ instance: "entry-flags", workspace: "/ws-entry" }],
-                }),
-            },
-        } as never,
-        endpoint,
-        instances: new InstanceRegistry([entry.instance]),
+    mountBroker(t, {
+        callId: "call-flags",
+        cfg,
+        ctxId: "ctx-flags",
+        entry,
+        host: "entry-flags",
+        onCommand: () => {
+            brokerCommandCalls += 1;
+        },
     });
-    t.after(() => broker.close());
 
-    // Flag-style escalating --security is rejected
     for (const argv of [
         [
             "instance",
@@ -2098,115 +1872,95 @@ test("CapabilityDispatcher locks bound artifact workspace and Broker validates f
         ],
         ["instance", "create", "--name", "bad-sec", "--security", "not-json"],
     ]) {
-        const res = await entry.run(
-            {
-                argv,
-                ctxId: "ctx-flags",
-                parentCallId: "call-flags",
-                sessionId: `s-${argv[2]}`,
-                workspace: "/ws-entry",
-            },
-            0,
-            20,
+        assert.equal(
+            (
+                await entry.run(
+                    {
+                        argv,
+                        ctxId: "ctx-flags",
+                        parentCallId: "call-flags",
+                        sessionId: `s-${argv[2]}`,
+                        workspace: "/ws-entry",
+                    },
+                    0,
+                    20,
+                )
+            )?.exitCode,
+            1,
+            argv.join(" "),
         );
-        assert.equal(res?.exitCode, 1, `expected rejection for ${argv.join(" ")}`);
     }
     assert.equal(brokerCommandCalls, 0);
-
-    // Flag-style compliant --security is allowed
-    const allowed = await entry.run(
-        {
-            argv: [
-                "instance",
-                "create",
-                "--name",
-                "safe-box",
-                "--provider",
-                "local",
-                "--security",
-                JSON.stringify({ remote: ["box-b"] }),
-            ],
-            ctxId: "ctx-flags",
-            parentCallId: "call-flags",
-            sessionId: "s-safe",
-            workspace: "/ws-entry",
-        },
+    assert.equal(
+        (
+            await entry.run(
+                {
+                    argv: [
+                        "instance",
+                        "create",
+                        "--name",
+                        "safe-box",
+                        "--provider",
+                        "local",
+                        "--security",
+                        JSON.stringify({ remote: ["box-b"] }),
+                    ],
+                    ctxId: "ctx-flags",
+                    parentCallId: "call-flags",
+                    sessionId: "s-safe",
+                    workspace: "/ws-entry",
+                },
+                0,
+                20,
+            )
+        )?.exitCode,
         0,
-        20,
     );
-    assert.equal(allowed?.exitCode, 0);
     assert.equal(brokerCommandCalls, 1);
 });
 
 test("Commit 2 hardening: Broker admin arg parsing, TargetRouting workspace fail-closed, QuickJS bounded formatting, handleMethods audience, cap/object has+current, remote workspace isolation, toolcall rewrite pinning, and SecretService mask check", async (t) => {
-    const { QuickJsEngine } = await import("../../../src/object/sandbox/Engine.ts");
-    const { ExtensionObjectCapabilityControl } =
-        await import("../../../src/extension/api/cap/object/index.ts");
-    const { runWithInstanceManageScope } = await import("../../../src/instance/Public.ts");
-    const { ToolCallExtensionBinding } =
-        await import("../../../src/extension/api/point/toolcall/index.ts");
-    const { SecretService } = await import("../../../src/secret/Service.ts");
-    const { asInstanceName, createToolCallRuntime } = await import("@portable-devshell/shared");
-
-    // 1. QuickJS guest-side bounded formatting handles circular & deeply nested logs/errors without host crash
+    // 1. QuickJS guest-side bounded formatting
     const engine = new QuickJsEngine({ maxLogBytes: 512 });
+    const bridge = {
+        catalog: { audience: "model" as const, objects: [] },
+        help: () => "",
+        instanceObjects: () => [],
+        invoke: async () => undefined,
+        invokeHandle: async () => undefined,
+        openHandle: async () => "h1",
+        ready: async () => ({ ready: true }),
+    };
     const logRes = await engine.evaluate({
-        bridge: {
-            catalog: { audience: "model", objects: [] },
-            help: () => "",
-            instanceObjects: () => [],
-            invoke: async () => undefined,
-            invokeHandle: async () => undefined,
-            openHandle: async () => "h1",
-            ready: async () => ({ ready: true }),
-        },
-        source: `
-            const circ = { a: 1 };
-            circ.self = circ;
-            console.log("cyc", circ);
-            for (let i = 0; i < 100; i++) console.log("pad-" + i + "-" + "x".repeat(40));
-            return { ok: true };
-        `,
+        bridge,
+        source: `const circ = { a: 1 }; circ.self = circ; console.log("cyc", circ); for (let i = 0; i < 100; i++) console.log("pad-" + i + "-" + "x".repeat(40)); return { ok: true };`,
     });
     assert.equal(logRes.truncatedLogs, true);
     assert.match(logRes.logs[0]?.text ?? "", /\[Circular\]/u);
     await assert.rejects(
         () =>
-            engine.evaluate({
-                bridge: {
-                    catalog: { audience: "model", objects: [] },
-                    help: () => "",
-                    instanceObjects: () => [],
-                    invoke: async () => undefined,
-                    invokeHandle: async () => undefined,
-                    openHandle: async () => "h1",
-                    ready: async () => ({ ready: true }),
-                },
-                source: `const e = { tag: "boom" }; e.self = e; throw e;`,
-            }),
+            engine.evaluate({ bridge, source: `const e = { tag: "boom" }; e.self = e; throw e;` }),
         /\[Circular\]/u,
     );
 
     // 2. TargetRouting fails closed when security.mode="workspace" and attached workspace is undefined
-    const wsCfg = createDefaultControlConfig();
-    wsCfg.instances.push(
-        normalizeConfigInstanceDraft({
+    const wsCfg = makeCfg(
+        {
             id: UUID_A,
             name: "box-a",
             provider: "local",
             security: { mode: "workspace", remote: ["box-b"] },
-        }),
-        normalizeConfigInstanceDraft({
+        },
+        {
             id: UUID_B,
             name: "box-b",
             provider: "local",
             security: { mode: "workspace", remote: [] },
-        }),
+        },
     );
-    const routing = createCodeTargetRouting({ config: () => wsCfg });
     await assert.rejects(
         () =>
-            routing.resolveTargetWorkspace({
+            createCodeTargetRouting({ config: () => wsCfg }).resolveTargetWorkspace({
                 activeInstance: "box-a",
                 activeWorkspace: "/ws-a",
                 principal: {
@@ -2218,20 +1972,12 @@ test("Commit 2 hardening: Broker admin arg parsing, TargetRouting workspace fail
                 },
                 requestedWorkspace: "/etc",
                 resolvedInstance: "box-b",
-                signal: new AbortController().signal,
+                signal: sig(),
             }),
         /security\.mode="workspace"/u,
     );
 
-    // 3. Broker #checkDelegatedInstanceAdmin parses JSON-object and -- separator forms (blocks unauthorized target)
-    const brokerEp = bindRunningToolCall(t, "entry-adm", {
-        callId: "call-adm",
-        ctxId: "ctx-adm",
-        source: "mcp",
-        status: "running",
-        toolName: "bash_run",
-        workspace: "/ws-entry",
-    });
+    // 3. Broker #checkDelegatedInstanceAdmin parses JSON-object and -- separator forms
     const entryAdm = createBrokerInstance({
         controlInstances: ["delete"],
         id: UUID_A,
@@ -2241,46 +1987,37 @@ test("Commit 2 hardening: Broker admin arg parsing, TargetRouting workspace fail
         remoteAcl: ["box-b"],
     });
     let admCalls = 0;
-    const admBroker = new ModelCommandBroker({
-        changes: { onChange: () => () => {} },
-        commands: {
-            async command() {
-                admCalls += 1;
-                return { kind: "text", text: "ok" };
-            },
-            list: () => [{ extensionId: "instance", id: "instance" }],
-        } as never,
-        contexts: {
-            environment: {} as never,
-            registry: {
-                assertInstanceAvailable: async () => {},
-                getEntryInstance: () => "entry-adm",
-                validateForInstance: async () => ({
-                    environments: [{ instance: "entry-adm", workspace: "/ws-entry" }],
-                }),
-            },
-        } as never,
-        endpoint: brokerEp,
-        instances: { list: () => [entryAdm.instance] },
+    mountBroker(t, {
+        callId: "call-adm",
+        ctxId: "ctx-adm",
+        entry: entryAdm,
+        host: "entry-adm",
+        onCommand: () => {
+            admCalls += 1;
+        },
     });
-    t.after(() => admBroker.close());
     for (const argv of [
         ["instance", "delete", "--", "forbidden-box"],
         ["instance", "delete", JSON.stringify({ instance: "forbidden-box" })],
         ["instance", "delete", "--instance", "forbidden-box"],
     ]) {
-        const res = await entryAdm.run(
-            {
-                argv,
-                ctxId: "ctx-adm",
-                parentCallId: "call-adm",
-                sessionId: `s-${argv[2]}`,
-                workspace: "/ws-entry",
-            },
-            0,
-            20,
+        assert.equal(
+            (
+                await entryAdm.run(
+                    {
+                        argv,
+                        ctxId: "ctx-adm",
+                        parentCallId: "call-adm",
+                        sessionId: `s-${argv[2]}`,
+                        workspace: "/ws-entry",
+                    },
+                    0,
+                    20,
+                )
+            )?.exitCode,
+            1,
+            argv.join(" "),
         );
-        assert.equal(res?.exitCode, 1, `expected rejection for ${argv.join(" ")}`);
     }
     assert.equal(admCalls, 0);
 
@@ -2297,20 +2034,18 @@ test("Commit 2 hardening: Broker admin arg parsing, TargetRouting workspace fail
         ],
         scope: "instance",
     });
-    upsertBox(objCore, UUID_A, "box-a", { caps: ["cap-x"], provider: "local", remoteAcl: [] });
-    upsertBox(objCore, UUID_B, "box-b", { caps: ["cap-x"], provider: "local", remoteAcl: [] });
-    objCore.registry.upsertCapability({
-        capabilityId: "cap-x",
-        definitionId: "cap-x",
-        instanceId: UUID_A,
-        status: "active",
-    });
-    objCore.registry.upsertCapability({
-        capabilityId: "cap-x",
-        definitionId: "cap-x",
-        instanceId: UUID_B,
-        status: "active",
-    });
+    for (const [id, name] of [
+        [UUID_A, "box-a"],
+        [UUID_B, "box-b"],
+    ] as const) {
+        upsertBox(objCore, id, name, { caps: ["cap-x"], provider: "local", remoteAcl: [] });
+        objCore.registry.upsertCapability({
+            capabilityId: "cap-x",
+            definitionId: "cap-x",
+            instanceId: id,
+            status: "active",
+        });
+    }
     objCore.registry.upsertContext({ ctxId: "ctx-obj", entryInstanceId: UUID_A });
     objCore.dispatcher.registerHandler("cap-x", () => "ok-current");
     const objCap = new ExtensionObjectCapabilityControl({
@@ -2321,25 +2056,21 @@ test("Commit 2 hardening: Broker admin arg parsing, TargetRouting workspace fail
         manifest: { extensionDependencies: { prov: "^1.0.0" } } as never,
         registry: () => objCore.registry,
     });
-    // Unscoped has() never leaks owner-only methods
     assert.equal(await objCap.has("/instances/box-a/cap-x", "admin"), false);
     assert.equal(await objCap.has("/instances/box-a/cap-x", "read"), true);
-    // Scoped model has() hides out-of-ACL box-b and supports "current"
-    await runWithInstanceManageScope(
-        { ctxId: "ctx-obj", entryInstance: "box-a", instance: "box-a", localOwner: false },
-        async () => {
-            assert.equal(await objCap.has("/instances/box-b/cap-x", "read"), false);
-            assert.equal(await objCap.has("/instances/current/cap-x", "read"), true);
-        },
-    );
+    const objScope = {
+        ctxId: "ctx-obj",
+        entryInstance: "box-a",
+        instance: "box-a",
+        localOwner: false,
+    };
+    await runWithInstanceManageScope(objScope, async () => {
+        assert.equal(await objCap.has("/instances/box-b/cap-x", "read"), false);
+        assert.equal(await objCap.has("/instances/current/cap-x", "read"), true);
+    });
     assert.equal(
         await objCap.invoke({
-            context: {
-                ctxId: "ctx-obj",
-                entryInstance: "box-a",
-                instance: "box-a",
-                localOwner: false,
-            },
+            context: objScope,
             method: "read",
             path: "/instances/current/cap-x",
         }),
@@ -2348,35 +2079,27 @@ test("Commit 2 hardening: Broker admin arg parsing, TargetRouting workspace fail
 
     // 5. CapabilityDispatcher does not forward entry instance workspace to a different remote instance
     let seenRemoteCtx: { instance?: string; workspace?: string } | undefined;
-    const remoteDisp = new SandboxCapabilityDispatcher({
-        objects: {
-            has: async () => true,
-            invoke: async (input: { context?: { instance?: string; workspace?: string } }) => {
-                seenRemoteCtx = input.context;
-                return { ok: true };
+    const remoteDisp = makeSandboxDisp(
+        { ...objScope, workspace: "/ws-a" },
+        {
+            objects: {
+                has: async () => true,
+                invoke: async (input: { context?: { instance?: string; workspace?: string } }) => {
+                    seenRemoteCtx = input.context;
+                    return { ok: true };
+                },
             },
         },
-        resolveInstancePolicy: () => ({ controlInstances: [], remoteAcl: ["box-b"] }),
-        resolveInvocationToken: () => ({
-            aborted: false,
-            scope: {
-                ctxId: "ctx-obj",
-                entryInstance: "box-a",
-                instance: "box-a",
-                localOwner: false,
-                workspace: "/ws-a",
-            },
-        }),
-    } as never);
+        () => ({ controlInstances: [], remoteAcl: ["box-b"] }),
+    );
     await remoteDisp.dispatch(
         "rem-ws",
         "objects.invoke",
         { method: "read", path: "/instances/box-b/cap-x" },
-        new AbortController().signal,
+        sig(),
         "tok",
     );
-    assert.equal(seenRemoteCtx?.instance, "box-b");
-    assert.equal(seenRemoteCtx?.workspace, undefined);
+    assert.deepEqual([seenRemoteCtx?.instance, seenRemoteCtx?.workspace], ["box-b", undefined]);
 
     // 6. toolcall.rewrite pins source, ctxId, instance, and workspace
     let seenExecCtx: Record<string, unknown> | undefined;
@@ -2421,49 +2144,31 @@ test("Commit 2 hardening: Broker admin arg parsing, TargetRouting workspace fail
         asInstanceName("box-a"),
         "bash_run",
         { a: 1 },
-        {
-            ctxId: "real-ctx",
-            source: "mcp",
-            workspace: "/ws-a",
-        },
+        { ctxId: "real-ctx", source: "mcp", workspace: "/ws-a" },
     );
-    assert.equal(seenExecCtx?.source, "mcp");
-    assert.equal(seenExecCtx?.ctxId, "real-ctx");
-    assert.equal(seenExecCtx?.instance, "box-a");
-    assert.equal(seenExecCtx?.workspace, "/ws-a");
+    assert.deepEqual(
+        [seenExecCtx?.source, seenExecCtx?.ctxId, seenExecCtx?.instance, seenExecCtx?.workspace],
+        ["mcp", "real-ctx", "box-a", "/ws-a"],
+    );
 
     // 7. SecretService checks isInstanceMasked in #assertTargetAllowed
     const secSvc = new SecretService({
         endpoint: new Endpoint({ host: "sec-mask" }),
-        instances: new InstanceRegistry([
-            {
-                config: { mcpEnabled: true, name: "box-a", remoteAcl: ["box-b"] },
-            } as unknown as Instance,
-            { config: { mcpEnabled: true, name: "box-b", remoteAcl: [] } } as unknown as Instance,
-        ]),
+        instances: new InstanceRegistry([mockInst("box-a", ["box-b"]), mockInst("box-b")]),
         isInstanceMasked: (ctxId, inst) => ctxId === "ctx-mask" && inst === "box-b",
         store: { readBytes: () => undefined } as never,
     });
-    await assert.rejects(
-        () =>
-            secSvc.setFromFile({
-                ctxId: "ctx-mask",
-                entryInstance: "box-a",
-                instance: "box-b",
-                key: "K",
-                path: "/secret",
-            }),
-        /masked/u,
-    );
-    await assert.rejects(
-        () =>
-            secSvc.putToFile({
-                ctxId: "ctx-mask",
-                entryInstance: "box-a",
-                instance: "box-b",
-                key: "K",
-                path: "/secret",
-            }),
-        /masked/u,
-    );
+    for (const op of ["setFromFile", "putToFile"] as const) {
+        await assert.rejects(
+            () =>
+                secSvc[op]({
+                    ctxId: "ctx-mask",
+                    entryInstance: "box-a",
+                    instance: "box-b",
+                    key: "K",
+                    path: "/secret",
+                }),
+            /masked/u,
+        );
+    }
 });
