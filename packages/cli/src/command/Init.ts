@@ -450,7 +450,7 @@ async function runAccessCommand(
             stderr: context.stderr,
             stdout: context.stdout,
         },
-        workingDirectory: process.cwd(),
+        ...(context.remoteControl === true ? {} : { workingDirectory: process.cwd() }),
     });
     if (result.kind === "text") {
         const text = result.text ?? "";

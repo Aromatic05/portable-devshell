@@ -57,8 +57,7 @@ export function restoreMcpAppSession(): McpAppSession | undefined {
     if (fromTool) return fromTool;
     return readMcpAppSession({
         _meta: {
-            "portable-devshell/mcpapp": record(openai?.widgetState?.privateContent)
-                ?.portableDevshellMcpApp,
+            "portable-devshell/mcpapp": readPrivateContent(openaiHost()).portableDevshellMcpApp,
         },
     });
 }
@@ -76,23 +75,40 @@ function openaiHost(): OpenAiWidgetHost | undefined {
     return (window as Window & { openai?: OpenAiWidgetHost }).openai;
 }
 
+const privateContentShadow = new WeakMap<
+    OpenAiWidgetHost,
+    { hostStateRef: unknown; privateContent: Record<string, unknown> }
+>();
+
+function readPrivateContent(openai: OpenAiWidgetHost | undefined): Record<string, unknown> {
+    if (!openai) return {};
+    const shadow = privateContentShadow.get(openai);
+    if (shadow !== undefined && shadow.hostStateRef === openai.widgetState) {
+        return shadow.privateContent;
+    }
+    return record(openai.widgetState?.privateContent) ?? {};
+}
+
 function updatePrivateContent(
     transform: (current: Record<string, unknown>) => Record<string, unknown>,
 ): void {
     const openai = openaiHost();
     if (!openai?.setWidgetState) return;
     const current = openai.widgetState ?? {};
+    const nextPrivateContent = transform(readPrivateContent(openai));
+    privateContentShadow.set(openai, {
+        hostStateRef: openai.widgetState,
+        privateContent: nextPrivateContent,
+    });
     openai.setWidgetState({
         modelContent: current.modelContent ?? null,
-        privateContent: transform(record(current.privateContent) ?? {}),
+        privateContent: nextPrivateContent,
         imageIds: Array.isArray(current.imageIds) ? current.imageIds : [],
     });
 }
 
 export function hasMcpAppFullscreenClaim(ctxId: string): boolean {
-    return (
-        record(openaiHost()?.widgetState?.privateContent)?.portableDevshellFullscreenClaim === ctxId
-    );
+    return readPrivateContent(openaiHost()).portableDevshellFullscreenClaim === ctxId;
 }
 
 export function saveMcpAppFullscreenClaim(ctxId: string): void {

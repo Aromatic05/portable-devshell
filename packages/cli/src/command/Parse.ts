@@ -55,7 +55,7 @@ export type CliParsedCommand =
           input:
               | { kind: "batch"; source: string }
               | { instance: string; kind: "instance"; source: string }
-              | { kind: "control" | "mcp" | "web"; source: string };
+              | { kind: "control" | "mcp" | "network" | "web"; source: string };
           kind: "config.update";
       }
     | { kind: "approval.list"; instance: string }
@@ -171,7 +171,12 @@ const INSTANCE_PREFIX_KINDS = new Set<string>([
     "instance.env.delete",
     "instance.env.validate",
 ]);
-const AS_SPACE_KINDS = new Set<string>(["cli.command", "code.eval", "code.describe"]);
+const AS_SPACE_KINDS = new Set<string>([
+    "auth.explain",
+    "cli.command",
+    "code.eval",
+    "code.describe",
+]);
 
 export function extractCommandPrefixes(argv: readonly string[]): {
     argv: readonly string[];
@@ -261,10 +266,16 @@ export function applyCommandPrefixes(
     if (asSpace !== undefined) {
         if (!AS_SPACE_KINDS.has(resolved.kind)) {
             throw CliRenderError.usage(
-                `Cannot use --as ${asSpace} with "${resolved.kind}"; --as is supported for extension commands and code.`,
+                `Cannot use --as ${asSpace} with "${resolved.kind}"; --as is supported for extension commands, code, and auth explain.`,
             );
         }
-        resolved = { ...resolved, asSpace } as CliParsedCommand;
+        if (resolved.kind === "auth.explain") {
+            if (resolved.as !== undefined)
+                throw CliRenderError.usage("--as may only be specified once");
+            resolved = { ...resolved, as: asSpace };
+        } else {
+            resolved = { ...resolved, asSpace } as CliParsedCommand;
+        }
     }
     return resolved;
 }
@@ -280,7 +291,6 @@ export const applyAsSpace = (command: CliParsedCommand, asSpace: string): CliPar
 const SIMPLE_COMMANDS = new Map<string, CliParsedCommand>([
     ["--version", { kind: "version" }],
     ["-V", { kind: "version" }],
-    ["help", { kind: "help" }],
     ["--help", { kind: "help" }],
     ["-h", { kind: "help" }],
     ["stop", { kind: "control.stop" }],
@@ -327,6 +337,7 @@ const ROOT_HELP_COMMANDS = new Set([
     "status",
     "logs",
     "overview",
+    "mobile",
     "migrate",
     "update",
     "tui",
@@ -352,6 +363,7 @@ export class CliParser {
         const trailing = trailingHelp(argv);
         if (trailing !== undefined) return trailing;
         const head = argv[0]!;
+        if (head === "help") return parseHelpCommand(argv.slice(1));
         const simple = SIMPLE_COMMANDS.get(head);
         if (simple !== undefined) return CliArgs.expectNoExtra(argv, simple);
         const subparser = SUBCOMMAND_PARSERS.get(head);
@@ -370,6 +382,21 @@ export class CliParser {
         if (head === "update") return parseUpdateCommand(argv);
         return parseExtensionCliCommand(argv);
     }
+}
+
+function parseHelpCommand(rest: readonly string[]): CliParsedCommand {
+    if (
+        rest.length === 0 ||
+        (rest.length === 1 && (rest[0] === "help" || rest[0] === "--help" || rest[0] === "-h"))
+    ) {
+        return { kind: "help" };
+    }
+    if (rest[0] === "code") {
+        return { kind: "help", topic: "code" };
+    }
+    const resolved = trailingHelp([...rest, "--help"]);
+    if (resolved !== undefined) return resolved;
+    throw CliRenderError.usage(`Unknown help topic: ${rest.join(" ")}`);
 }
 
 function trailingHelp(argv: readonly string[]): CliParsedCommand | undefined {

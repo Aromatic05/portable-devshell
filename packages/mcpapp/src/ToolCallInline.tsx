@@ -17,8 +17,18 @@ declare const __MCPAPP_VERSION__: string;
  * Workspace or render unrelated approvals, waits or task output. */
 export function ToolCallInline() {
     const initialName = document.documentElement.getAttribute("data-tool-name") ?? undefined;
-    const [input, setInput] = useState<unknown>(() => restoreToolCallInput());
-    const [result, setResult] = useState<ToolCallResult | undefined>(restoreToolCallResult);
+    const matchesInitialName = (candidate: ToolCallResult | undefined): boolean =>
+        candidate !== undefined &&
+        (!initialName || !candidate.name || candidate.name === initialName);
+    const [input, setInput] = useState<unknown>(() => {
+        const restored = restoreToolCallResult();
+        if (restored && !matchesInitialName(restored)) return undefined;
+        return restoreToolCallInput();
+    });
+    const [result, setResult] = useState<ToolCallResult | undefined>(() => {
+        const restored = restoreToolCallResult();
+        return matchesInitialName(restored) ? restored : undefined;
+    });
     const [enabled, setEnabled] = useToolCallDisplay();
 
     useEffect(() => {
@@ -28,7 +38,8 @@ export function ToolCallInline() {
         const refresh = (globals?: unknown) => {
             if (!active) return;
             const restored = restoreToolCallResult(globals);
-            if (restored && (!initialName || !restored.name || restored.name === initialName))
+            if (restored && !matchesInitialName(restored)) return;
+            if (restored)
                 setResult((previous) => {
                     // Host globals can update after a native tool-result event.
                     // Keep images only for the exact same content-addressed result.
@@ -66,8 +77,19 @@ export function ToolCallInline() {
                 const globalMeta = record(
                     record((window as Window & { openai?: unknown }).openai)?.toolResponseMetadata,
                 );
-                const widget = readToolCallWidgetPayload(globalMeta)?.result;
-                const next = readToolCallResult(record(params.result) ?? params);
+                const rawResult = record(params.result) ?? params;
+                const payloadFromParams = readToolCallWidgetPayload(record(rawResult._meta));
+                const globalWidget = readToolCallWidgetPayload(globalMeta)?.result;
+                const widget =
+                    globalWidget && matchesInitialName(globalWidget) ? globalWidget : undefined;
+                const next = readToolCallResult(rawResult);
+                if (next && !matchesInitialName(next)) return;
+                if (
+                    payloadFromParams?.input !== undefined &&
+                    matchesInitialName(payloadFromParams.result)
+                ) {
+                    setInput(payloadFromParams.input);
+                }
                 const nextImages = resultImages(next);
                 if (
                     nextImages.length > 0 &&
@@ -115,9 +137,11 @@ export function ToolCallInline() {
                     };
                     app.ontoolresult = (value) => {
                         if (!active) return;
-                        const input = readToolCallWidgetPayload(record(value._meta))?.input;
-                        if (input !== undefined) setInput(input);
+                        const payload = readToolCallWidgetPayload(record(value._meta));
                         const next = readToolCallResult(value);
+                        if (next && !matchesInitialName(next)) return;
+                        if (payload?.input !== undefined && matchesInitialName(payload.result))
+                            setInput(payload.input);
                         if (next) setResult(next);
                     };
                     void app

@@ -32,6 +32,7 @@ export interface CliDispatchContext {
     homeDirectory?: string;
     instanceStartTimeoutMs?: number;
     outputFormat: CliOutputFormat;
+    remoteControl?: boolean;
     stdin: NodeJS.ReadableStream;
     stderr: { write(chunk: string): void };
     stdout: { write(chunk: string): void };
