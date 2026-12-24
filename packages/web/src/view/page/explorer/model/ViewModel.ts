@@ -88,10 +88,10 @@ export class ExplorerViewModel {
     readonly #client: ObjectClient;
     readonly #listeners = new Set<() => void>();
     #state: ExplorerState;
-    #rootStream?: MessageStream;
-    #rootStreamEpoch = 0;
-    #nodeStream?: MessageStream;
-    #nodeStreamEpoch = 0;
+    #streams: Record<"node" | "root", { epoch: number; stream?: MessageStream }> = {
+        node: { epoch: 0 },
+        root: { epoch: 0 },
+    };
     #refreshTimer?: ReturnType<typeof setTimeout>;
     #listEpoch = 0;
     #detailEpoch = 0;
@@ -160,7 +160,7 @@ export class ExplorerViewModel {
         const spaceChanged = this.#state.space.id !== next.id;
         if (!this.#started || spaceChanged) {
             this.#started = true;
-            this.#stopNodeStream();
+            this.#stopStream("node");
             this.#detailEpoch++;
             const root = buildExplorerTree([], next.label);
             this.#patch({
@@ -203,18 +203,15 @@ export class ExplorerViewModel {
         const epoch = ++this.#listEpoch;
         this.#patch({ error: undefined, loading: true });
         try {
-            const res = await this.#client.list(
-                this.#state.space.as ? { as: this.#state.space.as } : {},
-            );
+            const res = await this.#client.list(this.#asOpt);
             if (this.#closed || epoch !== this.#listEpoch) return;
             const root = buildExplorerTree(res.objects, this.#state.space.label);
-            const filteredRoot = filterExplorerTree(root, this.#state.query, this.#state.filter);
             const selectedNode = this.#state.selectedPath
                 ? findExplorerNode(root, this.#state.selectedPath)
                 : undefined;
             const selectedPath = selectedNode ? this.#state.selectedPath : undefined;
             this.#patch({
-                filteredRoot,
+                filteredRoot: filterExplorerTree(root, this.#state.query, this.#state.filter),
                 headers: res.objects,
                 loading: false,
                 policyEpoch: res.policyEpoch,
@@ -234,14 +231,14 @@ export class ExplorerViewModel {
                 this.#patch({ detail: undefined, stateSnapshot: undefined });
             }
         } catch (err) {
-            if (this.#closed || epoch !== this.#listEpoch) return;
-            this.#patch({ error: Errors.message(err), loading: false });
+            if (!this.#closed && epoch === this.#listEpoch)
+                this.#patch({ error: Errors.message(err), loading: false });
         }
     }
 
     async select(path?: string): Promise<void> {
         if (path === this.#state.selectedPath && (path === undefined || this.#state.detail)) return;
-        this.#stopNodeStream();
+        this.#stopStream("node");
         this.#patch({
             detail: undefined,
             detailError: undefined,
@@ -253,15 +250,12 @@ export class ExplorerViewModel {
         });
         if (!path) return;
         const node = findExplorerNode(this.#state.root, path);
-        if (!node?.header) {
-            this.#patch({ detailLoading: false });
-            return;
-        }
-        const epoch = this.#nodeStreamEpoch;
+        if (!node?.header) return this.#patch({ detailLoading: false });
+        const epoch = this.#streams.node.epoch;
         await this.#loadDetail(path);
         if (
             !this.#closed &&
-            epoch === this.#nodeStreamEpoch &&
+            epoch === this.#streams.node.epoch &&
             this.#state.selectedPath === path &&
             node.header.kind === "stream"
         ) {
@@ -270,8 +264,8 @@ export class ExplorerViewModel {
     }
 
     async openStream(path?: string): Promise<void> {
-        if (path && this.#state.streamPath === path && this.#nodeStream) return;
-        this.#stopNodeStream();
+        if (path && this.#state.streamPath === path && this.#streams.node.stream) return;
+        this.#stopStream("node");
         this.#streamHistoryCap = MAX_STREAM_EVENTS;
         this.#patch({
             ...EMPTY_STREAM,
@@ -284,14 +278,14 @@ export class ExplorerViewModel {
     reconnectStream(): void {
         const path = this.#state.streamPath;
         if (!path || this.#closed) return;
-        this.#stopNodeStream();
+        this.#stopStream("node");
         this.#patch({ streamConnected: false, streamError: undefined, streamStatus: "connecting" });
         void this.#startNodeStream(path);
     }
 
     closeNodeStream(): void {
-        if (!this.#nodeStream && this.#state.streamPath === undefined) return;
-        this.#stopNodeStream();
+        if (!this.#streams.node.stream && this.#state.streamPath === undefined) return;
+        this.#stopStream("node");
         this.#streamHistoryCap = MAX_STREAM_EVENTS;
         this.#patch({ ...EMPTY_STREAM });
     }
@@ -305,7 +299,7 @@ export class ExplorerViewModel {
             !this.#closed &&
             activeStreamPath &&
             this.#state.streamPath === activeStreamPath &&
-            !this.#nodeStream
+            !this.#streams.node.stream
         ) {
             void this.#startNodeStream(activeStreamPath);
         }
@@ -318,22 +312,19 @@ export class ExplorerViewModel {
             streamLoadingMore,
             streamHasMore,
         } = this.#state;
-        if (!path || !uuid || streamLoadingMore || !streamHasMore) return;
         const firstSeq = this.#state.streamEvents[0]?.seq;
-        if (firstSeq === undefined || firstSeq <= 1) {
-            this.#patch({ streamHasMore: false });
-            return;
-        }
-        const epoch = this.#nodeStreamEpoch;
+        if (!path || !uuid || streamLoadingMore || !streamHasMore) return;
+        if (firstSeq === undefined || firstSeq <= 1) return this.#patch({ streamHasMore: false });
+        const epoch = this.#streams.node.epoch;
         this.#patch({ streamLoadingMore: true });
         try {
             const res = await this.#client.invoke(
                 path,
                 "read",
                 { beforeSeq: firstSeq, limit: 50, uuid },
-                this.#state.space.as ? { as: this.#state.space.as } : {},
+                this.#asOpt,
             );
-            if (this.#closed || epoch !== this.#nodeStreamEpoch) return;
+            if (this.#closed || epoch !== this.#streams.node.epoch) return;
             const older = decodeStreamEntries("seed", res);
             const oldestSeq =
                 Input.isRecord(res) && typeof res.oldestSeq === "number"
@@ -343,17 +334,16 @@ export class ExplorerViewModel {
             const uniqueOlder = older.filter((e) => !seen.has(e.seq));
             const mergedEvents = [...uniqueOlder, ...this.#state.streamEvents];
             this.#streamHistoryCap = Math.max(this.#streamHistoryCap, mergedEvents.length);
-            const nextPaused =
-                this.#state.pausedEvents !== undefined
-                    ? [
-                          ...older.filter(
-                              (e) => !this.#state.pausedEvents!.some((p) => p.seq === e.seq),
-                          ),
-                          ...this.#state.pausedEvents,
-                      ]
-                    : undefined;
+            const paused = this.#state.pausedEvents;
             this.#patch({
-                ...(nextPaused !== undefined ? { pausedEvents: nextPaused } : {}),
+                ...(paused
+                    ? {
+                          pausedEvents: [
+                              ...older.filter((e) => !paused.some((p) => p.seq === e.seq)),
+                              ...paused,
+                          ],
+                      }
+                    : {}),
                 streamEvents: mergedEvents,
                 streamHasMore:
                     oldestSeq !== undefined &&
@@ -363,9 +353,8 @@ export class ExplorerViewModel {
                 streamOldestSeq: oldestSeq,
             });
         } catch {
-            if (!this.#closed && epoch === this.#nodeStreamEpoch) {
+            if (!this.#closed && epoch === this.#streams.node.epoch)
                 this.#patch({ streamLoadingMore: false });
-            }
         }
     }
 
@@ -377,30 +366,24 @@ export class ExplorerViewModel {
     ): Promise<JsonValue> {
         const epoch = this.#detailEpoch;
         const result = await this.#client.invoke(path, method, input, {
-            ...(this.#state.space.as ? { as: this.#state.space.as } : {}),
+            ...this.#asOpt,
             ...(workspace ? { workspace } : {}),
         });
-        if (
-            !this.#closed &&
-            epoch === this.#detailEpoch &&
-            this.#state.selectedPath === path &&
-            method !== "get"
-        ) {
+        if (method !== "get" && this.#isDetailCurrent(epoch, path))
             void this.#refreshStateSnapshot(path, this.#state.detail);
-        }
         return result;
     }
 
-    async explain(path: string, method: string, as?: string): Promise<AuthExplainResult> {
-        return await this.#client.invoke<AuthExplainResult>("/control/auth", "explain", {
+    explain(path: string, method: string, as?: string): Promise<AuthExplainResult> {
+        return this.#client.invoke<AuthExplainResult>("/control/auth", "explain", {
             ...(as ? { as } : {}),
             method,
             path,
         });
     }
 
-    async diffSpaces(left?: string, right?: string): Promise<ExplorerProjectionDiff> {
-        return await this.#client.invoke<ExplorerProjectionDiff>("/debug/projection", "diff", {
+    diffSpaces(left?: string, right?: string): Promise<ExplorerProjectionDiff> {
+        return this.#client.invoke<ExplorerProjectionDiff>("/debug/projection", "diff", {
             ...(left ? { left } : {}),
             ...(right ? { right } : {}),
         });
@@ -429,9 +412,17 @@ export class ExplorerViewModel {
             clearTimeout(this.#refreshTimer);
             this.#refreshTimer = undefined;
         }
-        this.#stopRootStream();
-        this.#stopNodeStream();
+        this.#stopStream("root");
+        this.#stopStream("node");
         this.#listeners.clear();
+    }
+
+    get #asOpt() {
+        return this.#state.space.as ? { as: this.#state.space.as } : {};
+    }
+
+    #isDetailCurrent(epoch: number, path: string): boolean {
+        return !this.#closed && epoch === this.#detailEpoch && this.#state.selectedPath === path;
     }
 
     #resolveSpace(as?: string): ExplorerSpaceOption {
@@ -446,24 +437,17 @@ export class ExplorerViewModel {
     async #loadDetail(path: string): Promise<void> {
         const epoch = ++this.#detailEpoch;
         try {
-            const detail = await this.#client.describe(
-                path,
-                this.#state.space.as ? { as: this.#state.space.as } : {},
-            );
-            if (this.#closed || epoch !== this.#detailEpoch || this.#state.selectedPath !== path) {
-                return;
-            }
+            const detail = await this.#client.describe(path, this.#asOpt);
+            if (!this.#isDetailCurrent(epoch, path)) return;
             this.#patch({ detail, detailError: undefined, detailLoading: false });
             await this.#refreshStateSnapshot(path, detail);
         } catch (err) {
-            if (this.#closed || epoch !== this.#detailEpoch || this.#state.selectedPath !== path) {
-                return;
-            }
-            this.#patch({
-                detail: undefined,
-                detailError: Errors.message(err),
-                detailLoading: false,
-            });
+            if (this.#isDetailCurrent(epoch, path))
+                this.#patch({
+                    detail: undefined,
+                    detailError: Errors.message(err),
+                    detailLoading: false,
+                });
         }
     }
 
@@ -471,19 +455,11 @@ export class ExplorerViewModel {
         const node = findExplorerNode(this.#state.root, path);
         const epoch = this.#detailEpoch;
         const getMethod = detail?.methods.find((m) => m.name === "get" && m.allowed);
-        const required =
-            Input.isRecord(getMethod?.inputSchema) && Array.isArray(getMethod.inputSchema.required)
-                ? getMethod.inputSchema.required
-                : [];
-        const props =
-            Input.isRecord(getMethod?.inputSchema) &&
-            Input.isRecord(getMethod.inputSchema.properties)
-                ? Object.keys(getMethod.inputSchema.properties)
-                : [];
+        const schema = Input.isRecord(getMethod?.inputSchema) ? getMethod.inputSchema : undefined;
+        const required = Array.isArray(schema?.required) ? schema.required : [];
+        const props = Input.isRecord(schema?.properties) ? Object.keys(schema.properties) : [];
         const expectsId =
-            path === "/extensions" ||
-            path === "/instances" ||
-            path === "/contexts" ||
+            ["/extensions", "/instances", "/contexts"].includes(path) ||
             props.some((k) => /^(extensionId|instance|ctxId|id|name)$/u.test(k));
         if (
             !getMethod ||
@@ -495,37 +471,34 @@ export class ExplorerViewModel {
             return;
         }
         try {
-            const snapshot = await this.#client.invoke(
-                path,
-                "get",
-                {},
-                this.#state.space.as ? { as: this.#state.space.as } : {},
-            );
-            if (!this.#closed && epoch === this.#detailEpoch && this.#state.selectedPath === path) {
+            const snapshot = await this.#client.invoke(path, "get", {}, this.#asOpt);
+            if (this.#isDetailCurrent(epoch, path))
                 this.#patch({ stateError: undefined, stateSnapshot: snapshot });
-            }
         } catch (err) {
-            if (!this.#closed && epoch === this.#detailEpoch && this.#state.selectedPath === path) {
+            if (this.#isDetailCurrent(epoch, path))
                 this.#patch({ stateError: Errors.message(err), stateSnapshot: undefined });
-            }
         }
     }
 
+    #stopStream(kind: "node" | "root"): void {
+        const slot = this.#streams[kind];
+        slot.epoch++;
+        const s = slot.stream;
+        slot.stream = undefined;
+        if (s) void s.close().catch(() => undefined);
+    }
+
     async #startRootStream(): Promise<void> {
-        this.#stopRootStream();
-        const epoch = ++this.#rootStreamEpoch;
+        this.#stopStream("root");
+        const slot = this.#streams.root;
+        const epoch = ++slot.epoch;
         let stream: MessageStream | undefined;
         try {
-            stream = await this.#client.subscribe(
-                "/",
-                this.#state.space.as ? { as: this.#state.space.as } : {},
-            );
-            if (this.#closed || epoch !== this.#rootStreamEpoch) {
-                void stream.close().catch(() => undefined);
-                return;
-            }
-            this.#rootStream = stream;
-            while (!this.#closed && epoch === this.#rootStreamEpoch) {
+            stream = await this.#client.subscribe("/", this.#asOpt);
+            if (this.#closed || epoch !== slot.epoch)
+                return void stream.close().catch(() => undefined);
+            slot.stream = stream;
+            while (!this.#closed && epoch === slot.epoch) {
                 const chunk = await stream.readMessage();
                 if (chunk.type === "close" || chunk.type === "fin") break;
                 if (!Input.isRecord(chunk.message) || chunk.message.name !== "event") continue;
@@ -538,52 +511,32 @@ export class ExplorerViewModel {
         } catch {
             // Root subscription is best-effort; manual refresh remains available.
         } finally {
-            if (stream !== undefined && this.#rootStream === stream) {
-                this.#rootStream = undefined;
-            }
+            if (stream && slot.stream === stream) slot.stream = undefined;
         }
     }
 
-    #stopRootStream(): void {
-        this.#rootStreamEpoch++;
-        const stream = this.#rootStream;
-        this.#rootStream = undefined;
-        if (stream) void stream.close().catch(() => undefined);
-    }
-
     async #startNodeStream(path: string): Promise<void> {
-        this.#stopNodeStream();
-        const epoch = ++this.#nodeStreamEpoch;
+        this.#stopStream("node");
+        const slot = this.#streams.node;
+        const epoch = ++slot.epoch;
         this.#patch({ streamConnected: false, streamError: undefined, streamStatus: "connecting" });
         let stream: MessageStream | undefined;
         try {
-            stream = await this.#client.subscribe(path, {
-                as: this.#state.space.as,
-                limit: 50,
-            });
-            if (this.#closed || epoch !== this.#nodeStreamEpoch) {
-                void stream.close().catch(() => undefined);
-                return;
-            }
-            this.#nodeStream = stream;
+            stream = await this.#client.subscribe(path, { as: this.#state.space.as, limit: 50 });
+            if (this.#closed || epoch !== slot.epoch)
+                return void stream.close().catch(() => undefined);
+            slot.stream = stream;
             this.#patch({ streamConnected: true, streamError: undefined, streamStatus: "live" });
-            while (!this.#closed && epoch === this.#nodeStreamEpoch) {
+            while (!this.#closed && epoch === slot.epoch) {
                 const chunk = await stream.readMessage();
-                if (
-                    epoch !== this.#nodeStreamEpoch ||
-                    chunk.type === "close" ||
-                    chunk.type === "fin"
-                ) {
-                    break;
-                }
-                if (!Input.isRecord(chunk.message) || typeof chunk.message.name !== "string") {
+                if (epoch !== slot.epoch || chunk.type === "close" || chunk.type === "fin") break;
+                if (!Input.isRecord(chunk.message) || typeof chunk.message.name !== "string")
                     continue;
-                }
-                if (chunk.message.name === "gap") {
+                const { name, payload } = chunk.message;
+                if (name === "gap") {
                     this.#patch({ streamGap: true });
                     continue;
                 }
-                const { name, payload } = chunk.message;
                 const incoming = decodeStreamEntries(name, payload as JsonValue | undefined);
                 if (
                     name === "seed" &&
@@ -610,11 +563,10 @@ export class ExplorerViewModel {
                         streamOldestSeq !== undefined && events[0]!.seq > streamOldestSeq,
                 });
             }
-            if (!this.#closed && epoch === this.#nodeStreamEpoch) {
+            if (!this.#closed && epoch === slot.epoch)
                 this.#patch({ streamConnected: false, streamStatus: "disconnected" });
-            }
         } catch (err) {
-            if (!this.#closed && epoch === this.#nodeStreamEpoch) {
+            if (!this.#closed && epoch === slot.epoch) {
                 const msg = Errors.message(err);
                 this.#patch({
                     detailError: msg,
@@ -624,17 +576,8 @@ export class ExplorerViewModel {
                 });
             }
         } finally {
-            if (stream !== undefined && this.#nodeStream === stream) {
-                this.#nodeStream = undefined;
-            }
+            if (stream && slot.stream === stream) slot.stream = undefined;
         }
-    }
-
-    #stopNodeStream(): void {
-        this.#nodeStreamEpoch++;
-        const stream = this.#nodeStream;
-        this.#nodeStream = undefined;
-        if (stream) void stream.close().catch(() => undefined);
     }
 
     #patch(partial: Partial<ExplorerState>): void {
