@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { type MutableRefObject, useCallback, useEffect, useState } from "react";
 import type { ReverseInviteCreateResult, ReverseInviteRecord } from "@portable-devshell/shared";
 
 import type { WebStore } from "../../state/Store.js";
@@ -14,10 +14,12 @@ const TTL_OPTIONS = [
 ];
 
 export function ConnectDevicePanel({
+    closeRequestRef,
     disabled,
     onClose,
     store,
 }: {
+    closeRequestRef?: MutableRefObject<(() => void) | undefined>;
     disabled: boolean;
     onClose(): void;
     store: WebStore;
@@ -46,6 +48,20 @@ export function ConnectDevicePanel({
             setError(err instanceof Error ? err.message : String(err));
         }
     }, [store]);
+
+    const requestClose = useCallback(() => {
+        if (creating) return;
+        if (unclaimed) setPending("close");
+        else onClose();
+    }, [creating, onClose, unclaimed]);
+
+    useEffect(() => {
+        if (!closeRequestRef) return;
+        closeRequestRef.current = requestClose;
+        return () => {
+            if (closeRequestRef.current === requestClose) closeRequestRef.current = undefined;
+        };
+    }, [closeRequestRef, requestClose]);
 
     useEffect(() => {
         void refreshInvites();
@@ -95,11 +111,7 @@ export function ConnectDevicePanel({
         <section aria-label="Connect a device" className="card">
             <div className="instances-heading">
                 <h3>Connect a device</h3>
-                <button
-                    disabled={creating}
-                    onClick={() => (unclaimed ? setPending("close") : onClose())}
-                    type="button"
-                >
+                <button disabled={creating} onClick={requestClose} type="button">
                     Close
                 </button>
             </div>

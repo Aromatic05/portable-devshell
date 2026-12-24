@@ -192,12 +192,21 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     color: var(--md-sys-color-on-surface);
     cursor: pointer;
 }
-.explorer-combobox-item:hover {
+.explorer-combobox-item:hover,
+.explorer-combobox-item.focused {
     background: var(--md-sys-color-surface-container-highest);
 }
 .explorer-combobox-item.active {
     background: var(--md-sys-color-primary-container);
     color: var(--md-sys-color-on-primary-container);
+}
+.explorer-combobox-item.active.focused {
+    outline: 2px solid var(--md-sys-color-primary);
+    outline-offset: -2px;
+}
+.explorer-combobox-empty {
+    padding: 0.45rem 0.55rem;
+    font-size: var(--md-sys-typescale-body-small-size);
 }
 
 /* Inputs & Buttons */
@@ -256,7 +265,8 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     background: var(--md-sys-color-surface-container);
     font-size: var(--md-sys-typescale-label-large-size);
 }
-.explorer-tonal-btn.sm {
+.explorer-tonal-btn.sm,
+.explorer-exec-btn.sm {
     min-height: 24px;
     padding: 0.1rem 0.5rem;
     font-size: var(--md-sys-typescale-label-small-size);
@@ -509,11 +519,14 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
 .explorer-dot.active {
     background: var(--md-sys-color-success);
 }
+.explorer-dot.degraded {
+    background: var(--md-sys-color-warning);
+}
 .explorer-dot.error {
     background: var(--md-sys-color-error);
 }
 .explorer-dot.disabled {
-    background: var(--md-sys-color-warning);
+    background: var(--md-sys-color-outline);
 }
 
 .explorer-row-label {
@@ -1881,6 +1894,87 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     font-size: var(--md-sys-typescale-body-small-size);
 }
 
+/* Modal Overlay for Create Instance / Connect Device */
+.explorer-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    background: var(--md-sys-color-scrim);
+}
+.explorer-modal-dialog {
+    width: min(720px, calc(100vw - 2rem));
+    max-height: min(88dvh, 780px);
+    overflow-y: auto;
+    border-radius: var(--md-sys-shape-corner-lg);
+    background: var(--md-sys-color-surface-container);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    box-shadow: var(--md-sys-elevation-3);
+}
+.explorer-modal-dialog > .card,
+.explorer-modal-dialog > .detail {
+    margin: 0;
+    border: 0;
+    box-shadow: none;
+    background: transparent;
+}
+
+/* Human-readable heading + canonical path subtitle */
+.explorer-object-heading-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.45rem;
+}
+.explorer-object-path-sub {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: var(--md-sys-typescale-label-medium-size);
+    color: var(--md-sys-color-on-surface-variant);
+    background: var(--md-sys-color-surface-container-high);
+    padding: 0.08rem 0.4rem;
+    border-radius: var(--md-sys-shape-corner-xs);
+}
+
+.explorer-sidebar-header-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-width: 0;
+}
+
+/* Log & Stream Detail Header / JSON Block */
+.explorer-stream-detail-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    margin-bottom: 0.4rem;
+    font-size: var(--md-sys-typescale-body-small-size);
+}
+.explorer-stream-json {
+    margin: 0;
+    padding: 0.55rem 0.7rem;
+    border-radius: var(--md-sys-shape-corner-sm);
+    background: var(--md-sys-color-surface-container-lowest);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: var(--md-sys-typescale-body-small-size);
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 320px;
+    overflow: auto;
+}
+
+.explorer-mobile-switcher {
+    display: none;
+    gap: 0.4rem;
+}
+
 /* Mobile Drill-Down */
 @media (max-width: 760px) {
     main.page-explorer,
@@ -1899,6 +1993,10 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
         min-height: 0;
         overflow: visible;
     }
+    .explorer-mobile-switcher {
+        display: flex;
+        flex-wrap: wrap;
+    }
     .explorer-workspace {
         display: block;
     }
@@ -1910,7 +2008,8 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     }
     .explorer-splitter,
     .explorer-page.has-selection .explorer-sidebar,
-    .explorer-page:not(.has-selection) .explorer-inspector-pane {
+    .explorer-page:not(.has-selection):not(.mobile-show-tree) .explorer-sidebar,
+    .explorer-page:not(.has-selection).mobile-show-tree .explorer-inspector-pane {
         display: none;
     }
     .explorer-back-btn {

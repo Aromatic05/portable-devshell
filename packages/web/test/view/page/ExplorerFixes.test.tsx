@@ -5,6 +5,7 @@ import type { JsonValue, ObjectClient } from "@portable-devshell/shared";
 import { WebDomainProvider } from "../../../src/app/domain/Context.js";
 import { WebStore } from "../../../src/state/Store.js";
 import { overviewAlertRoute } from "../../../src/view/ReadModel.js";
+import { ExplorerPage } from "../../../src/view/page/explorer/Page.js";
 import {
     buildExplorerTree,
     findExplorerNode,
@@ -542,5 +543,114 @@ describe("Explorer renderer & stream fixes", () => {
         expect(vm.state.streamConnected).toBe(false);
         expect(vm.state.streamPath).toBeUndefined();
         vm.close();
+    });
+
+    it("ExplorerPage opens Create Instance modal with hyphen guidance, Escape close, Inspector toggle, SpaceCombobox keyboard nav, and Workspace Envs heading", async () => {
+        const domains = new WebTestDomains();
+        domains.setInstances([
+            {
+                mcpEnabled: true,
+                name: "demo-box",
+                snapshot: {
+                    connectionState: "connected",
+                    instance: "demo-box",
+                    status: "ready",
+                } as never,
+            },
+        ]);
+        const listObjects = vi.fn(async () => ({
+            objects: [
+                {
+                    definitionId: "control.instances",
+                    kind: "collection" as const,
+                    path: "/instances",
+                    revision: 1,
+                    status: "active" as const,
+                    uuid: "insts",
+                },
+                {
+                    definitionId: "instances.workspaceEnvs",
+                    kind: "collection" as const,
+                    path: "/instances/workspace-envs",
+                    revision: 1,
+                    status: "active" as const,
+                    uuid: "wenvs",
+                },
+            ],
+            revision: 7,
+        }));
+        domains.domains.objects = {
+            describe: vi.fn(async () => ({
+                definition: { id: "instances.workspaceEnvs", kind: "control", scope: "control" },
+                handle: {
+                    definitionId: "instances.workspaceEnvs",
+                    kind: "control",
+                    objectId: "/instances/workspace-envs",
+                    path: "/instances/workspace-envs",
+                    uuid: "wenvs",
+                },
+                methods: [],
+            })),
+            invoke: vi.fn(async () => ({ envs: [] })),
+            list: listObjects,
+            subscribe: vi.fn(async () => ({
+                close: vi.fn(async () => undefined),
+                readMessage: () => new Promise(() => undefined),
+            })) as never,
+        };
+        const store = new WebStore(domains.domains);
+        vi.spyOn(store, "getInstanceCreateSchema").mockResolvedValue({
+            container: {
+                defaultMode: "preset",
+                modes: ["preset"],
+                presets: [{ preset: "ubuntu" }],
+            },
+            defaultProvider: "local",
+            providers: ["local"],
+            sshHosts: [],
+        } as never);
+        const navigate = vi.fn();
+
+        render(
+            <WebDomainProvider domains={domains.domains}>
+                <ExplorerPage navigate={navigate} store={store} />
+            </WebDomainProvider>,
+        );
+
+        // Engineering diagnostics are tucked behind the Inspector toggle by default.
+        expect(screen.queryByRole("button", { name: "Object space" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Compare Spaces" })).not.toBeInTheDocument();
+        expect(screen.queryByText("rev 7")).not.toBeInTheDocument();
+
+        // Toggling Inspector reveals SpaceCombobox + Compare Spaces + rev pill.
+        fireEvent.click(screen.getByRole("button", { name: "Inspector" }));
+        const spaceTrigger = await screen.findByRole("button", { name: "Object space" });
+        expect(screen.getByRole("button", { name: "Compare Spaces" })).toBeInTheDocument();
+        expect(screen.getByText("rev 7")).toBeInTheDocument();
+
+        // SpaceCombobox supports ArrowDown + Enter keyboard navigation.
+        fireEvent.keyDown(spaceTrigger, { key: "ArrowDown" });
+        const listbox = screen.getByRole("listbox");
+        fireEvent.keyDown(listbox, { key: "ArrowDown" });
+        fireEvent.keyDown(listbox, { key: "Enter" });
+        expect(navigate).toHaveBeenCalledWith(
+            expect.objectContaining({ page: "explorer", space: "instance:demo-box" }),
+        );
+
+        // New instance opens inside a dialog modal with hyphen-rule guidance and closes on Escape.
+        fireEvent.click(screen.getByRole("button", { name: "New instance" }));
+        const dialog = await screen.findByRole("dialog", { name: "Create an instance" });
+        expect(dialog).toBeInTheDocument();
+        const nameInput = await screen.findByPlaceholderText("e.g. my-server");
+        fireEvent.change(nameInput, { target: { value: "nohyphen" } });
+        expect(screen.getByText(/must contain at least one hyphen/i)).toBeInTheDocument();
+        fireEvent.keyDown(document, { key: "Escape" });
+        expect(
+            screen.queryByRole("dialog", { name: "Create an instance" }),
+        ).not.toBeInTheDocument();
+
+        // Selecting /instances/workspace-envs shows human title "Workspace Envs" (not instance-name).
+        fireEvent.click(await screen.findByLabelText("/instances/workspace-envs"));
+        expect(await screen.findByRole("heading", { name: "Workspace Envs" })).toBeInTheDocument();
     });
 });
