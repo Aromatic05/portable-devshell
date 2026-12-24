@@ -8,6 +8,7 @@
     },
     "devDependencies": {
         "@mozilla/readability": "0.6.0",
+        "@portable-devshell/shared": "workspace:*",
         "linkedom": "0.18.15",
         "pdfjs-dist": "5.5.207",
         "turndown": "7.2.5"

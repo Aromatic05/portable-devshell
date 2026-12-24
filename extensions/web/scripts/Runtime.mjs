@@ -1,4 +1,4 @@
-import { copyFile } from "node:fs/promises";
+import { copyFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 export const runtimeDependencies = Object.freeze({
@@ -20,8 +20,24 @@ export const runtimeFiles = [
     "helper.mjs",
 ];
 
+const SHARED_SSRF_SPECIFIER = "../../../packages/shared/dist/network/Ssrf.js";
+
 export async function stageRuntime(root) {
+    await copyFile(
+        new URL("../../../packages/shared/dist/network/Ssrf.js", import.meta.url),
+        join(root, "SsrfCore.mjs"),
+    );
     for (const file of runtimeFiles) {
-        await copyFile(new URL(`../runtime/${file}`, import.meta.url), join(root, file));
+        const src = new URL(`../runtime/${file}`, import.meta.url);
+        if (file === "Ssrf.mjs") {
+            const text = await readFile(src, "utf8");
+            const rewritten = text.replaceAll(`"${SHARED_SSRF_SPECIFIER}"`, '"./SsrfCore.mjs"');
+            if (rewritten === text) {
+                throw new Error(`Expected runtime/Ssrf.mjs to import ${SHARED_SSRF_SPECIFIER}.`);
+            }
+            await writeFile(join(root, file), rewritten, "utf8");
+            continue;
+        }
+        await copyFile(src, join(root, file));
     }
 }

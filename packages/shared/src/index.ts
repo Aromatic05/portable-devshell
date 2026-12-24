@@ -799,6 +799,20 @@ export { KeyedMutex, KeyedReadWriteLock } from "./util/Lock.js";
 export { Fs, type AtomicWriteFileOptions, type AtomicWriteJsonOptions } from "./util/Fs.js";
 export { Http } from "./util/Http.js";
 export {
+    assertSafeBrowserUrl,
+    assertSafeUrl,
+    assertSafeUrlSync,
+    assertSafeWebSocketUrl,
+    isHostAllowlisted,
+    isPrivateOrReservedIp,
+    normalizeHostname,
+    parseIpv6Hextets,
+    type SafeUrlAsyncResult,
+    type SafeUrlCheckOptions,
+    type SafeUrlLookup,
+    type SafeUrlSyncResult,
+} from "./network/Ssrf.js";
+export {
     builtinSkillManifestFile,
     listSkillRelativeFiles,
     managedSkillsRoot,
