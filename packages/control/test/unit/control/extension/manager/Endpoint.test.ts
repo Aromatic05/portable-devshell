@@ -11,53 +11,74 @@ import type {
 import { InstanceRegistry } from "../../../../../src/instance/Registry.ts";
 import { ObjectRegistry } from "../../../../../src/object/Public.ts";
 import { createExtensionControlObject } from "../../../../../src/extension/manager/Endpoint.ts";
-
 import type { ExtensionControlPort } from "../../../../../src/extension/Api.ts";
+import { deferred } from "../../../../support/Async.ts";
 
-function createPort(): ExtensionControlPort {
+const record = (enabled = true, id = "example"): ExtensionRuntimeRecord => ({
+    activeGeneration: enabled ? "g1" : undefined,
+    enabled,
+    id,
+    retired: [],
+    selectedGeneration: "g1",
+    state: enabled ? "active" : "disabled",
+    version: "1.0.0",
+});
+
+function createPort(events?: string[], id = "example"): ExtensionControlPort {
+    let enabled = true;
     return {
-        async disable() {},
-        async enable() {},
-        async install() {
-            return {
-                activeGeneration: "g1",
-                enabled: true,
-                id: "x",
-                retired: [],
-                selectedGeneration: "g1",
-                state: "active",
-                version: "1.0.0",
-            };
+        async disable(target) {
+            events?.push(`disable:${target}`);
+            enabled = false;
+        },
+        async enable(target) {
+            events?.push(`enable:${target}`);
+            enabled = true;
+        },
+        async install(sourcePath) {
+            events?.push(`install:${sourcePath}`);
+            return record(true, id);
         },
         async list() {
-            return [];
+            events?.push("list");
+            return events ? [record(enabled, id)] : [];
         },
-        async reload() {},
-        async remove(id, purge) {
-            return { id, purged: purge, removed: true };
+        async reload(target) {
+            events?.push(`reload:${target}`);
+        },
+        async remove(target, purge) {
+            events?.push(`remove:${target}:${purge}`);
+            return { id: target, purged: purge, removed: true };
         },
     };
 }
 
-function streamRecorder() {
+function streamRecorder(onSend?: (message: unknown) => Promise<void> | void) {
     const sent: unknown[] = [];
-    let close!: () => void;
-    let cancel!: () => void;
+    let close!: () => void, cancel!: () => void;
     const stream = {
-        async send(message: unknown) {
-            sent.push(message);
-        },
-        onClose(listener: () => void) {
-            close = listener;
+        close: async () => {
+            close?.();
         },
         onCancel(listener: () => void) {
             cancel = listener;
         },
-        async close() {
-            close?.();
+        onClose(listener: () => void) {
+            close = listener;
+        },
+        async send(message: unknown) {
+            sent.push(message);
+            await onSend?.(message);
         },
     } as unknown as MessageStream;
-    return { cancel: () => cancel(), close: () => close(), sent, stream };
+    return {
+        cancel: () => cancel(),
+        close: () => close(),
+        hasCancel: () => typeof cancel === "function",
+        hasClose: () => typeof close === "function",
+        sent,
+        stream,
+    };
 }
 
 function subscribe(
@@ -65,13 +86,55 @@ function subscribe(
     stream: MessageStream,
     fromRevision: number,
 ): void {
-    const handler = spec.subscribe;
-    assert.ok(handler);
-    handler(stream, { id: "req", name: "subscribe", payload: { fromRevision } }, {} as never);
+    assert.ok(spec.subscribe);
+    spec.subscribe(
+        stream,
+        { id: "req", name: "subscribe", payload: { fromRevision } },
+        {} as never,
+    );
+}
+
+const subSpec = (objectRegistry: ObjectRegistry) =>
+    createExtensionControlObject(createPort(), {
+        objectRegistry,
+        snapshot: async () => {
+            throw new Error("unused");
+        },
+    });
+
+const context = (
+    peer: "cli" | "tui" | "web",
+    subjectKind: string,
+    signal = new AbortController().signal,
+): ControlPortContext =>
+    ({
+        afterReply() {},
+        connectionId: "conn-1",
+        host: "@control",
+        peer,
+        requestId: "req-1",
+        signal,
+        sourceHost: "conn-1",
+        subject: { id: "subject-1", kind: subjectKind },
+    }) as ControlPortContext;
+
+async function callOp(
+    spec: ReturnType<typeof createExtensionControlObject>,
+    name: string,
+    payload: unknown,
+    portContext: ControlPortContext,
+) {
+    if (!spec.definition.methods.some((c) => c.name === name))
+        throw new Error(`extension.${name} operation is missing`);
+    return await spec.handler(
+        { definitionId: spec.definition.id, objectId: spec.objectId, path: "/extensions" },
+        name,
+        (payload ?? null) as never,
+        { portContext, signal: portContext.signal ?? new AbortController().signal },
+    );
 }
 
 test("extension route snapshot delegates to its contextual atomic snapshot provider", async () => {
-    const objectRegistry = new ObjectRegistry();
     const expected = {
         extensions: [],
         revision: 4,
@@ -81,10 +144,10 @@ test("extension route snapshot delegates to its contextual atomic snapshot provi
         webPages: [],
         webSupported: true,
     };
-    const context = { requestId: "snapshot-request" };
+    const ctx = { requestId: "snapshot-request" };
     let received: unknown;
     const spec = createExtensionControlObject(createPort(), {
-        objectRegistry,
+        objectRegistry: new ObjectRegistry(),
         async snapshot(value) {
             received = value;
             return expected;
@@ -95,99 +158,57 @@ test("extension route snapshot delegates to its contextual atomic snapshot provi
             { definitionId: spec.definition.id, objectId: spec.objectId, path: "/extensions" },
             "snapshot",
             null,
-            { portContext: context as never, signal: new AbortController().signal },
+            { portContext: ctx as never, signal: new AbortController().signal },
         ),
         expected,
     );
-    assert.equal(received, context);
+    assert.equal(received, ctx);
 });
 
 test("extension subscription serializes replay and live sends until the prior send resolves", async () => {
     const objectRegistry = new ObjectRegistry();
     objectRegistry.notify("extension", { extensionIds: ["first"] }, "/extensions");
-    const sent: unknown[] = [];
-    let releaseFirst!: () => void;
-    let markFirstEntered!: () => void;
-    let markSecondEntered!: () => void;
-    const firstGate = new Promise<void>((resolve) => {
-        releaseFirst = resolve;
-    });
-    const firstEntered = new Promise<void>((resolve) => {
-        markFirstEntered = resolve;
-    });
-    const secondEntered = new Promise<void>((resolve) => {
-        markSecondEntered = resolve;
-    });
+    const firstGate = deferred(),
+        firstEntered = deferred(),
+        secondEntered = deferred();
     let sendCount = 0;
-    let close!: () => void;
-    let cancel!: () => void;
-    const stream = {
-        async send(message: unknown) {
-            sendCount += 1;
-            sent.push(message);
-            if (sendCount === 1) {
-                markFirstEntered();
-                await firstGate;
-            }
-            if (sendCount === 2) markSecondEntered();
-        },
-        onClose(listener: () => void) {
-            close = listener;
-        },
-        onCancel(listener: () => void) {
-            cancel = listener;
-        },
-        async close() {
-            close?.();
-        },
-    } as unknown as MessageStream;
-    subscribe(
-        createExtensionControlObject(createPort(), {
-            objectRegistry,
-            async snapshot() {
-                throw new Error("unused");
-            },
-        }),
-        stream,
-        1,
-    );
-    await firstEntered;
+    const rec = streamRecorder(async () => {
+        sendCount += 1;
+        if (sendCount === 1) {
+            firstEntered.resolve();
+            await firstGate.promise;
+        }
+        if (sendCount === 2) secondEntered.resolve();
+    });
+    subscribe(subSpec(objectRegistry), rec.stream, 1);
+    await firstEntered.promise;
     objectRegistry.notify("extension", { extensionIds: ["second"] }, "/extensions");
     await Promise.resolve();
     assert.equal(sendCount, 1);
-    releaseFirst();
-    await secondEntered;
-    assert.deepEqual(sent, [
+    firstGate.resolve();
+    await secondEntered.promise;
+    assert.deepEqual(rec.sent, [
         { name: "event", payload: { extensionIds: ["first"], revision: 1 }, seq: 1 },
         { name: "event", payload: { extensionIds: ["second"], revision: 2 }, seq: 2 },
     ]);
-    close();
+    rec.close();
     objectRegistry.notify("extension", { extensionIds: ["third"] }, "/extensions");
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(sent.length, 2);
-    assert.equal(typeof cancel, "function");
+    await new Promise<void>((r) => setImmediate(r));
+    assert.equal(rec.sent.length, 2);
+    assert.equal(rec.hasCancel(), true);
 });
 
 test("extension subscription reports replay gaps and cancel stops later events", async () => {
     const objectRegistry = new ObjectRegistry(":memory:", { historyLimit: 1 });
     objectRegistry.notify("extension", { extensionIds: ["old"] }, "/extensions");
     objectRegistry.notify("extension", { extensionIds: ["current"] }, "/extensions");
-    const recorder = streamRecorder();
-    subscribe(
-        createExtensionControlObject(createPort(), {
-            objectRegistry,
-            async snapshot() {
-                throw new Error("unused");
-            },
-        }),
-        recorder.stream,
-        1,
-    );
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    recorder.cancel();
+    const rec = streamRecorder();
+    subscribe(subSpec(objectRegistry), rec.stream, 1);
+    await new Promise<void>((r) => setImmediate(r));
+    rec.cancel();
     objectRegistry.notify("extension", { extensionIds: ["later"] }, "/extensions");
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.deepEqual(recorder.sent, [
+    await new Promise<void>((r) => setImmediate(r));
+    assert.deepEqual(rec.sent, [
         { name: "gap", payload: { latestSeq: 2, oldestAvailableSeq: 2, requestedFromSeq: 1 } },
     ]);
 });
@@ -195,137 +216,30 @@ test("extension subscription reports replay gaps and cancel stops later events",
 test("extension subscription detaches after send rejection", async () => {
     const objectRegistry = new ObjectRegistry();
     let sendCount = 0;
-    let close!: () => void;
-    let cancel!: () => void;
-    const stream = {
-        async send() {
-            sendCount += 1;
-            throw new Error("stream send failed");
-        },
-        onClose(listener: () => void) {
-            close = listener;
-        },
-        onCancel(listener: () => void) {
-            cancel = listener;
-        },
-        async close() {
-            close?.();
-        },
-    } as unknown as MessageStream;
-    subscribe(
-        createExtensionControlObject(createPort(), {
-            objectRegistry,
-            async snapshot() {
-                throw new Error("unused");
-            },
-        }),
-        stream,
-        1,
-    );
+    const rec = streamRecorder(async () => {
+        sendCount += 1;
+        throw new Error("stream send failed");
+    });
+    subscribe(subSpec(objectRegistry), rec.stream, 1);
     objectRegistry.notify("extension", { extensionIds: ["first"] }, "/extensions");
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((r) => setImmediate(r));
     objectRegistry.notify("extension", { extensionIds: ["second"] }, "/extensions");
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(sendCount, 1);
-    assert.equal(typeof close, "function");
-    assert.equal(typeof cancel, "function");
+    await new Promise<void>((r) => setImmediate(r));
+    assert.deepEqual([sendCount, rec.hasClose(), rec.hasCancel()], [1, true, true]);
 });
 
 test("extension subscription rejects a negative fromRevision", () => {
-    const objectRegistry = new ObjectRegistry();
-    const recorder = streamRecorder();
-    const module = createExtensionControlObject(createPort(), {
-        objectRegistry,
-        async snapshot() {
-            throw new Error("unused");
-        },
-    });
+    const rec = streamRecorder();
     assert.throws(
-        () => subscribe(module, recorder.stream, -1),
+        () => subscribe(subSpec(new ObjectRegistry()), rec.stream, -1),
         /non-negative integer fromRevision/u,
     );
-    assert.deepEqual(recorder.sent, []);
+    assert.deepEqual(rec.sent, []);
 });
-
-function context(peer: "cli" | "tui" | "web", subjectKind: string): ControlPortContext {
-    return {
-        connectionId: "conn-1",
-        sourceHost: "conn-1",
-        host: "@control",
-        peer,
-        requestId: "req-1",
-        signal: new AbortController().signal,
-        afterReply() {},
-        subject: { id: "subject-1", kind: subjectKind },
-    } as ControlPortContext;
-}
-
-function record(enabled = true): ExtensionRuntimeRecord {
-    return {
-        activeGeneration: enabled ? "g1" : undefined,
-        enabled,
-        id: "example",
-        retired: [],
-        selectedGeneration: "g1",
-        state: enabled ? "active" : "disabled",
-        version: "1.0.0",
-    };
-}
-
-function port(events: string[] = []): ExtensionControlPort {
-    let enabled = true;
-    return {
-        async disable(id) {
-            events.push(`disable:${id}`);
-            enabled = false;
-        },
-        async enable(id) {
-            events.push(`enable:${id}`);
-            enabled = true;
-        },
-        async install(sourcePath) {
-            events.push(`install:${sourcePath}`);
-            return record();
-        },
-        async list() {
-            events.push("list");
-            return [record(enabled)];
-        },
-        async reload(id) {
-            events.push(`reload:${id}`);
-        },
-        async remove(id, purge) {
-            events.push(`remove:${id}:${purge}`);
-            return { id, purged: purge, removed: true };
-        },
-    };
-}
-
-function operation(spec: ReturnType<typeof createExtensionControlObject>, name: string) {
-    if (!spec.definition.methods.some((candidate) => candidate.name === name))
-        throw new Error(`extension.${name} operation is missing`);
-    const handle = {
-        definitionId: spec.definition.id,
-        objectId: spec.objectId,
-        path: "/extensions",
-    };
-    return {
-        name,
-        handle: async (
-            incoming: { id: string; name: string; payload?: unknown },
-            portContext: ControlPortContext,
-        ) =>
-            await spec.handler(handle, name, (incoming.payload ?? null) as never, {
-                portContext,
-                signal: portContext?.signal ?? new AbortController().signal,
-            }),
-    };
-}
 
 test("Extension routes expose management reads without command or generic RPC surfaces", async () => {
     const events: string[] = [];
-    const module = createExtensionControlObject(port(events));
-
+    const mod = createExtensionControlObject(createPort(events));
     for (const removed of [
         "command",
         "tuiPage",
@@ -335,27 +249,16 @@ test("Extension routes expose management reads without command or generic RPC su
         "webPages",
     ]) {
         assert.equal(
-            module.definition.methods.some((candidate) => candidate.name === removed),
+            mod.definition.methods.some((c) => c.name === removed),
             false,
             `/extensions should not expose ${removed}`,
         );
     }
+    assert.deepEqual(await callOp(mod, "list", undefined, context("web", "web-session")), [
+        record(),
+    ]);
     assert.deepEqual(
-        await operation(module, "list").handle(
-            { id: "1", name: "list" },
-            context("web", "web-session"),
-        ),
-        [record()],
-    );
-    assert.deepEqual(
-        await operation(module, "get").handle(
-            {
-                id: "2",
-                name: "get",
-                payload: { extensionId: "example" },
-            },
-            context("web", "web-session"),
-        ),
+        await callOp(mod, "get", { extensionId: "example" }, context("web", "web-session")),
         record(),
     );
     assert.deepEqual(events, ["list", "list"]);
@@ -363,141 +266,57 @@ test("Extension routes expose management reads without command or generic RPC su
 
 test("Extension lifecycle mutations enforce Owner parity across local-owner, bearer, oauth2, and web-session while local-path install stays local-owner only", async () => {
     const events: string[] = [];
-    const module = createExtensionControlObject(port(events));
-    const install = operation(module, "install");
-    const reload = operation(module, "reload");
-    const remove = operation(module, "remove");
+    const mod = createExtensionControlObject(createPort(events));
 
-    // Non-owner subjects are rejected on lifecycle mutations regardless of peer.
-    await assert.rejects(
-        async () =>
-            await reload.handle(
-                {
-                    id: "1",
-                    name: "reload",
-                    payload: { extensionId: "example" },
-                },
-                context("cli", "remote-client"),
+    for (const peer of ["cli", "web"] as const) {
+        await assert.rejects(
+            () => callOp(mod, "reload", { extensionId: "example" }, context(peer, "remote-client")),
+            /require Owner authority/iu,
+        );
+    }
+    for (const [peer, kind] of [
+        ["web", "web-session"],
+        ["cli", "bearer"],
+    ] as const) {
+        await assert.rejects(
+            () => callOp(mod, "install", { sourcePath: "/tmp/example.dsext" }, context(peer, kind)),
+            /local host paths is restricted to the local owner/iu,
+        );
+    }
+    for (const [peer, kind] of [
+        ["cli", "local-owner"],
+        ["tui", "local-owner"],
+        ["cli", "bearer"],
+        ["tui", "oauth2"],
+        ["web", "web-session"],
+    ] as const) {
+        assert.deepEqual(
+            await callOp(mod, "reload", { extensionId: "example" }, context(peer, kind)),
+            record(),
+        );
+    }
+    for (const peer of ["cli", "tui"] as const) {
+        assert.deepEqual(
+            await callOp(
+                mod,
+                "install",
+                { sourcePath: "/tmp/example.dsext" },
+                context(peer, "local-owner"),
             ),
-        /require Owner authority/iu,
-    );
-    await assert.rejects(
-        async () =>
-            await reload.handle(
-                {
-                    id: "1b",
-                    name: "reload",
-                    payload: { extensionId: "example" },
-                },
-                context("web", "remote-client"),
-            ),
-        /require Owner authority/iu,
-    );
-    // Local host filesystem path install stays strictly local-owner CLI/TUI.
-    await assert.rejects(
-        async () =>
-            await install.handle(
-                {
-                    id: "2",
-                    name: "install",
-                    payload: { sourcePath: "/tmp/example.dsext" },
-                },
-                context("web", "web-session"),
-            ),
-        /local host paths is restricted to the local owner/iu,
-    );
-    await assert.rejects(
-        async () =>
-            await install.handle(
-                {
-                    id: "3",
-                    name: "install",
-                    payload: { sourcePath: "/tmp/example.dsext" },
-                },
-                context("cli", "bearer"),
-            ),
-        /local host paths is restricted to the local owner/iu,
-    );
-    // Remote Owners (bearer, oauth2, web-session) have full parity with local-owner for lifecycle mutations.
+            record(),
+        );
+    }
     assert.deepEqual(
-        await reload.handle(
-            { id: "4", name: "reload", payload: { extensionId: "example" } },
-            context("cli", "local-owner"),
-        ),
-        record(),
-    );
-    assert.deepEqual(
-        await reload.handle(
-            { id: "4b", name: "reload", payload: { extensionId: "example" } },
-            context("tui", "local-owner"),
-        ),
-        record(),
-    );
-    assert.deepEqual(
-        await reload.handle(
-            { id: "4c", name: "reload", payload: { extensionId: "example" } },
-            context("cli", "bearer"),
-        ),
-        record(),
-    );
-    assert.deepEqual(
-        await reload.handle(
-            { id: "4d", name: "reload", payload: { extensionId: "example" } },
-            context("tui", "oauth2"),
-        ),
-        record(),
-    );
-    assert.deepEqual(
-        await reload.handle(
-            { id: "4e", name: "reload", payload: { extensionId: "example" } },
-            context("web", "web-session"),
-        ),
-        record(),
-    );
-    assert.deepEqual(
-        await install.handle(
-            {
-                id: "5",
-                name: "install",
-                payload: { sourcePath: "/tmp/example.dsext" },
-            },
-            context("cli", "local-owner"),
-        ),
-        record(),
-    );
-    assert.deepEqual(
-        await install.handle(
-            {
-                id: "5b",
-                name: "install",
-                payload: { sourcePath: "/tmp/example.dsext" },
-            },
-            context("tui", "local-owner"),
-        ),
-        record(),
-    );
-    assert.deepEqual(
-        await remove.handle(
-            {
-                id: "6",
-                name: "remove",
-                payload: { extensionId: "example", purge: true },
-            },
+        await callOp(
+            mod,
+            "remove",
+            { extensionId: "example", purge: true },
             context("web", "bearer"),
         ),
         { id: "example", purged: true, removed: true },
     );
     assert.deepEqual(events, [
-        "reload:example",
-        "list",
-        "reload:example",
-        "list",
-        "reload:example",
-        "list",
-        "reload:example",
-        "list",
-        "reload:example",
-        "list",
+        ...Array.from({ length: 5 }, () => ["reload:example", "list"]).flat(),
         "install:/tmp/example.dsext",
         "install:/tmp/example.dsext",
         "remove:example:true",
@@ -506,18 +325,9 @@ test("Extension lifecycle mutations enforce Owner parity across local-owner, bea
 
 test("Extension route parser rejects invalid management ids before dispatch", async () => {
     const events: string[] = [];
-    const module = createExtensionControlObject(port(events));
-
+    const mod = createExtensionControlObject(createPort(events));
     await assert.rejects(
-        async () =>
-            await operation(module, "get").handle(
-                {
-                    id: "1",
-                    name: "get",
-                    payload: { extensionId: "Bad_ID" },
-                },
-                context("cli", "local-owner"),
-            ),
+        () => callOp(mod, "get", { extensionId: "Bad_ID" }, context("cli", "local-owner")),
         /extensionId must match/iu,
     );
     assert.deepEqual(events, []);
@@ -532,7 +342,7 @@ test("Extension installFromCatalog enforces expectedExtensionId, surfaces runtim
     const instances = new InstanceRegistry([
         {
             config: { enabled: true, name: "pc", provider: "ssh" },
-            supervision: { handshake: { platform: { os: "linux", arch: "aarch64" } } },
+            supervision: { handshake: { platform: { arch: "aarch64", os: "linux" } } },
         } as never,
         { config: { enabled: true, name: "offline", provider: "ssh" }, supervision: {} } as never,
     ]);
@@ -543,30 +353,25 @@ test("Extension installFromCatalog enforces expectedExtensionId, surfaces runtim
         const url =
             typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         fetchedUrls.push(url);
-        if (url.endsWith("portable-devshell-web.dsext.sha256")) {
+        if (url.endsWith("portable-devshell-web.dsext.sha256"))
             return new Response(`${bundleDigest}  portable-devshell-web.dsext\n`, { status: 200 });
-        }
-        if (url.endsWith("portable-devshell-web.dsext")) {
+        if (url.endsWith("portable-devshell-web.dsext"))
             return new Response(new Uint8Array(bundleBytes), { status: 200 });
-        }
-        if (url.endsWith(`${runtimeAsset}.sha256`)) {
+        if (url.endsWith(`${runtimeAsset}.sha256`))
             return new Response(`${runtimeDigest}  ${runtimeAsset}\n`, { status: 200 });
-        }
-        if (url.endsWith(runtimeAsset)) {
+        if (url.endsWith(runtimeAsset))
             return new Response(new Uint8Array(runtimeBytes), { status: 200 });
-        }
         return new Response("Not Found", { status: 404 });
     }) as typeof fetch;
 
     const installCalls: Array<{ expectedExtensionId?: string; sourcePath: string }> = [];
     const catalogPort: ExtensionControlPort = {
-        async disable() {},
-        async enable() {},
+        ...createPort(),
         async install(sourcePath, options) {
             installCalls.push({
-                ...(options?.expectedExtensionId === undefined
-                    ? {}
-                    : { expectedExtensionId: options.expectedExtensionId }),
+                ...(options?.expectedExtensionId !== undefined
+                    ? { expectedExtensionId: options.expectedExtensionId }
+                    : {}),
                 sourcePath,
             });
             return {
@@ -578,82 +383,68 @@ test("Extension installFromCatalog enforces expectedExtensionId, surfaces runtim
                 version: "0.1.0",
             };
         },
-        async list() {
-            return [{ ...record(), id: "web" }];
-        },
-        async reload() {},
-        async remove(id, purge) {
-            return { id, purged: purge, removed: true };
-        },
+        list: async () => [record(true, "web")],
     };
 
-    // 1. Runtime install failure is surfaced (never swallowed) with re-runnable official retry hint.
-    const module = createExtensionControlObject(catalogPort, {
-        instances,
+    const mod = createExtensionControlObject(catalogPort, {
         cliCommands: {
-            async command() {
+            command: async () => {
                 throw new Error("worker offline");
             },
             list: () => [],
         },
         fetchImpl,
         hostVersion: "1.4.0",
+        instances,
     });
-    const installFromCatalog = operation(module, "installFromCatalog");
-    const result = (await installFromCatalog.handle(
-        {
-            id: "1",
-            name: "installFromCatalog",
-            payload: { extensionId: "web", instance: "pc", version: "1.4.0" },
-        },
+    const result = (await callOp(
+        mod,
+        "installFromCatalog",
+        { extensionId: "web", instance: "pc", version: "1.4.0" },
         context("web", "bearer"),
     )) as unknown as {
         extension: ExtensionRuntimeRecord;
         runtimeInstall?: { hint?: string; reason?: string; status: string };
         version: string;
     };
-    assert.equal(result.extension.id, "web");
-    assert.equal(result.extension.state, "active");
-    assert.equal(fetchedUrls.at(-1)?.split("/").pop(), runtimeAsset);
-    assert.equal(installCalls.length, 1);
-    assert.equal(installCalls[0]!.expectedExtensionId, "web");
-    assert.equal(result.runtimeInstall?.status, "skipped");
-    assert.equal(result.runtimeInstall?.reason, "worker offline");
+    assert.deepEqual(
+        [
+            result.extension.id,
+            result.extension.state,
+            fetchedUrls.at(-1)?.split("/").pop(),
+            installCalls.length,
+            installCalls[0]!.expectedExtensionId,
+            result.runtimeInstall?.status,
+            result.runtimeInstall?.reason,
+        ],
+        ["web", "active", runtimeAsset, 1, "web", "skipped", "worker offline"],
+    );
     assert.match(
         result.runtimeInstall?.hint ?? "",
         /devshell extension install web --version 1\.4\.0 --instance pc/u,
     );
     assert.doesNotMatch(result.runtimeInstall?.hint ?? "", /\/tmp\//u);
 
-    // 2. Aborting context.signal during checksum fetch stops immediately without downloading or installing.
     const abortController = new AbortController();
     const abortedUrls: string[] = [];
-    const abortFetch = (async (input: string | URL | Request, init?: RequestInit) => {
-        const url =
-            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        abortedUrls.push(url);
-        abortController.abort(new Error("client disconnected"));
-        init?.signal?.throwIfAborted();
-        return new Response("unreachable", { status: 200 });
-    }) as typeof fetch;
-
-    const abortModule = createExtensionControlObject(catalogPort, {
-        fetchImpl: abortFetch,
+    const abortMod = createExtensionControlObject(catalogPort, {
+        fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+            abortedUrls.push(
+                typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+            );
+            abortController.abort(new Error("client disconnected"));
+            init?.signal?.throwIfAborted();
+            return new Response("unreachable", { status: 200 });
+        }) as typeof fetch,
         hostVersion: "1.4.0",
     });
-    const abortCtx = {
-        ...context("cli", "local-owner"),
-        signal: abortController.signal,
-    };
     await assert.rejects(
-        async () =>
-            await operation(abortModule, "installFromCatalog").handle(
-                {
-                    id: "2",
-                    name: "installFromCatalog",
-                    payload: { extensionId: "web" },
-                },
-                abortCtx,
+        () =>
+            callOp(
+                abortMod,
+                "installFromCatalog",
+                { extensionId: "web" },
+                context("cli", "local-owner", abortController.signal),
             ),
         /client disconnected/u,
     );
@@ -661,43 +452,35 @@ test("Extension installFromCatalog enforces expectedExtensionId, surfaces runtim
     assert.match(abortedUrls[0]!, /\.sha256$/u);
     assert.equal(installCalls.length, 1, "aborted download must never invoke port.install");
 
-    // 3. Mismatched extension id returned by port.install is rejected.
-    const mismatchPort: ExtensionControlPort = {
-        ...catalogPort,
-        async install() {
-            return {
+    const mismatchMod = createExtensionControlObject(
+        {
+            ...catalogPort,
+            install: async () => ({
                 enabled: true,
                 id: "browser",
                 retired: [],
                 state: "installed",
                 version: "0.1.0",
-            };
+            }),
         },
-    };
-    const mismatchModule = createExtensionControlObject(mismatchPort, {
-        fetchImpl,
-        hostVersion: "1.4.0",
-    });
+        { fetchImpl, hostVersion: "1.4.0" },
+    );
     await assert.rejects(
-        async () =>
-            await operation(mismatchModule, "installFromCatalog").handle(
-                {
-                    id: "3",
-                    name: "installFromCatalog",
-                    payload: { extensionId: "web" },
-                },
+        () =>
+            callOp(
+                mismatchMod,
+                "installFromCatalog",
+                { extensionId: "web" },
                 context("cli", "local-owner"),
             ),
         /installed "browser" instead of expected official extension "web"/u,
     );
 
     fetchedUrls.length = 0;
-    const offline = (await installFromCatalog.handle(
-        {
-            id: "4",
-            name: "installFromCatalog",
-            payload: { extensionId: "web", instance: "offline" },
-        },
+    const offline = (await callOp(
+        mod,
+        "installFromCatalog",
+        { extensionId: "web", instance: "offline" },
         context("cli", "local-owner"),
     )) as unknown as typeof result;
     assert.equal(offline.runtimeInstall?.status, "skipped");
@@ -713,47 +496,22 @@ test("/extensions lifecycle methods accept { id } and /config/network#update ret
     const { createConfigSectionControlObjects } =
         await import("../../../../../src/config/Route.ts");
     const ops: string[] = [];
-    const rec: ExtensionRuntimeRecord = {
-        activeGeneration: "g1",
-        enabled: true,
-        id: "access",
-        retired: [],
-        selectedGeneration: "g1",
-        state: "active",
-        version: "1.0.0",
-    };
     const spec = createExtensionControlObject({
-        ...createPort(),
+        ...createPort(ops, "access"),
         async disable(id, opts) {
             ops.push(`disable:${id}:${opts?.cascade === true}`);
         },
-        async enable(id) {
-            ops.push(`enable:${id}`);
-        },
-        async list() {
-            return [rec];
-        },
-        async reload(id) {
-            ops.push(`reload:${id}`);
-        },
-        async remove(id, purge) {
-            ops.push(`remove:${id}:${purge}`);
-            return { id, purged: purge, removed: true };
-        },
+        list: async () => [record(true, "access")],
     });
-    const h = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/extensions" };
-    const ctx = {
-        portContext: { peer: "web", subject: { id: "s1", kind: "web-session" } } as never,
-        signal: new AbortController().signal,
-    };
+    const ctx = context("web", "web-session");
     assert.equal(
-        ((await spec.handler(h, "get", { id: "access" }, ctx)) as { id: string }).id,
+        ((await callOp(spec, "get", { id: "access" }, ctx)) as { id: string }).id,
         "access",
     );
-    await spec.handler(h, "enable", { id: "access" }, ctx);
-    await spec.handler(h, "disable", { cascade: true, id: "access" }, ctx);
-    await spec.handler(h, "reload", { id: "access" }, ctx);
-    await spec.handler(h, "remove", { id: "access", purge: true }, ctx);
+    await callOp(spec, "enable", { id: "access" }, ctx);
+    await callOp(spec, "disable", { cascade: true, id: "access" }, ctx);
+    await callOp(spec, "reload", { id: "access" }, ctx);
+    await callOp(spec, "remove", { id: "access", purge: true }, ctx);
     assert.deepEqual(ops, [
         "enable:access",
         "disable:access:true",
@@ -761,8 +519,7 @@ test("/extensions lifecycle methods accept { id } and /config/network#update ret
         "remove:access:true",
     ]);
 
-    // /config/network#update preserves network fields and includes restartControlRequired
-    const sections = createConfigSectionControlObjects({
+    const netSpec = createConfigSectionControlObjects({
         getConfigView: () => ({
             network: { listenPort: 17890, mode: "unified" },
             restartControlRequired: true,
@@ -770,8 +527,7 @@ test("/extensions lifecycle methods accept { id } and /config/network#update ret
         updateConfig: async () => ({}),
         updateCorePaths: async () => {},
         validateConfigDraft: () => ({}),
-    });
-    const netSpec = sections.find((s) => s.objectId === "/config/network")!;
+    }).find((s) => s.objectId === "/config/network")!;
     const netOut = (await netSpec.handler(
         {
             definitionId: netSpec.definition.id,
@@ -780,12 +536,11 @@ test("/extensions lifecycle methods accept { id } and /config/network#update ret
         },
         "update",
         { mode: "unified" },
-        ctx,
+        { portContext: ctx, signal: ctx.signal },
     )) as Record<string, unknown>;
-    assert.equal(netOut.mode, "unified");
-    assert.equal(netOut.restartControlRequired, true);
-
-    // ConfigBatchUpdateRequestSchema accepts network
-    const batch = parseConfigBatchUpdateRequest({ network: { mode: "unified" } });
-    assert.equal(batch.network?.mode, "unified");
+    assert.deepEqual([netOut.mode, netOut.restartControlRequired], ["unified", true]);
+    assert.equal(
+        parseConfigBatchUpdateRequest({ network: { mode: "unified" } }).network?.mode,
+        "unified",
+    );
 });

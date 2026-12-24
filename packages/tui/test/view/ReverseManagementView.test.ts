@@ -15,31 +15,9 @@ import { TuiTerminalSession } from "../../src/terminal/emulation/Session.ts";
 import { TuiOverlayReverseInvites } from "../../src/view/overlay/ReverseInvites.tsx";
 import { TuiOverlayReverseMigration } from "../../src/view/overlay/ReverseMigration.tsx";
 import { TuiDomainHarness } from "../support/DomainHarness.ts";
+import { renderInk } from "../support/TuiTestHarness.ts";
 
-function stripAnsi(text: string): string {
-    return stripVTControlCharacters(text);
-}
-
-async function renderToString(element: React.ReactElement): Promise<string> {
-    const stdout = Object.assign(new PassThrough(), {
-        columns: 120,
-        isTTY: true,
-        rows: 30,
-    });
-    const chunks: string[] = [];
-    stdout.on("data", (chunk: Buffer | string) => {
-        chunks.push(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
-    });
-    const instance = render(element, {
-        debug: true,
-        exitOnCtrlC: false,
-        stdout: stdout as never,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    instance.unmount();
-    stdout.destroy();
-    return stripAnsi(chunks.join(""));
-}
+const renderToString = (element: React.ReactElement) => renderInk(element, 120);
 
 test("ReverseInvites Ink overlay renders all invite statuses, metadata, and create form", async () => {
     const invites: ReverseInviteRecord[] = [

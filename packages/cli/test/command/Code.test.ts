@@ -25,27 +25,7 @@ import {
 } from "../../src/command/Dispatch.js";
 import { CliParser } from "../../src/command/Parse.js";
 import { renderCliTopicUsage, renderCliUsage } from "../../src/command/Usage.js";
-
-function createBuffer(): {
-    flush: () => string;
-    peek: () => string;
-    write: (chunk: string) => void;
-} {
-    const chunks: string[] = [];
-    return {
-        flush() {
-            const value = chunks.join("");
-            chunks.length = 0;
-            return value;
-        },
-        peek() {
-            return chunks.join("");
-        },
-        write(chunk: string) {
-            chunks.push(chunk);
-        },
-    };
-}
+import { createBuffer } from "../support/CliTestSupport.js";
 
 function makeContext(options: {
     code: CodeTransport;

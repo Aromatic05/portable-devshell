@@ -10,8 +10,16 @@ use serde_json::{json, Map, Value};
 use tokio::process::Command;
 use tokio::sync::Notify;
 
+use crate::backend::common::{
+    build_observe_element_json, build_observe_snapshot_json, build_window_record_json,
+    drag_interpolation_points, extract_act_args, extract_button_arg,
+    extract_click_button_and_count, extract_combo_arg, extract_drag_args, extract_observe_limits,
+    extract_scroll_args, extract_type_args, extract_viewer_key_candidates,
+    extract_viewer_mouse_pos, is_interactive_role, resolve_click_target, run_clipboard_get_cmd,
+    run_clipboard_set_cmd, scroll_notches, split_type_segments, strip_dom_key_prefix, TypeSegment,
+};
 use crate::backend::{
-    as_obj, coord_i32, crop_screenshot_region, extract_region, extract_window_id, filter_windows,
+    as_obj, crop_screenshot_region, extract_region, extract_window_id, filter_windows,
     parse_jpeg_dimensions, parse_ref_index, DesktopBackend, RawScreenshot,
 };
 
@@ -877,47 +885,16 @@ fn walk_ax_tree(
             || !name.is_empty()
             || has_value
             || !actions.is_empty()
-            || matches!(
-                role.as_str(),
-                "button"
-                    | "text_field"
-                    | "text_area"
-                    | "check_box"
-                    | "radio_button"
-                    | "pop_up_button"
-                    | "combo_box"
-                    | "menu_item"
-                    | "tab_group"
-                    | "link"
-                    | "slider"
-                    | "window"
-            );
+            || is_interactive_role(&role);
 
         if interesting {
             let idx = next_index;
             next_index += 1;
-            let bounds_json = bounds.map(|(x, y, w, h)| {
-                json!({
-                    "x": x.round() as i64,
-                    "y": y.round() as i64,
-                    "width": w.round() as i64,
-                    "height": h.round() as i64,
-                })
-            });
-            let mut node_obj = json!({
-                "index": idx,
-                "ref": format!("e{idx}"),
-                "role": role,
-                "rawRole": raw_role,
-                "name": name,
-                "value": value,
-                "bounds": bounds_json,
-                "enabled": enabled,
-                "focused": focused,
-                "actions": actions,
-                "depth": depth,
-            });
+            let mut node_obj = build_observe_element_json(
+                idx, &role, &name, value, bounds, enabled, focused, &actions, depth,
+            );
             if let Some(map) = node_obj.as_object_mut() {
+                map.insert("rawRole".to_string(), Value::String(raw_role));
                 if let Some(sr) = subrole {
                     map.insert("subrole".to_string(), Value::String(sr));
                 }
@@ -1042,11 +1019,7 @@ fn send_drag_native(sx: f64, sy: f64, ex: f64, ey: f64, button: &str) -> Result<
     post_mouse_event(K_CG_EVENT_MOUSE_MOVED, cg_btn, sx, sy, 0)?;
     std::thread::sleep(Duration::from_millis(10));
     post_mouse_event(down_ty, cg_btn, sx, sy, 1)?;
-    let steps = 12;
-    for i in 1..=steps {
-        let t = i as f64 / steps as f64;
-        let cx = sx + (ex - sx) * t;
-        let cy = sy + (ey - sy) * t;
+    for (cx, cy) in drag_interpolation_points(sx, sy, ex, ey, 12) {
         std::thread::sleep(Duration::from_millis(10));
         post_mouse_event(drag_ty, cg_btn, cx, cy, 0)?;
     }
@@ -1060,26 +1033,8 @@ fn send_scroll_native(x: Option<f64>, y: Option<f64>, dx: f64, dy: f64) -> Resul
         post_mouse_event(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, px, py, 0)?;
     }
     // CoreGraphics scroll wheel: positive wheel1 scrolls UP, negative scrolls DOWN.
-    let lines_y = if dy.abs() > 0.0 {
-        let mag = ((dy.abs() / 40.0).ceil() as i32).clamp(1, 20);
-        if dy > 0.0 {
-            -mag
-        } else {
-            mag
-        }
-    } else {
-        0
-    };
-    let lines_x = if dx.abs() > 0.0 {
-        let mag = ((dx.abs() / 40.0).ceil() as i32).clamp(1, 20);
-        if dx > 0.0 {
-            -mag
-        } else {
-            mag
-        }
-    } else {
-        0
-    };
+    let lines_y = scroll_notches(dy, 40.0, true);
+    let lines_x = scroll_notches(dx, 40.0, true);
     unsafe {
         let ev = CGEventCreateScrollWheelEvent2(
             ptr::null(),
@@ -1111,57 +1066,6 @@ fn post_key_event(keycode: u16, flags: u64, key_down: bool) -> Result<(), String
         CFRelease(ev as CFTypeRef);
     }
     Ok(())
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum TypeSegment<'a> {
-    Text(&'a str),
-    Return,
-    Tab,
-}
-
-pub(crate) fn split_type_segments(text: &str) -> Vec<TypeSegment<'_>> {
-    let mut out = Vec::new();
-    let bytes = text.as_bytes();
-    let mut start = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\r' => {
-                if i > start {
-                    out.push(TypeSegment::Text(&text[start..i]));
-                }
-                out.push(TypeSegment::Return);
-                if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-                start = i;
-            }
-            b'\n' => {
-                if i > start {
-                    out.push(TypeSegment::Text(&text[start..i]));
-                }
-                out.push(TypeSegment::Return);
-                i += 1;
-                start = i;
-            }
-            b'\t' => {
-                if i > start {
-                    out.push(TypeSegment::Text(&text[start..i]));
-                }
-                out.push(TypeSegment::Tab);
-                i += 1;
-                start = i;
-            }
-            _ => i += 1,
-        }
-    }
-    if start < bytes.len() {
-        out.push(TypeSegment::Text(&text[start..]));
-    }
-    out
 }
 
 fn send_unicode_text_native(text: &str) -> Result<(), String> {
@@ -1208,19 +1112,8 @@ fn send_unicode_text_native(text: &str) -> Result<(), String> {
 }
 
 pub(crate) fn map_macos_keycode(name: &str) -> Option<u16> {
-    let key = name.trim();
     // Support DOM KeyboardEvent.code (KeyA, Digit0, ArrowUp, etc.) and friendly names.
-    if let Some(ch) = key.strip_prefix("Key") {
-        if ch.len() == 1 {
-            return map_macos_keycode(ch);
-        }
-    }
-    if let Some(d) = key.strip_prefix("Digit") {
-        if d.len() == 1 {
-            return map_macos_keycode(d);
-        }
-    }
-    match key.to_lowercase().as_str() {
+    match strip_dom_key_prefix(name).to_lowercase().as_str() {
         "a" => Some(0x00),
         "s" => Some(0x01),
         "d" => Some(0x02),
@@ -1584,21 +1477,17 @@ impl DesktopBackend for MacosDesktopBackend {
         let windows: Vec<Value> = records
             .into_iter()
             .map(|w| {
-                json!({
-                    "id": w.id.to_string(),
-                    "window_id": w.id.to_string(),
-                    "app_id": w.app,
-                    "app": w.app,
-                    "title": w.title,
-                    "pid": w.pid,
-                    "focused": focused_wid == Some(w.id),
-                    "bounds": {
-                        "x": w.x.round() as i64,
-                        "y": w.y.round() as i64,
-                        "width": w.width.round() as i64,
-                        "height": w.height.round() as i64,
-                    }
-                })
+                build_window_record_json(
+                    w.id.to_string(),
+                    w.app,
+                    w.title,
+                    w.pid as i64,
+                    focused_wid == Some(w.id),
+                    w.x.round() as i64,
+                    w.y.round() as i64,
+                    w.width.round() as i64,
+                    w.height.round() as i64,
+                )
             })
             .collect();
         Ok(filter_windows(json!({ "windows": windows }), obj))
@@ -1669,30 +1558,18 @@ impl DesktopBackend for MacosDesktopBackend {
 
     async fn observe(&self, obj: &Map<String, Value>) -> Result<Value, String> {
         let wid_filter = extract_window_id(obj);
-        let max_depth = obj
-            .get("maxDepth")
-            .and_then(Value::as_u64)
-            .unwrap_or(10)
-            .min(32) as usize;
-        let max_nodes = obj
-            .get("maxNodes")
-            .and_then(Value::as_u64)
-            .unwrap_or(200)
-            .min(1000) as usize;
+        let (max_depth, max_nodes) = extract_observe_limits(obj);
 
         let (result_json, cached) = tokio::task::spawn_blocking(move || {
             let (root, wid, app, title) = find_ax_window(wid_filter.as_deref())?;
             let (elements, cached) = walk_ax_tree(&root, max_depth, max_nodes);
-            let snapshot = json!({
-                "backend": "macos-axuielement",
-                "window": {
-                    "id": wid.map(|v| v.to_string()),
-                    "app": app,
-                    "title": title,
-                },
-                "elementCount": elements.len(),
-                "elements": elements,
-            });
+            let snapshot = build_observe_snapshot_json(
+                "macos-axuielement",
+                wid.map(|v| v.to_string()),
+                app,
+                title,
+                elements,
+            );
             Ok::<_, String>((snapshot, cached))
         })
         .await
@@ -1705,15 +1582,7 @@ impl DesktopBackend for MacosDesktopBackend {
     }
 
     async fn act(&self, obj: &Map<String, Value>) -> Result<Value, String> {
-        let raw_ref = obj
-            .get("ref")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "act requires ref".to_string())?;
-        let action = obj
-            .get("action")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "act requires action".to_string())?;
-        let value = obj.get("value").and_then(Value::as_str).map(String::from);
+        let (raw_ref, action, value) = extract_act_args(obj)?;
 
         let entry = self
             .resolve_cached_element(raw_ref)
@@ -1779,30 +1648,10 @@ impl DesktopBackend for MacosDesktopBackend {
     }
 
     async fn click(&self, obj: &Map<String, Value>) -> Result<Value, String> {
-        let button = obj
-            .get("button")
-            .and_then(Value::as_str)
-            .unwrap_or("left")
-            .to_string();
-        let count = obj.get("count").and_then(Value::as_u64).unwrap_or(1);
-
-        let (x, y) = if let Some(raw_ref) = obj.get("ref").and_then(Value::as_str) {
-            let entry = self.resolve_cached_element(raw_ref).ok_or_else(|| {
-                format!("element ref '{raw_ref}' not found; call observe() first")
-            })?;
-            let (ex, ey, ew, eh) = entry
-                .bounds
-                .ok_or_else(|| format!("element ref '{raw_ref}' has no bounds"))?;
-            (ex + ew / 2.0, ey + eh / 2.0)
-        } else {
-            let x = coord_i32(obj.get("x"))
-                .ok_or_else(|| "click requires ref or x/y coordinates".to_string())?
-                as f64;
-            let y = coord_i32(obj.get("y"))
-                .ok_or_else(|| "click requires ref or x/y coordinates".to_string())?
-                as f64;
-            (x, y)
-        };
+        let (button, count) = extract_click_button_and_count(obj);
+        let (x, y) = resolve_click_target(obj, |raw_ref| {
+            self.resolve_cached_element(raw_ref).map(|e| e.bounds)
+        })?;
 
         tokio::task::spawn_blocking(move || send_click_native(x, y, &button, count))
             .await
@@ -1812,51 +1661,29 @@ impl DesktopBackend for MacosDesktopBackend {
     }
 
     async fn drag(&self, obj: &Map<String, Value>) -> Result<Value, String> {
-        let from = obj
-            .get("from")
-            .and_then(Value::as_object)
-            .ok_or_else(|| "drag requires from".to_string())?;
-        let to = obj
-            .get("to")
-            .and_then(Value::as_object)
-            .ok_or_else(|| "drag requires to".to_string())?;
-        let sx = coord_i32(from.get("x")).unwrap_or(0) as f64;
-        let sy = coord_i32(from.get("y")).unwrap_or(0) as f64;
-        let ex = coord_i32(to.get("x")).unwrap_or(0) as f64;
-        let ey = coord_i32(to.get("y")).unwrap_or(0) as f64;
-        let button = obj
-            .get("button")
-            .and_then(Value::as_str)
-            .unwrap_or("left")
-            .to_string();
-
-        tokio::task::spawn_blocking(move || send_drag_native(sx, sy, ex, ey, &button))
-            .await
-            .map_err(|e| format!("drag task failed: {e}"))??;
+        let (sx, sy, ex, ey, button) = extract_drag_args(obj)?;
+        tokio::task::spawn_blocking(move || {
+            send_drag_native(sx as f64, sy as f64, ex as f64, ey as f64, &button)
+        })
+        .await
+        .map_err(|e| format!("drag task failed: {e}"))??;
 
         Ok(json!({ "ok": true }))
     }
 
     async fn scroll(&self, obj: &Map<String, Value>) -> Result<Value, String> {
-        let dy = obj.get("dy").and_then(Value::as_f64).unwrap_or(0.0);
-        let dx = obj.get("dx").and_then(Value::as_f64).unwrap_or(0.0);
-        let x = coord_i32(obj.get("x")).map(|v| v as f64);
-        let y = coord_i32(obj.get("y")).map(|v| v as f64);
-
-        tokio::task::spawn_blocking(move || send_scroll_native(x, y, dx, dy))
-            .await
-            .map_err(|e| format!("scroll task failed: {e}"))??;
+        let (x, y, dx, dy) = extract_scroll_args(obj);
+        tokio::task::spawn_blocking(move || {
+            send_scroll_native(x.map(|v| v as f64), y.map(|v| v as f64), dx, dy)
+        })
+        .await
+        .map_err(|e| format!("scroll task failed: {e}"))??;
 
         Ok(json!({ "ok": true }))
     }
 
     async fn type_text(&self, obj: &Map<String, Value>) -> Result<Value, String> {
-        let text = obj
-            .get("text")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "type requires text".to_string())?
-            .to_string();
-        let submit = obj.get("submit").and_then(Value::as_bool) == Some(true);
+        let (text, submit) = extract_type_args(obj)?;
 
         if let Some(raw_ref) = obj.get("ref").and_then(Value::as_str) {
             if let Some(entry) = self.resolve_cached_element(raw_ref) {
@@ -1885,11 +1712,7 @@ impl DesktopBackend for MacosDesktopBackend {
     }
 
     async fn press_key(&self, obj: &Map<String, Value>) -> Result<Value, String> {
-        let combo = obj
-            .get("combo")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "key requires combo".to_string())?
-            .to_string();
+        let combo = extract_combo_arg(obj, "key requires combo")?;
         let combo_copy = combo.clone();
         tokio::task::spawn_blocking(move || send_key_combo_native(&combo_copy))
             .await
@@ -2112,45 +1935,28 @@ impl DesktopBackend for MacosDesktopBackend {
             .ok_or_else(|| "clipboard requires op: 'get' | 'set'".to_string())?;
         match op {
             "get" => {
-                let mut cmd = Command::new("/usr/bin/pbpaste");
-                cmd.env("LANG", "en_US.UTF-8").kill_on_drop(true);
-                let output = tokio::time::timeout(Duration::from_secs(5), cmd.output())
-                    .await
-                    .map_err(|_| "pbpaste timed out".to_string())?
-                    .map_err(|e| format!("pbpaste failed: {e}"))?;
-                if !output.status.success() {
-                    return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-                }
-                Ok(json!({ "text": String::from_utf8_lossy(&output.stdout).to_string() }))
+                run_clipboard_get_cmd(
+                    "/usr/bin/pbpaste",
+                    &[],
+                    Some(("LANG", "en_US.UTF-8")),
+                    "pbpaste",
+                )
+                .await
             }
             "set" => {
                 let text = args
                     .get("text")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "clipboard set requires text".to_string())?;
-                let mut child = Command::new("/usr/bin/pbcopy")
-                    .env("LANG", "en_US.UTF-8")
-                    .stdin(std::process::Stdio::piped())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .kill_on_drop(true)
-                    .spawn()
-                    .map_err(|e| format!("pbcopy failed: {e}"))?;
-                if let Some(mut stdin) = child.stdin.take() {
-                    use tokio::io::AsyncWriteExt;
-                    tokio::time::timeout(Duration::from_secs(5), stdin.write_all(text.as_bytes()))
-                        .await
-                        .map_err(|_| "pbcopy write timed out".to_string())?
-                        .map_err(|e| format!("pbcopy write failed: {e}"))?;
-                }
-                let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
-                    .await
-                    .map_err(|_| "pbcopy timed out".to_string())?
-                    .map_err(|e| format!("pbcopy wait failed: {e}"))?;
-                if !status.success() {
-                    return Err("pbcopy exited non-zero".to_string());
-                }
-                Ok(json!({ "ok": true }))
+                run_clipboard_set_cmd(
+                    "/usr/bin/pbcopy",
+                    &[],
+                    Some(("LANG", "en_US.UTF-8")),
+                    text,
+                    "pbcopy",
+                    "pbcopy",
+                )
+                .await
             }
             other => Err(format!("unknown clipboard op: {other}")),
         }
@@ -2164,8 +1970,8 @@ impl DesktopBackend for MacosDesktopBackend {
             .ok_or_else(|| "input requires type".to_string())?;
         match kind {
             "move" => {
-                let x = coord_i32(obj.get("x")).unwrap_or(0) as f64;
-                let y = coord_i32(obj.get("y")).unwrap_or(0) as f64;
+                let (xi, yi) = extract_viewer_mouse_pos(obj);
+                let (x, y) = (xi as f64, yi as f64);
                 let (held_btn, flags) = {
                     let mut guard = self
                         .viewer_input
@@ -2194,13 +2000,9 @@ impl DesktopBackend for MacosDesktopBackend {
                 Ok(json!({ "ok": true }))
             }
             "down" => {
-                let x = coord_i32(obj.get("x")).unwrap_or(0) as f64;
-                let y = coord_i32(obj.get("y")).unwrap_or(0) as f64;
-                let button = obj
-                    .get("button")
-                    .and_then(Value::as_str)
-                    .unwrap_or("left")
-                    .to_string();
+                let (xi, yi) = extract_viewer_mouse_pos(obj);
+                let (x, y) = (xi as f64, yi as f64);
+                let button = extract_button_arg(obj);
                 let flags = {
                     let mut guard = self
                         .viewer_input
@@ -2219,13 +2021,9 @@ impl DesktopBackend for MacosDesktopBackend {
                 Ok(json!({ "ok": true }))
             }
             "up" => {
-                let x = coord_i32(obj.get("x")).unwrap_or(0) as f64;
-                let y = coord_i32(obj.get("y")).unwrap_or(0) as f64;
-                let button = obj
-                    .get("button")
-                    .and_then(Value::as_str)
-                    .unwrap_or("left")
-                    .to_string();
+                let (xi, yi) = extract_viewer_mouse_pos(obj);
+                let (x, y) = (xi as f64, yi as f64);
+                let button = extract_button_arg(obj);
                 let flags = {
                     let mut guard = self
                         .viewer_input
@@ -2244,27 +2042,18 @@ impl DesktopBackend for MacosDesktopBackend {
                 Ok(json!({ "ok": true }))
             }
             "wheel" => {
-                let x = coord_i32(obj.get("x")).map(|v| v as f64);
-                let y = coord_i32(obj.get("y")).map(|v| v as f64);
-                let dx = obj.get("dx").and_then(Value::as_f64).unwrap_or(0.0);
-                let dy = obj.get("dy").and_then(Value::as_f64).unwrap_or(0.0);
-                tokio::task::spawn_blocking(move || send_scroll_native(x, y, dx, dy))
-                    .await
-                    .map_err(|e| format!("viewer wheel failed: {e}"))??;
+                let (x, y, dx, dy) = extract_scroll_args(obj);
+                tokio::task::spawn_blocking(move || {
+                    send_scroll_native(x.map(|v| v as f64), y.map(|v| v as f64), dx, dy)
+                })
+                .await
+                .map_err(|e| format!("viewer wheel failed: {e}"))??;
                 Ok(json!({ "ok": true }))
             }
             "keyDown" | "keyUp" => {
-                let key_name = obj
-                    .get("code")
-                    .and_then(Value::as_str)
-                    .or_else(|| obj.get("key").and_then(Value::as_str))
-                    .ok_or_else(|| format!("{kind} requires code or key"))?;
+                let (key_name, fallback_key) = extract_viewer_key_candidates(obj, kind)?;
                 let keycode = map_macos_keycode(key_name)
-                    .or_else(|| {
-                        obj.get("key")
-                            .and_then(Value::as_str)
-                            .and_then(map_macos_keycode)
-                    })
+                    .or_else(|| fallback_key.and_then(map_macos_keycode))
                     .ok_or_else(|| format!("unsupported macOS viewer key: {key_name}"))?;
                 let is_down = kind == "keyDown";
                 let flags = {
@@ -2286,11 +2075,7 @@ impl DesktopBackend for MacosDesktopBackend {
                 Ok(json!({ "ok": true }))
             }
             "combo" => {
-                let combo = obj
-                    .get("combo")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "combo input requires combo".to_string())?
-                    .to_string();
+                let combo = extract_combo_arg(obj, "combo input requires combo")?;
                 tokio::task::spawn_blocking(move || send_key_combo_native(&combo))
                     .await
                     .map_err(|e| format!("viewer combo failed: {e}"))??;

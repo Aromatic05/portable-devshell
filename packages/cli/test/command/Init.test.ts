@@ -8,163 +8,196 @@ import type { CliDispatchContext } from "../../src/command/Dispatch.js";
 import { executeInit } from "../../src/command/Init.js";
 import { buildClientSnippet } from "../../src/command/init/ClientSnippet.js";
 import { parseInitCommand } from "../../src/command/init/Parse.js";
+import { readySnapshot } from "../support/CliTestSupport.js";
 
-test("init starts stopped Control before reconciling first-run state through RPC", async () => {
-    const calls: string[] = [];
-    let view = configView({ enabled: false, instances: [], token: undefined });
-    let renderedText = "";
-    const context = {
-        clients: {
-            config: {
-                async get() {
-                    return view;
-                },
-                async update(request: { mcp?: ConfigMcpPatch }) {
-                    calls.push("config.update");
-                    assert.equal(request.mcp?.enabled, true);
-                    assert.equal(request.mcp?.oauth2?.approval, "token");
-                    assert.match(request.mcp?.oauth2?.token ?? "", /^ds_[A-Za-z0-9_-]{40,}$/u);
-                    view = configView({
-                        enabled: true,
-                        instances: view.instances,
-                        token: "********",
-                    });
-                    return {};
-                },
-            },
-            async reconnect() {
-                calls.push("reconnect");
-            },
-            instance: {
-                async create(draft: unknown) {
-                    calls.push("instance.create");
-                    assert.deepEqual(draft, {
-                        mcp: {
-                            auth: "oauth2",
-                            oauth2: {
-                                requiredScopes: ["mcp"],
-                                resourceName: "local-pc",
-                            },
+function configView(input?: {
+    enabled?: boolean;
+    instances?: ConfigView["instances"];
+    token?: string;
+}): ConfigView {
+    return {
+        control: { artifactDirectTransfer: false, logLevel: "info" },
+        instances:
+            input?.instances ??
+            ([
+                {
+                    enabled: true,
+                    mcp: {
+                        auth: {
+                            mode: "oauth2",
+                            oauth2: { requiredScopes: ["mcp"], resourceName: "local-pc" },
                         },
-                        name: "local-pc",
-                        provider: "local",
-                    });
-                    view = configView({ token: "********" });
-                    return { enabled: true, name: "local-pc" };
-                },
-            },
-            runtime(instance: string) {
-                return {
-                    async start() {
-                        calls.push(`start:${instance}`);
-                        return readySnapshot(instance);
-                    },
-                };
-            },
-        },
-        controlNegotiated: false,
-        async lifecycle() {
-            return {
-                async start() {
-                    calls.push("control.start");
-                    return { instanceCount: 0, pid: 1, running: true };
-                },
-            };
-        },
-        async negotiate() {
-            calls.push("negotiate");
-        },
-        stdin: Readable.from([]),
-        stderr: { write() {} },
-        writeValue(_value: unknown, text: string) {
-            renderedText = text;
-        },
-    } as unknown as CliDispatchContext;
-
-    assert.equal(await executeInit({ kind: "init" }, context), true);
-    assert.deepEqual(calls, [
-        "control.start",
-        "reconnect",
-        "negotiate",
-        "config.update",
-        "instance.create",
-        "start:local-pc",
-    ]);
-    assert.match(renderedText, /Instance: local-pc \(ready\)/u);
-    assert.match(renderedText, /http:\/\/127\.0\.0\.1:17890\/local-pc\/mcp/u);
-    assert.match(renderedText, /ds_[A-Za-z0-9_-]{40,}/u);
-});
-
-test("init reconciles a running fresh-like Control through RPC without restarting it", async () => {
-    const calls: string[] = [];
-    let view = configView({ enabled: false, instances: [], token: undefined });
-    let renderedText = "";
-    const context = {
-        clients: {
-            config: {
-                async get() {
-                    return view;
-                },
-                async update(request: { mcp?: ConfigMcpPatch }) {
-                    calls.push("config.update");
-                    assert.equal(request.mcp?.enabled, true);
-                    assert.equal(request.mcp?.oauth2?.approval, "token");
-                    assert.match(request.mcp?.oauth2?.token ?? "", /^ds_[A-Za-z0-9_-]{40,}$/u);
-                    view = configView({
                         enabled: true,
-                        instances: view.instances,
-                        token: "********",
-                    });
-                    return {};
-                },
-            },
-            instance: {
-                async create(draft: unknown) {
-                    calls.push("instance.create");
-                    assert.deepEqual(draft, {
-                        mcp: {
-                            auth: "oauth2",
-                            oauth2: {
-                                requiredScopes: ["mcp"],
-                                resourceName: "local-pc",
-                            },
-                        },
-                        name: "local-pc",
-                        provider: "local",
-                    });
-                    view = configView({ token: "********" });
-                    return { enabled: true, name: "local-pc" };
-                },
-            },
-            runtime(instance: string) {
-                return {
-                    async start() {
-                        calls.push(`start:${instance}`);
-                        return readySnapshot(instance);
+                        path: "/local-pc/mcp",
                     },
-                };
+                    name: "local-pc",
+                    provider: "local",
+                    security: { effectiveMode: "disabled", mode: "disabled" },
+                },
+            ] as unknown as ConfigView["instances"]),
+        mcp: {
+            enabled: input?.enabled ?? true,
+            listenHost: "127.0.0.1",
+            listenPort: 17890,
+            oauth2: {
+                approval: "token",
+                ...(input?.token === undefined ? {} : { token: input.token }),
             },
+            publicBaseUrl: "http://127.0.0.1:17890",
         },
-        controlNegotiated: true,
-        async lifecycle() {
-            throw new Error("running init must not restart Control");
+        restartControlRequired: false,
+        web: {
+            auth: "none",
+            enabled: false,
+            listenHost: "127.0.0.1",
+            listenPort: 17891,
+            publicBaseUrl: "http://127.0.0.1:17891",
         },
-        async negotiate() {
-            throw new Error("running init is already negotiated");
-        },
-        stdin: Readable.from([]),
-        stderr: { write() {} },
-        writeValue(_value: unknown, text: string) {
-            renderedText = text;
-        },
-    } as unknown as CliDispatchContext;
+    };
+}
 
-    assert.equal(await executeInit({ kind: "init" }, context), true);
-    assert.deepEqual(calls, ["config.update", "instance.create", "start:local-pc"]);
-    assert.match(renderedText, /DevShell is initialized/u);
-    assert.match(renderedText, /Stateless: http:\/\/127\.0\.0\.1:17890\/local-pc\/mcp\/stateless/u);
-    assert.match(renderedText, /ds_[A-Za-z0-9_-]{40,}/u);
-});
+function makeInitContext(options: {
+    getView: () => Promise<ConfigView> | ConfigView;
+    update?: (request: { mcp?: ConfigMcpPatch }) => Promise<unknown> | unknown;
+    create?: (draft: Record<string, unknown>) => Promise<unknown> | unknown;
+    start?: (instance: string) => Promise<unknown> | unknown;
+    cli?: Record<string, unknown>;
+    reconnect?: () => Promise<void>;
+    controlNegotiated?: boolean;
+    lifecycle?: () => Promise<unknown>;
+    negotiate?: () => Promise<void>;
+    ttyInput?: string;
+    onValue?: (value: unknown, text: string) => void;
+    onStdout?: (chunk: string) => void;
+    onStderr?: (chunk: string) => void;
+}): CliDispatchContext {
+    const stdin = Readable.from(
+        options.ttyInput === undefined ? [] : [options.ttyInput],
+    ) as Readable & {
+        isTTY?: boolean;
+    };
+    if (options.ttyInput !== undefined) stdin.isTTY = true;
+    return {
+        clients: {
+            ...(options.cli === undefined ? {} : { cli: options.cli }),
+            ...(options.reconnect === undefined ? {} : { reconnect: options.reconnect }),
+            config: {
+                get: async () => await options.getView(),
+                ...(options.update === undefined ? {} : { update: options.update }),
+            },
+            ...(options.create === undefined ? {} : { instance: { create: options.create } }),
+            runtime: (instance: string) => ({
+                start: async () =>
+                    options.start ? await options.start(instance) : readySnapshot(instance),
+            }),
+        },
+        controlNegotiated: options.controlNegotiated ?? true,
+        ...(options.lifecycle === undefined ? {} : { lifecycle: options.lifecycle }),
+        ...(options.negotiate === undefined ? {} : { negotiate: options.negotiate }),
+        outputFormat: "text",
+        stdin,
+        stderr: { write: (chunk: string) => options.onStderr?.(chunk) },
+        stdout: { write: (chunk: string) => options.onStdout?.(chunk) },
+        writeJson() {},
+        writeValue: (value: unknown, text: string) => options.onValue?.(value, text),
+    } as unknown as CliDispatchContext;
+}
+
+const expectedDefaultDraft = {
+    mcp: {
+        auth: "oauth2",
+        oauth2: { requiredScopes: ["mcp"], resourceName: "local-pc" },
+    },
+    name: "local-pc",
+    provider: "local",
+};
+
+for (const tc of [
+    {
+        name: "init starts stopped Control before reconciling first-run state through RPC",
+        negotiated: false,
+        expectedCalls: [
+            "control.start",
+            "reconnect",
+            "negotiate",
+            "config.update",
+            "instance.create",
+            "start:local-pc",
+        ],
+        expectedPatterns: [
+            /Instance: local-pc \(ready\)/u,
+            /http:\/\/127\.0\.0\.1:17890\/local-pc\/mcp/u,
+            /ds_[A-Za-z0-9_-]{40,}/u,
+        ],
+    },
+    {
+        name: "init reconciles a running fresh-like Control through RPC without restarting it",
+        negotiated: true,
+        expectedCalls: ["config.update", "instance.create", "start:local-pc"],
+        expectedPatterns: [
+            /DevShell is initialized/u,
+            /Stateless: http:\/\/127\.0\.0\.1:17890\/local-pc\/mcp\/stateless/u,
+            /ds_[A-Za-z0-9_-]{40,}/u,
+        ],
+    },
+]) {
+    test(tc.name, async () => {
+        const calls: string[] = [];
+        let view = configView({ enabled: false, instances: [], token: undefined });
+        let renderedText = "";
+        const context = makeInitContext({
+            controlNegotiated: tc.negotiated,
+            getView: () => view,
+            update: async (request) => {
+                calls.push("config.update");
+                assert.equal(request.mcp?.enabled, true);
+                assert.equal(request.mcp?.oauth2?.approval, "token");
+                assert.match(request.mcp?.oauth2?.token ?? "", /^ds_[A-Za-z0-9_-]{40,}$/u);
+                view = configView({ enabled: true, instances: view.instances, token: "********" });
+                return {};
+            },
+            create: async (draft) => {
+                calls.push("instance.create");
+                assert.deepEqual(draft, expectedDefaultDraft);
+                view = configView({ token: "********" });
+                return { enabled: true, name: "local-pc" };
+            },
+            start: async (instance) => {
+                calls.push(`start:${instance}`);
+                return readySnapshot(instance);
+            },
+            reconnect: tc.negotiated
+                ? undefined
+                : async () => {
+                      calls.push("reconnect");
+                  },
+            lifecycle: tc.negotiated
+                ? async () => {
+                      throw new Error("running init must not restart Control");
+                  }
+                : async () => ({
+                      async start() {
+                          calls.push("control.start");
+                          return { instanceCount: 0, pid: 1, running: true };
+                      },
+                  }),
+            negotiate: tc.negotiated
+                ? async () => {
+                      throw new Error("running init is already negotiated");
+                  }
+                : async () => {
+                      calls.push("negotiate");
+                  },
+            onValue: (_value, text) => {
+                renderedText = text;
+            },
+        });
+
+        assert.equal(await executeInit({ kind: "init" }, context), true);
+        assert.deepEqual(calls, tc.expectedCalls);
+        for (const pattern of tc.expectedPatterns) assert.match(renderedText, pattern);
+    });
+}
 
 test("init preserves TUI approval and reuses an existing local instance", async () => {
     const calls: string[] = [];
@@ -173,45 +206,27 @@ test("init preserves TUI approval and reuses an existing local instance", async 
     view.instances = [
         {
             ...view.instances[0]!,
-            mcp: {
-                ...view.instances[0]!.mcp,
-                path: "/work-station/mcp",
-            },
+            mcp: { ...view.instances[0]!.mcp, path: "/work-station/mcp" },
             name: "work-station",
         },
     ];
     let renderedText = "";
-    const context = {
-        clients: {
-            config: {
-                async get() {
-                    return view;
-                },
-                async update() {
-                    throw new Error("existing TUI approval must be preserved");
-                },
-            },
-            instance: {
-                async create() {
-                    throw new Error("existing local instance must be reused");
-                },
-            },
-            runtime(instance: string) {
-                return {
-                    async start() {
-                        calls.push(`start:${instance}`);
-                        return readySnapshot(instance);
-                    },
-                };
-            },
+    const context = makeInitContext({
+        getView: () => view,
+        update: async () => {
+            throw new Error("existing TUI approval must be preserved");
         },
-        controlNegotiated: true,
-        stdin: Readable.from([]),
-        stderr: { write() {} },
-        writeValue(_value: unknown, text: string) {
+        create: async () => {
+            throw new Error("existing local instance must be reused");
+        },
+        start: async (instance) => {
+            calls.push(`start:${instance}`);
+            return readySnapshot(instance);
+        },
+        onValue: (_value, text) => {
             renderedText = text;
         },
-    } as unknown as CliDispatchContext;
+    });
 
     assert.equal(await executeInit({ kind: "init" }, context), true);
     assert.deepEqual(calls, ["start:work-station"]);
@@ -223,131 +238,79 @@ test("fresh interactive init offers Access choices through the optional Access c
     const calls: string[] = [];
     let view = configView({ enabled: false, instances: [], token: undefined });
     let output = "";
-    const stdin = Readable.from(["2\n"]) as Readable & { isTTY: boolean };
-    stdin.isTTY = true;
-    const context = {
-        clients: {
-            cli: {
-                async commands() {
-                    return [{ id: "access" }];
-                },
-                async command(commandId: string, args: readonly string[], options: unknown) {
-                    calls.push(`cli:${commandId}:${args.join(" ")}`);
-                    assert.equal(commandId, "access");
-                    assert.deepEqual(args, ["cloudflare"]);
-                    assert.notEqual(options, undefined);
-                    return {
-                        kind: "text",
-                        text: "Cloudflare tunnel configured.\n",
-                    };
-                },
+    const context = makeInitContext({
+        ttyInput: "2\n",
+        getView: () => view,
+        cli: {
+            async commands() {
+                return [{ id: "access" }];
             },
-            config: {
-                async get() {
-                    return view;
-                },
-                async update() {
-                    view = configView({
-                        enabled: true,
-                        instances: view.instances,
-                        token: "********",
-                    });
-                    return {};
-                },
-            },
-            instance: {
-                async create() {
-                    view = configView({ token: "********" });
-                    return { enabled: true, name: "local-pc" };
-                },
-            },
-            runtime(instance: string) {
-                return {
-                    async start() {
-                        return readySnapshot(instance);
-                    },
-                };
+            async command(commandId: string, args: readonly string[], options: unknown) {
+                calls.push(`cli:${commandId}:${args.join(" ")}`);
+                assert.equal(commandId, "access");
+                assert.deepEqual(args, ["cloudflare"]);
+                assert.notEqual(options, undefined);
+                return { kind: "text", text: "Cloudflare tunnel configured.\n" };
             },
         },
-        controlNegotiated: true,
-        outputFormat: "text",
-        stdin,
-        stderr: { write() {} },
-        stdout: {
-            write(chunk: string) {
-                output += chunk;
-            },
+        update: async () => {
+            view = configView({ enabled: true, instances: view.instances, token: "********" });
+            return {};
         },
-        writeJson() {},
-        writeValue(_value: unknown, text: string) {
+        create: async () => {
+            view = configView({ token: "********" });
+            return { enabled: true, name: "local-pc" };
+        },
+        onStdout: (chunk) => {
+            output += chunk;
+        },
+        onValue: (_value, text) => {
             output += text;
         },
-    } as unknown as CliDispatchContext;
+    });
 
     assert.equal(await executeInit({ kind: "init" }, context), true);
     assert.deepEqual(calls, ["cli:access:cloudflare"]);
-    assert.match(output, /MCP access/u);
-    assert.match(output, /1\. Already public/u);
-    assert.match(output, /2\. Cloudflare Tunnel/u);
-    assert.match(output, /3\. SSH reverse/u);
-    assert.match(output, /Cloudflare tunnel configured\./u);
+    for (const pattern of [
+        /MCP access/u,
+        /1\. Already public/u,
+        /2\. Cloudflare Tunnel/u,
+        /3\. SSH reverse/u,
+        /Cloudflare tunnel configured\./u,
+    ]) {
+        assert.match(output, pattern);
+    }
 });
 
 test("fresh interactive init silently skips Access when the Access command is absent", async () => {
     let view = configView({ enabled: false, instances: [], token: undefined });
     let output = "";
-    const stdin = Readable.from([]) as Readable & { isTTY: boolean };
-    stdin.isTTY = true;
-    const context = {
-        clients: {
-            cli: {
-                async commands() {
-                    return [];
-                },
-                async command() {
-                    throw new Error("Access must not be invoked");
-                },
+    const context = makeInitContext({
+        ttyInput: "",
+        getView: () => view,
+        cli: {
+            async commands() {
+                return [];
             },
-            config: {
-                async get() {
-                    return view;
-                },
-                async update() {
-                    view = configView({
-                        enabled: true,
-                        instances: view.instances,
-                        token: "********",
-                    });
-                    return {};
-                },
-            },
-            instance: {
-                async create() {
-                    view = configView({ token: "********" });
-                    return { enabled: true, name: "local-pc" };
-                },
-            },
-            runtime(instance: string) {
-                return {
-                    async start() {
-                        return readySnapshot(instance);
-                    },
-                };
+            async command() {
+                throw new Error("Access must not be invoked");
             },
         },
-        controlNegotiated: true,
-        outputFormat: "text",
-        stdin,
-        stderr: { write() {} },
-        stdout: {
-            write(chunk: string) {
-                output += chunk;
-            },
+        update: async () => {
+            view = configView({ enabled: true, instances: view.instances, token: "********" });
+            return {};
         },
-        writeValue(_value: unknown, text: string) {
+        create: async () => {
+            view = configView({ token: "********" });
+            return { enabled: true, name: "local-pc" };
+        },
+        onStdout: (chunk) => {
+            output += chunk;
+        },
+        onValue: (_value, text) => {
             output += text;
         },
-    } as unknown as CliDispatchContext;
+    });
 
     assert.equal(await executeInit({ kind: "init" }, context), true);
     assert.doesNotMatch(output, /MCP access/u);
@@ -365,42 +328,28 @@ for (const failure of ["read", "collision", "create", "start"] as const) {
         let savedToken: string | undefined;
         let output = "";
         let reads = 0;
-        const context = {
-            clients: {
-                config: {
-                    async get() {
-                        reads += 1;
-                        if (failure === "read" && reads === 2)
-                            throw new Error("config read failed");
-                        return view;
-                    },
-                    async update(request: { mcp: ConfigMcpPatch }) {
-                        savedToken = request.mcp.oauth2?.token;
-                    },
-                },
-                instance: {
-                    async create() {
-                        throw new Error("instance create failed");
-                    },
-                },
-                runtime() {
-                    return {
-                        async start() {
-                            throw new Error("instance start failed");
-                        },
-                    };
-                },
+        const context = makeInitContext({
+            getView: async () => {
+                reads += 1;
+                if (failure === "read" && reads === 2) throw new Error("config read failed");
+                return view;
             },
-            controlNegotiated: true,
-            stderr: {
-                write(chunk: string) {
-                    output += chunk;
-                },
+            update: async (request) => {
+                savedToken = request.mcp?.oauth2?.token;
             },
-            writeValue() {
+            create: async () => {
+                throw new Error("instance create failed");
+            },
+            start: async () => {
+                throw new Error("instance start failed");
+            },
+            onStderr: (chunk) => {
+                output += chunk;
+            },
+            onValue: () => {
                 assert.fail("failed init must not report success");
             },
-        } as unknown as CliDispatchContext;
+        });
 
         const errors = {
             read: /config read failed/u,
@@ -416,24 +365,15 @@ for (const failure of ["read", "collision", "create", "start"] as const) {
 
 test("init does not deliver an approval token when its write fails", async () => {
     let output = "";
-    const context = {
-        clients: {
-            config: {
-                async get() {
-                    return configView();
-                },
-                async update() {
-                    throw new Error("config write failed");
-                },
-            },
+    const context = makeInitContext({
+        getView: () => configView(),
+        update: async () => {
+            throw new Error("config write failed");
         },
-        controlNegotiated: true,
-        stderr: {
-            write(chunk: string) {
-                output += chunk;
-            },
+        onStderr: (chunk) => {
+            output += chunk;
         },
-    } as unknown as CliDispatchContext;
+    });
 
     await assert.rejects(executeInit({ kind: "init" }, context), /config write failed/u);
     assert.equal(output, "");
@@ -445,27 +385,13 @@ for (const enabled of [true, false]) {
         delete view.mcp.publicBaseUrl;
         let output = "";
         let result: unknown;
-        const context = {
-            clients: {
-                config: {
-                    async get() {
-                        return view;
-                    },
-                },
-                runtime(instance: string) {
-                    return {
-                        async start() {
-                            return readySnapshot(instance);
-                        },
-                    };
-                },
-            },
-            controlNegotiated: true,
-            writeValue(value: unknown, text: string) {
+        const context = makeInitContext({
+            getView: () => view,
+            onValue: (value, text) => {
                 result = value;
                 output = text;
             },
-        } as unknown as CliDispatchContext;
+        });
 
         assert.equal(await executeInit({ kind: "init" }, context), true);
         assert.equal((result as { mcpEnabled: boolean }).mcpEnabled, enabled);
@@ -483,27 +409,13 @@ test("init does not advertise MCP endpoints for a disabled instance", async () =
     view.instances[0]!.mcp.enabled = false;
     let output = "";
     let result: unknown;
-    const context = {
-        clients: {
-            config: {
-                async get() {
-                    return view;
-                },
-            },
-            runtime(instance: string) {
-                return {
-                    async start() {
-                        return readySnapshot(instance);
-                    },
-                };
-            },
-        },
-        controlNegotiated: true,
-        writeValue(value: unknown, text: string) {
+    const context = makeInitContext({
+        getView: () => view,
+        onValue: (value, text) => {
             result = value;
             output = text;
         },
-    } as unknown as CliDispatchContext;
+    });
     assert.equal(await executeInit({ kind: "init" }, context), true);
     assert.equal((result as { mcpEnabled: boolean }).mcpEnabled, false);
     assert.doesNotMatch(output, /\/local-pc\/mcp/u);
@@ -543,27 +455,13 @@ test("init renders copy-paste client setup snippets for claude, cursor, codex, g
     const view = configView({ token: "********" });
     let output = "";
     let result: unknown;
-    const context = {
-        clients: {
-            config: {
-                async get() {
-                    return view;
-                },
-            },
-            runtime(instance: string) {
-                return {
-                    async start() {
-                        return readySnapshot(instance);
-                    },
-                };
-            },
-        },
-        controlNegotiated: true,
-        writeValue(value: unknown, text: string) {
+    const context = makeInitContext({
+        getView: () => view,
+        onValue: (value, text) => {
             result = value;
             output = text;
         },
-    } as unknown as CliDispatchContext;
+    });
 
     assert.equal(
         await executeInit(
@@ -587,27 +485,13 @@ test("init --preset local-coding --client claude falls back to local listener UR
     delete view.mcp.publicBaseUrl;
     let output = "";
     let result: unknown;
-    const context = {
-        clients: {
-            config: {
-                async get() {
-                    return view;
-                },
-            },
-            runtime(instance: string) {
-                return {
-                    async start() {
-                        return readySnapshot(instance);
-                    },
-                };
-            },
-        },
-        controlNegotiated: true,
-        writeValue(value: unknown, text: string) {
+    const context = makeInitContext({
+        getView: () => view,
+        onValue: (value, text) => {
             result = value;
             output = text;
         },
-    } as unknown as CliDispatchContext;
+    });
 
     assert.equal(
         await executeInit(
@@ -631,50 +515,30 @@ test("init --preset remote-mcp --client gemini prints updated client snippet aft
     let view = configView({ token: "********" });
     delete view.mcp.publicBaseUrl;
     let output = "";
-    const stdin = Readable.from(["1\nhttps://devshell.example\n"]) as Readable & { isTTY: boolean };
-    stdin.isTTY = true;
-    const context = {
-        clients: {
-            cli: {
-                async commands() {
-                    return [{ id: "access" }];
-                },
+    const context = makeInitContext({
+        ttyInput: "1\nhttps://devshell.example\n",
+        getView: () => view,
+        cli: {
+            async commands() {
+                return [{ id: "access" }];
             },
-            config: {
-                async get() {
-                    return view;
-                },
-                async update(patch: { mcp?: ConfigMcpPatch }) {
-                    if (typeof patch.mcp?.publicBaseUrl === "string") {
-                        view = {
-                            ...view,
-                            mcp: { ...view.mcp, publicBaseUrl: patch.mcp.publicBaseUrl },
-                        };
-                    }
-                    return {};
-                },
-            },
-            runtime(instance: string) {
-                return {
-                    async start() {
-                        return readySnapshot(instance);
-                    },
+        },
+        update: async (patch) => {
+            if (typeof patch.mcp?.publicBaseUrl === "string") {
+                view = {
+                    ...view,
+                    mcp: { ...view.mcp, publicBaseUrl: patch.mcp.publicBaseUrl },
                 };
-            },
+            }
+            return {};
         },
-        controlNegotiated: true,
-        outputFormat: "text",
-        stdin,
-        stderr: { write() {} },
-        stdout: {
-            write(chunk: string) {
-                output += chunk;
-            },
+        onStdout: (chunk) => {
+            output += chunk;
         },
-        writeValue(_value: unknown, text: string) {
+        onValue: (_value, text) => {
             output += text;
         },
-    } as unknown as CliDispatchContext;
+    });
 
     assert.equal(
         await executeInit(
@@ -690,40 +554,18 @@ test("init --preset remote-mcp --client gemini prints updated client snippet aft
 test("init --preset local-coding keeps OS sandbox disabled by default unless --sandbox auto is passed", async () => {
     let view = configView({ enabled: false, instances: [], token: undefined });
     let createdDraft: Record<string, unknown> | undefined;
-    const context = {
-        clients: {
-            config: {
-                async get() {
-                    return view;
-                },
-                async update() {
-                    view = configView({
-                        enabled: true,
-                        instances: view.instances,
-                        token: "********",
-                    });
-                    return {};
-                },
-            },
-            instance: {
-                async create(draft: Record<string, unknown>) {
-                    createdDraft = draft;
-                    view = configView({ token: "********" });
-                    return { enabled: true, name: "local-pc" };
-                },
-            },
-            runtime(instance: string) {
-                return {
-                    async start() {
-                        return readySnapshot(instance);
-                    },
-                };
-            },
+    const context = makeInitContext({
+        getView: () => view,
+        update: async () => {
+            view = configView({ enabled: true, instances: view.instances, token: "********" });
+            return {};
         },
-        controlNegotiated: true,
-        stderr: { write() {} },
-        writeValue() {},
-    } as unknown as CliDispatchContext;
+        create: async (draft) => {
+            createdDraft = draft;
+            view = configView({ token: "********" });
+            return { enabled: true, name: "local-pc" };
+        },
+    });
 
     assert.equal(
         await executeInit({ kind: "init", noDoctor: true, preset: "local-coding" }, context),
@@ -732,114 +574,31 @@ test("init --preset local-coding keeps OS sandbox disabled by default unless --s
     assert.equal(createdDraft?.execution, undefined);
 });
 
-function configView(input?: {
-    enabled?: boolean;
-    instances?: ConfigView["instances"];
-    token?: string;
-}): ConfigView {
-    return {
-        control: { artifactDirectTransfer: false, logLevel: "info" },
-        instances:
-            input?.instances ??
-            ([
-                {
-                    enabled: true,
-                    mcp: {
-                        auth: {
-                            mode: "oauth2",
-                            oauth2: {
-                                requiredScopes: ["mcp"],
-                                resourceName: "local-pc",
-                            },
-                        },
-                        enabled: true,
-                        path: "/local-pc/mcp",
-                    },
-                    name: "local-pc",
-                    provider: "local",
-                    security: { effectiveMode: "disabled", mode: "disabled" },
-                },
-            ] as unknown as ConfigView["instances"]),
-        mcp: {
-            enabled: input?.enabled ?? true,
-            listenHost: "127.0.0.1",
-            listenPort: 17890,
-            oauth2: {
-                approval: "token",
-                ...(input?.token === undefined ? {} : { token: input.token }),
-            },
-            publicBaseUrl: "http://127.0.0.1:17890",
-        },
-        restartControlRequired: false,
-        web: {
-            auth: "none",
-            enabled: false,
-            listenHost: "127.0.0.1",
-            listenPort: 17891,
-            publicBaseUrl: "http://127.0.0.1:17891",
-        },
-    };
-}
-
-function readySnapshot(name: string) {
-    return {
-        connectionState: "connected" as const,
-        daemonState: "running" as const,
-        lastSeq: 1,
-        name,
-        ready: true,
-        status: "ready" as const,
-    };
-}
-
 test("interactive init validates a public base URL and displays the complete endpoint", async () => {
     let view = configView({ instances: [], token: undefined });
     const saved: ConfigMcpPatch[] = [];
     let output = "";
-    const stdin = Readable.from([
-        "1\nnot-a-url\nftp://example.test\nhttps://user:pass@example.test\nhttps://example.test/?token=bad\nhttps://example.test/local-pc/mcp\nhttps://example.test/local-pc/mcp/stateless\nhttps://example.test/proxy/?\n",
-    ]) as Readable & { isTTY: boolean };
-    stdin.isTTY = true;
-    await executeInit({ kind: "init" }, {
-        controlNegotiated: true,
-        outputFormat: "text",
-        stdin,
-        stdout: {
-            write(text: string) {
-                output += text;
+    const context = makeInitContext({
+        ttyInput:
+            "1\nnot-a-url\nftp://example.test\nhttps://user:pass@example.test\nhttps://example.test/?token=bad\nhttps://example.test/local-pc/mcp\nhttps://example.test/local-pc/mcp/stateless\nhttps://example.test/proxy/?\n",
+        getView: () => view,
+        cli: {
+            async commands() {
+                return [{ id: "access" }];
             },
         },
-        stderr: { write() {} },
-        writeValue() {},
-        clients: {
-            config: {
-                async get() {
-                    return view;
-                },
-                async update(patch: { mcp: ConfigMcpPatch }) {
-                    saved.push(patch.mcp);
-                    return {};
-                },
-            },
-            instance: {
-                async create() {
-                    view = configView({ token: "masked" });
-                },
-            },
-            runtime() {
-                return {
-                    async start() {
-                        return readySnapshot("local-pc");
-                    },
-                };
-            },
-            cli: {
-                async commands() {
-                    return [{ id: "access" }];
-                },
-            },
+        update: async (patch) => {
+            if (patch.mcp) saved.push(patch.mcp);
+            return {};
         },
-    } as unknown as CliDispatchContext);
+        create: async () => {
+            view = configView({ token: "masked" });
+        },
+        onStdout: (chunk) => {
+            output += chunk;
+        },
+    });
+    await executeInit({ kind: "init" }, context);
     assert.deepEqual(saved.at(-1), { publicBaseUrl: "https://example.test/proxy" });
     assert.equal(saved.filter((patch) => patch.publicBaseUrl !== undefined).length, 1);
     assert.match(output, /Public base URL/u);

@@ -1,8 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
 
-import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import type {
     ExtensionManagedProcess,
     ExtensionProcessCapability,
@@ -14,15 +12,18 @@ import type {
 } from "../../../builtin/provider/AgentProvider.js";
 import type { AgentToolSession } from "../../../builtin/provider/AgentToolSession.js";
 import type { AgentWorkerTarget } from "../../../builtin/worker/AgentWorkerTarget.js";
+import {
+    AgentManagedChildProcess,
+    assertProviderToolTarget,
+    resolveSiblingModulePath,
+    startProviderChildProcess,
+} from "../../shared/AgentChildProcessBase.js";
 import type {
     PiChildAgentCommandMessage,
     PiChildMessage,
     PiParentMessage,
 } from "../protocol/Process.js";
 import { encodePiToolError } from "../protocol/Process.js";
-
-const PI_OWNER_HEARTBEAT_INTERVAL_MS = 2_000;
-const PI_OWNER_HEARTBEAT_TIMEOUT_MS = 10_000;
 
 export interface PiAgentProcessWebOptions {
     agentDirectory: string;
@@ -53,7 +54,9 @@ export class PiAgentProcessFactory implements PiAgentRuntimeFactory {
     #lifecycleTail: Promise<void> = Promise.resolve();
 
     constructor(options: { childModulePath?: string } = {}) {
-        this.#childModulePath = options.childModulePath ?? resolveChildModulePath();
+        this.#childModulePath =
+            options.childModulePath ??
+            resolveSiblingModulePath(import.meta.url, "./AgentChild.ts", "./AgentChild.js");
     }
 
     async start(options: PiAgentProcessStartOptions): Promise<AgentProviderHandle> {
@@ -138,24 +141,11 @@ export class PiAgentProcessFactory implements PiAgentRuntimeFactory {
         }
 
         await mkdir(options.runtimeDirectory, { recursive: true });
-        const hostModuleRoot = resolveAgentHostModuleRoot();
-        const managedProcess = await options.processes.start({
-            args: [
-                ...childExecArgv(this.#childModulePath),
-                "--import",
-                resolveProviderModuleResolverPath(),
-                this.#childModulePath,
-                String(PI_OWNER_HEARTBEAT_TIMEOUT_MS),
-            ],
-            command: process.execPath,
+        const managedProcess = await startProviderChildProcess({
+            childModulePath: this.#childModulePath,
             cwd: options.runtimeDirectory,
-            environment: {
-                [AGENT_PROVIDER_MODULE_ROOT_ENV]: options.moduleRoot,
-                ...(hostModuleRoot === undefined
-                    ? {}
-                    : { [AGENT_PROVIDER_HOST_MODULE_ROOT_ENV]: hostModuleRoot }),
-            },
-            messages: true,
+            moduleRoot: options.moduleRoot,
+            processes: options.processes,
         });
         runtime = new PiSharedProcess(managedProcess, options);
         try {
@@ -289,36 +279,18 @@ class PiProviderWebHandle implements AgentProviderWebHandle {
 }
 
 class PiSharedProcess {
-    readonly #child: ExtensionManagedProcess;
-    readonly #close: () => void;
-    readonly #commands = new Map<
-        string,
-        {
-            reject(error: Error): void;
-            resolve(): void;
-        }
-    >();
+    readonly #base: AgentManagedChildProcess<PiParentMessage>;
     readonly #identity: Pick<
         PiAgentProcessWebOptions,
         "agentDirectory" | "entrypoint" | "managedInstallRoot" | "runtimeDirectory" | "webBasePath"
     >;
-    readonly #ownerHeartbeat: NodeJS.Timeout;
     readonly #agents = new Set<string>();
     readonly #toolCalls = new Map<string, AbortController>();
     readonly #toolSessions = new Map<string, AgentToolSession>();
-    #stderr = "";
-    #readyReject?: (error: Error) => void;
-    #readyResolve?: () => void;
-    #stopped = false;
     #web?: { upstream: URL };
     readonly closed: Promise<void>;
 
     constructor(child: ExtensionManagedProcess, options: PiAgentProcessWebOptions) {
-        let close!: () => void;
-        this.closed = new Promise<void>((resolve) => {
-            close = resolve;
-        });
-        this.#close = close;
         this.#identity = {
             agentDirectory: options.agentDirectory,
             entrypoint: options.entrypoint,
@@ -326,34 +298,19 @@ class PiSharedProcess {
             runtimeDirectory: options.runtimeDirectory,
             webBasePath: options.webBasePath,
         };
-        this.#child = child;
-        this.#child.onStderr((chunk) => {
-            this.#stderr = `${this.#stderr}${chunk}`.slice(-16_384);
+        this.#base = new AgentManagedChildProcess<PiParentMessage>({
+            child,
+            closeOnTerminate: "after-signal",
+            onCleanup: (error) => {
+                for (const controller of this.#toolCalls.values()) controller.abort(error);
+                this.#toolCalls.clear();
+                this.#agents.clear();
+                this.#toolSessions.clear();
+            },
+            onMessage: (message) => this.#onMessage(message),
+            providerLabel: "Pi",
         });
-        this.#child.onMessage((message) => {
-            void this.#onMessage(message).catch((error) =>
-                this.#fail(error instanceof Error ? error : new Error(String(error))),
-            );
-        });
-        void this.#child.closed
-            .then((exit) => {
-                if (!this.#stopped) {
-                    const detail = this.#stderr.trim();
-                    this.#fail(
-                        new Error(
-                            `Pi provider child exited unexpectedly (${exit.code ?? exit.signal ?? "unknown"}).${detail.length === 0 ? "" : `\n${detail}`}`,
-                        ),
-                    );
-                }
-            })
-            .catch(() => undefined);
-        this.#ownerHeartbeat = setInterval(() => {
-            if (this.#stopped) return;
-            void this.#send({ type: "owner.heartbeat" }).catch((error: unknown) => {
-                this.#fail(error instanceof Error ? error : new Error(String(error)));
-            });
-        }, PI_OWNER_HEARTBEAT_INTERVAL_MS);
-        this.#ownerHeartbeat.unref();
+        this.closed = this.#base.closed;
     }
 
     get agentCount(): number {
@@ -382,37 +339,30 @@ class PiSharedProcess {
     }
 
     async initialize(): Promise<void> {
-        const ready = new Promise<void>((resolve, reject) => {
-            this.#readyResolve = resolve;
-            this.#readyReject = reject;
-        });
-        await this.#send({
+        await this.#base.initialize({
             agentDirectory: this.#identity.agentDirectory,
             entrypoint: this.#identity.entrypoint,
             managedInstallRoot: this.#identity.managedInstallRoot,
             type: "init",
             webBasePath: this.#identity.webBasePath,
         });
-        await ready;
     }
 
     async startAgent(options: PiAgentProcessStartOptions): Promise<void> {
         if (this.#agents.has(options.agentId))
             throw new Error(`Pi Agent already exists: ${options.agentId}`);
         this.assertCompatible(options);
-        assertToolTarget(options.target, options.tools);
+        assertProviderToolTarget("Pi", options.target, options.tools);
         this.#toolSessions.set(options.agentId, options.tools);
         try {
-            await this.#request({
+            await this.#base.request({
                 agentId: options.agentId,
                 ...(options.tools.capabilities === undefined
                     ? {}
                     : { capabilities: { ...options.tools.capabilities } }),
                 id: randomUUID(),
                 localCwd: options.localCwd,
-                modelTools: options.tools.modelTools.map((tool) => ({
-                    ...tool,
-                })),
+                modelTools: options.tools.modelTools.map((tool) => ({ ...tool })),
                 ...(options.tools.skillPolicy === undefined
                     ? {}
                     : {
@@ -448,7 +398,7 @@ class PiSharedProcess {
         message?: string,
     ): Promise<void> {
         if (!this.#agents.has(agentId)) throw new Error(`Unknown Pi Agent: ${agentId}`);
-        await this.#request({
+        await this.#base.request({
             agentId,
             command,
             id: randomUUID(),
@@ -468,11 +418,9 @@ class PiSharedProcess {
     }
 
     async shutdown(): Promise<void> {
-        if (this.#stopped) return;
-        this.#stopped = true;
-        clearInterval(this.#ownerHeartbeat);
+        if (!this.#base.beginShutdown()) return;
         try {
-            await this.#request({ id: randomUUID(), type: "shutdown" }, true);
+            await this.#base.request({ id: randomUUID(), type: "shutdown" }, true);
         } finally {
             this.terminate();
             await this.closed;
@@ -480,72 +428,26 @@ class PiSharedProcess {
     }
 
     terminate(): void {
-        this.#stopped = true;
-        clearInterval(this.#ownerHeartbeat);
-        for (const controller of this.#toolCalls.values()) {
-            controller.abort(new Error("Pi provider child was terminated."));
-        }
-        this.#toolCalls.clear();
-        this.#rejectPending(new Error("Pi provider child was terminated."));
-        this.#agents.clear();
-        this.#toolSessions.clear();
-        void this.#child
-            .terminate("SIGTERM")
-            .catch(() => undefined)
-            .finally(this.#close);
-    }
-
-    async #request(
-        message: Exclude<
-            PiParentMessage,
-            | { type: "init" }
-            | { type: "owner.heartbeat" }
-            | { type: "tool.progress" }
-            | { type: "tool.result" }
-        >,
-        allowStopped = false,
-    ): Promise<void> {
-        if (this.#stopped && !allowStopped)
-            throw new Error("Pi provider child is already stopped.");
-        const response = new Promise<void>((resolve, reject) => {
-            this.#commands.set(message.id, { resolve, reject });
-        });
-        try {
-            await this.#send(message);
-            await response;
-        } catch (error) {
-            this.#commands.delete(message.id);
-            throw error;
-        }
+        this.#base.terminate();
     }
 
     async #onMessage(value: unknown): Promise<void> {
         const message = value as PiChildMessage;
         if (message?.type === "ready") {
             if (!message.ok) {
-                this.#readyReject?.(
+                this.#base.rejectReady(
                     new Error(message.error ?? "Pi provider child initialization failed."),
                 );
-                this.#readyResolve = undefined;
-                this.#readyReject = undefined;
-                return;
-            }
-            if (message.webUpstream === undefined) {
-                this.#readyReject?.(new Error("Pi provider child did not expose its WebUI."));
+            } else if (message.webUpstream === undefined) {
+                this.#base.rejectReady(new Error("Pi provider child did not expose its WebUI."));
             } else {
                 this.#web = { upstream: new URL(message.webUpstream) };
-                this.#readyResolve?.();
+                this.#base.resolveReady();
             }
-            this.#readyResolve = undefined;
-            this.#readyReject = undefined;
             return;
         }
         if (message?.type === "result") {
-            const pending = this.#commands.get(message.id);
-            if (pending === undefined) return;
-            this.#commands.delete(message.id);
-            if (message.ok) pending.resolve();
-            else pending.reject(new Error(message.error ?? "Pi provider command failed."));
+            this.#base.settleResult(message);
             return;
         }
         if (message?.type === "tool.cancel") {
@@ -566,7 +468,7 @@ class PiSharedProcess {
     async #handleToolCall(message: Extract<PiChildMessage, { type: "tool.call" }>): Promise<void> {
         const session = this.#toolSessions.get(message.agentId);
         if (session === undefined) {
-            await this.#send({
+            await this.#base.send({
                 agentId: message.agentId,
                 callId: message.callId,
                 error: encodePiToolError(
@@ -586,15 +488,17 @@ class PiSharedProcess {
                 message.operationId,
                 controller.signal,
                 (progress) => {
-                    void this.#send({
-                        agentId: message.agentId,
-                        callId: message.callId,
-                        progress,
-                        type: "tool.progress",
-                    }).catch(() => undefined);
+                    void this.#base
+                        .send({
+                            agentId: message.agentId,
+                            callId: message.callId,
+                            progress,
+                            type: "tool.progress",
+                        })
+                        .catch(() => undefined);
                 },
             );
-            await this.#send({
+            await this.#base.send({
                 agentId: message.agentId,
                 callId: message.callId,
                 ok: true,
@@ -602,7 +506,7 @@ class PiSharedProcess {
                 type: "tool.result",
             });
         } catch (error) {
-            await this.#send({
+            await this.#base.send({
                 agentId: message.agentId,
                 callId: message.callId,
                 error: encodePiToolError(error),
@@ -618,7 +522,7 @@ class PiSharedProcess {
         const session = this.#toolSessions.get(agentId);
         try {
             await session?.close();
-            await this.#send({
+            await this.#base.send({
                 agentId,
                 callId,
                 ok: true,
@@ -626,7 +530,7 @@ class PiSharedProcess {
                 type: "tool.result",
             });
         } catch (error) {
-            await this.#send({
+            await this.#base.send({
                 agentId,
                 callId,
                 error: encodePiToolError(error),
@@ -635,107 +539,4 @@ class PiSharedProcess {
             });
         }
     }
-
-    async #send(message: PiParentMessage): Promise<void> {
-        await this.#child.send(message as unknown as ExtensionJsonValue);
-    }
-
-    #fail(error: Error): void {
-        if (this.#stopped) return;
-        this.#stopped = true;
-        clearInterval(this.#ownerHeartbeat);
-        for (const controller of this.#toolCalls.values()) controller.abort(error);
-        this.#toolCalls.clear();
-        this.#rejectPending(error);
-        this.#agents.clear();
-        this.#toolSessions.clear();
-        void this.#child
-            .terminate("SIGTERM")
-            .catch(() => undefined)
-            .finally(this.#close);
-    }
-
-    #rejectPending(error: Error): void {
-        this.#readyReject?.(error);
-        this.#readyReject = undefined;
-        this.#readyResolve = undefined;
-        for (const pending of this.#commands.values()) pending.reject(error);
-        this.#commands.clear();
-    }
 }
-
-function assertToolTarget(target: AgentWorkerTarget, session: AgentToolSession): void {
-    if (
-        session.target.instance !== target.instance ||
-        session.target.workspace !== target.workspace
-    ) {
-        throw new Error("Pi Agent tool session target does not match the Agent target.");
-    }
-}
-
-function resolveChildModulePath(): string {
-    const source = fileURLToPath(import.meta.url);
-    return fileURLToPath(
-        new URL(source.endsWith(".ts") ? "./AgentChild.ts" : "./AgentChild.js", import.meta.url),
-    );
-}
-
-function resolveProviderModuleResolverPath(): string {
-    const source = fileURLToPath(import.meta.url);
-    return fileURLToPath(
-        new URL(
-            source.endsWith(".ts")
-                ? "../../AgentProviderModuleResolver.ts"
-                : "../../AgentProviderModuleResolver.js",
-            import.meta.url,
-        ),
-    );
-}
-
-function childExecArgv(childModulePath: string): string[] {
-    const sourceMode = childModulePath.endsWith(".ts");
-    const result: string[] = [];
-    for (let index = 0; index < process.execArgv.length; index += 1) {
-        const argument = process.execArgv[index]!;
-        if (argument === "--enable-source-maps") {
-            result.push(argument);
-            continue;
-        }
-        if (
-            ["--import", "--loader", "--experimental-loader", "--require", "-r"].includes(argument)
-        ) {
-            const specifier = process.execArgv[++index];
-            if (specifier === undefined || !sourceMode) continue;
-            result.push(argument, resolveExecModule(specifier));
-            continue;
-        }
-        if (
-            argument.startsWith("--import=") ||
-            argument.startsWith("--loader=") ||
-            argument.startsWith("--experimental-loader=") ||
-            argument.startsWith("--require=")
-        ) {
-            if (!sourceMode) continue;
-            const delimiter = argument.indexOf("=");
-            result.push(
-                `${argument.slice(0, delimiter + 1)}${resolveExecModule(argument.slice(delimiter + 1))}`,
-            );
-        }
-    }
-    return result;
-}
-
-function resolveExecModule(specifier: string): string {
-    if (specifier.startsWith("file:") || specifier.startsWith("/") || specifier.startsWith("."))
-        return specifier;
-    try {
-        return import.meta.resolve(specifier);
-    } catch {
-        return specifier;
-    }
-}
-import {
-    AGENT_PROVIDER_HOST_MODULE_ROOT_ENV,
-    AGENT_PROVIDER_MODULE_ROOT_ENV,
-    resolveAgentHostModuleRoot,
-} from "../../AgentProviderModuleResolver.js";

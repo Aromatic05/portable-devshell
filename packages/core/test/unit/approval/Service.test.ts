@@ -1,48 +1,43 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-
+import test, { type TestContext } from "node:test";
 import {
     asInstanceName,
     runtimeErrorCodes,
     type ApprovalRequest,
     type JsonValue,
 } from "@portable-devshell/shared";
-
 import {
     ApprovalService,
-    type ApprovalStorePort,
     type ApprovalEventPort,
+    type ApprovalStorePort,
 } from "../../../src/approval/execution/Service.ts";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const input = { callId: "call-1", source: "cli" as const, inputSummary: "{}", toolName: "shell" };
 
 class MemoryStore implements ApprovalStorePort {
     readonly records = new Map<string, ApprovalRequest>();
-
-    async append(request: ApprovalRequest): Promise<void> {
+    async append(request: ApprovalRequest) {
         this.records.set(request.approvalId, request);
     }
-
-    async get(approvalId: string): Promise<ApprovalRequest | undefined> {
+    async get(approvalId: string) {
         return this.records.get(approvalId);
     }
-
-    async delete(approvalId: string): Promise<void> {
+    async delete(approvalId: string) {
         this.records.delete(approvalId);
     }
-
-    async list(): Promise<ApprovalRequest[]> {
+    async list() {
         return [...this.records.values()];
     }
 }
 
 class MemoryEvents implements ApprovalEventPort {
     readonly records: { type: string; data: Record<string, JsonValue> }[] = [];
-
     constructor(readonly store: MemoryStore) {}
-
     async append(
         type: Parameters<ApprovalEventPort["append"]>[0],
         data: Record<string, JsonValue>,
-    ): Promise<void> {
+    ) {
         const persisted = await this.store.get(String(data.approvalId));
         assert.equal(persisted?.status, data.status);
         assert.equal(persisted?.callId, data.callId);
@@ -50,14 +45,11 @@ class MemoryEvents implements ApprovalEventPort {
     }
 }
 
-const input = {
-    callId: "call-1",
-    source: "cli" as const,
-    inputSummary: "{}",
-    toolName: "shell",
-};
-
-function fixture() {
+function fixture(
+    t?: TestContext,
+    overrides: Partial<ConstructorParameters<typeof ApprovalService>[0]> = {},
+) {
+    let now = 0;
     const store = new MemoryStore();
     const events = new MemoryEvents(store);
     const service = new ApprovalService({
@@ -66,33 +58,49 @@ function fixture() {
         events,
         policy: { mode: "ask" },
         timeout: { ms: 100 },
-        now: () => 0,
+        now: () => now,
         createId: () => "approval-1",
+        ...overrides,
     });
-    return { service, store, events };
+    t?.after(() => service.close());
+    return {
+        service,
+        store,
+        events,
+        setNow: (value: number) => {
+            now = value;
+        },
+    };
 }
 
-test("approval service persists requests and resolves decisions", async () => {
-    const store = new MemoryStore();
-    const service = new ApprovalService({
-        instanceName: asInstanceName("dev"),
-        store,
-        events: new MemoryEvents(store),
-        policy: { mode: "ask" },
-        now: () => 0,
-        createId: () => "approval-1",
-    });
-    const result = await service.evaluate({
-        callId: "call-1",
-        source: "cli",
-        inputSummary: "{}",
-        toolName: "shell",
-    });
+function retentionFixture(t: TestContext) {
+    const f = fixture(t, { timeout: undefined, createId: () => "live-pending" });
+    f.setNow(60 * DAY_MS);
+    return f;
+}
 
-    assert.equal(result.decision, "ask");
+const retainedRequest = (
+    approvalId: string,
+    fields: Partial<ApprovalRequest> = {},
+): ApprovalRequest => ({
+    ...input,
+    approvalId,
+    createdAt: new Date(0).toISOString(),
+    expiresAt: new Date(DAY_MS).toISOString(),
+    instance: asInstanceName("dev"),
+    reason: "review required",
+    riskLevel: "medium",
+    status: "approved",
+    ...fields,
+});
+
+const eventTypes = (events: MemoryEvents) => events.records.map(({ type }) => type);
+
+test("approval service persists requests and resolves decisions", async (t) => {
+    const { service } = fixture(t, { timeout: undefined });
+    const result = await service.evaluate(input);
     assert.ok(result.decision === "ask");
     assert.equal((await service.listApprovals()).length, 1);
-
     const updated = await service.decideApproval(result.request.approvalId, {
         decision: "approve",
         decidedBy: "cli",
@@ -104,34 +112,22 @@ test("approval service persists requests and resolves decisions", async () => {
     });
 });
 
-test("retiring an instance cancels pending approvals", async () => {
-    const store = new MemoryStore();
-    const service = new ApprovalService({
-        instanceName: asInstanceName("dev"),
-        store,
-        events: new MemoryEvents(store),
-        policy: { mode: "ask" },
+test("retiring an instance cancels pending approvals", async (t) => {
+    const { service } = fixture(t, {
+        timeout: undefined,
+        now: undefined,
         createId: () => "approval-2",
     });
-    const result = await service.evaluate({
-        callId: "call-2",
-        source: "cli",
-        inputSummary: "{}",
-        toolName: "shell",
-    });
-
-    assert.equal(result.decision, "ask");
+    const result = await service.evaluate({ ...input, callId: "call-2" });
     assert.ok(result.decision === "ask");
     await service.retire("instance disabled");
-
     assert.equal((await service.getApproval("approval-2")).status, "cancelled");
     assert.equal((await result.awaitDecision).status, "cancelled");
 });
 
 for (const decision of ["approve", "deny"] as const) {
     test(`${decision} emits requested and one persisted terminal event`, async (t) => {
-        const { service, events } = fixture();
-        t.after(() => service.close());
+        const { service, events } = fixture(t);
         const result = await service.evaluate({
             ...input,
             source: "mcp",
@@ -167,8 +163,7 @@ for (const decision of ["approve", "deny"] as const) {
             reason: "reviewed",
             remember: false,
         });
-        const resolution = await result.awaitDecision;
-        assert.equal(resolution.status, updated.status);
+        assert.equal((await result.awaitDecision).status, updated.status);
         assert.equal(updated.terminalAt, new Date(0).toISOString());
         assert.equal(events.records.length, 2);
         assert.deepEqual(events.records[1], {
@@ -185,13 +180,9 @@ for (const decision of ["approve", "deny"] as const) {
             },
         });
         await service.cancel("approval-1", "late cancellation");
-        await assert.rejects(
-            service.decideApproval("approval-1", {
-                decision,
-                decidedBy: "cli",
-            }),
-            { code: runtimeErrorCodes.approvalAlreadyDecided },
-        );
+        await assert.rejects(service.decideApproval("approval-1", { decision, decidedBy: "cli" }), {
+            code: runtimeErrorCodes.approvalAlreadyDecided,
+        });
         assert.equal(events.records.length, 2);
         assert.deepEqual(await service.listPendingApprovals(), []);
     });
@@ -199,8 +190,7 @@ for (const decision of ["approve", "deny"] as const) {
 
 for (const preAborted of [false, true]) {
     test(`service owns abort cancellation (pre-aborted=${preAborted})`, async (t) => {
-        const { service, events, store } = fixture();
-        t.after(() => service.close());
+        const { service, events, store } = fixture(t);
         const controller = new AbortController();
         const signal = preAborted
             ? AbortSignal.abort(new Error("caller stopped"))
@@ -209,7 +199,6 @@ for (const preAborted of [false, true]) {
         assert.ok(result.decision === "ask");
         controller.abort(new Error("caller stopped"));
         const resolution = await result.awaitDecision;
-        assert.equal(resolution.status, "cancelled");
         assert.ok(resolution.status === "cancelled");
         assert.deepEqual(resolution.error.details, {
             instance: "dev",
@@ -218,10 +207,7 @@ for (const preAborted of [false, true]) {
         });
         assert.equal((await store.get("approval-1"))?.status, "cancelled");
         assert.equal((await store.get("approval-1"))?.terminalAt, new Date(0).toISOString());
-        assert.deepEqual(
-            events.records.map(({ type }) => type),
-            ["approval.requested", "approval.cancelled"],
-        );
+        assert.deepEqual(eventTypes(events), ["approval.requested", "approval.cancelled"]);
         assert.equal(events.records[1].data.reason, "caller stopped");
         assert.equal(events.records[1].data.status, "cancelled");
         await service.cancel("approval-1");
@@ -231,8 +217,7 @@ for (const preAborted of [false, true]) {
 
 test("expiration emits once after persistence and ignores subsequent abort", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
-    const { service, events } = fixture();
-    t.after(() => service.close());
+    const { service, events } = fixture(t);
     const controller = new AbortController();
     const result = await service.evaluate(input, controller.signal);
     assert.ok(result.decision === "ask");
@@ -241,25 +226,21 @@ test("expiration emits once after persistence and ignores subsequent abort", asy
     assert.equal((await service.getApproval("approval-1")).terminalAt, new Date(100).toISOString());
     controller.abort("too late");
     await service.cancel("approval-1");
-    assert.deepEqual(
-        events.records.map(({ type }) => type),
-        ["approval.requested", "approval.expired"],
-    );
+    assert.deepEqual(eventTypes(events), ["approval.requested", "approval.expired"]);
     assert.equal(events.records[1].data.status, "expired");
 });
 
 test("persisting approve wins a concurrent abort and timeout without duplicate events", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
-    const { service, events, store } = fixture();
-    t.after(() => service.close());
+    const { service, events, store } = fixture(t);
     const controller = new AbortController();
     const result = await service.evaluate(input, controller.signal);
     assert.ok(result.decision === "ask");
     let started!: () => void;
+    let release!: () => void;
     const persisting = new Promise<void>((done) => {
         started = done;
     });
-    let release!: () => void;
     const barrier = new Promise<void>((done) => {
         release = done;
     });
@@ -280,40 +261,28 @@ test("persisting approve wins a concurrent abort and timeout without duplicate e
     await decision;
     assert.equal((await result.awaitDecision).status, "approved");
     await service.cancel("approval-1");
-    assert.deepEqual(
-        events.records.map(({ type }) => type),
-        ["approval.requested", "approval.approved"],
-    );
+    assert.deepEqual(eventTypes(events), ["approval.requested", "approval.approved"]);
 });
 
 test("queued abort wins a concurrent decision without duplicate events", async (t) => {
-    const { service, events } = fixture();
-    t.after(() => service.close());
+    const { service, events } = fixture(t);
     const controller = new AbortController();
     const result = await service.evaluate(input, controller.signal);
     assert.ok(result.decision === "ask");
     controller.abort("racing abort");
     await assert.rejects(
-        service.decideApproval("approval-1", {
-            decision: "deny",
-            decidedBy: "cli",
-        }),
+        service.decideApproval("approval-1", { decision: "deny", decidedBy: "cli" }),
         { code: runtimeErrorCodes.approvalAlreadyDecided },
     );
     assert.equal((await result.awaitDecision).status, "cancelled");
-    assert.deepEqual(
-        events.records.map(({ type }) => type),
-        ["approval.requested", "approval.cancelled"],
-    );
+    assert.deepEqual(eventTypes(events), ["approval.requested", "approval.cancelled"]);
 });
 
 test("a decision arriving after cancellation cannot revive the approval", async (t) => {
-    const { service, events, store } = fixture();
-    t.after(() => service.close());
+    const { service, events, store } = fixture(t);
     const controller = new AbortController();
     const evaluation = await service.evaluate(input, controller.signal);
     assert.ok(evaluation.decision === "ask");
-
     controller.abort("request cancelled");
     assert.equal((await evaluation.awaitDecision).status, "cancelled");
     await assert.rejects(
@@ -321,37 +290,24 @@ test("a decision arriving after cancellation cannot revive the approval", async 
         { code: runtimeErrorCodes.approvalAlreadyDecided },
     );
     assert.equal((await store.get("approval-1"))?.status, "cancelled");
-    assert.deepEqual(
-        events.records.map(({ type }) => type),
-        ["approval.requested", "approval.cancelled"],
-    );
+    assert.deepEqual(eventTypes(events), ["approval.requested", "approval.cancelled"]);
 });
 
 for (const mode of ["disabled", "allow", "deny"] as const) {
     test(`policy ${mode} creates neither requests nor events`, async (t) => {
-        const { service, events, store } = fixture();
-        t.after(() => service.close());
+        const { service, events, store } = fixture(t);
         service.setPolicy({ mode });
-        const evaluation = await service.evaluate(input);
-        assert.equal(evaluation.decision, mode === "deny" ? "deny" : "allow");
+        assert.equal((await service.evaluate(input)).decision, mode === "deny" ? "deny" : "allow");
         assert.deepEqual(await store.list(), []);
         assert.deepEqual(events.records, []);
     });
 }
 
 test("required approval and source-specific rules preserve policy evaluation", async (t) => {
-    const { service, events } = fixture();
-    t.after(() => service.close());
+    const { service, events } = fixture(t);
     service.setPolicy({
         mode: "allow",
-        rules: [
-            {
-                match: "exact",
-                source: "mcp",
-                toolName: "shell",
-                decision: "deny",
-            },
-        ],
+        rules: [{ match: "exact", source: "mcp", toolName: "shell", decision: "deny" }],
     });
     assert.equal(
         (await service.evaluate({ ...input, source: "mcp", required: true })).decision,
@@ -365,7 +321,7 @@ test("required approval and source-specific rules preserve policy evaluation", a
 });
 
 for (const status of ["cancelled", "expired"] as const) {
-    test(`recovery durably writes and emits ${status} once`, async () => {
+    test(`recovery durably writes and emits ${status} once`, async (t) => {
         const { service, events, store } = fixture();
         await service.evaluate(input);
         service.close();
@@ -375,25 +331,19 @@ for (const status of ["cancelled", "expired"] as const) {
             events,
             now: () => (status === "expired" ? 100 : 0),
         });
+        t.after(() => recovered.close());
         assert.equal((await recovered.getApproval("approval-1")).status, status);
         assert.equal(
             (await recovered.getApproval("approval-1")).terminalAt,
             new Date(status === "expired" ? 100 : 0).toISOString(),
         );
         assert.equal((await recovered.getApproval("approval-1")).status, status);
-        assert.deepEqual(
-            events.records.map(({ type }) => type),
-            ["approval.requested", `approval.${status}`],
-        );
-        recovered.close();
+        assert.deepEqual(eventTypes(events), ["approval.requested", `approval.${status}`]);
     });
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 test("competing UI decisions have one persisted winner and one terminal event", async (t) => {
-    const { service, events } = fixture();
-    t.after(() => service.close());
+    const { service, events } = fixture(t);
     const evaluation = await service.evaluate(input);
     assert.ok(evaluation.decision === "ask");
     const [winner, loser] = await Promise.allSettled([
@@ -402,13 +352,9 @@ test("competing UI decisions have one persisted winner and one terminal event", 
             decidedBy: "web",
             reason: "unsafe command",
         }),
-        service.decideApproval("approval-1", {
-            decision: "approve",
-            decidedBy: "cli",
-        }),
+        service.decideApproval("approval-1", { decision: "approve", decidedBy: "cli" }),
     ]);
     assert.equal(winner.status, "fulfilled");
-    assert.equal(loser.status, "rejected");
     assert.ok(loser.status === "rejected");
     assert.equal(loser.reason.code, runtimeErrorCodes.approvalAlreadyDecided);
     const persisted = await service.getApproval("approval-1");
@@ -416,70 +362,21 @@ test("competing UI decisions have one persisted winner and one terminal event", 
     assert.equal(persisted.decision?.decidedBy, "web");
     assert.equal(persisted.decision?.reason, "unsafe command");
     assert.equal((await evaluation.awaitDecision).status, "denied");
-    assert.deepEqual(
-        events.records.map(({ type }) => type),
-        ["approval.requested", "approval.denied"],
-    );
+    assert.deepEqual(eventTypes(events), ["approval.requested", "approval.denied"]);
     assert.deepEqual(await service.listPendingApprovals(), []);
 });
 
-function retentionFixture() {
-    let now = 60 * DAY_MS;
-    const store = new MemoryStore();
-    const events = new MemoryEvents(store);
-    const service = new ApprovalService({
-        instanceName: asInstanceName("dev"),
-        store,
-        events,
-        policy: { mode: "ask" },
-        now: () => now,
-        createId: () => "live-pending",
-    });
-    return {
-        service,
-        store,
-        events,
-        setNow: (value: number) => {
-            now = value;
-        },
-    };
-}
-
-function retainedRequest(
-    approvalId: string,
-    fields: Partial<ApprovalRequest> = {},
-): ApprovalRequest {
-    return {
-        ...input,
-        approvalId,
-        createdAt: new Date(0).toISOString(),
-        expiresAt: new Date(DAY_MS).toISOString(),
-        instance: asInstanceName("dev"),
-        reason: "review required",
-        riskLevel: "medium",
-        status: "approved",
-        ...fields,
-    };
-}
-
 test("age pruning preserves an old live pending approval and the exact age boundary", async (t) => {
-    const { service, store, events, setNow } = retentionFixture();
-    t.after(() => service.close());
+    const { service, store, events, setNow } = retentionFixture(t);
     setNow(0);
-    const pending = await service.evaluate(input);
-    assert.ok(pending.decision === "ask");
+    assert.equal((await service.evaluate(input)).decision, "ask");
     setNow(60 * DAY_MS);
     await store.append(
-        retainedRequest("old-terminal", {
-            terminalAt: new Date(29 * DAY_MS).toISOString(),
-        }),
+        retainedRequest("old-terminal", { terminalAt: new Date(29 * DAY_MS).toISOString() }),
     );
     await store.append(
-        retainedRequest("age-boundary", {
-            terminalAt: new Date(30 * DAY_MS).toISOString(),
-        }),
+        retainedRequest("age-boundary", { terminalAt: new Date(30 * DAY_MS).toISOString() }),
     );
-
     assert.deepEqual(
         (await service.listApprovals()).map(({ approvalId }) => approvalId),
         ["live-pending", "age-boundary"],
@@ -489,8 +386,7 @@ test("age pruning preserves an old live pending approval and the exact age bound
 });
 
 test("count pruning retains the newest 1000 terminals and pending with deterministic ties", async (t) => {
-    const { service, store } = retentionFixture();
-    t.after(() => service.close());
+    const { service, store } = retentionFixture(t);
     await service.evaluate(input);
     for (let index = 1001; index >= 0; index -= 1) {
         await store.append(
@@ -499,7 +395,6 @@ test("count pruning retains the newest 1000 terminals and pending with determini
             }),
         );
     }
-
     const approvals = await service.listApprovals();
     assert.equal(approvals.length, 1001);
     assert.equal((await store.get("live-pending"))?.status, "pending");
@@ -508,64 +403,36 @@ test("count pruning retains the newest 1000 terminals and pending with determini
             .filter(({ status }) => status !== "pending")
             .map(({ approvalId }) => approvalId)
             .sort(),
-        Array.from(
-            { length: 1000 },
-            (_, index) => `terminal-${String(index + 2).padStart(4, "0")}`,
-        ),
+        Array.from({ length: 1000 }, (_, i) => `terminal-${String(i + 2).padStart(4, "0")}`),
     );
 });
 
 test("pruning uses terminalAt, decision time, expired deadline, then creation time", async (t) => {
-    const { service, store } = retentionFixture();
-    t.after(() => service.close());
+    const { service, store } = retentionFixture(t);
     const recent = new Date(59 * DAY_MS).toISOString();
-    await store.append(
+    const decided = (approvalId: string, decidedAt: string) => ({
+        approvalId,
+        decidedAt,
+        decidedBy: "cli" as const,
+        decision: "approve" as const,
+    });
+    for (const req of [
         retainedRequest("terminal-time", {
             terminalAt: recent,
-            decision: {
-                approvalId: "terminal-time",
-                decidedAt: new Date(0).toISOString(),
-                decidedBy: "cli",
-                decision: "approve",
-            },
+            decision: decided("terminal-time", new Date(0).toISOString()),
         }),
-    );
-    await store.append(
-        retainedRequest("decision-time", {
-            decision: {
-                approvalId: "decision-time",
-                decidedAt: recent,
-                decidedBy: "cli",
-                decision: "approve",
-            },
-        }),
-    );
-    await store.append(
-        retainedRequest("expiry-time", {
-            status: "expired",
-            expiresAt: recent,
-        }),
-    );
-    await store.append(
-        retainedRequest("creation-time", {
-            status: "cancelled",
-            createdAt: recent,
-        }),
-    );
-    await store.append(
+        retainedRequest("decision-time", { decision: decided("decision-time", recent) }),
+        retainedRequest("expiry-time", { status: "expired", expiresAt: recent }),
+        retainedRequest("creation-time", { status: "cancelled", createdAt: recent }),
         retainedRequest("old-decision", {
             createdAt: recent,
-            decision: {
-                approvalId: "old-decision",
-                decidedAt: new Date(0).toISOString(),
-                decidedBy: "cli",
-                decision: "approve",
-            },
+            decision: decided("old-decision", new Date(0).toISOString()),
         }),
-    );
-    await store.append(retainedRequest("old-expiry", { status: "expired", createdAt: recent }));
-    await store.append(retainedRequest("old-creation", { status: "cancelled" }));
-
+        retainedRequest("old-expiry", { status: "expired", createdAt: recent }),
+        retainedRequest("old-creation", { status: "cancelled" }),
+    ]) {
+        await store.append(req);
+    }
     assert.deepEqual(
         (await service.listApprovals()).map(({ approvalId }) => approvalId),
         ["terminal-time", "decision-time", "expiry-time", "creation-time"],
@@ -573,30 +440,24 @@ test("pruning uses terminalAt, decision time, expired deadline, then creation ti
 });
 
 test("startup recovery prunes old terminals and timestamps recovered pending before pruning", async (t) => {
-    const { service, store, events } = retentionFixture();
-    t.after(() => service.close());
-    await store.append(retainedRequest("old-terminal"));
-    await store.append(retainedRequest("old-expired-pending", { status: "pending" }));
-    await store.append(
+    const { service, store, events } = retentionFixture(t);
+    for (const req of [
+        retainedRequest("old-terminal"),
+        retainedRequest("old-expired-pending", { status: "pending" }),
         retainedRequest("recent-expired-pending", {
             status: "pending",
             expiresAt: new Date(59 * DAY_MS).toISOString(),
         }),
-    );
-    await store.append(
         retainedRequest("future-pending", {
             status: "pending",
             expiresAt: new Date(61 * DAY_MS).toISOString(),
         }),
-    );
-
+    ]) {
+        await store.append(req);
+    }
     const approvals = await service.listApprovals();
     assert.deepEqual(
-        approvals.map(({ approvalId, status, terminalAt }) => ({
-            approvalId,
-            status,
-            terminalAt,
-        })),
+        approvals.map(({ approvalId, status, terminalAt }) => ({ approvalId, status, terminalAt })),
         [
             {
                 approvalId: "recent-expired-pending",
@@ -622,8 +483,7 @@ test("startup recovery prunes old terminals and timestamps recovered pending bef
 });
 
 test("listApprovals lazily removes terminals as the clock advances", async (t) => {
-    const { service, setNow, events } = retentionFixture();
-    t.after(() => service.close());
+    const { service, setNow, events } = retentionFixture(t);
     await service.evaluate(input);
     const approved = await service.decideApproval("live-pending", {
         decision: "approve",
@@ -637,8 +497,7 @@ test("listApprovals lazily removes terminals as the clock advances", async (t) =
 });
 
 test("terminal transitions enforce both retention bounds", async (t) => {
-    const { service, store } = retentionFixture();
-    t.after(() => service.close());
+    const { service, store } = retentionFixture(t);
     await service.evaluate(input);
     await store.append(retainedRequest("old-terminal"));
     for (let index = 0; index < 1000; index += 1) {
@@ -648,7 +507,6 @@ test("terminal transitions enforce both retention bounds", async (t) => {
             }),
         );
     }
-
     await service.cancel("live-pending");
     assert.equal(await store.get("old-terminal"), undefined);
     assert.equal(await store.get("terminal-0000"), undefined);
@@ -660,13 +518,11 @@ test("terminal transitions enforce both retention bounds", async (t) => {
 });
 
 test("retirement closes admission before cancelling a pending approval", async (t) => {
-    const { service, store } = fixture();
-    t.after(() => service.close());
+    const { service, store } = fixture(t);
     const pending = await service.evaluate(input);
     assert.ok(pending.decision === "ask");
     const retirement = service.retire("generation retired");
-    const late = await service.evaluate({ ...input, callId: "late-call" });
-    assert.equal(late.decision, "deny");
+    assert.equal((await service.evaluate({ ...input, callId: "late-call" })).decision, "deny");
     await retirement;
     assert.equal((await pending.awaitDecision).status, "cancelled");
     assert.equal(store.records.size, 1);

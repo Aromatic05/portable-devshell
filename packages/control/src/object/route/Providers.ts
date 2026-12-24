@@ -186,21 +186,16 @@ export function createControlCodeObjectProvider(options: {
         input: JsonValue,
     ): Promise<JsonValue | undefined> => {
         const op = `${path}.${method}`;
-        if (!options.objectCore) {
+        const principal = options.objectCore
+            ? buildObjectCorePrincipal(options.objectCore, ctx)
+            : undefined;
+        if (!options.objectCore || !principal) {
             throw remoteErr(
                 controlErrorCodes.ownerAccessDenied,
-                `${op} is unavailable without the Control object runtime.`,
+                options.objectCore
+                    ? `${op} requires a mounted Context.`
+                    : `${op} is unavailable without the Control object runtime.`,
                 { operation: op },
-            );
-        }
-        const principal = buildObjectCorePrincipal(options.objectCore, ctx);
-        if (!principal) {
-            throw remoteErr(
-                controlErrorCodes.ownerAccessDenied,
-                `${op} requires a mounted Context.`,
-                {
-                    operation: op,
-                },
             );
         }
         return await options.objectCore.dispatcher.invoke(principal, path, method, input, {
@@ -370,6 +365,44 @@ export function createControlCodeObjectProvider(options: {
         return out;
     };
 
+    const procNative = (
+        name: "start" | "stop",
+        summary: string,
+        run: (
+            proc: ReturnType<typeof createProcessTransport>,
+            signal: AbortSignal,
+        ) => Promise<unknown>,
+    ) =>
+        native(
+            name,
+            summary,
+            async (i, ctx) =>
+                (await run(
+                    createProcessTransport(options.endpoint, requireStr(i, "name")),
+                    ctx.signal,
+                )) as JsonValue,
+            NAME_SCHEMA,
+            true,
+        );
+
+    const ext = options.extensionControl;
+    const extAction = (
+        name: "enable" | "reload",
+        summary: string,
+        out: Record<string, JsonValue>,
+    ) =>
+        native(
+            name,
+            summary,
+            async (i) => {
+                const id = requireStr(i, "id");
+                await ext![name](id);
+                return { id, ...out };
+            },
+            ID_SCHEMA,
+            true,
+        );
+
     const namespaces: Array<{
         readonly callable?: boolean;
         readonly id: string;
@@ -393,29 +426,12 @@ export function createControlCodeObjectProvider(options: {
                     "Read runtime status for an instance.",
                     async (p, _i, s) => (await p.snapshot(s)).snapshot as unknown as JsonValue,
                 ),
-                native(
+                procNative(
                     "start",
                     "Start the worker daemon for an instance.",
-                    async (i, ctx) =>
-                        (await (
-                            await createProcessTransport(
-                                options.endpoint,
-                                requireStr(i, "name"),
-                            ).start({ signal: ctx.signal })
-                        ).snapshot) as unknown as JsonValue,
-                    NAME_SCHEMA,
-                    true,
+                    async (p, s) => (await p.start({ signal: s })).snapshot,
                 ),
-                native(
-                    "stop",
-                    "Stop the worker daemon for an instance.",
-                    async (i, ctx) =>
-                        (await createProcessTransport(options.endpoint, requireStr(i, "name")).stop(
-                            ctx.signal,
-                        )) as unknown as JsonValue,
-                    NAME_SCHEMA,
-                    true,
-                ),
+                procNative("stop", "Stop the worker daemon for an instance.", (p, s) => p.stop(s)),
                 observed(
                     "logs",
                     "Read recent worker logs for an instance.",
@@ -477,71 +493,45 @@ export function createControlCodeObjectProvider(options: {
                   },
               ]
             : []),
-        ...(options.extensionControl
-            ? (() => {
-                  const ext = options.extensionControl;
-                  const extAction = (
-                      name: "enable" | "reload",
-                      summary: string,
-                      out: Record<string, JsonValue>,
-                  ) =>
-                      native(
-                          name,
-                          summary,
-                          async (i) => {
+        ...(ext
+            ? [
+                  {
+                      id: "extension",
+                      methods: [
+                          native(
+                              "list",
+                              "List installed Control extensions.",
+                              async () => (await ext.list()) as unknown as JsonValue,
+                              EMPTY_SCHEMA,
+                          ),
+                          native("inspect", "Inspect one installed extension by id.", async (i) => {
                               const id = requireStr(i, "id");
-                              await ext[name](id);
-                              return { id, ...out };
-                          },
-                          ID_SCHEMA,
-                          true,
-                      );
-                  return [
-                      {
-                          id: "extension",
-                          methods: [
-                              native(
-                                  "list",
-                                  "List installed Control extensions.",
-                                  async () => (await ext.list()) as unknown as JsonValue,
-                                  EMPTY_SCHEMA,
-                              ),
-                              native(
-                                  "inspect",
-                                  "Inspect one installed extension by id.",
-                                  async (i) => {
-                                      const id = requireStr(i, "id");
-                                      const found = (await ext.list()).find((e) => e.id === id);
-                                      if (!found)
-                                          throw new Error(`Extension ${id} is not installed.`);
-                                      return found as unknown as JsonValue;
-                                  },
-                              ),
-                              extAction("enable", "Enable an installed extension.", {
-                                  enabled: true,
-                              }),
-                              native(
-                                  "disable",
-                                  "Disable an installed extension.",
-                                  async (i) => {
-                                      const id = requireStr(i, "id");
-                                      await ext.disable(
-                                          id,
-                                          i.cascade === true ? { cascade: true } : undefined,
-                                      );
-                                      return { enabled: false, id };
-                                  },
-                                  objSchema({ cascade: BOOL, id: STR }, ["id"]),
-                                  true,
-                              ),
-                              extAction("reload", "Reload an active extension generation.", {
-                                  reloaded: true,
-                              }),
-                          ],
-                          summary: "Control extension lifecycle management.",
-                      },
-                  ];
-              })()
+                              const found = (await ext.list()).find((e) => e.id === id);
+                              if (!found) throw new Error(`Extension ${id} is not installed.`);
+                              return found as unknown as JsonValue;
+                          }),
+                          extAction("enable", "Enable an installed extension.", { enabled: true }),
+                          native(
+                              "disable",
+                              "Disable an installed extension.",
+                              async (i) => {
+                                  const id = requireStr(i, "id");
+                                  await ext.disable(
+                                      id,
+                                      i.cascade === true ? { cascade: true } : undefined,
+                                  );
+                                  return { enabled: false, id };
+                              },
+                              objSchema({ cascade: BOOL, id: STR }, ["id"]),
+                              true,
+                          ),
+                          extAction("reload", "Reload an active extension generation.", {
+                              reloaded: true,
+                          }),
+                      ],
+                      summary: "Control extension lifecycle management.",
+                  },
+              ]
             : []),
         ...(options.contexts
             ? [

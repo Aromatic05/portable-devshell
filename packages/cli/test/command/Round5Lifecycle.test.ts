@@ -3,120 +3,88 @@ import test from "node:test";
 
 import { executeInstanceLifecycle } from "../../src/command/instance/lifecycle/Command.js";
 
-test("Round5 delete forwards the exact instance and returns provider result", async () => {
-    const calls: string[] = [];
-    const output: unknown[] = [];
-    await executeInstanceLifecycle({ kind: "instance.delete", instance: "remote-one" }, {
-        clients: {
+type Command = Parameters<typeof executeInstanceLifecycle>[0];
+
+for (const tc of [
+    {
+        name: "Round5 delete forwards the exact instance and returns provider result",
+        command: { kind: "instance.delete", instance: "remote-one" } as Command,
+        client: (calls: string[]) => ({
             instance: {
                 async delete(name: string) {
                     calls.push(name);
                     return { deleted: true, cleanup: "complete" };
                 },
             },
-        },
-        writeJson(value: unknown) {
-            output.push(value);
-        },
-    } as never);
-    assert.deepEqual(calls, ["remote-one"]);
-    assert.deepEqual(output, [{ deleted: true, cleanup: "complete" }]);
-});
-
-test("Round5 delete provider failure is propagated without false success output", async () => {
-    const output: unknown[] = [];
-    const failure = { code: "provider.unreachable", message: "SSH host refused connection" };
-    await assert.rejects(
-        executeInstanceLifecycle({ kind: "instance.delete", instance: "ssh-one" }, {
-            clients: {
+        }),
+        expectedCalls: ["remote-one"],
+        expectedOutput: [{ deleted: true, cleanup: "complete" }],
+    },
+    {
+        name: "Round5 cleanup listing displays outstanding debt without attempting retry",
+        command: { kind: "instance.cleanup.list" } as Command,
+        client: (calls: string[]) => {
+            const debts = [
+                {
+                    instance: "podman-old",
+                    generationId: "gen-7",
+                    state: "orphaned",
+                    guidance: "Remove container manually",
+                },
+            ];
+            return {
                 instance: {
-                    async delete() {
-                        throw failure;
+                    async listCleanupDebts() {
+                        calls.push("list");
+                        return debts;
+                    },
+                    async retryCleanupDebt() {
+                        calls.push("retry");
+                        return [];
                     },
                 },
-            },
-            writeJson(value: unknown) {
-                output.push(value);
-            },
-        } as never),
-        (error) => error === failure,
-    );
-    assert.deepEqual(output, []);
-});
-
-test("Round5 cleanup listing displays outstanding debt without attempting retry", async () => {
-    const calls: string[] = [];
-    const output: unknown[] = [];
-    const debts = [
-        {
-            instance: "podman-old",
-            generationId: "gen-7",
-            state: "orphaned",
-            guidance: "Remove container manually",
+            };
         },
-    ];
-    await executeInstanceLifecycle({ kind: "instance.cleanup.list" }, {
-        clients: {
-            instance: {
-                async listCleanupDebts() {
-                    calls.push("list");
-                    return debts;
+        expectedCalls: ["list"],
+        expectedOutput: [
+            [
+                {
+                    instance: "podman-old",
+                    generationId: "gen-7",
+                    state: "orphaned",
+                    guidance: "Remove container manually",
                 },
-                async retryCleanupDebt() {
-                    calls.push("retry");
-                    return [];
-                },
-            },
-        },
-        writeJson(value: unknown) {
-            output.push(value);
-        },
-    } as never);
-    assert.deepEqual(calls, ["list"]);
-    assert.deepEqual(output, [debts]);
-});
-
-test("Round5 cleanup retry scopes work to the requested instance and prints result", async () => {
-    const calls: string[] = [];
-    const output: unknown[] = [];
-    const result = [{ instance: "podman-old", generationId: "gen-7", state: "cleaned" }];
-    await executeInstanceLifecycle({ kind: "instance.cleanup.retry", instance: "podman-old" }, {
-        clients: {
+            ],
+        ],
+    },
+    {
+        name: "Round5 cleanup retry scopes work to the requested instance and prints result",
+        command: { kind: "instance.cleanup.retry", instance: "podman-old" } as Command,
+        client: (calls: string[]) => ({
             instance: {
                 async retryCleanupDebt(name: string) {
                     calls.push(name);
-                    return result;
+                    return [{ instance: "podman-old", generationId: "gen-7", state: "cleaned" }];
                 },
             },
-        },
-        writeJson(value: unknown) {
-            output.push(value);
-        },
-    } as never);
-    assert.deepEqual(calls, ["podman-old"]);
-    assert.deepEqual(output, [result]);
-});
-
-test("Round5 cleanup retry provider error remains a failure and emits no success", async () => {
-    const output: unknown[] = [];
-    const failure = new Error("container runtime unavailable");
-    await assert.rejects(
-        executeInstanceLifecycle({ kind: "instance.cleanup.retry", instance: "podman-old" }, {
-            clients: {
-                instance: {
-                    async retryCleanupDebt() {
-                        throw failure;
-                    },
-                },
-            },
+        }),
+        expectedCalls: ["podman-old"],
+        expectedOutput: [[{ instance: "podman-old", generationId: "gen-7", state: "cleaned" }]],
+    },
+]) {
+    test(tc.name, async () => {
+        const calls: string[] = [];
+        const output: unknown[] = [];
+        await executeInstanceLifecycle(tc.command, {
+            clients: tc.client(calls),
             writeJson(value: unknown) {
                 output.push(value);
             },
-        } as never),
-        (error) => error === failure,
-    );
-    assert.deepEqual(output, []);
-});
+        } as never);
+        assert.deepEqual(calls, tc.expectedCalls);
+        assert.deepEqual(output, tc.expectedOutput);
+    });
+}
 
 test("Round5 reverse code command prints expiration metadata returned by Control", async () => {
     const output: Array<{ value: unknown; text: string }> = [];
@@ -147,44 +115,57 @@ test("Round5 reverse code command prints expiration metadata returned by Control
     ]);
 });
 
-test("Round5 stale reverse credentials reject without printing a replacement code", async () => {
-    const output: unknown[] = [];
-    const failure = { code: "reverse.instanceNotFound", message: "Instance credential is stale" };
-    await assert.rejects(
-        executeInstanceLifecycle({ kind: "instance.deviceCode", instance: "reverse-one" }, {
-            clients: {
-                reverse: {
-                    async createCode() {
-                        throw failure;
+for (const tc of [
+    {
+        name: "Round5 delete provider failure is propagated without false success output",
+        command: { kind: "instance.delete", instance: "ssh-one" } as Command,
+        failure: { code: "provider.unreachable", message: "SSH host refused connection" },
+        scope: "instance" as const,
+        method: "delete",
+        writer: "writeJson" as const,
+    },
+    {
+        name: "Round5 cleanup retry provider error remains a failure and emits no success",
+        command: { kind: "instance.cleanup.retry", instance: "podman-old" } as Command,
+        failure: new Error("container runtime unavailable"),
+        scope: "instance" as const,
+        method: "retryCleanupDebt",
+        writer: "writeJson" as const,
+    },
+    {
+        name: "Round5 stale reverse credentials reject without printing a replacement code",
+        command: { kind: "instance.deviceCode", instance: "reverse-one" } as Command,
+        failure: { code: "reverse.instanceNotFound", message: "Instance credential is stale" },
+        scope: "reverse" as const,
+        method: "createCode",
+        writer: "writeValue" as const,
+    },
+    {
+        name: "Round5 token rotation provider error cannot appear as successful rotation",
+        command: { kind: "instance.rotateToken", instance: "reverse-one" } as Command,
+        failure: new Error("credential store is locked"),
+        scope: "reverse" as const,
+        method: "rotateToken",
+        writer: "writeValue" as const,
+    },
+]) {
+    test(tc.name, async () => {
+        const output: unknown[] = [];
+        await assert.rejects(
+            executeInstanceLifecycle(tc.command, {
+                clients: {
+                    [tc.scope]: {
+                        async [tc.method]() {
+                            throw tc.failure;
+                        },
                     },
                 },
-            },
-            writeValue(value: unknown) {
-                output.push(value);
-            },
-        } as never),
-        (error) => error === failure,
-    );
-    assert.deepEqual(output, []);
-});
-
-test("Round5 token rotation provider error cannot appear as successful rotation", async () => {
-    const output: unknown[] = [];
-    const failure = new Error("credential store is locked");
-    await assert.rejects(
-        executeInstanceLifecycle({ kind: "instance.rotateToken", instance: "reverse-one" }, {
-            clients: {
-                reverse: {
-                    async rotateToken() {
-                        throw failure;
-                    },
+                [tc.writer](value: unknown) {
+                    output.push(value);
                 },
-            },
-            writeValue(value: unknown) {
-                output.push(value);
-            },
-        } as never),
-        (error) => error === failure,
-    );
-    assert.deepEqual(output, []);
-});
+            } as never),
+            (error) => error === tc.failure,
+        );
+        assert.deepEqual(output, []);
+    });
+}

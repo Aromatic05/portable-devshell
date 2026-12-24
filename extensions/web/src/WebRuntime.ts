@@ -1,7 +1,13 @@
-import { join } from "node:path";
-import { readFile } from "node:fs/promises";
 import type { ExtensionContext, ExtensionJsonValue } from "@portable-devshell/extension";
 import type { ExtensionArtifactDirectoryRecord } from "@portable-devshell/extension/artifact";
+import {
+    closeCachedSession,
+    ensureCachedSession,
+    ensureExtensionRuntime,
+    projectExtensionRuntime,
+    requireExtensionCapability,
+    runKeyedTransition,
+} from "@portable-devshell/shared";
 import { WebSession } from "./Session.js";
 import type { WebStore } from "./Store.js";
 
@@ -107,10 +113,7 @@ interface HelperRepoResult {
 }
 
 function requireCapability<T>(capability: T | undefined, name: string): T {
-    if (capability === undefined) {
-        throw new Error(`Web extension requires the "${name}" capability.`);
-    }
-    return capability;
+    return requireExtensionCapability(capability, "Web", name);
 }
 
 function joinArtifactPath(root: string, rel: string): string {
@@ -151,38 +154,17 @@ export class WebRuntime {
         signal: AbortSignal,
         closeExistingSession: boolean,
     ): Promise<ExtensionJsonValue> {
-        const assets = requireCapability(this.context.capabilities.assets, "assets");
-        const bundle = await assets.resolveBundle(generation);
-        if (!bundle) throw new Error("Web runtime bundle is not installed.");
-        const manifest = JSON.parse(
-            await readFile(join(bundle.directory, "runtime.json"), "utf8"),
-        ) as { executable: string };
-        if (!["bin/node", "bin/node.exe"].includes(manifest.executable)) {
-            throw new Error("Invalid Web runtime executable.");
-        }
-        let transferredBytes = 0;
-        try {
-            await this.#probe(instance, generation, manifest.executable, signal);
-        } catch {
-            signal.throwIfAborted();
-            if (closeExistingSession) {
-                await this.closeSession(instance);
-            }
-            const projected = await assets.projectBundle({
-                generation: bundle.generation,
-                overwrite: true,
-                signal,
-                target: { collection: "runtime", instance, key: bundle.generation },
-            });
-            transferredBytes = projected.transferredBytes;
-            await this.#probe(instance, generation, manifest.executable, signal);
-        }
-        await this.store.setRuntime({
-            executable: manifest.executable,
-            generation: bundle.generation,
+        return await projectExtensionRuntime({
+            allowedExecutables: ["bin/node", "bin/node.exe"],
+            assets: this.context.capabilities.assets,
+            ...(closeExistingSession ? { beforeProject: () => this.closeSession(instance) } : {}),
+            generation,
             instance,
+            label: "Web",
+            probe: (inst, gen, exe, sig) => this.#probe(inst, gen, exe, sig),
+            setRuntime: (binding) => this.store.setRuntime(binding),
+            signal,
         });
-        return { generation: bundle.generation, transferredBytes };
     }
 
     async fetch(input: WebFetchInput, call: WebCallContext): Promise<ExtensionJsonValue> {
@@ -776,57 +758,27 @@ export class WebRuntime {
         }
     }
 
-    async #ensureSession(instance: string, signal?: AbortSignal): Promise<WebSession> {
-        signal?.throwIfAborted();
-        let pending = this.#sessions.get(instance);
-        if (pending !== undefined) {
-            const existing = await pending;
-            if (!existing.closed) return existing;
-            if (this.#sessions.get(instance) === pending) this.#sessions.delete(instance);
-            return await this.#ensureSession(instance, signal);
-        }
-        pending = this.#startHelper(instance, signal);
-        this.#sessions.set(instance, pending);
-        try {
-            return await pending;
-        } catch (error) {
-            if (this.#sessions.get(instance) === pending) this.#sessions.delete(instance);
-            throw error;
-        }
+    #ensureSession(instance: string, signal?: AbortSignal): Promise<WebSession> {
+        return ensureCachedSession(
+            this.#sessions,
+            instance,
+            () => this.#startHelper(instance, signal),
+            signal,
+        );
     }
 
-    async #ensureRuntime(
+    #ensureRuntime(
         instance: string,
         signal?: AbortSignal,
     ): Promise<{ executable: string; generation: string }> {
-        const bound = await this.store.runtime(instance);
-        if (bound !== undefined) return bound;
-
-        const assets = this.context.capabilities.assets;
-        if (assets !== undefined) {
-            const bundles = await assets.listBundles().catch(() => []);
-            const effectiveSignal = signal ?? new AbortController().signal;
-            for (let i = bundles.length - 1; i >= 0; i -= 1) {
-                effectiveSignal.throwIfAborted();
-                const candidate = bundles[i]!;
-                try {
-                    await this.#projectRuntime(
-                        instance,
-                        candidate.generation,
-                        effectiveSignal,
-                        false,
-                    );
-                    const projected = await this.store.runtime(instance);
-                    if (projected !== undefined) return projected;
-                } catch {
-                    // Try any other cached bundle (e.g., different OS/architecture).
-                }
-            }
-        }
-
-        throw new Error(
-            `Install a Web runtime for instance "${instance}" first: devshell web runtime install ${instance} <runtime-directory>`,
-        );
+        return ensureExtensionRuntime({
+            assets: this.context.capabilities.assets,
+            getRuntime: (inst) => this.store.runtime(inst),
+            instance,
+            missingMessage: `Install a Web runtime for instance "${instance}" first: devshell web runtime install ${instance} <runtime-directory>`,
+            projectRuntime: (inst, gen, sig) => this.#projectRuntime(inst, gen, sig, false),
+            ...(signal === undefined ? {} : { signal }),
+        });
     }
 
     async #startHelper(instance: string, signal?: AbortSignal): Promise<WebSession> {
@@ -863,24 +815,11 @@ export class WebRuntime {
         }
     }
 
-    async #closeSession(instance: string): Promise<void> {
-        const pending = this.#sessions.get(instance);
-        if (pending === undefined) return;
-        try {
-            await (await pending).close();
-        } finally {
-            if (this.#sessions.get(instance) === pending) this.#sessions.delete(instance);
-        }
+    #closeSession(instance: string): Promise<void> {
+        return closeCachedSession(this.#sessions, instance);
     }
 
-    async #transition<T>(instance: string, operation: () => Promise<T>): Promise<T> {
-        const previous = this.#transitions.get(instance) ?? Promise.resolve();
-        const pending = previous.catch(() => undefined).then(operation);
-        this.#transitions.set(instance, pending);
-        try {
-            return await pending;
-        } finally {
-            if (this.#transitions.get(instance) === pending) this.#transitions.delete(instance);
-        }
+    #transition<T>(instance: string, operation: () => Promise<T>): Promise<T> {
+        return runKeyedTransition(this.#transitions, instance, operation);
     }
 }

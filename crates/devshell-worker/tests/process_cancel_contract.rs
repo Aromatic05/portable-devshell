@@ -51,28 +51,24 @@ impl FakeHost {
 
     fn call(&self, method: &str, input: Value, exchange: impl FnOnce()) -> Value {
         thread::scope(|scope| {
-            let result =
-                scope.spawn(|| {
-                    self.worker.env.rpc(INSTANCE, "tool", &json!({
-                "protocol": "rpc", "type": "request", "id": CALL_ID, "method": method,
-                "message": {"input": input, "context": {
-                    "ctxId": INSTANCE, "workspace": self.worker.env.protocol_workspace(),
-                }},
-            }))
-                });
+            let result = scope.spawn(|| {
+                self.worker.env.rpc_req(INSTANCE, "tool", CALL_ID, method, json!({
+                    "input": input,
+                    "context": { "ctxId": INSTANCE, "workspace": self.worker.env.protocol_workspace() },
+                }))
+            });
             exchange();
             result.join().unwrap()
         })
     }
 
     fn cancel(&self) {
-        let ack = self.worker.env.rpc(
+        let ack = self.worker.env.rpc_req(
             INSTANCE,
             "tool",
-            &json!({
-                "protocol": "rpc", "type": "request", "id": "cancel", "method": "tool.call.cancel",
-                "message": {"rpcRequestId": CALL_ID, "ctxId": INSTANCE},
-            }),
+            "cancel",
+            "tool.call.cancel",
+            json!({ "rpcRequestId": CALL_ID, "ctxId": INSTANCE }),
         );
         assert_eq!(ack["message"]["cancelled"], true, "{ack}");
     }
@@ -82,12 +78,12 @@ impl FakeHost {
         loop {
             let mut stream = match self.listener.accept() {
                 Ok((stream, _)) => stream,
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     assert!(Instant::now() < deadline, "missing {method} request");
                     thread::sleep(Duration::from_millis(2));
                     continue;
                 }
-                Err(error) => panic!("accept {method}: {error}"),
+                Err(e) => panic!("accept {method}: {e}"),
             };
             stream.set_nonblocking(false).unwrap();
             stream
@@ -101,7 +97,6 @@ impl FakeHost {
                 stream,
                 request: serde_json::from_slice(&body).unwrap(),
             };
-            // The Worker's control watcher also probes the fake Host.
             match request.request["method"].as_str().unwrap() {
                 "process.handshake" => {
                     let identity = json!({"securityMode": "disabled", "execution": null});
@@ -119,13 +114,13 @@ impl FakeHost {
         }
     }
 
-    fn task_request(&self, method: &str, id: &Value) -> HostRequest {
-        let request = self.expect(method);
-        assert_eq!(&request.request["params"]["id"], id);
-        request
+    fn task_req(&self, method: &str, id: &Value) -> HostRequest {
+        let req = self.expect(method);
+        assert_eq!(&req.request["params"]["id"], id);
+        req
     }
 
-    fn descriptor(&self, id: &Value, state: &str, bytes: usize) -> Value {
+    fn desc(&self, id: &Value, state: &str, bytes: usize) -> Value {
         json!({
             "id": id, "workspace": self.worker.env.protocol_workspace(), "state": state,
             "latestSeq": u64::from(bytes > 0), "shellGeneration": 1,
@@ -134,6 +129,24 @@ impl FakeHost {
                 "stderr": {"storedBytes": 0, "sourceBytes": 0, "truncated": false},
             },
         })
+    }
+
+    fn read_reply(&self, id: &Value, state: &str, bytes: usize) -> Value {
+        json!({"process": self.desc(id, state, bytes), "frames": []})
+    }
+
+    fn assert_resumable(&self, id: &Value) {
+        let resumed = self.call("task_input", json!({"task": id, "waitMs": 0}), || {
+            self.task_req("process.v1.describe", id)
+                .reply(self.desc(id, "running", 0));
+        });
+        assert_eq!(
+            (
+                &resumed["message"]["task"]["id"],
+                &resumed["message"]["termination"]
+            ),
+            (id, &json!("running"))
+        );
     }
 }
 
@@ -162,21 +175,20 @@ impl HostRequest {
 fn cancelled_terminal_create_closes_the_spawned_terminal_before_returning() {
     let host = FakeHost::start();
     let mut id = Value::Null;
-    let response = host.call("task_manage", json!({"command": "create"}), || {
+    let resp = host.call("task_manage", json!({"command": "create"}), || {
         let spawn = host.expect("process.v1.spawn");
-        // The Host allocated the terminal, but the worker has not seen the descriptor.
         id = spawn.request["params"]["id"].clone();
         assert!(id.is_string(), "{id}");
         host.cancel();
-        spawn.reply(host.descriptor(&id, "running", 0));
-        host.task_request("process.v1.kill", &id)
+        spawn.reply(host.desc(&id, "running", 0));
+        host.task_req("process.v1.kill", &id)
             .reply(json!({"accepted": true}));
-        host.task_request("process.v1.read", &id)
-            .reply(json!({"process": host.descriptor(&id, "exited", 0), "frames": []}));
+        host.task_req("process.v1.read", &id)
+            .reply(host.read_reply(&id, "exited", 0));
     });
-    assert_eq!(response["error"]["code"], "tool.cancelled", "{response}");
+    assert_eq!(resp["error"]["code"], "tool.cancelled", "{resp}");
     assert_eq!(
-        response["error"]["details"],
+        resp["error"]["details"],
         json!({"taskId": id, "taskStart": "confirmed", "killRequested": true, "state": "exited"})
     );
 }
@@ -185,27 +197,27 @@ fn cancelled_terminal_create_closes_the_spawned_terminal_before_returning() {
 fn bash_cancellation_during_final_capture_kills_before_losing_the_first_handle() {
     let host = FakeHost::start();
     let mut id = Value::Null;
-    let response = host.call(
+    let resp = host.call(
         "bash_run",
         json!({"command": "printf x; sleep 60", "waitMs": 0}),
         || {
             let spawn = host.expect("process.v1.spawn");
             id = spawn.request["params"]["id"].clone();
-            spawn.reply(host.descriptor(&id, "running", 1));
-            let capture = host.task_request("process.v1.capture", &id);
+            spawn.reply(host.desc(&id, "running", 1));
+            let capture = host.task_req("process.v1.capture", &id);
             host.cancel();
             capture.reply(json!({"dataBase64": "eA=="}));
-            host.task_request("process.v1.kill", &id)
+            host.task_req("process.v1.kill", &id)
                 .reply(json!({"accepted": true}));
-            host.task_request("process.v1.read", &id)
-                .reply(json!({"process": host.descriptor(&id, "running", 1), "frames": []}));
-            host.task_request("process.v1.read", &id)
-                .reply(json!({"process": host.descriptor(&id, "exited", 1), "frames": []}));
+            host.task_req("process.v1.read", &id)
+                .reply(host.read_reply(&id, "running", 1));
+            host.task_req("process.v1.read", &id)
+                .reply(host.read_reply(&id, "exited", 1));
         },
     );
-    assert_eq!(response["error"]["code"], "tool.cancelled", "{response}");
+    assert_eq!(resp["error"]["code"], "tool.cancelled", "{resp}");
     assert_eq!(
-        response["error"]["details"],
+        resp["error"]["details"],
         json!({"taskId": id, "taskStart": "confirmed", "killRequested": true, "state": "exited"})
     );
 }
@@ -215,58 +227,69 @@ fn cancelled_task_wait_returns_the_unadvanced_cursor_without_killing() {
     let host = FakeHost::start();
     let id = json!("process-observed");
     let first = host.call("task_input", json!({"task": id, "waitMs": 0}), || {
-        host.task_request("process.v1.describe", &id)
-            .reply(host.descriptor(&id, "running", 0));
+        host.task_req("process.v1.describe", &id)
+            .reply(host.desc(&id, "running", 0));
     });
     assert_eq!(first["type"], "reply", "{first}");
     let cursor = first["message"]["cursor"].as_str().unwrap();
-    let response = host.call(
+    let resp = host.call(
         "task_input",
         json!({"task": id, "cursor": cursor, "untilExit": true, "waitMs": 10000}),
         || {
-            host.task_request("process.v1.describe", &id)
-                .reply(host.descriptor(&id, "running", 0));
-            let waiting = host.task_request("process.v1.read", &id);
+            host.task_req("process.v1.describe", &id)
+                .reply(host.desc(&id, "running", 0));
+            let waiting = host.task_req("process.v1.read", &id);
             host.cancel();
-            waiting.reply(json!({"process": host.descriptor(&id, "running", 1), "frames": []}));
+            waiting.reply(host.read_reply(&id, "running", 1));
         },
     );
-    assert_eq!(response["error"]["code"], "tool.cancelled", "{response}");
-    assert_eq!(response["error"]["details"]["taskId"], id, "{response}");
-    assert_eq!(response["error"]["details"]["cursor"], cursor, "{response}");
+    assert_eq!(
+        (
+            &resp["error"]["code"],
+            &resp["error"]["details"]["taskId"],
+            &resp["error"]["details"]["cursor"]
+        ),
+        (&json!("tool.cancelled"), &id, &json!(cursor))
+    );
+
     let resumed = host.call(
         "task_input",
         json!({"task": id, "cursor": cursor, "waitMs": 0}),
         || {
-            host.task_request("process.v1.describe", &id)
-                .reply(host.descriptor(&id, "running", 1));
-            let capture = host.task_request("process.v1.capture", &id);
+            host.task_req("process.v1.describe", &id)
+                .reply(host.desc(&id, "running", 1));
+            let capture = host.task_req("process.v1.capture", &id);
             assert_eq!(capture.request["params"]["offset"], 0);
             capture.reply(json!({"dataBase64": "eA=="}));
         },
     );
-    assert_eq!(resumed["message"]["termination"], "running", "{resumed}");
-    assert_eq!(resumed["message"]["stdout"], "x", "{resumed}");
+    assert_eq!(
+        (
+            &resumed["message"]["termination"],
+            &resumed["message"]["stdout"]
+        ),
+        (&json!("running"), &json!("x"))
+    );
 }
 
 #[test]
 fn cancelled_close_distinguishes_an_accepted_kill_from_observed_exit() {
     let host = FakeHost::start();
     let id = json!("process-closing");
-    let response = host.call(
+    let resp = host.call(
         "task_manage",
         json!({"command": "close", "task": id}),
         || {
-            host.task_request("process.v1.describe", &id)
-                .reply(host.descriptor(&id, "running", 0));
-            let kill = host.task_request("process.v1.kill", &id);
+            host.task_req("process.v1.describe", &id)
+                .reply(host.desc(&id, "running", 0));
+            let kill = host.task_req("process.v1.kill", &id);
             host.cancel();
             kill.reply(json!({"accepted": true}));
         },
     );
-    assert_eq!(response["error"]["code"], "tool.cancelled", "{response}");
+    assert_eq!(resp["error"]["code"], "tool.cancelled", "{resp}");
     assert_eq!(
-        response["error"]["details"],
+        resp["error"]["details"],
         json!({"taskId": id, "killRequested": true, "state": "running"})
     );
 }
@@ -275,119 +298,112 @@ fn cancelled_close_distinguishes_an_accepted_kill_from_observed_exit() {
 fn cancelled_create_with_lost_spawn_reply_and_rejected_kill_keeps_a_recoverable_id() {
     let host = FakeHost::start();
     let mut id = Value::Null;
-    let response = host.call("task_manage", json!({"command": "create"}), || {
+    let resp = host.call("task_manage", json!({"command": "create"}), || {
         let spawn = host.expect("process.v1.spawn");
         id = spawn.request["params"]["id"].clone();
         assert!(id.is_string(), "{id}");
         host.cancel();
-        // The Host created the task, but the spawn reply never arrives.
         drop(spawn);
-        host.task_request("process.v1.kill", &id)
+        host.task_req("process.v1.kill", &id)
             .reply(json!({"accepted": false}));
     });
-    assert_eq!(response["error"]["code"], "tool.cancelled", "{response}");
-    let details = &response["error"]["details"];
-    assert_eq!(details["taskId"], id, "{response}");
-    assert_eq!(details["taskStart"], "unknown", "{response}");
+    assert_eq!(resp["error"]["code"], "tool.cancelled", "{resp}");
+    let details = &resp["error"]["details"];
     assert_eq!(
-        details["cleanupError"]["code"], "process.killFailed",
-        "{response}"
+        (
+            &details["taskId"],
+            &details["taskStart"],
+            &details["cleanupError"]["code"]
+        ),
+        (&id, &json!("unknown"), &json!("process.killFailed"))
     );
-    assert!(details.get("killRequested").is_none(), "{response}");
-    assert!(details.get("state").is_none(), "{response}");
-
-    let resumed = host.call(
-        "task_input",
-        json!({"task": details["taskId"], "waitMs": 0}),
-        || {
-            host.task_request("process.v1.describe", &id)
-                .reply(host.descriptor(&id, "running", 0));
-        },
+    assert!(
+        details.get("killRequested").is_none() && details.get("state").is_none(),
+        "{resp}"
     );
-    assert_eq!(resumed["message"]["task"]["id"], id, "{resumed}");
-    assert_eq!(resumed["message"]["termination"], "running", "{resumed}");
+    host.assert_resumable(&id);
 }
 
 #[test]
 fn cancelled_task_input_without_cursor_can_resume_at_the_pre_input_tail() {
     let host = FakeHost::start();
     let id = json!("process-input");
-    let response = host.call(
+    let resp = host.call(
         "task_input",
         json!({"task": id, "input": "hello\n"}),
         || {
-            host.task_request("process.v1.describe", &id)
-                .reply(host.descriptor(&id, "running", 1));
-            let input = host.task_request("process.v1.input", &id);
+            host.task_req("process.v1.describe", &id)
+                .reply(host.desc(&id, "running", 1));
+            let input = host.task_req("process.v1.input", &id);
             assert_eq!(input.request["params"]["dataBase64"], "aGVsbG8K");
             host.cancel();
             input.reply(json!({"accepted": true}));
         },
     );
-    assert_eq!(response["error"]["code"], "tool.cancelled", "{response}");
-    let details = &response["error"]["details"];
-    assert_eq!(details["taskId"], id, "{response}");
-    let cursor = details["cursor"].as_str().unwrap();
+    assert_eq!(
+        (&resp["error"]["code"], &resp["error"]["details"]["taskId"]),
+        (&json!("tool.cancelled"), &id)
+    );
+    let cursor = resp["error"]["details"]["cursor"].as_str().unwrap();
     let resumed = host.call(
         "task_input",
         json!({"task": id, "cursor": cursor, "waitMs": 0}),
         || {
-            host.task_request("process.v1.describe", &id)
-                .reply(host.descriptor(&id, "running", 2));
-            let capture = host.task_request("process.v1.capture", &id);
+            host.task_req("process.v1.describe", &id)
+                .reply(host.desc(&id, "running", 2));
+            let capture = host.task_req("process.v1.capture", &id);
             assert_eq!(capture.request["params"]["offset"], 1);
             capture.reply(json!({"dataBase64": "eQ=="}));
         },
     );
-    assert_eq!(resumed["message"]["termination"], "running", "{resumed}");
-    assert_eq!(resumed["message"]["stdout"], "y", "{resumed}");
+    assert_eq!(
+        (
+            &resumed["message"]["termination"],
+            &resumed["message"]["stdout"]
+        ),
+        (&json!("running"), &json!("y"))
+    );
 }
 
 #[test]
 fn failed_read_after_bash_spawn_ack_keeps_the_live_task_handle() {
     let host = FakeHost::start();
     let mut id = Value::Null;
-    let response = host.call("bash_run", json!({"command": "true", "waitMs": 1000}), || {
+    let resp = host.call("bash_run", json!({"command": "true", "waitMs": 1000}), || {
         let spawn = host.expect("process.v1.spawn");
         id = spawn.request["params"]["id"].clone();
         assert!(id.is_string());
-        spawn.reply(host.descriptor(&id, "running", 0));
-        host.task_request("process.v1.read", &id).respond(json!({
+        spawn.reply(host.desc(&id, "running", 0));
+        host.task_req("process.v1.read", &id).respond(json!({
             "ok": false,
             "error": {"code": "process.hostFailed", "message": "Read RPC failed", "retryable": true, "details": {"operation": "read"}},
         }));
     });
     assert_eq!(
-        response["error"]["code"], "process.hostFailed",
-        "{response}"
+        (&resp["error"]["code"], &resp["error"]["retryable"]),
+        (&json!("process.hostFailed"), &json!(false))
     );
-    assert_eq!(response["error"]["retryable"], false, "{response}");
     assert_eq!(
-        response["error"]["details"],
+        resp["error"]["details"],
         json!({"taskId": id, "taskStart": "confirmed", "operation": "read"})
     );
-    let resumed = host.call("task_input", json!({"task": id, "waitMs": 0}), || {
-        host.task_request("process.v1.describe", &id)
-            .reply(host.descriptor(&id, "running", 0));
-    });
-    assert_eq!(resumed["message"]["task"]["id"], id, "{resumed}");
-    assert_eq!(resumed["message"]["termination"], "running", "{resumed}");
+    host.assert_resumable(&id);
 }
 
 #[test]
 fn failed_capture_after_bash_spawn_ack_keeps_the_task_handle() {
     let host = FakeHost::start();
     let mut id = Value::Null;
-    let response = host.call("bash_run", json!({"command": "true", "waitMs": 0}), || {
+    let resp = host.call("bash_run", json!({"command": "true", "waitMs": 0}), || {
         let spawn = host.expect("process.v1.spawn");
         id = spawn.request["params"]["id"].clone();
         assert!(id.is_string());
-        spawn.reply(host.descriptor(&id, "running", 1));
-        drop(host.task_request("process.v1.capture", &id));
+        spawn.reply(host.desc(&id, "running", 1));
+        drop(host.task_req("process.v1.capture", &id));
     });
-    assert_eq!(response["error"]["code"], "process.ioFailed", "{response}");
+    assert_eq!(resp["error"]["code"], "process.ioFailed", "{resp}");
     assert_eq!(
-        response["error"]["details"],
+        resp["error"]["details"],
         json!({"taskId": id, "taskStart": "confirmed"})
     );
 }
@@ -396,18 +412,15 @@ fn failed_capture_after_bash_spawn_ack_keeps_the_task_handle() {
 fn terminal_spawn_ack_without_a_summary_still_returns_the_requested_handle() {
     let host = FakeHost::start();
     let mut id = Value::Null;
-    let response = host.call("task_manage", json!({"command": "create"}), || {
+    let resp = host.call("task_manage", json!({"command": "create"}), || {
         let spawn = host.expect("process.v1.spawn");
         id = spawn.request["params"]["id"].clone();
         assert!(id.is_string());
         spawn.reply(json!({"state": "running"}));
     });
+    assert_eq!(resp["error"]["code"], "process.hostFailed", "{resp}");
     assert_eq!(
-        response["error"]["code"], "process.hostFailed",
-        "{response}"
-    );
-    assert_eq!(
-        response["error"]["details"],
+        resp["error"]["details"],
         json!({"taskId": id, "taskStart": "confirmed"})
     );
 }
@@ -416,18 +429,22 @@ fn terminal_spawn_ack_without_a_summary_still_returns_the_requested_handle() {
 fn worker_honors_preallocated_creation_identity() {
     let fixture = WorkerFixture::start("process-preallocated");
     let id = format!("process-{}", uuid::Uuid::new_v4());
-    let response = fixture.env.rpc(
+    let resp = fixture.env.rpc_req(
         "process-preallocated",
         "tool",
-        &json!({
-            "protocol": "rpc", "type": "request", "id": "preallocated", "method": "bash_run",
-            "message": {
-                "context": {"workspace": fixture.env.protocol_workspace(), "taskCreationId": id},
-                "input": {"command": "printf identity"},
-            },
+        "preallocated",
+        "bash_run",
+        json!({
+            "context": {"workspace": fixture.env.protocol_workspace(), "taskCreationId": id},
+            "input": {"command": "printf identity"},
         }),
     );
-    assert_eq!(response["type"], "reply", "{response}");
-    assert_eq!(response["message"]["task"]["id"], id);
-    assert_eq!(response["message"]["stdout"], "identity");
+    assert_eq!(
+        (
+            &resp["type"],
+            &resp["message"]["task"]["id"],
+            &resp["message"]["stdout"]
+        ),
+        (&json!("reply"), &json!(id), &json!("identity"))
+    );
 }

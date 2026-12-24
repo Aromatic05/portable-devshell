@@ -10,15 +10,16 @@ import {
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { cpus } from "node:os";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
 
 import {
-    ANDROID_API_LEVEL,
-    resolveAndroidNdkRoot,
-    verifyElf16KbAlignment,
-} from "./android-ndk.mjs";
+    createAndroidTargets,
+    finalizeAndroidBinary,
+    parseAndroidBuildArgs,
+    repoRoot,
+    runAndroidBuildCommand,
+} from "./android-build-common.mjs";
+import { ANDROID_API_LEVEL, resolveAndroidNdkRoot } from "./android-ndk.mjs";
 
 // Pinned Termux PRoot (Android-patched fork) + Samba talloc sources with SHA-256 verification.
 const PROOT_COMMIT = "c0b2d098469a64a88c0a7e240b1a1dc252988cdb";
@@ -29,38 +30,12 @@ const TALLOC_VERSION = "2.4.2";
 const TALLOC_TARBALL_URL = `https://www.samba.org/ftp/talloc/talloc-${TALLOC_VERSION}.tar.gz`;
 const TALLOC_TARBALL_SHA256 = "85ecf9e465e20f98f9950a52e9a411e14320bc555fa257d87697b7e7a9b1d8a6";
 
-const TARGETS = {
-    "android-arm64": {
-        androidTriple: "aarch64-linux-android",
-        arch: "arm64",
-        assetName: "devshell-proot-arm64",
-        key: "android-arm64",
-        rustTarget: "aarch64-linux-android",
-    },
-    "android-x64": {
-        androidTriple: "x86_64-linux-android",
-        arch: "x64",
-        assetName: "devshell-proot-x64",
-        key: "android-x64",
-        rustTarget: "x86_64-linux-android",
-    },
-};
-
-const repoRoot = fileURLToPath(new URL("../", import.meta.url));
-const args = process.argv.slice(2);
-const explicitTarget = args[0] !== undefined && !args[0].startsWith("--") ? args[0] : undefined;
-const optionArgs = explicitTarget === undefined ? args : args.slice(1);
-const outputDirectory = readOption(optionArgs, "--output-dir");
-const verifyElf = optionArgs.includes("--verify-elf");
-assertNoUnknownOptions(optionArgs, ["--output-dir", "--verify-elf"]);
-
-if (explicitTarget === undefined) {
-    throw new Error("android proot target is required (android-arm64 or android-x64)");
-}
-const target = TARGETS[explicitTarget];
-if (target === undefined) {
-    throw new Error(`unsupported android proot target: ${explicitTarget}`);
-}
+const TARGETS = createAndroidTargets("devshell-proot");
+const { outputDirectory, target, verifyElf } = parseAndroidBuildArgs(
+    process.argv.slice(2),
+    TARGETS,
+    "android proot",
+);
 
 const ndkRoot = resolveAndroidNdkRoot(process.env);
 if (ndkRoot === undefined) {
@@ -94,12 +69,12 @@ ensureDownloaded(TALLOC_TARBALL_URL, tallocTarball, TALLOC_TARBALL_SHA256);
 const prootExtractDir = resolve(cacheDir, `proot-${PROOT_COMMIT}`);
 if (!existsSync(resolve(prootExtractDir, "src", "GNUmakefile"))) {
     rmSync(prootExtractDir, { force: true, recursive: true });
-    run("tar", ["-xzf", prootTarball, "-C", cacheDir]);
+    runAndroidBuildCommand("tar", ["-xzf", prootTarball, "-C", cacheDir]);
 }
 const tallocExtractDir = resolve(cacheDir, `talloc-${TALLOC_VERSION}`);
 if (!existsSync(resolve(tallocExtractDir, "talloc.c"))) {
     rmSync(tallocExtractDir, { force: true, recursive: true });
-    run("tar", ["-xzf", tallocTarball, "-C", cacheDir]);
+    runAndroidBuildCommand("tar", ["-xzf", tallocTarball, "-C", cacheDir]);
 }
 
 const buildDir = resolve(repoRoot, "target", target.rustTarget, "proot-build");
@@ -152,7 +127,7 @@ copyFileSync(resolve(tallocExtractDir, "talloc.h"), resolve(incDir, "talloc.h"))
 // 1. Build static libtalloc.a
 const tallocObj = resolve(buildDir, "talloc.o");
 const tallocLib = resolve(libDir, "libtalloc.a");
-run(cc, [
+runAndroidBuildCommand(cc, [
     "-O2",
     "-fPIC",
     `-I${incDir}`,
@@ -162,7 +137,7 @@ run(cc, [
     "-o",
     tallocObj,
 ]);
-run(ar, ["rcs", tallocLib, tallocObj]);
+runAndroidBuildCommand(ar, ["rcs", tallocLib, tallocObj]);
 
 // 2. Copy proot source tree and fix missing <string.h> in ashmem_memfd.c for NDK clang 18+
 cpSync(prootExtractDir, prootBuildTree, { recursive: true });
@@ -218,7 +193,7 @@ ${saveOriginalRegs}`,
 
 // 3. Cross-compile termux/proot with 16KB page alignment and static libtalloc
 const jobs = Math.max(1, cpus().length);
-run("make", [
+runAndroidBuildCommand("make", [
     "-C",
     resolve(prootBuildTree, "src"),
     `CC=${cc}`,
@@ -237,7 +212,7 @@ const builtBinary = resolve(prootBuildTree, "src", "proot");
 if (!existsSync(builtBinary)) {
     throw new Error(`proot binary missing after build: ${builtBinary}`);
 }
-run(strip, ["--strip-unneeded", builtBinary]);
+runAndroidBuildCommand(strip, ["--strip-unneeded", builtBinary]);
 
 const releaseTargetDir = resolve(repoRoot, "target", target.rustTarget, "release");
 mkdirSync(releaseTargetDir, { recursive: true });
@@ -245,32 +220,29 @@ const stagedBinary = resolve(releaseTargetDir, "devshell-proot");
 copyFileSync(builtBinary, stagedBinary);
 chmodSync(stagedBinary, 0o755);
 
-if (verifyElf) {
-    const info = verifyElf16KbAlignment(stagedBinary, target.arch);
-    process.stdout.write(
-        `verified ${target.key} proot ELF64 (${info.loadCount} PT_LOAD, min p_align=${info.minAlign})\n`,
-    );
-}
-
-if (outputDirectory !== undefined) {
-    const outputPath = resolve(outputDirectory, target.assetName);
-    const shaPath = `${outputPath}.sha256`;
-    const bytes = readFileSync(stagedBinary);
-    mkdirSync(dirname(outputPath), { recursive: true });
-    copyFileSync(stagedBinary, outputPath);
-    chmodSync(outputPath, 0o755);
-    writeFileSync(shaPath, `${createHash("sha256").update(bytes).digest("hex")}\n`, "utf8");
-}
+finalizeAndroidBinary({
+    binaryPath: stagedBinary,
+    label: "proot",
+    outputDirectory,
+    target,
+    verifyElf,
+});
 
 function ensureDownloaded(url, destPath, expectedSha256) {
     if (existsSync(destPath)) {
-        const actual = sha256File(destPath);
-        if (actual === expectedSha256) {
-            return;
-        }
+        if (sha256File(destPath) === expectedSha256) return;
         rmSync(destPath, { force: true });
     }
-    run("curl", ["-fsSL", "--retry", "3", "--retry-delay", "2", "-o", destPath, url]);
+    runAndroidBuildCommand("curl", [
+        "-fsSL",
+        "--retry",
+        "3",
+        "--retry-delay",
+        "2",
+        "-o",
+        destPath,
+        url,
+    ]);
     const actual = sha256File(destPath);
     if (actual !== expectedSha256) {
         rmSync(destPath, { force: true });
@@ -292,38 +264,5 @@ function androidNdkHostTag() {
             return "windows-x86_64";
         default:
             throw new Error(`unsupported Android NDK host platform: ${process.platform}`);
-    }
-}
-
-function run(command, commandArgs) {
-    const result = spawnSync(command, commandArgs, {
-        cwd: repoRoot,
-        stdio: "inherit",
-    });
-    if (result.status !== 0) {
-        process.exit(result.status ?? 1);
-    }
-}
-
-function readOption(values, name) {
-    const index = values.indexOf(name);
-    if (index === -1) return undefined;
-    const value = values[index + 1];
-    if (value === undefined || value.startsWith("--")) {
-        throw new Error(`${name} requires a value`);
-    }
-    return value;
-}
-
-function assertNoUnknownOptions(values, supportedOptions) {
-    for (let index = 0; index < values.length; index += 1) {
-        const value = values[index];
-        if (!value.startsWith("--")) continue;
-        if (!supportedOptions.includes(value)) {
-            throw new Error(`unsupported option: ${value}`);
-        }
-        if (value === "--output-dir") {
-            index += 1;
-        }
     }
 }

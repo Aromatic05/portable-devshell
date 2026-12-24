@@ -34,7 +34,7 @@ pub enum FileEntryType {
     Other,
 }
 
-#[derive(Clone, Debug, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Default, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileReadMetadata {
     pub exists: bool,
@@ -66,7 +66,7 @@ pub struct FileReadMetadata {
     pub cell_count: Option<u32>,
 }
 
-#[derive(Clone, Debug, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Default, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileReadImageAttachment {
     pub media_type: String,
@@ -147,7 +147,27 @@ pub struct FileReadOutput {
     pub has_text_layer: Option<bool>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+impl FileReadOutput {
+    pub fn with_view(view: FileReadResolvedView) -> Self {
+        Self {
+            view,
+            content: None,
+            metadata: None,
+            truncated: None,
+            next_selector: None,
+            raw_window_selector: None,
+            language: None,
+            parse_status: None,
+            media_type: None,
+            images: None,
+            page_count: None,
+            pages: None,
+            has_text_layer: None,
+        }
+    }
+}
+
+#[derive(Debug, Default, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileReadBatchEntry {
     pub path: String,
@@ -217,25 +237,13 @@ impl FileReadBatchEntry {
     pub fn from_error(path: String, error: crate::ToolError) -> Self {
         Self {
             path,
-            view: None,
-            content: None,
-            metadata: None,
-            truncated: None,
-            next_selector: None,
-            raw_window_selector: None,
-            language: None,
-            parse_status: None,
-            media_type: None,
-            images: None,
-            page_count: None,
-            pages: None,
-            has_text_layer: None,
             error: Some(FileReadBatchError {
                 code: error.code,
                 message: error.message,
                 retryable: error.retryable.then_some(true),
                 details: error.details,
             }),
+            ..Self::default()
         }
     }
 }

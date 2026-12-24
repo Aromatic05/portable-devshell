@@ -2,16 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-    CONTROL_PROTOCOL_VERSION,
-    ChannelBase,
-    Endpoint,
-    isSecurePacket,
-    Rpc,
-    Stream,
     controlErrorCodes,
+    CONTROL_PROTOCOL_VERSION,
     createRemoteError,
     createServerTransport,
+    Endpoint,
+    isSecurePacket,
     routeModule,
+    Rpc,
+    Stream,
     type JsonValue,
 } from "@portable-devshell/shared";
 import { isEntryInstanceAllowedTarget } from "../../src/instance/Public.js";
@@ -23,42 +22,9 @@ import {
     PeerCoordinator,
     type PeerAuditEvent,
 } from "../../src/server/peer/index.js";
-import type { ControlAcceptedChannel } from "../../src/server/transport/channel/Listener.js";
 import { ControlTransportServer } from "../../src/server/transport/endpoint/Server.js";
-
-class TestMemoryChannel extends ChannelBase {
-    peer?: TestMemoryChannel;
-    async write(data: Uint8Array): Promise<void> {
-        if (this.closed) throw this.closeError("Channel closed.");
-        const copy = Uint8Array.from(data);
-        queueMicrotask(() => {
-            if (this.peer && !this.peer.closed) this.peer.emitData(copy);
-        });
-    }
-    close(error?: Error): void {
-        if (this.closed) return;
-        this.finish(error);
-        const peer = this.peer;
-        this.peer = undefined;
-        if (peer && !peer.closed) queueMicrotask(() => peer.close(error));
-    }
-}
-
-function createMemoryChannelPair(): [TestMemoryChannel, TestMemoryChannel] {
-    const a = new TestMemoryChannel();
-    const b = new TestMemoryChannel();
-    a.peer = b;
-    b.peer = a;
-    return [a, b];
-}
-
-const deferred = () => {
-    let resolve!: () => void;
-    const promise = new Promise<void>((r) => {
-        resolve = r;
-    });
-    return { promise, resolve };
-};
+import { deferred } from "../support/Async.ts";
+import { MemoryControlTransportListener } from "../support/MemoryChannel.ts";
 
 const peerCtx = (
     sourceHost: string,
@@ -187,19 +153,10 @@ async function startPeerServer(
     } = {},
 ) {
     const clientHosts = new Map<string, string>();
-    let acceptConnection: ((conn: ControlAcceptedChannel) => void) | undefined;
+    const listener = new MemoryControlTransportListener();
     const server = new ControlTransportServer({
         ...(opts.authorizeForward ? { authorizeForward: opts.authorizeForward as never } : {}),
-        listeners: [
-            {
-                close: async () => {
-                    acceptConnection = undefined;
-                },
-                start: async (onAccepted) => {
-                    acceptConnection = onAccepted;
-                },
-            },
-        ],
+        listeners: [listener],
         onConnectionDetached: (connectionId) => {
             const host = clientHosts.get(connectionId);
             if (host !== undefined) {
@@ -243,17 +200,11 @@ async function startPeerServer(
     await server.start();
     const connectClient = (host: string) =>
         new Endpoint({
-            connectChannel: async () => {
-                const [clientCh, serverCh] = createMemoryChannelPair();
-                acceptConnection!({
-                    admission: {
-                        allowedPeers: ["tui", "cli", "web"],
-                        subject: opts.subject?.(host) ?? { id: `sub:${host}`, kind: "local" },
-                    },
-                    channel: serverCh,
-                });
-                return clientCh;
-            },
+            connectChannel: async () =>
+                listener.connect({
+                    allowedPeers: ["tui", "cli", "web"],
+                    subject: opts.subject?.(host) ?? { id: `sub:${host}`, kind: "local" },
+                }),
             host,
         });
     return { connectClient, server };

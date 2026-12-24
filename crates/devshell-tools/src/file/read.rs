@@ -1,120 +1,4 @@
-#[cfg(feature = "multimodal")]
 pub mod image;
-#[cfg(not(feature = "multimodal"))]
-pub mod image {
-    use crate::ToolError;
-    use crate::file::model::FileReadImageAttachment;
-    use std::fs::File;
-    use std::io::{Read, Seek, SeekFrom};
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum RasterImageFormat {
-        Png,
-        Jpeg,
-        Gif,
-        Webp,
-    }
-
-    impl RasterImageFormat {
-        pub fn media_type(self) -> &'static str {
-            match self {
-                Self::Png => "image/png",
-                Self::Jpeg => "image/jpeg",
-                Self::Gif => "image/gif",
-                Self::Webp => "image/webp",
-            }
-        }
-    }
-
-    #[derive(Clone, Debug)]
-    pub struct ImageProbe {
-        pub width: u32,
-        pub height: u32,
-    }
-
-    #[derive(Clone, Debug)]
-    pub struct PresentedImage {
-        pub media_type: String,
-        pub data_base64: String,
-        pub bytes: usize,
-    }
-
-    #[derive(Clone, Debug)]
-    pub struct ProcessedImage {
-        pub attachment: FileReadImageAttachment,
-        pub presented: PresentedImage,
-        pub source_media_type: &'static str,
-    }
-
-    #[derive(Clone, Copy, Default)]
-    pub struct BatchImageBudget {
-        pub count: usize,
-        pub total_bytes: usize,
-    }
-
-    impl BatchImageBudget {
-        pub fn reserve(&mut self, _bytes: usize) -> Result<(), ToolError> {
-            Err(multimodal_disabled())
-        }
-    }
-
-    pub fn detect_raster_image_magic(header: &[u8]) -> Option<RasterImageFormat> {
-        if header.len() >= 8 && header[..8] == [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] {
-            return Some(RasterImageFormat::Png);
-        }
-        if header.len() >= 3 && header[..3] == [0xff, 0xd8, 0xff] {
-            return Some(RasterImageFormat::Jpeg);
-        }
-        if header.len() >= 6 && (&header[..6] == b"GIF87a" || &header[..6] == b"GIF89a") {
-            return Some(RasterImageFormat::Gif);
-        }
-        if header.len() >= 12 && &header[..4] == b"RIFF" && &header[8..12] == b"WEBP" {
-            return Some(RasterImageFormat::Webp);
-        }
-        None
-    }
-
-    pub fn sniff_file_header(file: &mut File) -> Result<Vec<u8>, ToolError> {
-        file.seek(SeekFrom::Start(0))
-            .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
-        let mut header = vec![0u8; 32];
-        let read = file
-            .read(&mut header)
-            .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
-        header.truncate(read);
-        file.seek(SeekFrom::Start(0))
-            .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
-        Ok(header)
-    }
-
-    pub fn probe_image_file(_file: &mut File) -> Result<Option<ImageProbe>, ToolError> {
-        Ok(None)
-    }
-
-    pub fn read_and_process_image_file(
-        _file: &mut File,
-        _file_len: u64,
-        _page: Option<u32>,
-        _label: Option<String>,
-    ) -> Result<ProcessedImage, ToolError> {
-        Err(multimodal_disabled())
-    }
-
-    pub fn process_image_bytes(
-        _raw_bytes: &[u8],
-        _page: Option<u32>,
-        _label: Option<String>,
-    ) -> Result<ProcessedImage, ToolError> {
-        Err(multimodal_disabled())
-    }
-
-    fn multimodal_disabled() -> ToolError {
-        ToolError::new(
-            "file.multimodalDisabled",
-            "image reading requires devshell-tools built with the `multimodal` feature",
-        )
-    }
-}
 pub mod notebook;
 #[cfg(feature = "multimodal")]
 pub mod pdf;
@@ -134,23 +18,22 @@ pub mod pdf {
     }
 
     pub fn is_pdf_magic(header: &[u8]) -> bool {
-        let trimmed = header.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(header);
-        trimmed.starts_with(b"%PDF-")
+        header
+            .strip_prefix(&[0xef, 0xbb, 0xbf])
+            .unwrap_or(header)
+            .starts_with(b"%PDF-")
     }
 
-    pub fn probe_pdf_file(
-        _file: &mut File,
-        _file_len: u64,
-    ) -> Result<Option<PdfMetadataProbe>, ToolError> {
+    pub fn probe_pdf_file(_: &mut File, _: u64) -> Result<Option<PdfMetadataProbe>, ToolError> {
         Ok(None)
     }
 
     pub fn read_pdf_file(
-        _call: &ToolCall,
-        _input: &FileReadRequest,
-        _file: &mut File,
-        _file_len: u64,
-        _image_budget: &mut BatchImageBudget,
+        _: &ToolCall,
+        _: &FileReadRequest,
+        _: &mut File,
+        _: u64,
+        _: &mut BatchImageBudget,
     ) -> Result<(FileReadOutput, Vec<PresentedImage>), ToolError> {
         Err(ToolError::new(
             "file.multimodalDisabled",
@@ -430,19 +313,9 @@ impl FileReadTool {
         image_budget.reserve(processed.presented.bytes)?;
         Ok((
             FileReadOutput {
-                view: FileReadResolvedView::Image,
-                content: None,
-                metadata: None,
-                truncated: None,
-                next_selector: None,
-                raw_window_selector: None,
-                language: None,
-                parse_status: None,
                 media_type: Some(processed.source_media_type.to_string()),
                 images: Some(vec![processed.attachment]),
-                page_count: None,
-                pages: None,
-                has_text_layer: None,
+                ..FileReadOutput::with_view(FileReadResolvedView::Image)
             },
             vec![processed.presented],
         ))
@@ -522,48 +395,10 @@ impl FileReadTool {
                     "tool result changed while it was being read",
                 ));
             }
-            let mut content = String::new();
-            for (offset, (line_no, line)) in selected.lines.iter().enumerate() {
-                if offset % 256 == 0 {
-                    call.check_cancelled()?;
-                }
-                if offset > 0 {
-                    content.push('\n');
-                }
-                if raw_view {
-                    content.push_str(line);
-                } else {
-                    content.push_str(&format!("{line_no}:{line}"));
-                }
-            }
-            if let Some(next_line) = selected.next_line {
-                selector.truncated = true;
-                selector.next_selector = remaining_selector(
-                    &selector.ranges,
-                    next_line,
-                    selector.next_selector.as_deref(),
-                );
-            }
+            let (content, _) = format_selected_lines(call, &selected.lines, raw_view)?;
+            apply_selected_truncation(&mut selector, selected.next_line);
             Ok((
-                FileReadOutput {
-                    view: if raw_view {
-                        FileReadResolvedView::Raw
-                    } else {
-                        FileReadResolvedView::Content
-                    },
-                    content: Some(content),
-                    metadata: None,
-                    truncated: selector.truncated.then_some(true),
-                    next_selector: selector.next_selector,
-                    raw_window_selector,
-                    language: None,
-                    parse_status: None,
-                    media_type: None,
-                    images: None,
-                    page_count: None,
-                    pages: None,
-                    has_text_layer: None,
-                },
+                build_text_output(raw_view, content, selector, raw_window_selector),
                 Vec::new(),
             ))
         })();
@@ -614,20 +449,12 @@ impl FileReadTool {
             ordinal,
         );
         Ok(FileReadOutput {
-            view: FileReadResolvedView::Outline,
             content: Some(outline.content),
-            metadata: None,
             truncated: outline.truncated.then_some(true),
-            next_selector: None,
-            raw_window_selector: None,
             language: Some(outline.language),
             parse_status: (outline.parse_status == FileParseStatus::Partial)
                 .then_some(FileParseStatus::Partial),
-            media_type: None,
-            images: None,
-            page_count: None,
-            pages: None,
-            has_text_layer: None,
+            ..FileReadOutput::with_view(FileReadResolvedView::Outline)
         })
     }
 
@@ -674,30 +501,8 @@ impl FileReadTool {
                 "file changed while it was being read",
             ));
         }
-        let mut content = String::new();
-        let mut seen = Vec::new();
-        for (offset, (line_no, line)) in selected.lines.iter().enumerate() {
-            if offset % 256 == 0 {
-                call.check_cancelled()?;
-            }
-            if offset > 0 {
-                content.push('\n');
-            }
-            if raw_view {
-                content.push_str(line);
-            } else {
-                content.push_str(&format!("{line_no}:{line}"));
-            }
-            seen.push(*line_no);
-        }
-        if let Some(next_line) = selected.next_line {
-            selector.truncated = true;
-            selector.next_selector = remaining_selector(
-                &selector.ranges,
-                next_line,
-                selector.next_selector.as_deref(),
-            );
-        }
+        let (content, seen) = format_selected_lines(call, &selected.lines, raw_view)?;
+        apply_selected_truncation(&mut selector, selected.next_line);
 
         call.check_cancelled()?;
         if !call.stateless && metadata.total_bytes <= FULL_SNAPSHOT_LIMIT {
@@ -735,46 +540,18 @@ impl FileReadTool {
                 );
         }
 
-        Ok(FileReadOutput {
-            view: if raw_view {
-                FileReadResolvedView::Raw
-            } else {
-                FileReadResolvedView::Content
-            },
-            content: Some(content),
-            metadata: None,
-            truncated: selector.truncated.then_some(true),
-            next_selector: selector.next_selector,
+        Ok(build_text_output(
+            raw_view,
+            content,
+            selector,
             raw_window_selector,
-            language: None,
-            parse_status: None,
-            media_type: None,
-            images: None,
-            page_count: None,
-            pages: None,
-            has_text_layer: None,
-        })
+        ))
     }
 
     fn read_metadata(&self, call: &ToolCall, path: &str) -> Result<FileReadOutput, ToolError> {
         let (_, resolved) = resolve_info(call, path)?;
         let metadata = match resolved {
-            ResolvedEntry::Missing => FileReadMetadata {
-                exists: false,
-                entry_type: None,
-                size_bytes: None,
-                modified_at_ms: None,
-                mode: None,
-                target_type: None,
-                media_type: None,
-                width: None,
-                height: None,
-                page_count: None,
-                title: None,
-                has_text_layer: None,
-                has_embedded_images: None,
-                cell_count: None,
-            },
+            ResolvedEntry::Missing => FileReadMetadata::default(),
             ResolvedEntry::Existing { target, metadata } => {
                 let entry_type = metadata_type(&metadata);
                 let target_type = if entry_type == FileEntryType::Symlink {
@@ -847,19 +624,8 @@ impl FileReadTool {
             }
         };
         Ok(FileReadOutput {
-            view: FileReadResolvedView::Metadata,
-            content: None,
             metadata: Some(metadata),
-            truncated: None,
-            next_selector: None,
-            raw_window_selector: None,
-            language: None,
-            parse_status: None,
-            media_type: None,
-            images: None,
-            page_count: None,
-            pages: None,
-            has_text_layer: None,
+            ..FileReadOutput::with_view(FileReadResolvedView::Metadata)
         })
     }
 
@@ -890,6 +656,60 @@ impl FileReadTool {
                 .unwrap()
                 .remember_sparse(&call.ctx_id, path, metadata, seen, ordinal);
         }
+    }
+}
+
+fn format_selected_lines(
+    call: &ToolCall,
+    lines: &[(usize, String)],
+    raw_view: bool,
+) -> Result<(String, Vec<usize>), ToolError> {
+    let mut content = String::new();
+    let mut seen = Vec::with_capacity(lines.len());
+    for (offset, (line_no, line)) in lines.iter().enumerate() {
+        if offset % 256 == 0 {
+            call.check_cancelled()?;
+        }
+        if offset > 0 {
+            content.push('\n');
+        }
+        if raw_view {
+            content.push_str(line);
+        } else {
+            content.push_str(&format!("{line_no}:{line}"));
+        }
+        seen.push(*line_no);
+    }
+    Ok((content, seen))
+}
+
+fn apply_selected_truncation(selector: &mut ParsedSelector, next_line: Option<usize>) {
+    if let Some(next_line) = next_line {
+        selector.truncated = true;
+        selector.next_selector = remaining_selector(
+            &selector.ranges,
+            next_line,
+            selector.next_selector.as_deref(),
+        );
+    }
+}
+
+fn build_text_output(
+    raw_view: bool,
+    content: String,
+    selector: ParsedSelector,
+    raw_window_selector: Option<String>,
+) -> FileReadOutput {
+    FileReadOutput {
+        content: Some(content),
+        truncated: selector.truncated.then_some(true),
+        next_selector: selector.next_selector,
+        raw_window_selector,
+        ..FileReadOutput::with_view(if raw_view {
+            FileReadResolvedView::Raw
+        } else {
+            FileReadResolvedView::Content
+        })
     }
 }
 

@@ -2,18 +2,13 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
-import { type ReadStream, type WriteStream } from "node:tty";
 import test from "node:test";
+import { createTestTerminal, emptySubscription, waitUntil } from "../../support/TuiTestHarness.ts";
 import { ControlSocketServer } from "../../../../control/src/server/transport/endpoint/Socket.ts";
 import { createServerHandshakePort } from "../../../../control/src/server/Route.ts";
 import { createAuthControlObject } from "../../../../control/src/server/auth/Route.ts";
 import { type McpOAuthApprovalService } from "@portable-devshell/mcp";
-import {
-    type ControlHostDefinition,
-    type JsonValue,
-    type MessageStream,
-} from "@portable-devshell/shared";
+import { type ControlHostDefinition, type JsonValue } from "@portable-devshell/shared";
 import { TestMcpHost } from "../../../../mcp/test/ContextRuntime.ts";
 import {
     modernRpcHeaders,
@@ -387,55 +382,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         );
     }
 
-    function createTerminal(): {
-        output: string;
-        stdin: ReadStream;
-        stdout: WriteStream;
-        write(value: string): void;
-    } {
-        class Input extends PassThrough {
-            readonly isTTY = true;
-
-            ref(): this {
-                return this;
-            }
-
-            setRawMode(): this {
-                return this;
-            }
-
-            unref(): this {
-                return this;
-            }
-        }
-
-        class Output extends PassThrough {
-            readonly columns = 120;
-            readonly isTTY = true;
-            readonly rows = 40;
-        }
-
-        const input = new Input();
-        const output = new Output();
-        let captured = "";
-        output.on("data", (chunk) => {
-            captured += chunk.toString();
-        });
-        return {
-            get output() {
-                return captured;
-            },
-            stdin: input as unknown as ReadStream,
-            stdout: output as unknown as WriteStream,
-            write(value: string) {
-                input.write(value);
-            },
-        };
-    }
-
-    async function emptySubscription(stream: MessageStream): Promise<void> {
-        await stream.send({ name: "seed", payload: { events: [] } });
-    }
+    const createTerminal = createTestTerminal;
 
     function mergeCookieHeader(existing: string, response: Response): string {
         const cookies = new Map<string, string>();
@@ -527,18 +474,5 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
             method = "GET";
         }
         throw new Error("OAuth authorization did not reach the client callback.");
-    }
-
-    async function waitUntil(
-        predicate: () => boolean | Promise<boolean>,
-        timeoutMs = 10_000,
-    ): Promise<void> {
-        const deadline = Date.now() + timeoutMs;
-        while (!(await predicate())) {
-            if (Date.now() >= deadline) {
-                throw new Error("Timed out waiting for OAuth acceptance state.");
-            }
-            await new Promise<void>((resolve) => setImmediate(resolve));
-        }
     }
 }

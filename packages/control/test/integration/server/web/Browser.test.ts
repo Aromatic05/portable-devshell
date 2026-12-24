@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
 import { chromium, type Browser, type Page } from "playwright";
 
@@ -30,35 +30,54 @@ import { ControlWebSocketListener } from "../../../../src/server/web/Socket.ts";
 const WEB_SCOPES = ["web"];
 const WEB_RESOURCE_NAME = "browser-web";
 const WEB_TOKEN = "browser-web-token-0123456789abcdef0123456789abcdef";
-const CHROMIUM_EXECUTABLE = resolveChromiumExecutable();
+const CHROMIUM_EXECUTABLE = [
+    process.env.PORTABLE_DEVSHELL_CHROMIUM,
+    process.env.DEVSHELL_TEST_CHROMIUM,
+    chromium.executablePath(),
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/opt/google/chrome/chrome",
+]
+    .filter((c): c is string => Boolean(c))
+    .find((c) => existsSync(c));
 const BROWSER_TEST_OPTIONS = chromiumTestOptions(CHROMIUM_EXECUTABLE);
+
+async function openBrowserFixture(
+    t: TestContext,
+    options: { auth: "none" | "oauth2" | "token"; prefix: string },
+) {
+    const runtime = await startBrowserRuntime(options);
+    if (!CHROMIUM_EXECUTABLE) {
+        await runtime.close();
+        throw new Error("A Chromium executable is required for this browser test.");
+    }
+    const browser = await chromium.launch({ executablePath: CHROMIUM_EXECUTABLE, headless: true });
+    t.after(() =>
+        cleanupInOrder(
+            () => browser.close(),
+            () => runtime.close(),
+        ),
+    );
+    const page = await guardedPage(browser);
+    return { browser, page, runtime };
+}
 
 test(
     "real Chromium opens auth=none WebUI, establishes a session, and boots through control WebSocket RPC",
     BROWSER_TEST_OPTIONS,
     async (t) => {
-        const runtime = await startBrowserRuntime({ auth: "none", prefix: "" });
-        const browser = await launchBrowser();
-        t.after(async () => {
-            await cleanupInOrder(
-                () => browser.close(),
-                () => runtime.close(),
-            );
-        });
-
-        const page = await guardedPage(browser);
-        await page.goto(`${runtime.origin}${runtime.basePath}/`, {
-            waitUntil: "domcontentloaded",
-        });
+        const { page, runtime } = await openBrowserFixture(t, { auth: "none", prefix: "" });
+        await page.goto(`${runtime.origin}${runtime.basePath}/`, { waitUntil: "domcontentloaded" });
         await assertOverview(page, runtime.calls);
-
         assert.equal(
             runtime.calls.hello > 0,
             true,
             "the SPA must complete the real control protocol handshake",
         );
-        const preferenceDeadline = Date.now() + 5_000;
-        while (runtime.calls.preferences === 0 && Date.now() < preferenceDeadline) {
+        const deadline = Date.now() + 5_000;
+        while (runtime.calls.preferences === 0 && Date.now() < deadline) {
             await page.waitForTimeout(25);
         }
         assert.equal(
@@ -67,9 +86,7 @@ test(
             "the SPA must load server-backed Message preferences",
         );
         assert.equal(
-            (await page.context().cookies()).some(
-                (cookie) => cookie.name === "devshell_web_session",
-            ),
+            (await page.context().cookies()).some((c) => c.name === "devshell_web_session"),
             true,
             "auth=none still establishes the WebSocket session cookie",
         );
@@ -81,16 +98,7 @@ test(
     "real Chromium keeps the empty Messages prompt directly below its heading on mobile",
     BROWSER_TEST_OPTIONS,
     async (t) => {
-        const runtime = await startBrowserRuntime({ auth: "none", prefix: "" });
-        const browser = await launchBrowser();
-        t.after(async () => {
-            await cleanupInOrder(
-                () => browser.close(),
-                () => runtime.close(),
-            );
-        });
-
-        const page = await guardedPage(browser);
+        const { page, runtime } = await openBrowserFixture(t, { auth: "none", prefix: "" });
         await page.setViewportSize({ width: 390, height: 844 });
         await page.goto(`${runtime.origin}${runtime.basePath}/#/messages`, {
             waitUntil: "domcontentloaded",
@@ -111,31 +119,16 @@ test(
     "real Chromium rejects a wrong Web token, accepts the configured token, and logs out",
     BROWSER_TEST_OPTIONS,
     async (t) => {
-        const runtime = await startBrowserRuntime({
-            auth: "token",
-            prefix: "",
-        });
-        const browser = await launchBrowser();
-        t.after(async () => {
-            await cleanupInOrder(
-                () => browser.close(),
-                () => runtime.close(),
-            );
-        });
-
-        const page = await guardedPage(browser);
-        await page.goto(`${runtime.origin}${runtime.basePath}/`, {
-            waitUntil: "domcontentloaded",
-        });
-        const tokenInput = page.getByRole("textbox", {
-            name: "Access token",
-        });
+        const { page, runtime } = await openBrowserFixture(t, { auth: "token", prefix: "" });
+        await page.goto(`${runtime.origin}${runtime.basePath}/`, { waitUntil: "domcontentloaded" });
+        const tokenInput = page.getByRole("textbox", { name: "Access token" });
         await tokenInput.waitFor({ state: "visible" });
         await tokenInput.fill("wrong-token");
         await page.getByRole("button", { name: "Sign in" }).click();
-        await page.getByRole("alert").filter({ hasText: "Sign-in was not accepted." }).waitFor({
-            state: "visible",
-        });
+        await page
+            .getByRole("alert")
+            .filter({ hasText: "Sign-in was not accepted." })
+            .waitFor({ state: "visible" });
         assert.equal(
             runtime.calls.hello,
             0,
@@ -143,9 +136,8 @@ test(
         );
         assert.equal(
             page.__browserFailures.every(
-                (failure) =>
-                    failure.includes("401 (Unauthorized)") &&
-                    failure.includes(`${runtime.basePath}/session`),
+                (f) =>
+                    f.includes("401 (Unauthorized)") && f.includes(`${runtime.basePath}/session`),
             ),
             true,
             page.__browserFailures.join("\n"),
@@ -167,23 +159,21 @@ test(
         assertPageHealthy(page);
         page.__browserFailures.length = 0;
         const logoutResponse = page.waitForResponse(
-            (response) =>
-                response.request().method() === "DELETE" &&
-                new URL(response.url()).pathname === `${runtime.basePath}/session`,
+            (r) =>
+                r.request().method() === "DELETE" &&
+                new URL(r.url()).pathname === `${runtime.basePath}/session`,
         );
         await page.getByRole("button", { name: "Log out" }).click();
         assert.equal((await logoutResponse).status(), 204);
         await page.getByRole("button", { name: "Sign in" }).waitFor({ state: "visible" });
         assert.equal(
-            (await page.context().cookies()).some(
-                (cookie) => cookie.name === "devshell_web_session",
-            ),
+            (await page.context().cookies()).some((c) => c.name === "devshell_web_session"),
             false,
         );
         assert.deepEqual(
             page.__browserFailures.filter(
-                (failure) =>
-                    !failure.includes(
+                (f) =>
+                    !f.includes(
                         `requestfailed: DELETE ${runtime.origin}${runtime.basePath}/session net::ERR_ABORTED`,
                     ),
             ),
@@ -197,33 +187,16 @@ test(
     "real Chromium follows Web OAuth redirects, completes both approvals, and returns to the live SPA",
     BROWSER_TEST_OPTIONS,
     async (t) => {
-        const runtime = await startBrowserRuntime({
-            auth: "oauth2",
-            prefix: "",
-        });
-        const browser = await launchBrowser();
-        t.after(async () => {
-            await cleanupInOrder(
-                () => browser.close(),
-                () => runtime.close(),
-            );
-        });
-
-        const page = await guardedPage(browser);
-        await page.goto(`${runtime.origin}${runtime.basePath}/`, {
-            waitUntil: "domcontentloaded",
-        });
-        const approvals = runtime.approvals;
-        assert.notEqual(approvals, undefined);
-
+        const { page, runtime } = await openBrowserFixture(t, { auth: "oauth2", prefix: "" });
+        await page.goto(`${runtime.origin}${runtime.basePath}/`, { waitUntil: "domcontentloaded" });
+        assert.notEqual(runtime.approvals, undefined);
         const approvedKinds = await approveBrowserFlow(
             page,
-            approvals!,
+            runtime.approvals!,
             `${runtime.origin}${runtime.basePath}/`,
         );
         assert.deepEqual([...approvedKinds].sort(), ["authorization", "registration"]);
         await assertOverview(page, runtime.calls);
-
         assert.equal(
             runtime.calls.hello > 0,
             true,
@@ -238,42 +211,19 @@ test(
     "real Chromium preserves a public URL prefix through session bootstrap and WebSocket RPC",
     BROWSER_TEST_OPTIONS,
     async (t) => {
-        const runtime = await startBrowserRuntime({
+        const { page, runtime } = await openBrowserFixture(t, {
             auth: "none",
             prefix: "/devshell",
         });
-        const browser = await launchBrowser();
-        t.after(async () => {
-            await cleanupInOrder(
-                () => browser.close(),
-                () => runtime.close(),
-            );
-        });
-
-        const page = await guardedPage(browser);
-        await page.goto(`${runtime.origin}${runtime.basePath}/`, {
-            waitUntil: "domcontentloaded",
-        });
+        await page.goto(`${runtime.origin}${runtime.basePath}/`, { waitUntil: "domcontentloaded" });
         await assertOverview(page, runtime.calls);
-
         assert.equal(new URL(page.url()).pathname, `${runtime.basePath}/`);
         assert.equal(runtime.calls.hello > 0, true);
         assertPageHealthy(page);
     },
 );
 
-interface BrowserRuntime {
-    approvals?: McpOAuthApprovalService;
-    basePath: string;
-    calls: { hello: number; overview: number; preferences: number };
-    close(): Promise<void>;
-    origin: string;
-}
-
-async function startBrowserRuntime(options: {
-    auth: "none" | "oauth2" | "token";
-    prefix: string;
-}): Promise<BrowserRuntime> {
+async function startBrowserRuntime(options: { auth: "none" | "oauth2" | "token"; prefix: string }) {
     const storage = await createTestTempDirectory("web-browser");
     const assetDirectory = join(storage, "web-assets");
     await buildBrowserAssets(assetDirectory);
@@ -282,53 +232,31 @@ async function startBrowserRuntime(options: {
     const origin = `http://127.0.0.1:${requireTcpPort(http.address)}`;
     const publicBaseUrl = `${origin}${options.prefix}`;
     const basePath = controlWebBasePath(publicBaseUrl);
+    const oauth2 = { requiredScopes: WEB_SCOPES, resourceName: WEB_RESOURCE_NAME };
     const sessions = new ControlWebSessionService({
         auth:
             options.auth === "none"
                 ? { mode: "none" }
                 : options.auth === "token"
                   ? { mode: "token", token: WEB_TOKEN }
-                  : {
-                        mode: "oauth2",
-                        oauth2: {
-                            requiredScopes: WEB_SCOPES,
-                            resourceName: WEB_RESOURCE_NAME,
-                        },
-                    },
+                  : { mode: "oauth2", oauth2 },
         basePath,
     });
     const calls = { hello: 0, overview: 0, preferences: 0 };
     const channels = new ControlTransportServer({
-        listeners: [
-            new ControlWebSocketListener({
-                assetDirectory,
-                basePath,
-                http,
-                sessions,
-            }),
-        ],
-        routes: {
-            hosts: () => createRouteHosts(calls),
-            onChange: () => () => undefined,
-        },
+        listeners: [new ControlWebSocketListener({ assetDirectory, basePath, http, sessions })],
+        routes: { hosts: () => createRouteHosts(calls), onChange: () => () => undefined },
     });
 
-    let flow: ControlWebOAuthFlow | undefined;
     let protectedResource: McpOAuthProtectedResource | undefined;
     let uninstallFlow: (() => void) | undefined;
     if (options.auth === "oauth2") {
-        protectedResource = new McpOAuthProtectedResource(
-            { requiredScopes: WEB_SCOPES, resourceName: WEB_RESOURCE_NAME },
-            origin,
-            storage,
-            { trustProxy: true },
-        );
-        flow = new ControlWebOAuthFlow({
+        protectedResource = new McpOAuthProtectedResource(oauth2, origin, storage, {
+            trustProxy: true,
+        });
+        const flow = new ControlWebOAuthFlow({
             basePath,
-            config: {
-                requiredScopes: WEB_SCOPES,
-                resourceName: WEB_RESOURCE_NAME,
-            },
+            config: oauth2,
             ownsProvider: true,
             protectedResource,
             publicBaseUrl,
@@ -339,16 +267,18 @@ async function startBrowserRuntime(options: {
         uninstallFlow = flow.install(http);
     }
 
+    const close = () =>
+        cleanupInOrder(
+            () => channels.close(),
+            () => uninstallFlow?.(),
+            () => http.stop(),
+            () => rm(storage, { force: true, recursive: true }),
+        );
     try {
         await channels.start();
     } catch (error) {
         try {
-            await cleanupInOrder(
-                () => channels.close(),
-                () => uninstallFlow?.(),
-                () => http.stop(),
-                () => rm(storage, { force: true, recursive: true }),
-            );
+            await close();
         } catch (cleanupError) {
             throw new AggregateError(
                 [error, cleanupError],
@@ -358,20 +288,7 @@ async function startBrowserRuntime(options: {
         throw error;
     }
 
-    return {
-        approvals: protectedResource?.approvals,
-        basePath,
-        calls,
-        origin,
-        async close() {
-            await cleanupInOrder(
-                () => channels.close(),
-                () => uninstallFlow?.(),
-                () => http.stop(),
-                () => rm(storage, { force: true, recursive: true }),
-            );
-        },
-    };
+    return { approvals: protectedResource?.approvals, basePath, calls, close, origin };
 }
 
 async function buildBrowserAssets(outputDirectory: string): Promise<void> {
@@ -395,6 +312,57 @@ function createRouteHosts(calls: {
     overview: number;
     preferences: number;
 }): readonly ControlHostDefinition[] {
+    const emptyPrefs: JsonValue = {
+        hiddenContexts: {},
+        orderByWorkspace: {},
+        titles: {},
+        version: 1,
+        workspaceOrder: [],
+    };
+    const staticResponses: Record<string, () => JsonValue> = {
+        "/control/server:status": () => ({ instanceCount: 0, ok: true, pid: process.pid }),
+        "/control/server:ping": () => ({ pong: true }),
+        "/config:snapshot": () => ({ revision: 0, view: { restartControlRequired: false } }),
+        "/instances:snapshot": () => ({ instances: [], revision: 0 }),
+        "/contexts:snapshot": () => ({ contexts: [], revision: 0 }),
+        "/control/auth:status": () => ({ authMode: "none", running: false }),
+        "/extensions:snapshot": () => ({
+            extensions: [],
+            revision: 0,
+            tuiPages: [],
+            tuiSupported: true,
+            webApplications: [],
+            webPages: [],
+            webSupported: true,
+        }),
+        "/extensions/artifact:snapshot": () => ({ lastSeq: 0, shares: [], transfers: [] }),
+        "/extensions/comment/message:preferences": () => {
+            calls.preferences += 1;
+            return emptyPrefs;
+        },
+        "/extensions/comment/message:updatePreferences": () => emptyPrefs,
+        "/control/overview:get": () => {
+            calls.overview += 1;
+            return {
+                activity: [],
+                alerts: [],
+                controller: { pid: process.pid, uptimeSeconds: 1 },
+                counts: {
+                    activeTodos: 0,
+                    failedCalls24h: 0,
+                    instancesAttention: 0,
+                    instancesCritical: 0,
+                    instancesReady: 0,
+                    instancesTotal: 0,
+                    pendingApprovals: 0,
+                },
+                generatedAt: new Date().toISOString(),
+                health: "healthy",
+                instances: [],
+                todos: [],
+            };
+        },
+    };
     return [
         {
             host: "@control",
@@ -424,88 +392,14 @@ function createRouteHosts(calls: {
                         {
                             name: "invoke",
                             handle: (incoming) => {
-                                const request = (incoming.payload ?? {}) as {
+                                const req = (incoming.payload ?? {}) as {
                                     method: string;
                                     path: string;
                                 };
-                                const key = `${request.path}:${request.method}`;
-                                let value: JsonValue;
-                                switch (key) {
-                                    case "/control/server:status":
-                                        value = {
-                                            instanceCount: 0,
-                                            ok: true,
-                                            pid: process.pid,
-                                        };
-                                        break;
-                                    case "/control/server:ping":
-                                        value = { pong: true };
-                                        break;
-                                    case "/config:snapshot":
-                                        value = {
-                                            revision: 0,
-                                            view: {
-                                                restartControlRequired: false,
-                                            },
-                                        };
-                                        break;
-                                    case "/instances:snapshot":
-                                        value = { instances: [], revision: 0 };
-                                        break;
-                                    case "/contexts:snapshot":
-                                        value = { contexts: [], revision: 0 };
-                                        break;
-                                    case "/control/auth:status":
-                                        value = {
-                                            authMode: "none",
-                                            running: false,
-                                        };
-                                        break;
-                                    case "/extensions:snapshot":
-                                        value = {
-                                            extensions: [],
-                                            revision: 0,
-                                            tuiPages: [],
-                                            tuiSupported: true,
-                                            webApplications: [],
-                                            webPages: [],
-                                            webSupported: true,
-                                        };
-                                        break;
-                                    case "/extensions/artifact:snapshot":
-                                        value = {
-                                            lastSeq: 0,
-                                            shares: [],
-                                            transfers: [],
-                                        };
-                                        break;
-                                    case "/extensions/comment/message:preferences":
-                                        calls.preferences += 1;
-                                        value = {
-                                            hiddenContexts: {},
-                                            orderByWorkspace: {},
-                                            titles: {},
-                                            version: 1,
-                                            workspaceOrder: [],
-                                        };
-                                        break;
-                                    case "/extensions/comment/message:updatePreferences":
-                                        value = {
-                                            hiddenContexts: {},
-                                            orderByWorkspace: {},
-                                            titles: {},
-                                            version: 1,
-                                            workspaceOrder: [],
-                                        };
-                                        break;
-                                    case "/control/overview:get":
-                                        calls.overview += 1;
-                                        value = overviewPayload();
-                                        break;
-                                    default:
-                                        throw new Error(`Unexpected object invoke: ${key}`);
-                                }
-                                return value;
+                                const key = `${req.path}:${req.method}`;
+                                const handler = staticResponses[key];
+                                if (!handler) throw new Error(`Unexpected object invoke: ${key}`);
+                                return handler();
                             },
                         },
                     ],
@@ -515,86 +409,37 @@ function createRouteHosts(calls: {
     ];
 }
 
-function overviewPayload(): JsonValue {
-    return {
-        activity: [],
-        alerts: [],
-        controller: { pid: process.pid, uptimeSeconds: 1 },
-        counts: {
-            activeTodos: 0,
-            failedCalls24h: 0,
-            instancesAttention: 0,
-            instancesCritical: 0,
-            instancesReady: 0,
-            instancesTotal: 0,
-            pendingApprovals: 0,
-        },
-        generatedAt: new Date().toISOString(),
-        health: "healthy",
-        instances: [],
-        todos: [],
-    };
-}
-
-async function launchBrowser(): Promise<Browser> {
-    if (CHROMIUM_EXECUTABLE === undefined) {
-        throw new Error("A Chromium executable is required for this browser test.");
-    }
-    return await chromium.launch({
-        executablePath: CHROMIUM_EXECUTABLE,
-        headless: true,
-    });
-}
-
-function resolveChromiumExecutable(): string | undefined {
-    const candidates = [
-        process.env.PORTABLE_DEVSHELL_CHROMIUM,
-        process.env.DEVSHELL_TEST_CHROMIUM,
-        chromium.executablePath(),
-        "/usr/bin/chromium",
-        "/usr/bin/chromium-browser",
-        "/usr/bin/google-chrome",
-        "/usr/bin/google-chrome-stable",
-        "/opt/google/chrome/chrome",
-    ].filter((candidate): candidate is string => candidate !== undefined && candidate.length > 0);
-    return candidates.find((candidate) => existsSync(candidate));
-}
-
 interface GuardedPage extends Page {
     __browserFailures: string[];
     __browserResponses: string[];
 }
 
 async function guardedPage(browser: Browser): Promise<GuardedPage> {
-    const context = await browser.newContext();
-    const page = (await context.newPage()) as GuardedPage;
+    const page = (await (await browser.newContext()).newPage()) as GuardedPage;
     page.__browserFailures = [];
     page.__browserResponses = [];
-    page.on("console", (message) => {
-        if (message.type() === "error") {
-            const location = message.location();
+    page.on("console", (m) => {
+        if (m.type() === "error") {
+            const loc = m.location();
             page.__browserFailures.push(
-                `console: ${message.text()} ${location.url}:${location.lineNumber}:${location.columnNumber}`,
+                `console: ${m.text()} ${loc.url}:${loc.lineNumber}:${loc.columnNumber}`,
             );
         }
     });
-    page.on("pageerror", (error) => page.__browserFailures.push(`pageerror: ${error.message}`));
-    page.on("requestfailed", (request) => {
+    page.on("pageerror", (e) => page.__browserFailures.push(`pageerror: ${e.message}`));
+    page.on("requestfailed", (r) =>
         page.__browserFailures.push(
-            `requestfailed: ${request.method()} ${request.url()} ${request.failure()?.errorText ?? ""}`,
-        );
-    });
-    page.on("response", (response) => {
-        page.__browserResponses.push(
-            `${response.request().method()} ${response.status()} ${response.url()}`,
-        );
-    });
+            `requestfailed: ${r.method()} ${r.url()} ${r.failure()?.errorText ?? ""}`,
+        ),
+    );
+    page.on("response", (r) =>
+        page.__browserResponses.push(`${r.request().method()} ${r.status()} ${r.url()}`),
+    );
     return page;
 }
 
-function assertPageHealthy(page: GuardedPage): void {
+const assertPageHealthy = (page: GuardedPage) =>
     assert.deepEqual(page.__browserFailures, [], page.__browserResponses.join("\n"));
-}
 
 async function assertOverview(page: Page, calls: { overview: number }): Promise<void> {
     try {
@@ -619,9 +464,7 @@ async function assertOverview(page: Page, calls: { overview: number }): Promise<
         .waitFor({ state: "detached" })
         .catch(() => undefined);
     const deadline = Date.now() + 5_000;
-    while (calls.overview === 0 && Date.now() < deadline) {
-        await page.waitForTimeout(25);
-    }
+    while (calls.overview === 0 && Date.now() < deadline) await page.waitForTimeout(25);
     assert.equal(calls.overview > 0, true, "the SPA must load the real Overview read model");
 }
 
@@ -636,8 +479,7 @@ async function approveBrowserFlow(
     const deadline = Date.now() + 20_000;
 
     while (Date.now() < deadline) {
-        const url = page.url();
-        if (url.includes("/interaction/")) sawInteraction = true;
+        if (page.url().includes("/interaction/")) sawInteraction = true;
         for (const approval of await approvals.list()) {
             if (approval.status !== "pending" || approvedIds.has(approval.approvalId)) continue;
             await approvals.decide(approval.approvalId, "approve", "web");

@@ -15,7 +15,7 @@ import {
     result,
     serve,
     snapshot,
-} from "../../../packages/mcpapp/src/BetaMatrixRound5Harness.js";
+} from "../../../packages/mcpapp/test/BetaMatrixRound5Harness.js";
 import { AppView } from "../../../packages/mcpapp/src/App.js";
 
 test("RED: Host capability switch must not claim old Context directive under replacement Context", async () => {

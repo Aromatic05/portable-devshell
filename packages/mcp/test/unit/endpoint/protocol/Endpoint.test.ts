@@ -1,73 +1,46 @@
-import { asInstanceName } from "@portable-devshell/shared";
-import type { ContextRecord, ContextTransport, ToolCallApi } from "@portable-devshell/shared";
-import { contextToolDefinitions } from "../../../../../control/src/context/tool/Definition.ts";
-import type { ToolCallHookValue } from "@portable-devshell/shared";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import type { IncomingMessage, ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname, resolve } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-
-import { requireTcpPort } from "../../../../../../test/TestHttpSupport.ts";
-import { parseMcpHttpResponse } from "../../../TestMcpHttpResponse.ts";
-
-import { attachToolCallErrorPayload, createRemoteError } from "@portable-devshell/shared";
-
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import {
+    asInstanceName,
+    attachToolCallErrorPayload,
+    createRemoteError,
+    type ContextRecord,
+    type ContextTransport,
+    type JsonValue,
+    type ToolCallApi,
+    type ToolCallHookValue,
+} from "@portable-devshell/shared";
+import { contextToolDefinitions } from "../../../../../control/src/context/tool/Definition.ts";
 import {
     McpEndpointBinding,
     McpExtensionRegistry,
     McpNativeToolResult,
     createMcpAppMcpExtension,
+    mcpAppInteractionResourceUri,
+    mcpAppInteractionStableResourceUri,
     mcpAppLegacyResourceUris,
     mcpAppResourceMeta,
     mcpAppResourceUri,
-    mcpAppInteractionResourceUri,
-    mcpAppInteractionStableResourceUri,
-    mcpAppToolCallResourceUri,
     mcpAppStableResourceUri,
+    mcpAppToolCallResourceUri,
 } from "@portable-devshell/mcp/testing";
+import { requireTcpPort } from "../../../../../../test/TestHttpSupport.ts";
 import { createTestMcpEndpoint } from "../../../ContextRuntime.ts";
 import { TestToolSource } from "../../../support/ToolSource.ts";
+import { parseMcpHttpResponse } from "../../../TestMcpHttpResponse.ts";
 
 const fixturesDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "../../../fixtures");
-
 const modernProtocolVersion = "2026-07-28";
 
-function modernEnvelope(): Record<string, JsonValue> {
-    return {
-        "io.modelcontextprotocol/clientCapabilities": {},
-        "io.modelcontextprotocol/clientInfo": {
-            name: "portable-devshell-test-client",
-            version: "0.0.0",
-        },
-        "io.modelcontextprotocol/protocolVersion": modernProtocolVersion,
-    };
-}
-
-function discoverRequest(): JsonValue {
-    return {
-        id: "req-discover",
-        jsonrpc: "2.0",
-        method: "server/discover",
-        params: { _meta: modernEnvelope() },
-    };
-}
-
-type JsonValue = boolean | number | null | string | JsonValue[] | { [key: string]: JsonValue };
-
-type CommandResult = {
-    exitCode: number | null;
-    stderr: string;
-    stdout: string;
-} & Record<string, JsonValue>;
-
-function structuredResult<T>(result: JsonValue | McpNativeToolResult): T {
-    return (result instanceof McpNativeToolResult ? result.structuredContent : result) as T;
-}
-
+type CommandResult = { exitCode: number | null; stderr: string; stdout: string } & Record<
+    string,
+    JsonValue
+>;
 interface ToolDefinition {
     group: string;
     requiredCapabilities: readonly ("read" | "write" | "execute" | "manage")[];
@@ -77,104 +50,130 @@ interface ToolDefinition {
     outputSchema: JsonValue;
 }
 
-test("server/discover negotiates the modern wire over HTTP", async () => {
-    const binding = createBinding(createWorkerHarness(), {
-        serverVersion: "9.8.7",
-    });
+const modernEnvelope = (): Record<string, JsonValue> => ({
+    "io.modelcontextprotocol/clientCapabilities": {},
+    "io.modelcontextprotocol/clientInfo": {
+        name: "portable-devshell-test-client",
+        version: "0.0.0",
+    },
+    "io.modelcontextprotocol/protocolVersion": modernProtocolVersion,
+});
+const rpcBody = (
+    id: string,
+    method: string,
+    params: Record<string, JsonValue> = {},
+): JsonValue => ({
+    id,
+    jsonrpc: "2.0",
+    method,
+    params,
+});
+const discoverRequest = (): JsonValue =>
+    rpcBody("req-discover", "server/discover", { _meta: modernEnvelope() });
+const structuredResult = <T>(result: JsonValue | McpNativeToolResult): T =>
+    (result instanceof McpNativeToolResult ? result.structuredContent : result) as T;
+
+async function openServer(t: TestContext, binding: McpEndpointBinding = createBinding()) {
     const server = await createBindingServer(binding);
+    t.after(() => server.close());
+    return server;
+}
 
-    try {
-        const response = await postJson(server.url, discoverRequest());
+async function openWithContext(
+    t: TestContext,
+    harness = createWorkerHarness(),
+    opts?: Parameters<typeof createBinding>[1],
+) {
+    const server = await openServer(t, createBinding(harness, opts));
+    const session = await initialize(server.url);
+    const ctxId = await createContext(server.url, session.headers);
+    const callBash = async () =>
+        postJson(
+            server.url,
+            withToolContext(await readFixture("mcp-tools-call.json"), ctxId),
+            session.headers,
+        );
+    return { server, session, ctxId, harness, callBash };
+}
 
-        assert.equal(response.status, 200);
-        assert.deepEqual(response.body.result?.supportedVersions, [modernProtocolVersion]);
-        assert.equal(
-            response.body.result?._meta?.["io.modelcontextprotocol/serverInfo"]?.name,
-            "portable-devshell-mcp",
-        );
-        assert.equal(
-            response.body.result?._meta?.["io.modelcontextprotocol/serverInfo"]?.version,
-            "9.8.7",
-        );
-        assert.equal(response.headers.get("mcp-session-id"), null);
-    } finally {
-        await server.close();
-    }
+test("server/discover negotiates the modern wire over HTTP", async (t) => {
+    const server = await openServer(
+        t,
+        createBinding(createWorkerHarness(), { serverVersion: "9.8.7" }),
+    );
+    const response = await postJson(server.url, discoverRequest());
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body.result?.supportedVersions, [modernProtocolVersion]);
+    assert.equal(
+        response.body.result?._meta?.["io.modelcontextprotocol/serverInfo"]?.name,
+        "portable-devshell-mcp",
+    );
+    assert.equal(
+        response.body.result?._meta?.["io.modelcontextprotocol/serverInfo"]?.version,
+        "9.8.7",
+    );
+    assert.equal(response.headers.get("mcp-session-id"), null);
 });
 
-test("a real SDK v2 client negotiates the modern wire and drives tools/list and tools/call", async () => {
+test("a real SDK v2 client negotiates the modern wire and drives tools/list and tools/call", async (t) => {
     const harness = createWorkerHarness();
-    const binding = createBinding(harness);
-    const server = await createBindingServer(binding);
+    const server = await openServer(t, createBinding(harness));
     const client = new Client(
         { name: "portable-devshell-real-client", version: "0.0.0" },
         { versionNegotiation: { mode: "auto" } },
     );
+    t.after(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL(server.url)));
 
-    try {
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)));
+    assert.equal(
+        (await client.listTools()).tools.some((tool) => tool.name === "bash_run"),
+        true,
+    );
+    const ctxId = extractContextId(
+        await client.callTool({ arguments: { workspace: "/workspace" }, name: "environ_info" }),
+    );
+    assert.equal(typeof ctxId, "string");
 
-        const listed = await client.listTools();
-        assert.equal(
-            listed.tools.some((tool) => tool.name === "bash_run"),
-            true,
-        );
-
-        const environment = await client.callTool({
-            arguments: { workspace: "/workspace" },
-            name: "environ_info",
-        });
-        const ctxId = extractContextId(environment);
-        assert.equal(typeof ctxId, "string");
-
-        const called = await client.callTool({
-            arguments: { command: "pwd", ctxId },
-            name: "bash_run",
-        });
-        assert.equal(called.isError, false);
-        assert.equal(called.structuredContent, undefined);
-        const calledText = (called.content as Array<{ text?: string }>)[0]?.text ?? "";
-        assert.match(calledText, /exitCode=0/u);
-        assert.match(calledText, /stdout:\n\/workspace/u);
-        assert.equal(harness.calls.length, 1);
-        assert.equal(harness.calls[0]?.toolName, "bash_run");
-        assert.equal(harness.calls[0]?.ctxId, ctxId);
-    } finally {
-        await client.close();
-        await server.close();
-    }
+    const called = await client.callTool({
+        arguments: { command: "pwd", ctxId },
+        name: "bash_run",
+    });
+    assert.equal(called.isError, false);
+    assert.equal(called.structuredContent, undefined);
+    const calledText = (called.content as Array<{ text?: string }>)[0]?.text ?? "";
+    assert.match(calledText, /exitCode=0/u);
+    assert.match(calledText, /stdout:\n\/workspace/u);
+    assert.equal(harness.calls.length, 1);
+    assert.equal(harness.calls[0]?.toolName, "bash_run");
+    assert.equal(harness.calls[0]?.ctxId, ctxId);
 });
 
 test("tool descriptors advertise endpoint authentication schemes on openai-session and omit them in lightweight mode", () => {
     const harness = createWorkerHarness();
-    const base = {
-        contextMode: "openai-session" as const,
-        instanceName: "demo",
-        context: harness.context,
-        tools: harness.tools,
-        toolSource: harness.toolRegistry,
-    };
+    const bashFor = (overrides: Record<string, unknown>) =>
+        createTestMcpEndpoint({
+            contextMode: "openai-session",
+            instanceName: "demo",
+            context: harness.context,
+            tools: harness.tools,
+            toolSource: harness.toolRegistry,
+            ...overrides,
+        })
+            .listTools()
+            .find((tool) => tool.name === "bash_run");
 
-    const noauth = createTestMcpEndpoint(base)
-        .listTools()
-        .find((tool) => tool.name === "bash_run");
+    const noauth = bashFor({});
     assert.deepEqual(noauth?.securitySchemes, [{ type: "noauth" }]);
     assert.deepEqual((noauth?._meta as { securitySchemes?: JsonValue })?.securitySchemes, [
         { type: "noauth" },
     ]);
 
-    const lightweight = createTestMcpEndpoint({
-        ...base,
-        contextMode: "explicit",
-    })
-        .listTools()
-        .find((tool) => tool.name === "bash_run");
+    const lightweight = bashFor({ contextMode: "explicit" });
     assert.equal(lightweight?.securitySchemes, undefined);
     assert.equal(lightweight?._meta, undefined);
     assert.equal(lightweight?.outputSchema, undefined);
 
-    const oauth = createTestMcpEndpoint({
-        ...base,
+    const oauth = bashFor({
         auth: {
             enabled: true,
             oauth2: {
@@ -183,9 +182,7 @@ test("tool descriptors advertise endpoint authentication schemes on openai-sessi
             },
             provider: "oauth2",
         },
-    })
-        .listTools()
-        .find((tool) => tool.name === "bash_run");
+    });
     const oauthSchemes = [{ type: "oauth2", scopes: ["repo:read", "repo:write"] }];
     assert.deepEqual(oauth?.securitySchemes, oauthSchemes);
     assert.deepEqual(
@@ -193,16 +190,9 @@ test("tool descriptors advertise endpoint authentication schemes on openai-sessi
         oauthSchemes,
     );
 
-    const token = createTestMcpEndpoint({
-        ...base,
-        auth: {
-            enabled: true,
-            provider: "token",
-            token: "0123456789abcdef0123456789abcdef",
-        },
-    })
-        .listTools()
-        .find((tool) => tool.name === "bash_run");
+    const token = bashFor({
+        auth: { enabled: true, provider: "token", token: "0123456789abcdef0123456789abcdef" },
+    });
     assert.equal(token?.securitySchemes, undefined);
     assert.equal(
         (token?._meta as { securitySchemes?: JsonValue } | undefined)?.securitySchemes,
@@ -223,358 +213,263 @@ test("bash_run does not render a Workspace App", () => {
             },
         ],
     });
-    const tool = createTestMcpEndpoint({
+    const meta = createTestMcpEndpoint({
         instanceName: "demo",
         context: harness.context,
         tools: harness.tools,
         toolSource: harness.toolRegistry,
     })
         .listTools()
-        .find((entry) => entry.name === "bash_run");
-    const meta = tool?._meta as Record<string, JsonValue> | undefined;
+        .find((entry) => entry.name === "bash_run")?._meta as Record<string, JsonValue> | undefined;
 
-    assert.equal(meta?.["openai/outputTemplate"], undefined);
-    assert.equal(meta?.["openai/widgetAccessible"], undefined);
-    assert.equal(meta?.["ui/resourceUri"], undefined);
+    for (const key of [
+        "openai/outputTemplate",
+        "openai/widgetAccessible",
+        "ui/resourceUri",
+        "openai/toolInvocation/invoking",
+    ]) {
+        assert.equal(meta?.[key], undefined);
+    }
     assert.equal((meta?.ui as { resourceUri?: string } | undefined)?.resourceUri, undefined);
-    assert.equal(meta?.["openai/toolInvocation/invoking"], undefined);
 });
 
-test("MCP endpoint serves App resources and environment presentation from a generic Extension contribution", async () => {
+test("MCP endpoint serves App resources and environment presentation from a generic Extension contribution", async (t) => {
     const extensions = new McpExtensionRegistry([
         {
             id: "example",
-            presentation: {
-                bootstrap: "environment",
-                resourceUri: "ui://example/app-v2.html",
-            },
+            presentation: { bootstrap: "environment", resourceUri: "ui://example/app-v2.html" },
             resources: [
                 {
                     aliases: ["ui://example/app.html"],
                     app: true,
                     mimeType: "text/html;profile=mcp-app",
                     name: "Example App",
-                    read: () => ({
-                        _meta: { source: "example" },
-                        text: "<html>example</html>",
-                    }),
+                    read: () => ({ _meta: { source: "example" }, text: "<html>example</html>" }),
                     uri: "ui://example/app-v2.html",
                 },
             ],
         },
     ]);
     const harness = createWorkerHarness();
-    const binding = new McpEndpointBinding(
-        createTestMcpEndpoint({
-            extensions,
-            contextMode: "openai-session",
-            instanceName: "demo",
-            context: harness.context,
-            tools: harness.tools,
-            toolSource: harness.toolRegistry,
+    const server = await openServer(
+        t,
+        new McpEndpointBinding(
+            createTestMcpEndpoint({
+                extensions,
+                contextMode: "openai-session",
+                instanceName: "demo",
+                context: harness.context,
+                tools: harness.tools,
+                toolSource: harness.toolRegistry,
+            }),
+        ),
+    );
+    const session = await initialize(server.url);
+    assert.deepEqual(
+        session.initializeResult?.capabilities?.extensions?.["io.modelcontextprotocol/ui"],
+        {},
+    );
+    const tools = await postJson(
+        server.url,
+        await readFixture("mcp-tools-list.json"),
+        session.headers,
+    );
+    const environment = (
+        tools.body.result?.tools as
+            Array<{ _meta?: Record<string, JsonValue>; name?: string }> | undefined
+    )?.find((tool) => tool.name === "environ_info");
+    assert.equal(environment?._meta?.["openai/outputTemplate"], "ui://example/app-v2.html");
+
+    const listed = await postJson(
+        server.url,
+        rpcBody("req-generic-resource-list", "resources/list"),
+        session.headers,
+    );
+    assert.deepEqual(listed.body.result?.resources, [
+        {
+            mimeType: "text/html;profile=mcp-app",
+            name: "Example App",
+            uri: "ui://example/app-v2.html",
+        },
+    ]);
+    const read = await postJson(
+        server.url,
+        rpcBody("req-generic-resource-read", "resources/read", { uri: "ui://example/app.html" }),
+        session.headers,
+    );
+    assert.deepEqual(read.body.result?.contents, [
+        {
+            _meta: { source: "example" },
+            mimeType: "text/html;profile=mcp-app",
+            text: "<html>example</html>",
+            uri: "ui://example/app.html",
+        },
+    ]);
+});
+
+test("Workspace MCP App renders from a versioned URI while keeping the stable reader alias", async (t) => {
+    const server = await openServer(t, createBinding(createWorkerHarness(), { mcpApp: true }));
+    const session = await initialize(server.url);
+    assert.deepEqual(
+        session.initializeResult?.capabilities?.extensions?.["io.modelcontextprotocol/ui"],
+        {},
+    );
+    const listed = await postJson(
+        server.url,
+        rpcBody("req-resources-list", "resources/list"),
+        session.headers,
+    );
+    assert.equal(listed.status, 200);
+    assert.deepEqual(
+        listed.body.result?.resources?.map((r: { mimeType?: string; uri?: string }) => ({
+            mimeType: r.mimeType,
+            uri: r.uri,
+        })),
+        [
+            { mimeType: "text/html;profile=mcp-app", uri: mcpAppResourceUri },
+            { mimeType: "text/html;profile=mcp-app", uri: mcpAppInteractionResourceUri },
+            { mimeType: "text/html;profile=mcp-app", uri: mcpAppToolCallResourceUri },
+        ],
+    );
+    assert.notEqual(mcpAppResourceUri, mcpAppStableResourceUri);
+    assert.notEqual(mcpAppInteractionResourceUri, mcpAppResourceUri);
+
+    const inline = await postJson(
+        server.url,
+        rpcBody("req-interaction-resource", "resources/read", {
+            uri: mcpAppInteractionStableResourceUri,
+        }),
+        session.headers,
+    );
+    assert.equal(inline.status, 200);
+    assert.deepEqual(inline.body.result?.contents?.[0]?._meta?.["openai/ui"], {
+        availableDisplayModes: ["inline"],
+    });
+    assert.match(inline.body.result?.contents?.[0]?.text ?? "", /data-mcpapp-view="interaction"/u);
+
+    const read = await postJson(
+        server.url,
+        rpcBody("req-resource-read", "resources/read", { uri: mcpAppStableResourceUri }),
+        session.headers,
+    );
+    assert.equal(read.status, 200);
+    assert.equal(read.body.result?.contents?.[0]?.mimeType, "text/html;profile=mcp-app");
+    assert.equal(read.body.result?.contents?.[0]?.uri, mcpAppStableResourceUri);
+    assert.deepEqual(read.body.result?.contents?.[0]?._meta, mcpAppResourceMeta);
+    assert.equal(mcpAppLegacyResourceUris.length, 6);
+    for (const [index, uri] of mcpAppLegacyResourceUris.entries()) {
+        const legacy = await postJson(
+            server.url,
+            rpcBody(`req-resource-read-legacy-${index}`, "resources/read", { uri }),
+            session.headers,
+        );
+        assert.equal(legacy.status, 200);
+        assert.equal(legacy.body.result?.contents?.[0]?.uri, uri);
+        assert.equal(
+            legacy.body.result?.contents?.[0]?.text,
+            read.body.result?.contents?.[0]?.text,
+        );
+        assert.deepEqual(legacy.body.result?.contents?.[0]?._meta, mcpAppResourceMeta);
+    }
+});
+
+test("Workspace MCP App uses the configured public origin as its ChatGPT component domain", async (t) => {
+    const server = await openServer(
+        t,
+        createBinding(createWorkerHarness(), {
+            publicBaseUrl: "https://devshell.example.com/prefix",
+            mcpApp: true,
         }),
     );
-    const server = await createBindingServer(binding);
-
-    try {
-        const session = await initialize(server.url);
-        assert.deepEqual(
-            session.initializeResult?.capabilities?.extensions?.["io.modelcontextprotocol/ui"],
-            {},
-        );
-        const tools = await postJson(
-            server.url,
-            await readFixture("mcp-tools-list.json"),
-            session.headers,
-        );
-        const environment = (
-            tools.body.result?.tools as
-                Array<{ _meta?: Record<string, JsonValue>; name?: string }> | undefined
-        )?.find((tool) => tool.name === "environ_info");
-        assert.equal(environment?._meta?.["openai/outputTemplate"], "ui://example/app-v2.html");
-
-        const listed = await postJson(
-            server.url,
-            {
-                id: "req-generic-resource-list",
-                jsonrpc: "2.0",
-                method: "resources/list",
-                params: {},
+    const session = await initialize(server.url);
+    const read = await postJson(
+        server.url,
+        rpcBody("req-resource-domain", "resources/read", { uri: mcpAppResourceUri }),
+        session.headers,
+    );
+    assert.equal(read.status, 200);
+    assert.deepEqual(read.body.result?.contents?.[0]?._meta, {
+        ...mcpAppResourceMeta,
+        ui: {
+            ...mcpAppResourceMeta.ui,
+            csp: {
+                connectDomains: ["https://devshell.example.com"],
+                resourceDomains: ["https://devshell.example.com"],
             },
-            session.headers,
-        );
-        assert.deepEqual(listed.body.result?.resources, [
-            {
-                mimeType: "text/html;profile=mcp-app",
-                name: "Example App",
-                uri: "ui://example/app-v2.html",
-            },
-        ]);
-
-        const read = await postJson(
-            server.url,
-            {
-                id: "req-generic-resource-read",
-                jsonrpc: "2.0",
-                method: "resources/read",
-                params: { uri: "ui://example/app.html" },
-            },
-            session.headers,
-        );
-        assert.deepEqual(read.body.result?.contents, [
-            {
-                _meta: { source: "example" },
-                mimeType: "text/html;profile=mcp-app",
-                text: "<html>example</html>",
-                uri: "ui://example/app.html",
-            },
-        ]);
-    } finally {
-        await server.close();
-    }
-});
-
-test("Workspace MCP App renders from a versioned URI while keeping the stable reader alias", async () => {
-    const binding = createBinding(createWorkerHarness(), {
-        mcpApp: true,
+            domain: "https://devshell.example.com",
+        },
+        "openai/widgetCSP": {
+            connect_domains: ["https://devshell.example.com"],
+            resource_domains: ["https://devshell.example.com"],
+        },
+        "openai/widgetDomain": "https://devshell.example.com",
     });
-    const server = await createBindingServer(binding);
-
-    try {
-        const session = await initialize(server.url);
-        assert.deepEqual(
-            session.initializeResult?.capabilities?.extensions?.["io.modelcontextprotocol/ui"],
-            {},
-        );
-        const listed = await postJson(
-            server.url,
-            {
-                id: "req-resources-list",
-                jsonrpc: "2.0",
-                method: "resources/list",
-                params: {},
-            },
-            session.headers,
-        );
-        assert.equal(listed.status, 200);
-        assert.deepEqual(
-            listed.body.result?.resources?.map((resource: { mimeType?: string; uri?: string }) => ({
-                mimeType: resource.mimeType,
-                uri: resource.uri,
-            })),
-            [
-                {
-                    mimeType: "text/html;profile=mcp-app",
-                    uri: mcpAppResourceUri,
-                },
-                {
-                    mimeType: "text/html;profile=mcp-app",
-                    uri: mcpAppInteractionResourceUri,
-                },
-                {
-                    mimeType: "text/html;profile=mcp-app",
-                    uri: mcpAppToolCallResourceUri,
-                },
-            ],
-        );
-        assert.notEqual(mcpAppResourceUri, mcpAppStableResourceUri);
-        assert.notEqual(mcpAppInteractionResourceUri, mcpAppResourceUri);
-        const inline = await postJson(
-            server.url,
-            {
-                id: "req-interaction-resource",
-                jsonrpc: "2.0",
-                method: "resources/read",
-                params: { uri: mcpAppInteractionStableResourceUri },
-            },
-            session.headers,
-        );
-        assert.equal(inline.status, 200);
-        assert.deepEqual(inline.body.result?.contents?.[0]?._meta?.["openai/ui"], {
-            availableDisplayModes: ["inline"],
-        });
-        assert.match(
-            inline.body.result?.contents?.[0]?.text ?? "",
-            /data-mcpapp-view="interaction"/u,
-        );
-
-        const read = await postJson(
-            server.url,
-            {
-                id: "req-resource-read",
-                jsonrpc: "2.0",
-                method: "resources/read",
-                params: { uri: mcpAppStableResourceUri },
-            },
-            session.headers,
-        );
-        assert.equal(read.status, 200);
-        assert.equal(read.body.result?.contents?.[0]?.mimeType, "text/html;profile=mcp-app");
-        assert.equal(read.body.result?.contents?.[0]?.uri, mcpAppStableResourceUri);
-        assert.deepEqual(read.body.result?.contents?.[0]?._meta, mcpAppResourceMeta);
-        assert.equal(mcpAppLegacyResourceUris.length, 6);
-        for (const [index, uri] of mcpAppLegacyResourceUris.entries()) {
-            const legacy = await postJson(
-                server.url,
-                {
-                    id: `req-resource-read-legacy-${index}`,
-                    jsonrpc: "2.0",
-                    method: "resources/read",
-                    params: { uri },
-                },
-                session.headers,
-            );
-            assert.equal(legacy.status, 200);
-            assert.equal(legacy.body.result?.contents?.[0]?.uri, uri);
-            assert.equal(
-                legacy.body.result?.contents?.[0]?.text,
-                read.body.result?.contents?.[0]?.text,
-            );
-            assert.deepEqual(legacy.body.result?.contents?.[0]?._meta, mcpAppResourceMeta);
-        }
-    } finally {
-        await server.close();
-    }
+    const html = read.body.result?.contents?.[0]?.text ?? "";
+    assert.ok(html.includes("https://devshell.example.com/prefix/mcpapp/assets/"));
+    assert.equal(html.includes("<script>"), false);
 });
 
-test("Workspace MCP App uses the configured public origin as its ChatGPT component domain", async () => {
-    const binding = createBinding(createWorkerHarness(), {
-        publicBaseUrl: "https://devshell.example.com/prefix",
-        mcpApp: true,
-    });
-    const server = await createBindingServer(binding);
-
-    try {
-        const session = await initialize(server.url);
-        const read = await postJson(
-            server.url,
-            {
-                id: "req-resource-domain",
-                jsonrpc: "2.0",
-                method: "resources/read",
-                params: { uri: mcpAppResourceUri },
-            },
-            session.headers,
-        );
-        assert.equal(read.status, 200);
-        assert.deepEqual(read.body.result?.contents?.[0]?._meta, {
-            ...mcpAppResourceMeta,
-            ui: {
-                ...mcpAppResourceMeta.ui,
-                csp: {
-                    connectDomains: ["https://devshell.example.com"],
-                    resourceDomains: ["https://devshell.example.com"],
-                },
-                domain: "https://devshell.example.com",
-            },
-            "openai/widgetCSP": {
-                connect_domains: ["https://devshell.example.com"],
-                resource_domains: ["https://devshell.example.com"],
-            },
-            "openai/widgetDomain": "https://devshell.example.com",
-        });
-        const html = read.body.result?.contents?.[0]?.text ?? "";
-        assert.ok(html.includes("https://devshell.example.com/prefix/mcpapp/assets/"));
-        assert.equal(html.includes("<script>"), false);
-    } finally {
-        await server.close();
-    }
-});
-
-test("Workspace MCP App does not advertise a wildcard listener as its component domain", async () => {
+test("Workspace MCP App does not advertise a wildcard listener as its component domain", async (t) => {
     for (const publicBaseUrl of ["http://0.0.0.0:17890", "http://[::]:17890"]) {
-        const binding = createBinding(createWorkerHarness(), {
-            publicBaseUrl,
-            mcpApp: true,
-        });
-        const server = await createBindingServer(binding);
-        try {
-            const session = await initialize(server.url);
-            const read = await postJson(
-                server.url,
-                {
-                    id: `req-resource-wildcard-${publicBaseUrl}`,
-                    jsonrpc: "2.0",
-                    method: "resources/read",
-                    params: { uri: mcpAppResourceUri },
-                },
-                session.headers,
-            );
-            assert.equal(read.status, 200);
-            assert.deepEqual(read.body.result?.contents?.[0]?._meta, mcpAppResourceMeta);
-        } finally {
-            await server.close();
-        }
-    }
-});
-
-test("modern endpoint serves each request from its envelope without sessions", async () => {
-    const harness = createWorkerHarness();
-    const binding = createBinding(harness);
-    const server = await createBindingServer(binding);
-
-    try {
-        const staleHeaders = { "mcp-session-id": "stale-session" };
-        const discoverResponse = await postJson(server.url, discoverRequest(), staleHeaders);
-        assert.equal(discoverResponse.status, 200);
-        assert.equal(discoverResponse.headers.get("mcp-session-id"), null);
-
-        const listResponse = await postJson(
-            server.url,
-            {
-                id: "req-modern-tools-list",
-                jsonrpc: "2.0",
-                method: "tools/list",
-                params: {},
-            },
-            staleHeaders,
+        const server = await openServer(
+            t,
+            createBinding(createWorkerHarness(), { publicBaseUrl, mcpApp: true }),
         );
-        assert.equal(listResponse.status, 200);
-        assert.ok(Array.isArray(listResponse.body.result?.tools));
-
-        assert.deepEqual(
-            harness.events.map((event) => event.type),
-            [],
-        );
-    } finally {
-        await server.close();
-    }
-});
-
-test("tools/list exposes the fixed worker catalog without group or capability filtering", async () => {
-    const binding = createBinding();
-    const server = await createBindingServer(binding);
-
-    try {
         const session = await initialize(server.url);
-        const response = await postJson(
+        const read = await postJson(
             server.url,
-            await readFixture("mcp-tools-list.json"),
+            rpcBody(`req-resource-wildcard-${publicBaseUrl}`, "resources/read", {
+                uri: mcpAppResourceUri,
+            }),
             session.headers,
         );
-
-        assert.equal(response.status, 200);
-        const listedTools = response.body.result?.tools ?? [];
-        const names = listedTools.map((tool: { name: string }) => tool.name);
-        assert.equal(names.includes("bash_run"), true);
-        assert.equal(names.includes("file_logs"), true);
-        assert.equal(names.includes("workspace_goal"), false);
-        const bashTool = listedTools.find((tool: { name: string }) => tool.name === "bash_run") as
-            | {
-                  _meta?: { securitySchemes?: unknown };
-                  outputSchema?: unknown;
-                  securitySchemes?: unknown;
-              }
-            | undefined;
-        assert.equal(bashTool?.securitySchemes, undefined);
-        assert.equal(bashTool?._meta, undefined);
-        assert.equal(bashTool?.outputSchema, undefined);
-    } finally {
-        await server.close();
+        assert.equal(read.status, 200);
+        assert.deepEqual(read.body.result?.contents?.[0]?._meta, mcpAppResourceMeta);
     }
 });
 
-test("stateless tools/list preserves bash lifecycle guidance without advertising the model CLI", async () => {
+test("modern endpoint serves each request from its envelope without sessions", async (t) => {
+    const harness = createWorkerHarness();
+    const server = await openServer(t, createBinding(harness));
+    const staleHeaders = { "mcp-session-id": "stale-session" };
+    const discoverResponse = await postJson(server.url, discoverRequest(), staleHeaders);
+    assert.equal(discoverResponse.status, 200);
+    assert.equal(discoverResponse.headers.get("mcp-session-id"), null);
+    const listResponse = await postJson(
+        server.url,
+        rpcBody("req-modern-tools-list", "tools/list"),
+        staleHeaders,
+    );
+    assert.equal(listResponse.status, 200);
+    assert.ok(Array.isArray(listResponse.body.result?.tools));
+    assert.deepEqual(
+        harness.events.map((event) => event.type),
+        [],
+    );
+});
+
+test("tools/list exposes the fixed worker catalog without group or capability filtering", async (t) => {
+    const server = await openServer(t);
+    const session = await initialize(server.url);
+    const response = await postJson(
+        server.url,
+        await readFixture("mcp-tools-list.json"),
+        session.headers,
+    );
+    assert.equal(response.status, 200);
+    const listedTools = response.body.result?.tools ?? [];
+    const names = listedTools.map((tool: { name: string }) => tool.name);
+    assert.equal(names.includes("bash_run"), true);
+    assert.equal(names.includes("file_logs"), true);
+    assert.equal(names.includes("workspace_goal"), false);
+    const bashTool = listedTools.find((tool: { name: string }) => tool.name === "bash_run") as
+        { _meta?: unknown; outputSchema?: unknown; securitySchemes?: unknown } | undefined;
+    assert.equal(bashTool?.securitySchemes, undefined);
+    assert.equal(bashTool?._meta, undefined);
+    assert.equal(bashTool?.outputSchema, undefined);
+});
+
+test("stateless tools/list preserves bash lifecycle guidance without advertising the model CLI", async (t) => {
     const description =
         "Do not background long-lived services with '&' (process groups are cleaned up on shell exit); instead run them in the foreground with a short waitMs.";
     const commandHint =
@@ -604,42 +499,31 @@ test("stateless tools/list preserves bash lifecycle guidance without advertising
             },
         },
     ]);
-    const binding = new McpEndpointBinding(
-        createTestMcpEndpoint({
-            contextMode: "stateless",
-            instanceName: "demo",
-            toolSource,
-        }),
+    const server = await openServer(
+        t,
+        new McpEndpointBinding(
+            createTestMcpEndpoint({ contextMode: "stateless", instanceName: "demo", toolSource }),
+        ),
     );
-    const server = await createBindingServer(binding);
-
-    try {
-        const response = await postJson(server.url, await readFixture("mcp-tools-list.json"));
-
-        assert.equal(response.status, 200);
-        const [bash] = response.body.result.tools as Array<{
-            name: string;
-            description: string;
-            inputSchema: {
-                required: string[];
-                properties: Record<string, { description?: string }>;
-            };
-        }>;
-        assert.equal(bash?.name, "bash_run");
-        assert.equal(bash.description.startsWith(description), true);
-        assert.equal(bash.inputSchema.properties.command?.description, commandHint);
-        assert.deepEqual(bash.inputSchema.required, ["command", "cwd"]);
-        assert.equal(
-            bash.inputSchema.properties.cwd?.description,
-            "Required absolute working directory on the Worker.",
-        );
-        assert.doesNotMatch(JSON.stringify(bash), /devshell help/u);
-    } finally {
-        await server.close();
-    }
+    const response = await postJson(server.url, await readFixture("mcp-tools-list.json"));
+    assert.equal(response.status, 200);
+    const [bash] = response.body.result.tools as Array<{
+        name: string;
+        description: string;
+        inputSchema: { required: string[]; properties: Record<string, { description?: string }> };
+    }>;
+    assert.equal(bash?.name, "bash_run");
+    assert.equal(bash.description.startsWith(description), true);
+    assert.equal(bash.inputSchema.properties.command?.description, commandHint);
+    assert.deepEqual(bash.inputSchema.required, ["command", "cwd"]);
+    assert.equal(
+        bash.inputSchema.properties.cwd?.description,
+        "Required absolute working directory on the Worker.",
+    );
+    assert.doesNotMatch(JSON.stringify(bash), /devshell help/u);
 });
 
-test("caller-correctable process tool errors map to JSON-RPC InvalidParams", async () => {
+test("caller-correctable process tool errors map to JSON-RPC InvalidParams", async (t) => {
     for (const code of [
         "rpc.invalidParams",
         "control.codeEvalInvalid",
@@ -658,135 +542,72 @@ test("caller-correctable process tool errors map to JSON-RPC InvalidParams", asy
     ]) {
         const harness = createWorkerHarness({
             callHandler: async () => {
-                throw createRemoteError({
-                    code,
-                    message: `${code} failure`,
-                    retryable: false,
-                });
+                throw createRemoteError({ code, message: `${code} failure`, retryable: false });
             },
         });
-        const binding = createBinding(harness);
-        const server = await createBindingServer(binding);
-        try {
-            const session = await initialize(server.url);
-            const envResponse = await postJson(
-                server.url,
-                {
-                    id: "req-env",
-                    jsonrpc: "2.0",
-                    method: "tools/call",
-                    params: {
-                        arguments: { workspace: "/workspace" },
-                        name: "environ_info",
-                    },
-                },
-                session.headers,
-            );
-            const ctxId = extractContextId(envResponse.body.result)!;
-            assert.equal(typeof ctxId, "string");
-            const response = await postJson(
-                server.url,
-                {
-                    id: `req-${code}`,
-                    jsonrpc: "2.0",
-                    method: "tools/call",
-                    params: {
-                        arguments: { command: "pwd", ctxId },
-                        name: "bash_run",
-                    },
-                },
-                session.headers,
-            );
-            assert.equal(response.body.error?.code, -32602, `expected InvalidParams for ${code}`);
-            assert.equal(response.body.error?.data?.code, code);
-        } finally {
-            await server.close();
-        }
-    }
-});
-
-test("removed tool recipients are strictly rejected over MCP", async () => {
-    const binding = createBinding();
-    const server = await createBindingServer(binding);
-
-    try {
-        const session = await initialize(server.url);
-        const listed = await postJson(
-            server.url,
-            await readFixture("mcp-tools-list.json"),
-            session.headers,
-        );
-        const names = listed.body.result?.tools.map((tool: { name: string }) => tool.name) ?? [];
-        assert.equal(names.includes("context_message_read"), false);
-
+        const { server, session, ctxId } = await openWithContext(t, harness);
         const response = await postJson(
             server.url,
-            {
-                id: "req-stale-tool",
-                jsonrpc: "2.0",
-                method: "tools/call",
-                params: {
-                    arguments: {},
-                    name: "context_message_read",
-                },
-            },
+            rpcBody(`req-${code}`, "tools/call", {
+                arguments: { command: "pwd", ctxId },
+                name: "bash_run",
+            }),
             session.headers,
         );
-
-        assert.equal(response.status, 200);
-        assert.equal(response.body.result, undefined);
-        assert.equal(response.body.error?.data?.code, "core.toolSchemaUnavailable");
-        assert.match(response.body.error?.message ?? "", /context_message_read is not exposed/u);
-    } finally {
-        await server.close();
+        assert.equal(response.body.error?.code, -32602, `expected InvalidParams for ${code}`);
+        assert.equal(response.body.error?.data?.code, code);
     }
 });
 
-test("tools/call delegates through the host ToolCall API", async () => {
-    const harness = createWorkerHarness();
-    const binding = createBinding(harness);
-    const server = await createBindingServer(binding);
-
-    try {
-        const session = await initialize(server.url);
-        const ctxId = await createContext(server.url, session.headers);
-        const response = await postJson(
-            server.url,
-            withToolContext(await readFixture("mcp-tools-call.json"), ctxId),
-            session.headers,
-        );
-
-        assert.equal(response.status, 200);
-        assert.equal(harness.calls.length, 1);
-        assert.deepEqual(harness.calls[0]?.input, { command: "pwd" });
-        assert.equal(harness.calls[0]?.requestId, "req-tools-call");
-        assert.equal(harness.calls[0]?.ctxId, ctxId);
-        assert.equal(harness.calls[0]?.source, "mcp");
-        assert.equal(harness.calls[0]?.toolName, "bash_run");
-        assert.deepEqual(
-            harness.events.map((event) => event.type),
-            ["mcp.toolCalled"],
-        );
-        assert.deepEqual(harness.events[0]?.data, {
-            ctxId,
-            requestId: "req-tools-call",
-            source: "mcp",
-            toolName: "bash_run",
-        });
-        assert.equal(response.body.result?.isError, false);
-        assert.equal(response.body.result?.structuredContent, undefined);
-        assert.deepEqual(response.body.result?.content, [
-            {
-                type: "text",
-                text: "exitCode=0\nstdout:\n/workspace\n",
-            },
-        ]);
-    } finally {
-        await server.close();
-    }
+test("removed tool recipients are strictly rejected over MCP", async (t) => {
+    const server = await openServer(t);
+    const session = await initialize(server.url);
+    const listed = await postJson(
+        server.url,
+        await readFixture("mcp-tools-list.json"),
+        session.headers,
+    );
+    const names = listed.body.result?.tools.map((tool: { name: string }) => tool.name) ?? [];
+    assert.equal(names.includes("context_message_read"), false);
+    const response = await postJson(
+        server.url,
+        rpcBody("req-stale-tool", "tools/call", { arguments: {}, name: "context_message_read" }),
+        session.headers,
+    );
+    assert.equal(response.status, 200);
+    assert.equal(response.body.result, undefined);
+    assert.equal(response.body.error?.data?.code, "core.toolSchemaUnavailable");
+    assert.match(response.body.error?.message ?? "", /context_message_read is not exposed/u);
 });
 
-test("tools/call forwards stale worker arguments even when the advertised schema has changed", async () => {
+test("tools/call delegates through the host ToolCall API", async (t) => {
+    const { harness, ctxId, callBash } = await openWithContext(t);
+    const response = await callBash();
+    assert.equal(response.status, 200);
+    assert.equal(harness.calls.length, 1);
+    assert.deepEqual(harness.calls[0]?.input, { command: "pwd" });
+    assert.equal(harness.calls[0]?.requestId, "req-tools-call");
+    assert.equal(harness.calls[0]?.ctxId, ctxId);
+    assert.equal(harness.calls[0]?.source, "mcp");
+    assert.equal(harness.calls[0]?.toolName, "bash_run");
+    assert.deepEqual(
+        harness.events.map((event) => event.type),
+        ["mcp.toolCalled"],
+    );
+    assert.deepEqual(harness.events[0]?.data, {
+        ctxId,
+        requestId: "req-tools-call",
+        source: "mcp",
+        toolName: "bash_run",
+    });
+    assert.equal(response.body.result?.isError, false);
+    assert.equal(response.body.result?.structuredContent, undefined);
+    assert.deepEqual(response.body.result?.content, [
+        { type: "text", text: "exitCode=0\nstdout:\n/workspace\n" },
+    ]);
+});
+
+test("tools/call forwards stale worker arguments even when the advertised schema has changed", async (t) => {
     const harness = createWorkerHarness({
         tools: [
             {
@@ -815,197 +636,118 @@ test("tools/call forwards stale worker arguments even when the advertised schema
             },
         ],
     });
-    const binding = new McpEndpointBinding(
-        createTestMcpEndpoint({
-            instanceName: "demo",
-            context: harness.context,
-            tools: harness.tools,
-            toolSource: harness.toolRegistry,
+    const { server, session, ctxId } = await openWithContext(t, harness);
+    const response = await postJson(
+        server.url,
+        rpcBody("req-stale-file-read", "tools/call", {
+            arguments: { ctxId, path: "./legacy.txt", selector: "1-1:raw", view: "content" },
+            name: "file_read",
         }),
+        session.headers,
     );
-    const server = await createBindingServer(binding);
-
-    try {
-        const session = await initialize(server.url);
-        const ctxId = await createContext(server.url, session.headers);
-        const legacyArguments = {
-            ctxId,
-            path: "./legacy.txt",
-            selector: "1-1:raw",
-            view: "content",
-        };
-        const response = await postJson(
-            server.url,
-            {
-                id: "req-stale-file-read",
-                jsonrpc: "2.0",
-                method: "tools/call",
-                params: {
-                    arguments: legacyArguments,
-                    name: "file_read",
-                },
-            },
-            session.headers,
-        );
-
-        assert.equal(response.status, 200);
-        assert.equal(response.body.error, undefined, JSON.stringify(response.body));
-        assert.equal(harness.calls.length, 1);
-        assert.deepEqual(harness.calls[0]?.input, {
-            path: "./legacy.txt",
-            selector: "1-1:raw",
-            view: "content",
-        });
-    } finally {
-        await server.close();
-    }
+    assert.equal(response.status, 200);
+    assert.equal(response.body.error, undefined, JSON.stringify(response.body));
+    assert.equal(harness.calls.length, 1);
+    assert.deepEqual(harness.calls[0]?.input, {
+        path: "./legacy.txt",
+        selector: "1-1:raw",
+        view: "content",
+    });
 });
 
-test("tools/call returns a structured hint when the tool fails", async () => {
-    const harness = createWorkerHarness({
-        async callHandler() {
-            throw new Error("command failed");
-        },
-        comments: ["[error.unknown] Inspect the error before retrying."],
-    });
-    const binding = createBinding(harness);
-    const server = await createBindingServer(binding);
-
-    try {
-        const session = await initialize(server.url);
-        const ctxId = await createContext(server.url, session.headers);
-        const response = await postJson(
-            server.url,
-            withToolContext(await readFixture("mcp-tools-call.json"), ctxId),
-            session.headers,
-        );
-
-        assert.equal(response.status, 200);
-        const comments = response.body.error?.data?.comment as string[];
-        assert.match(comments[0] ?? "", /^\[error\.unknown\] /);
-    } finally {
-        await server.close();
-    }
+test("tools/call returns a structured hint when the tool fails", async (t) => {
+    const { callBash } = await openWithContext(
+        t,
+        createWorkerHarness({
+            callHandler: async () => {
+                throw new Error("command failed");
+            },
+            comments: ["[error.unknown] Inspect the error before retrying."],
+        }),
+    );
+    const response = await callBash();
+    assert.equal(response.status, 200);
+    const comments = response.body.error?.data?.comment as string[];
+    assert.match(comments[0] ?? "", /^\[error\.unknown\] /);
 });
 
 test("tools/call keeps a confirmed task handle in the model-visible error", async (t) => {
     const taskId = "process-00000000-0000-4000-8000-000000000001";
-    const harness = createWorkerHarness({
-        async callHandler() {
-            throw createRemoteError({
-                code: "process.hostFailed",
-                message: `Task started (taskId=${taskId}). Inspect this task; do not repeat the creation call.`,
-                retryable: false,
-                details: { taskId, taskStart: "confirmed", stdoutTail: "private tail" },
-            });
-        },
-    });
-    const server = await createBindingServer(createBinding(harness));
-    t.after(() => server.close());
-    const session = await initialize(server.url);
-    const ctxId = await createContext(server.url, session.headers);
-    const response = await postJson(
-        server.url,
-        withToolContext(await readFixture("mcp-tools-call.json"), ctxId),
-        session.headers,
+    const { callBash } = await openWithContext(
+        t,
+        createWorkerHarness({
+            callHandler: async () => {
+                throw createRemoteError({
+                    code: "process.hostFailed",
+                    message: `Task started (taskId=${taskId}). Inspect this task; do not repeat the creation call.`,
+                    retryable: false,
+                    details: { taskId, taskStart: "confirmed", stdoutTail: "private tail" },
+                });
+            },
+        }),
     );
+    const response = await callBash();
     assert.equal(response.body.error?.data?.code, "process.hostFailed");
     assert.equal(response.body.error?.data?.retryable, false);
     assert.deepEqual(response.body.error?.data?.details, { taskId, taskStart: "confirmed" });
     assert.match(response.body.error?.message ?? "", /do not repeat the creation call/u);
 });
 
-test("tools/call exposes correctable input errors without masking their code", async () => {
-    const harness = createWorkerHarness({
-        async callHandler() {
-            throw createRemoteError({
-                code: "tool.invalidArguments",
-                message: "Use an absolute workspace path.",
-                retryable: false,
-            });
-        },
-    });
-    const server = await createBindingServer(createBinding(harness));
-    try {
-        const session = await initialize(server.url);
-        const ctxId = await createContext(server.url, session.headers);
-        const response = await postJson(
-            server.url,
-            withToolContext(await readFixture("mcp-tools-call.json"), ctxId),
-            session.headers,
-        );
-        assert.equal(response.body.error?.code, -32602);
-        assert.equal(response.body.error?.data?.code, "tool.invalidArguments");
-        assert.match(response.body.error?.message ?? "", /absolute workspace path/u);
-    } finally {
-        await server.close();
-    }
+test("tools/call exposes correctable input errors without masking their code", async (t) => {
+    const { callBash } = await openWithContext(
+        t,
+        createWorkerHarness({
+            callHandler: async () => {
+                throw createRemoteError({
+                    code: "tool.invalidArguments",
+                    message: "Use an absolute workspace path.",
+                    retryable: false,
+                });
+            },
+        }),
+    );
+    const response = await callBash();
+    assert.equal(response.body.error?.code, -32602);
+    assert.equal(response.body.error?.data?.code, "tool.invalidArguments");
+    assert.match(response.body.error?.message ?? "", /absolute workspace path/u);
 });
 
-test("tools/call preserves comments when the thrown Error is frozen", async () => {
+test("tools/call preserves comments when the thrown Error is frozen", async (t) => {
     const frozen = Object.freeze(new Error("command failed"));
-    const harness = createWorkerHarness({
-        async callHandler() {
-            throw frozen;
-        },
-        comments: ["[error.unknown] Inspect the error before retrying."],
-    });
-    const binding = createBinding(harness);
-    const server = await createBindingServer(binding);
-
-    try {
-        const session = await initialize(server.url);
-        const ctxId = await createContext(server.url, session.headers);
-        const response = await postJson(
-            server.url,
-            withToolContext(await readFixture("mcp-tools-call.json"), ctxId),
-            session.headers,
-        );
-
-        assert.equal(response.status, 200);
-        assert.equal(response.body.error?.message, "command failed");
-        assert.deepEqual(response.body.error?.data?.comment, [
-            "[error.unknown] Inspect the error before retrying.",
-        ]);
-        assert.equal("comment" in frozen, false);
-    } finally {
-        await server.close();
-    }
+    const { callBash } = await openWithContext(
+        t,
+        createWorkerHarness({
+            callHandler: async () => {
+                throw frozen;
+            },
+            comments: ["[error.unknown] Inspect the error before retrying."],
+        }),
+    );
+    const response = await callBash();
+    assert.equal(response.status, 200);
+    assert.equal(response.body.error?.message, "command failed");
+    assert.deepEqual(response.body.error?.data?.comment, [
+        "[error.unknown] Inspect the error before retrying.",
+    ]);
+    assert.equal("comment" in frozen, false);
 });
 
-test("tools/call appends a worker result hint and keeps the flat shape", async () => {
-    const harness = createWorkerHarness({
-        comments: ["[bash.nonZeroExit] Exited with code 7; inspect output."],
-        result: {
-            exitCode: 7,
-            stderr: "boom",
-            stdout: "",
-            termination: "exited",
-        },
-    });
-    const binding = createBinding(harness);
-    const server = await createBindingServer(binding);
-
-    try {
-        const session = await initialize(server.url);
-        const ctxId = await createContext(server.url, session.headers);
-        const response = await postJson(
-            server.url,
-            withToolContext(await readFixture("mcp-tools-call.json"), ctxId),
-            session.headers,
-        );
-
-        assert.equal(response.status, 200);
-        assert.equal(response.body.result?.structuredContent, undefined);
-        const text = response.body.result?.content?.[0]?.text as string;
-        assert.match(text, /^comment:\n\[bash\.nonZeroExit\] /u);
-        assert.match(text, /exitCode=7/u);
-        assert.match(text, /stderr:\nboom/u);
-        const commentLine = text.split("\n")[1] ?? "";
-        assert.equal(commentLine.includes("boom"), false);
-    } finally {
-        await server.close();
-    }
+test("tools/call appends a worker result hint and keeps the flat shape", async (t) => {
+    const { callBash } = await openWithContext(
+        t,
+        createWorkerHarness({
+            comments: ["[bash.nonZeroExit] Exited with code 7; inspect output."],
+            result: { exitCode: 7, stderr: "boom", stdout: "", termination: "exited" },
+        }),
+    );
+    const response = await callBash();
+    assert.equal(response.status, 200);
+    assert.equal(response.body.result?.structuredContent, undefined);
+    const text = response.body.result?.content?.[0]?.text as string;
+    assert.match(text, /^comment:\n\[bash\.nonZeroExit\] /u);
+    assert.match(text, /exitCode=7/u);
+    assert.match(text, /stderr:\nboom/u);
+    assert.equal((text.split("\n")[1] ?? "").includes("boom"), false);
 });
 
 test("explicit context mode exposes ctxId and does not bind authority to OpenAI session metadata", async () => {
@@ -1028,40 +770,29 @@ test("explicit context mode exposes ctxId and does not bind authority to OpenAI 
         toolSource: harness.toolRegistry,
     });
     const bashTool = endpoint.listTools().find((tool) => tool.name === "bash_run");
-    assert.notEqual(bashTool, undefined);
-    const bashProperties = (
-        bashTool?.inputSchema as {
-            properties?: Record<string, { description?: string; maxLength?: number }>;
-        }
-    ).properties;
-    assert.notEqual(bashProperties?.ctxId, undefined);
-    assert.equal(bashProperties?.purpose, undefined);
-    assert.equal(bashProperties?.explanation, undefined);
+    const bashProps = (bashTool?.inputSchema as { properties?: Record<string, unknown> })
+        .properties;
+    assert.notEqual(bashProps?.ctxId, undefined);
+    assert.equal(bashProps?.purpose, undefined);
+    assert.equal(bashProps?.explanation, undefined);
     assert.equal(bashTool?.outputSchema, undefined);
-    const environmentTool = endpoint.listTools().find((tool) => tool.name === "environ_info");
-    const environmentInputProperties = (
-        environmentTool?.inputSchema as {
-            properties?: Record<string, unknown>;
-        }
-    ).properties;
-    assert.equal(environmentInputProperties?.purpose, undefined);
-    assert.equal(environmentInputProperties?.explanation, undefined);
-    assert.equal(environmentInputProperties?.ctxId, undefined);
-    assert.equal(environmentTool?.outputSchema, undefined);
+
+    const envTool = endpoint.listTools().find((tool) => tool.name === "environ_info");
+    const envProps = (envTool?.inputSchema as { properties?: Record<string, unknown> }).properties;
+    assert.equal(envProps?.purpose, undefined);
+    assert.equal(envProps?.explanation, undefined);
+    assert.equal(envProps?.ctxId, undefined);
+    assert.equal(envTool?.outputSchema, undefined);
 
     const requestContext = {
         principal: "subject-1",
         requestMeta: { "openai/session": "chat-session-1" },
         requestId: "request-session-mode",
     };
-    const environment = await endpoint.callTool(
-        "environ_info",
-        { workspace: "/workspace" },
-        requestContext,
-    );
-    const ctxIdValue = structuredResult<{ ctxId?: unknown }>(environment).ctxId;
-    assert.equal(typeof ctxIdValue, "string");
-    const ctxId = ctxIdValue as string;
+    const ctxId = structuredResult<{ ctxId?: unknown }>(
+        await endpoint.callTool("environ_info", { workspace: "/workspace" }, requestContext),
+    ).ctxId as string;
+    assert.equal(typeof ctxId, "string");
 
     await endpoint.callTool(
         "bash_run",
@@ -1071,10 +802,7 @@ test("explicit context mode exposes ctxId and does not bind authority to OpenAI 
             explanation: "The prior result came from a different OpenAI session binding.",
             purpose: "Verify explicit Context authority",
         },
-        {
-            ...requestContext,
-            requestMeta: { "openai/session": "chat-session-2" },
-        },
+        { ...requestContext, requestMeta: { "openai/session": "chat-session-2" } },
     );
     assert.equal(harness.calls[0]?.ctxId, ctxId);
     assert.deepEqual(harness.calls[0]?.input, { command: "pwd" });
@@ -1086,7 +814,6 @@ test("explicit context mode exposes ctxId and does not bind authority to OpenAI 
             purpose: "Verify explicit Context authority",
         },
     ]);
-
     await assert.rejects(
         endpoint.callTool(
             "bash_run",
@@ -1095,106 +822,74 @@ test("explicit context mode exposes ctxId and does not bind authority to OpenAI 
         ),
         (error: unknown) => (error as { code?: string }).code === "control.invalidTarget",
     );
-
     await assert.rejects(
         endpoint.callTool("bash_run", { command: "pwd" }, requestContext),
         (error: unknown) => (error as { code?: string }).code === "mcp.contextInvalid",
     );
 });
 
-test("explicit context mode ignores OpenAI session metadata unless ctxId is supplied", async () => {
+test("explicit context mode ignores OpenAI session metadata unless ctxId is supplied", async (t) => {
     const harness = createWorkerHarness();
-    const binding = createBinding(harness);
-    const server = await createBindingServer(binding);
+    const server = await openServer(t, createBinding(harness));
+    const session = await initialize(server.url);
+    const meta = { "openai/session": "chat-http-1" };
+    const environment = await postJson(
+        server.url,
+        rpcBody("req-session-environ", "tools/call", {
+            _meta: meta,
+            arguments: { workspace: "/workspace" },
+            name: "environ_info",
+        }),
+        session.headers,
+    );
+    assert.equal(environment.status, 200);
+    const boundCtxId = extractContextId(environment.body.result) as string;
+    assert.equal(typeof boundCtxId, "string");
 
-    try {
-        const session = await initialize(server.url);
-        const meta = { "openai/session": "chat-http-1" };
-        const environment = await postJson(
-            server.url,
-            {
-                id: "req-session-environ",
-                jsonrpc: "2.0",
-                method: "tools/call",
-                params: {
-                    _meta: meta,
-                    arguments: { workspace: "/workspace" },
-                    name: "environ_info",
-                },
-            },
-            session.headers,
-        );
-        assert.equal(environment.status, 200);
-        const ctxId = extractContextId(environment.body.result);
-        assert.equal(typeof ctxId, "string");
-        const boundCtxId = ctxId as string;
+    const run = await postJson(
+        server.url,
+        rpcBody("req-session-run", "tools/call", {
+            _meta: meta,
+            arguments: { command: "pwd", ctxId: boundCtxId },
+            name: "bash_run",
+        }),
+        session.headers,
+    );
+    assert.equal(run.status, 200);
+    assert.equal(run.body.error, undefined, JSON.stringify(run.body));
+    assert.equal(harness.calls[0]?.ctxId, boundCtxId);
+    assert.deepEqual(harness.calls[0]?.input, { command: "pwd" });
 
-        const run = await postJson(
-            server.url,
-            {
-                id: "req-session-run",
-                jsonrpc: "2.0",
-                method: "tools/call",
-                params: {
-                    _meta: meta,
-                    arguments: { command: "pwd", ctxId: boundCtxId },
-                    name: "bash_run",
-                },
-            },
-            session.headers,
-        );
-        assert.equal(run.status, 200);
-        assert.equal(run.body.error, undefined, JSON.stringify(run.body));
-        assert.equal(harness.calls[0]?.ctxId, boundCtxId);
-        assert.deepEqual(harness.calls[0]?.input, { command: "pwd" });
-
-        const missingContext = await postJson(
-            server.url,
-            {
-                id: "req-session-missing-context",
-                jsonrpc: "2.0",
-                method: "tools/call",
-                params: {
-                    _meta: meta,
-                    arguments: { command: "pwd" },
-                    name: "bash_run",
-                },
-            },
-            session.headers,
-        );
-        assert.notEqual(missingContext.body.error, undefined);
-    } finally {
-        await server.close();
-    }
+    const missingContext = await postJson(
+        server.url,
+        rpcBody("req-session-missing-context", "tools/call", {
+            _meta: meta,
+            arguments: { command: "pwd" },
+            name: "bash_run",
+        }),
+        session.headers,
+    );
+    assert.notEqual(missingContext.body.error, undefined);
 });
 
-test("notifications/cancelled is acknowledged without a matching in-flight call", async () => {
+test("notifications/cancelled is acknowledged without a matching in-flight call", async (t) => {
     const harness = createWorkerHarness();
-    const binding = createBinding(harness);
-    const server = await createBindingServer(binding);
-
-    try {
-        const session = await initialize(server.url);
-        const cancelled = await postRawJson(
-            server.url,
-            {
-                jsonrpc: "2.0",
-                method: "notifications/cancelled",
-                params: {
-                    reason: "client timeout",
-                    requestId: "req-unknown-tool",
-                },
-            },
-            session.headers,
-        );
-        assert.equal(cancelled.status, 202);
-        assert.deepEqual(harness.calls, []);
-    } finally {
-        await server.close();
-    }
+    const server = await openServer(t, createBinding(harness));
+    const session = await initialize(server.url);
+    const cancelled = await postRawJson(
+        server.url,
+        {
+            jsonrpc: "2.0",
+            method: "notifications/cancelled",
+            params: { reason: "client timeout", requestId: "req-unknown-tool" },
+        },
+        session.headers,
+    );
+    assert.equal(cancelled.status, 202);
+    assert.deepEqual(harness.calls, []);
 });
 
-test("closing the HTTP request aborts an in-flight tools/call handler", async () => {
+test("closing the HTTP request aborts an in-flight tools/call handler", async (t) => {
     let observedSignal: AbortSignal | undefined;
     let markStarted!: () => void;
     const started = new Promise<void>((resolve) => {
@@ -1214,106 +909,63 @@ test("closing the HTTP request aborts an in-flight tools/call handler", async ()
             });
         },
     });
-    const binding = createBinding(harness);
-    const server = await createBindingServer(binding);
-
-    try {
-        const session = await initialize(server.url);
-        const ctxId = await createContext(server.url, session.headers);
-        const requestController = new AbortController();
-        const callBody: JsonValue = {
-            id: "req-disconnect-tool",
-            jsonrpc: "2.0",
-            method: "tools/call",
-            params: {
-                arguments: { command: "sleep 30", ctxId },
-                name: "bash_run",
-            },
-        };
-        const pendingCall = fetch(server.url, {
-            body: JSON.stringify(withModernEnvelope(callBody, modernEnvelope())),
-            headers: {
-                accept: "application/json, text/event-stream",
-                "content-type": "application/json",
-                ...modernWireHeaders(callBody),
-                ...session.headers,
-            },
-            method: "POST",
-            signal: requestController.signal,
-        }).catch(() => undefined);
-
-        await started;
-        requestController.abort("gateway timeout");
-        await pendingCall;
-        await waitFor(() => observedSignal?.aborted === true);
-        assert.equal(observedSignal?.reason instanceof Error, true);
-        assert.match((observedSignal?.reason as Error).message, /connection closed/iu);
-    } finally {
-        await server.close();
-    }
-});
-
-test("tools/list returns cached schema while the instance is not ready", async () => {
-    const binding = createBinding(createWorkerHarness({ ready: false }));
-    const server = await createBindingServer(binding);
-
-    try {
-        const session = await initialize(server.url);
-        const response = await postJson(
-            server.url,
-            await readFixture("mcp-tools-list.json"),
-            session.headers,
-        );
-
-        assert.equal(response.status, 200);
-        assert.equal(
-            response.body.result?.tools.some((tool: { name: string }) => tool.name === "bash_run"),
-            true,
-        );
-    } finally {
-        await server.close();
-    }
-});
-
-test("environ_info remains callable without a worker schema", async () => {
-    const harness = createWorkerHarness({
-        hasToolSchemaCache: false,
-        ready: false,
-        tools: [],
+    const { server, session, ctxId } = await openWithContext(t, harness);
+    const requestController = new AbortController();
+    const callBody = rpcBody("req-disconnect-tool", "tools/call", {
+        arguments: { command: "sleep 30", ctxId },
+        name: "bash_run",
     });
-    const binding = createBinding(harness);
-    const server = await createBindingServer(binding);
+    const pendingCall = fetch(server.url, {
+        body: JSON.stringify(withModernEnvelope(callBody, modernEnvelope())),
+        headers: {
+            accept: "application/json, text/event-stream",
+            "content-type": "application/json",
+            ...modernWireHeaders(callBody),
+            ...session.headers,
+        },
+        method: "POST",
+        signal: requestController.signal,
+    }).catch(() => undefined);
 
-    try {
-        const session = await initialize(server.url);
-        const ctxId = await createContext(server.url, session.headers);
-        assert.equal(typeof ctxId, "string");
-    } finally {
-        await server.close();
-    }
+    await started;
+    requestController.abort("gateway timeout");
+    await pendingCall;
+    await waitFor(() => observedSignal?.aborted === true);
+    assert.equal(observedSignal?.reason instanceof Error, true);
+    assert.match((observedSignal?.reason as Error).message, /connection closed/iu);
 });
 
-test("tools/call still maps not ready to mcp.instanceNotReady", async () => {
-    const binding = createBinding(createWorkerHarness({ ready: false }));
-    const server = await createBindingServer(binding);
-
-    try {
-        const session = await initialize(server.url);
-        const ctxId = await createContext(server.url, session.headers);
-        const response = await postJson(
-            server.url,
-            withToolContext(await readFixture("mcp-tools-call.json"), ctxId),
-            session.headers,
-        );
-
-        assert.equal(response.status, 200);
-        assert.equal(response.body.error?.data?.code, "mcp.instanceNotReady");
-    } finally {
-        await server.close();
-    }
+test("tools/list returns cached schema while the instance is not ready", async (t) => {
+    const server = await openServer(t, createBinding(createWorkerHarness({ ready: false })));
+    const session = await initialize(server.url);
+    const response = await postJson(
+        server.url,
+        await readFixture("mcp-tools-list.json"),
+        session.headers,
+    );
+    assert.equal(response.status, 200);
+    assert.equal(
+        response.body.result?.tools.some((tool: { name: string }) => tool.name === "bash_run"),
+        true,
+    );
 });
 
-test("tools/call applies the configured model output budget on the HTTP wire", async () => {
+test("environ_info remains callable without a worker schema", async (t) => {
+    const { ctxId } = await openWithContext(
+        t,
+        createWorkerHarness({ hasToolSchemaCache: false, ready: false, tools: [] }),
+    );
+    assert.equal(typeof ctxId, "string");
+});
+
+test("tools/call still maps not ready to mcp.instanceNotReady", async (t) => {
+    const { callBash } = await openWithContext(t, createWorkerHarness({ ready: false }));
+    const response = await callBash();
+    assert.equal(response.status, 200);
+    assert.equal(response.body.error?.data?.code, "mcp.instanceNotReady");
+});
+
+test("tools/call applies the configured model output budget on the HTTP wire", async (t) => {
     const original = {
         exitCode: 0,
         stderr: "",
@@ -1324,37 +976,26 @@ test("tools/call applies the configured model output budget on the HTTP wire", a
         stderrTruncated: false,
         stdoutPath: "/.devshell/tool-results/verified/stdout",
     };
-    const harness = createWorkerHarness({ result: original });
-    const binding = createBinding(harness, {
-        modelOutput: { byTool: { bash_run: 2_000 } },
-    });
-    const server = await createBindingServer(binding);
-    try {
-        const session = await initialize(server.url);
-        const ctxId = await createContext(server.url, session.headers);
-        const response = await postJson(
-            server.url,
-            withToolContext(await readFixture("mcp-tools-call.json"), ctxId),
-            session.headers,
-        );
-        assert.equal(response.status, 200);
-        assert.equal(response.body.result?.isError, false);
-        assert.equal(response.body.result?.structuredContent, undefined);
-        const text = response.body.result?.content?.[0]?.text as string;
-        assert.equal(Buffer.byteLength(text, "utf8") <= 6_000, true);
-        assert.match(text, /stdoutRecovery=\/\.devshell\/tool-results\/verified\/stdout/u);
-        assert.match(text, /stdout.*:\nfirst\n/u);
-        assert.match(text, /\nlast\n/u);
-        assert.equal(original.stdout.length > 26_000, true);
-        assert.equal(harness.calls.length, 1);
-    } finally {
-        await server.close();
-    }
+    const { harness, callBash } = await openWithContext(
+        t,
+        createWorkerHarness({ result: original }),
+        { modelOutput: { byTool: { bash_run: 2_000 } } },
+    );
+    const response = await callBash();
+    assert.equal(response.status, 200);
+    assert.equal(response.body.result?.isError, false);
+    assert.equal(response.body.result?.structuredContent, undefined);
+    const text = response.body.result?.content?.[0]?.text as string;
+    assert.equal(Buffer.byteLength(text, "utf8") <= 6_000, true);
+    assert.match(text, /stdoutRecovery=\/\.devshell\/tool-results\/verified\/stdout/u);
+    assert.match(text, /stdout.*:\nfirst\n/u);
+    assert.match(text, /\nlast\n/u);
+    assert.equal(original.stdout.length > 26_000, true);
+    assert.equal(harness.calls.length, 1);
 });
 
 test("lightweight file_grep sends the configured page budget on cursor calls and renders the whole page", async (t) => {
     const files = Array.from({ length: 10 }, (_, i) => ({ path: `./${"x".repeat(155)}-${i}.ts` }));
-    const page = { files, outputMode: "files", nextCursor: "next-page" };
     const harness = createWorkerHarness({
         tools: [
             {
@@ -1366,24 +1007,17 @@ test("lightweight file_grep sends the configured page budget on cursor calls and
                 requiredCapabilities: ["read"],
             },
         ],
-        result: page,
+        result: { files, outputMode: "files", nextCursor: "next-page" },
     });
-    const server = await createBindingServer(
-        createBinding(harness, {
-            modelOutput: { byTool: { file_grep: 650 } },
-        }),
-    );
-    t.after(() => server.close());
-    const session = await initialize(server.url);
-    const ctxId = await createContext(server.url, session.headers);
+    const { server, session, ctxId } = await openWithContext(t, harness, {
+        modelOutput: { byTool: { file_grep: 650 } },
+    });
     const response = await postJson(
         server.url,
-        {
-            id: "req-grep",
-            jsonrpc: "2.0",
-            method: "tools/call",
-            params: { name: "file_grep", arguments: { ctxId, cursor: "previous-page" } },
-        },
+        rpcBody("req-grep", "tools/call", {
+            name: "file_grep",
+            arguments: { ctxId, cursor: "previous-page" },
+        }),
         session.headers,
     );
     assert.equal(response.body.error, undefined);
@@ -1435,26 +1069,13 @@ async function createBindingServer(binding: McpEndpointBinding) {
     const server = createServer((request, response) => {
         void handleRequest(binding, request, response);
     });
-
-    await new Promise<void>((resolve) => {
-        server.listen(0, "127.0.0.1", () => resolve());
-    });
-
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
     const port = requireTcpPort(server.address());
-
     return {
-        close: async () => {
-            await new Promise<void>((resolve, reject) => {
-                server.close((error) => {
-                    if (error) {
-                        reject(error);
-                        return;
-                    }
-
-                    resolve();
-                });
-            });
-        },
+        close: () =>
+            new Promise<void>((resolve, reject) =>
+                server.close((error) => (error ? reject(error) : resolve())),
+            ),
         url: `http://127.0.0.1:${port}/mcp`,
     };
 }
@@ -1465,11 +1086,8 @@ async function handleRequest(
     response: ServerResponse,
 ) {
     const chunks: Buffer[] = [];
-
-    for await (const chunk of request) {
+    for await (const chunk of request)
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    }
-
     const body =
         chunks.length === 0
             ? {}
@@ -1479,9 +1097,7 @@ async function handleRequest(
 
 async function initialize(url: string): Promise<{
     headers: Record<string, string>;
-    initializeResult?: {
-        capabilities?: { extensions?: Record<string, JsonValue> };
-    };
+    initializeResult?: { capabilities?: { extensions?: Record<string, JsonValue> } };
 }> {
     const response = await postJson(url, discoverRequest());
     assert.equal(response.status, 200);
@@ -1491,14 +1107,10 @@ async function initialize(url: string): Promise<{
         Array.isArray(supportedVersions) && supportedVersions.includes(modernProtocolVersion),
         true,
     );
-
     return {
         headers: {},
         initializeResult: response.body.result as
-            | {
-                  capabilities?: { extensions?: Record<string, JsonValue> };
-              }
-            | undefined,
+            { capabilities?: { extensions?: Record<string, JsonValue> } } | undefined,
     };
 }
 
@@ -1509,12 +1121,10 @@ async function createContext(
 ): Promise<string> {
     const response = await postJson(
         url,
-        {
-            id: `req-environ-${Date.now()}`,
-            jsonrpc: "2.0",
-            method: "tools/call",
-            params: { arguments: { workspace }, name: "environ_info" },
-        },
+        rpcBody(`req-environ-${Date.now()}`, "tools/call", {
+            arguments: { workspace },
+            name: "environ_info",
+        }),
         headers,
     );
     assert.equal(
@@ -1533,9 +1143,7 @@ function extractContextId(result: unknown): string | undefined {
         content?: Array<{ text?: unknown; type?: unknown }>;
         structuredContent?: { ctxId?: unknown };
     };
-    if (typeof record.structuredContent?.ctxId === "string") {
-        return record.structuredContent.ctxId;
-    }
+    if (typeof record.structuredContent?.ctxId === "string") return record.structuredContent.ctxId;
     for (const entry of record.content ?? []) {
         if (entry.type !== "text" || typeof entry.text !== "string") continue;
         const match = entry.text.match(/^ctxId=([^\s]+)$/mu);
@@ -1545,9 +1153,7 @@ function extractContextId(result: unknown): string | undefined {
 }
 
 function withToolContext(body: JsonValue, ctxId: string): JsonValue {
-    const request = structuredClone(body) as {
-        params?: { arguments?: Record<string, JsonValue> };
-    };
+    const request = structuredClone(body) as { params?: { arguments?: Record<string, JsonValue> } };
     request.params ??= {};
     request.params.arguments = { ...(request.params.arguments ?? {}), ctxId };
     return request as JsonValue;
@@ -1555,7 +1161,6 @@ function withToolContext(body: JsonValue, ctxId: string): JsonValue {
 
 async function postJson(url: string, body: JsonValue, extraHeaders?: Record<string, string>) {
     const response = await postRawJson(url, body, extraHeaders);
-
     return {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         body: parseMcpHttpResponse<Record<string, any>>(response.text),
@@ -1575,12 +1180,7 @@ async function postRawJson(url: string, body: JsonValue, extraHeaders?: Record<s
         },
         method: "POST",
     });
-
-    return {
-        headers: response.headers,
-        text: await response.text(),
-        status: response.status,
-    };
+    return { headers: response.headers, text: await response.text(), status: response.status };
 }
 
 function withModernEnvelope(body: JsonValue, envelope: Record<string, JsonValue>): JsonValue {
@@ -1605,10 +1205,7 @@ function withModernEnvelope(body: JsonValue, envelope: Record<string, JsonValue>
 
 function modernWireHeaders(body: JsonValue): Record<string, string> {
     if (typeof body !== "object" || body === null || Array.isArray(body)) return {};
-    const request = body as {
-        method?: JsonValue;
-        params?: Record<string, JsonValue>;
-    };
+    const request = body as { method?: JsonValue; params?: Record<string, JsonValue> };
     if (typeof request.method !== "string") return {};
     const headers: Record<string, string> = {
         "mcp-method": request.method,
@@ -1621,9 +1218,8 @@ function modernWireHeaders(body: JsonValue): Record<string, string> {
     return headers;
 }
 
-async function readFixture(name: string): Promise<JsonValue> {
-    return JSON.parse(await readFile(resolve(fixturesDirectory, name), "utf8")) as JsonValue;
-}
+const readFixture = async (name: string): Promise<JsonValue> =>
+    JSON.parse(await readFile(resolve(fixturesDirectory, name), "utf8")) as JsonValue;
 
 function createWorkerHarness(options?: {
     callHandler?: (
@@ -1643,7 +1239,13 @@ function createWorkerHarness(options?: {
         input: JsonValue;
         toolName: string;
     }> = [];
-    const calls: Array<{ input: JsonValue; toolName: string }> = [];
+    const calls: Array<{
+        input: JsonValue;
+        requestId?: string;
+        ctxId?: string;
+        source?: string;
+        toolName: string;
+    }> = [];
     const events: Array<{ data: Record<string, JsonValue>; type: string }> = [];
     const definitions: ToolDefinition[] = options?.tools ?? [
         {
@@ -1651,10 +1253,7 @@ function createWorkerHarness(options?: {
             group: "bash",
             name: "bash_run",
             description: "Run shell",
-            inputSchema: {
-                type: "object",
-                properties: { command: { type: "string" } },
-            },
+            inputSchema: { type: "object", properties: { command: { type: "string" } } },
             outputSchema: { type: "object" },
         },
         {
@@ -1669,85 +1268,8 @@ function createWorkerHarness(options?: {
     const toolRegistry = new TestToolSource();
     toolRegistry.register("*", contextToolDefinitions());
     toolRegistry.register("demo", definitions);
-    const hasToolSchemaCache = options?.hasToolSchemaCache ?? true;
     const ready = options?.ready ?? true;
-    const result = options?.result ?? {
-        exitCode: 0,
-        stderr: "",
-        stdout: "/workspace\n",
-    };
-
-    const worker = {
-        async appendMcpSessionClosed(sessionId: string) {
-            events.push({ data: { sessionId }, type: "mcp.sessionClosed" });
-        },
-        async appendMcpSessionOpened(sessionId: string) {
-            events.push({ data: { sessionId }, type: "mcp.sessionOpened" });
-        },
-        async appendMcpToolCalled(
-            toolName: string,
-            context: { ctxId?: string; requestId?: string },
-        ) {
-            events.push({
-                data: {
-                    requestId: context.requestId ?? null,
-                    ctxId: context.ctxId ?? null,
-                    source: "mcp",
-                    toolName,
-                },
-                type: "mcp.toolCalled",
-            });
-        },
-        handshake: {
-            homeDirectory: "/home/demo",
-            instance: "demo",
-            platform: {
-                arch: "x86_64",
-                distribution: {
-                    id: "arch",
-                    name: "Arch Linux",
-                    version: "rolling",
-                },
-                os: "linux",
-                packageManager: "pacman",
-                shell: {
-                    executable: "/bin/bash",
-                    kind: "bash",
-                    version: "5",
-                },
-            },
-        },
-        async prepareExtensionResource(input: { collection: string; extensionId: string }) {
-            assert.deepEqual(input, {
-                collection: "managed",
-                extensionId: "skill",
-            });
-            return {
-                directory: "/home/demo/.devshell/demo/extensions/skill/resources/managed",
-            };
-        },
-        async prepareWorkspace(workspace: string) {
-            return {
-                projectMemoryAgentFile: `${workspace}/.devshell/AGENT.md`,
-                projectMemoryDirectory: `${workspace}/.devshell`,
-                projectMemoryPresent: true,
-                temporaryDirectory: "/tmp/workspace-123456",
-                workspace,
-            };
-        },
-        async readAlerts() {
-            return { advice: [] };
-        },
-        hasToolSchemaCache() {
-            return hasToolSchemaCache;
-        },
-        snapshot() {
-            return { ready };
-        },
-        listTools() {
-            return definitions;
-        },
-    };
+    const result = options?.result ?? { exitCode: 0, stderr: "", stdout: "/workspace\n" };
     const contexts = new Map<string, ContextRecord>();
     const context = {
         async resolve(input: { ctxId?: string; principal: string }) {
@@ -1761,22 +1283,18 @@ function createWorkerHarness(options?: {
     } as Pick<ContextTransport, "resolve">;
     const tools: ToolCallApi = {
         async call(
-            instance: string,
-            toolName: string,
-            input: JsonValue,
+            instance,
+            toolName,
+            input,
             callContext: {
                 ctxId?: string;
                 principal?: string;
                 requestId?: string;
                 source?: string;
             },
-            signal?: AbortSignal,
-            transformResult?: (result: JsonValue, callId: string) => Promise<JsonValue>,
-            invocationInput?: (
-                input: JsonValue,
-                callId: string,
-                finalValue: ToolCallHookValue,
-            ) => Promise<JsonValue> | JsonValue,
+            signal,
+            transformResult,
+            invocationInput,
         ): Promise<JsonValue> {
             signal?.throwIfAborted();
             if (toolName === "environ_info") {
@@ -1800,12 +1318,6 @@ function createWorkerHarness(options?: {
                 });
                 return { ctxId, status: "active", workspace };
             }
-            const contextValue = {
-                ctxId: callContext.ctxId,
-                instance: asInstanceName(instance),
-                source: callContext.source ?? "mcp",
-                requestId: callContext.requestId,
-            };
             const callId = "call-test";
             auditedCalls.push({
                 context: { ...callContext, source: callContext.source ?? "mcp" },
@@ -1816,19 +1328,31 @@ function createWorkerHarness(options?: {
                 kind: "call",
                 toolName,
                 payload: input,
-                context: contextValue as ToolCallHookValue["context"],
+                context: {
+                    ctxId: callContext.ctxId,
+                    instance: asInstanceName(instance),
+                    source: callContext.source ?? "mcp",
+                    requestId: callContext.requestId,
+                } as ToolCallHookValue["context"],
             };
             const effectiveInput = (await invocationInput?.(input, callId, finalValue)) ?? input;
-            if (!worker.snapshot().ready) {
+            if (!ready)
                 throw Object.assign(new Error("not ready"), { code: "core.instanceNotReady" });
-            }
             const executionContext = {
                 ctxId: callContext.ctxId,
                 requestId: callContext.requestId,
                 source: callContext.source ?? "mcp",
             };
             calls.push({ input: effectiveInput, toolName, ...executionContext });
-            worker.appendMcpToolCalled(toolName, executionContext);
+            events.push({
+                data: {
+                    requestId: executionContext.requestId ?? null,
+                    ctxId: executionContext.ctxId ?? null,
+                    source: "mcp",
+                    toolName,
+                },
+                type: "mcp.toolCalled",
+            });
             let toolResult: JsonValue;
             try {
                 toolResult =
@@ -1857,28 +1381,12 @@ function createWorkerHarness(options?: {
                 : await transformResult(toolResult, callId);
         },
     };
-    return {
-        auditedCalls,
-        calls: calls as Array<{
-            input: JsonValue;
-            requestId?: string;
-            ctxId?: string;
-            source?: string;
-            toolName: string;
-        }>,
-        events,
-        context,
-        tools,
-        toolRegistry,
-        worker,
-    } as const;
+    return { auditedCalls, calls, events, context, tools, toolRegistry } as const;
 }
 
 async function waitFor(condition: () => boolean): Promise<void> {
     for (let attempt = 0; attempt < 100; attempt += 1) {
-        if (condition()) {
-            return;
-        }
+        if (condition()) return;
         await new Promise((resolve) => setTimeout(resolve, 5));
     }
     throw new Error("condition was not reached");

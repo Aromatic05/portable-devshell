@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import test, { type TestContext } from "node:test";
 import { createMcpOAuthOidcAdapterFactory } from "../../../src/oauth/provider/Adapter.ts";
+import { McpOAuthApprovalService } from "../../../src/oauth/interaction/Approval.ts";
+import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 import {
     betaConfig,
@@ -12,8 +15,14 @@ import {
     seedRefresh,
 } from "../../support/BetaOAuth.ts";
 
-test("round3 OAuth audience isolation rejects sibling, prefix, origin and malformed multi-audience substitutions", async () => {
-    const runtime = betaOAuth(await createTestTempDirectory("round3-audience"));
+async function tempDir(t: TestContext, prefix: string): Promise<string> {
+    const dir = await createTestTempDirectory(prefix);
+    t.after(() => rm(dir, { force: true, recursive: true }));
+    return dir;
+}
+
+test("round3 OAuth audience isolation rejects sibling, prefix, origin and malformed multi-audience substitutions", async (t) => {
+    const runtime = betaOAuth(await tempDir(t, "round3-audience"));
     await runtime.warmup();
     const audiences = [
         "http://mcp.example.test/other/mcp",
@@ -40,8 +49,8 @@ test("round3 OAuth audience isolation rejects sibling, prefix, origin and malfor
     );
 });
 
-test("round3 OAuth latest resource scope generation wins and out-of-order release restores the remaining generation", async () => {
-    const runtime = betaOAuth(await createTestTempDirectory("round3-scopes"));
+test("round3 OAuth latest resource scope generation wins and out-of-order release restores the remaining generation", async (t) => {
+    const runtime = betaOAuth(await tempDir(t, "round3-scopes"));
     await runtime.warmup();
     await seedAccess(runtime, "old-scope");
     const releaseMiddle = runtime.registerResource(betaResource, {
@@ -65,8 +74,8 @@ test("round3 OAuth latest resource scope generation wins and out-of-order releas
     await assert.rejects(runtime.verifyAccessToken(betaResource, "latest-scope"), /scope/iu);
 });
 
-test("round3 OAuth rejects token exp at the current second even while its adapter record remains live", async () => {
-    const runtime = betaOAuth(await createTestTempDirectory("round3-expiry"));
+test("round3 OAuth rejects token exp at the current second even while its adapter record remains live", async (t) => {
+    const runtime = betaOAuth(await tempDir(t, "round3-expiry"));
     await runtime.warmup();
     await seedAccess(runtime, "expired", { exp: Math.floor(Date.now() / 1000) });
     assert.ok(await runtime.provider.AccessToken.adapter.find("expired"));
@@ -75,26 +84,23 @@ test("round3 OAuth rejects token exp at the current second even while its adapte
     assert.equal((await runtime.verifyAccessToken(betaResource, "live")).grantId, "round3-grant");
 });
 
-test("round3 OAuth first-party client identity and refresh survive issuer reconstruction without widening scope", async () => {
-    const directory = await createTestTempDirectory("round3-client-restart");
+test("round3 OAuth first-party client identity and refresh survive issuer reconstruction without widening scope", async (t) => {
+    const directory = await tempDir(t, "round3-client-restart");
     let runtime = betaOAuth(directory);
     await runtime.warmup();
     const seeded = await seedRefresh(runtime);
-    const before = await createMcpOAuthOidcAdapterFactory(join(directory, "adapter"))(
-        "Client",
-    ).find(seeded.clientId);
+    const readClient = () =>
+        createMcpOAuthOidcAdapterFactory(join(directory, "adapter"))("Client").find(
+            seeded.clientId,
+        );
+    const before = await readClient();
     runtime = betaOAuth(directory);
     await runtime.warmup();
     assert.equal(
         await runtime.registerFirstPartyWebClient("http://mcp.example.test/callback-a", ["mcp"]),
         seeded.clientId,
     );
-    assert.deepEqual(
-        await createMcpOAuthOidcAdapterFactory(join(directory, "adapter"))("Client").find(
-            seeded.clientId,
-        ),
-        before,
-    );
+    assert.deepEqual(await readClient(), before);
     const wrongClient = await runtime.registerFirstPartyWebClient(
         "http://mcp.example.test/callback-b",
         ["mcp"],
@@ -127,17 +133,21 @@ test("round3 OAuth first-party client identity and refresh survive issuer recons
     );
 });
 
-test("round3 OAuth wrong-client revocation cannot revoke another client's refresh or access token", async () => {
-    const runtime = betaOAuth(await createTestTempDirectory("round3-revoke-owner"));
+test("round3 OAuth wrong-client revocation cannot revoke another client's refresh or access token", async (t) => {
+    const runtime = betaOAuth(await tempDir(t, "round3-revoke-owner"));
     await runtime.warmup();
     const owner = await seedRefresh(runtime, "owner");
     const other = await seedRefresh(runtime, "other");
-    const revoke = await oidcRequest(runtime, "/revoke", {
-        token: owner.token,
-        token_type_hint: "refresh_token",
-        client_id: other.clientId,
-    });
-    assert.equal(revoke.status, 200);
+    assert.equal(
+        (
+            await oidcRequest(runtime, "/revoke", {
+                token: owner.token,
+                token_type_hint: "refresh_token",
+                client_id: other.clientId,
+            })
+        ).status,
+        200,
+    );
     assert.ok(await runtime.provider.RefreshToken.find(owner.token));
     const refreshed = await oidcRequest(runtime, "/token", {
         grant_type: "refresh_token",
@@ -149,12 +159,16 @@ test("round3 OAuth wrong-client revocation cannot revoke another client's refres
         (await runtime.verifyAccessToken(betaResource, refreshed.body.access_token!)).grantId,
         owner.grantId,
     );
-    const rightRevoke = await oidcRequest(runtime, "/revoke", {
-        token: refreshed.body.refresh_token!,
-        token_type_hint: "refresh_token",
-        client_id: owner.clientId,
-    });
-    assert.equal(rightRevoke.status, 200);
+    assert.equal(
+        (
+            await oidcRequest(runtime, "/revoke", {
+                token: refreshed.body.refresh_token!,
+                token_type_hint: "refresh_token",
+                client_id: owner.clientId,
+            })
+        ).status,
+        200,
+    );
     await assert.rejects(
         runtime.verifyAccessToken(betaResource, refreshed.body.access_token!),
         /invalid|expired/iu,
@@ -162,37 +176,136 @@ test("round3 OAuth wrong-client revocation cannot revoke another client's refres
     assert.ok(await runtime.provider.RefreshToken.find(other.token));
 });
 
-test("round3 OAuth sequential reuse of rotated refresh revokes the successor grant and emits its revocation identity", async () => {
-    const runtime = betaOAuth(await createTestTempDirectory("round3-refresh-replay"));
+test("round3 OAuth sequential reuse of rotated refresh revokes the successor grant and emits its revocation identity", async (t) => {
+    const runtime = betaOAuth(await tempDir(t, "round3-refresh-replay"));
     await runtime.warmup();
     const owner = await seedRefresh(runtime);
     const revoked: string[] = [];
-    const unsubscribe = runtime.onAccessRevoked(({ grantId }) => revoked.push(grantId));
+    t.after(runtime.onAccessRevoked(({ grantId }) => revoked.push(grantId)));
+    const fields = {
+        grant_type: "refresh_token",
+        refresh_token: owner.token,
+        client_id: owner.clientId,
+    };
+    const first = await oidcRequest(runtime, "/token", fields);
+    assert.equal(first.status, 200);
+    assert.equal(
+        (await runtime.verifyAccessToken(betaResource, first.body.access_token!)).grantId,
+        owner.grantId,
+    );
+    const replay = await oidcRequest(runtime, "/token", fields);
+    assert.equal(replay.status, 400);
+    assert.equal(replay.body.error, "invalid_grant");
+    assert.equal(revoked.includes(owner.grantId), true);
+    await assert.rejects(
+        runtime.verifyAccessToken(betaResource, first.body.access_token!),
+        /invalid|expired/iu,
+    );
+    assert.equal(await runtime.provider.RefreshToken.find(first.body.refresh_token!), undefined);
+});
+
+const cimdClientId = "https://client.example.test/metadata.json";
+const cimdMetadata = (name: string, id = cimdClientId) => ({
+    client_id: id,
+    client_name: name,
+    redirect_uris: ["https://client.example.test/callback"],
+    scope: "mcp",
+});
+const cimdDoc = (value: unknown, etag: string) =>
+    new Response(JSON.stringify(value), {
+        headers: { "content-type": "application/json", "cache-control": "max-age=3600", etag },
+    });
+function cimdRuntime(directory: string, fetchImpl: typeof globalThis.fetch) {
+    const result = new McpOAuthProviderRuntime({
+        approvals: new McpOAuthApprovalService(directory),
+        config: betaConfig,
+        fetch: fetchImpl,
+        publicBaseUrl: "http://mcp.example.test/",
+        storageDir: directory,
+    });
+    result.registerResource(betaResource, betaConfig);
+    return result;
+}
+
+test("round3 CIMD old in-flight ETag generation cannot poison the new provider's client metadata cache", async (t) => {
+    const directory = await tempDir(t, "round3-cimd-generation");
+    let calls = 0;
+    let releaseOld!: () => void;
+    let enterOld!: () => void;
+    const oldReady = new Promise<void>((r) => {
+        enterOld = r;
+    });
+    const oldGate = new Promise<void>((r) => {
+        releaseOld = r;
+    });
+    const oauth = cimdRuntime(directory, async (input) => {
+        assert.equal(String(input), cimdClientId);
+        if (++calls === 1) {
+            enterOld();
+            await oldGate;
+            return cimdDoc(cimdMetadata("Old generation"), '"v1"');
+        }
+        return cimdDoc(cimdMetadata("New generation"), '"v2"');
+    });
+    await oauth.warmup();
+    const oldProvider = oauth.provider;
+    const oldLookup = oldProvider.Client.find(cimdClientId);
+    await oldReady;
     try {
-        const fields = {
-            grant_type: "refresh_token",
-            refresh_token: owner.token,
-            client_id: owner.clientId,
-        };
-        const first = await oidcRequest(runtime, "/token", fields);
-        assert.equal(first.status, 200);
+        const release = oauth.registerResource(new URL("http://mcp.example.test/other/mcp"), {
+            ...betaConfig,
+            requiredScopes: ["new-scope"],
+        });
+        assert.notEqual(oauth.provider, oldProvider);
         assert.equal(
-            (await runtime.verifyAccessToken(betaResource, first.body.access_token!)).grantId,
-            owner.grantId,
+            (await oauth.provider.Client.find(cimdClientId))?.clientName,
+            "New generation",
         );
-        const replay = await oidcRequest(runtime, "/token", fields);
-        assert.equal(replay.status, 400);
-        assert.equal(replay.body.error, "invalid_grant");
-        assert.equal(revoked.includes(owner.grantId), true);
-        await assert.rejects(
-            runtime.verifyAccessToken(betaResource, first.body.access_token!),
-            /invalid|expired/iu,
-        );
+        releaseOld();
+        assert.equal((await oldLookup)?.clientName, "Old generation");
         assert.equal(
-            await runtime.provider.RefreshToken.find(first.body.refresh_token!),
-            undefined,
+            (await oauth.provider.Client.find(cimdClientId))?.clientName,
+            "New generation",
         );
+        assert.equal(calls, 2);
+        release();
     } finally {
-        unsubscribe();
+        releaseOld();
+        await oldLookup;
     }
+});
+
+test("round3 CIMD issuer restart rejects stale 304 and wrong-client metadata before accepting a fresh document", async (t) => {
+    const directory = await tempDir(t, "round3-cimd-restart");
+    const first = cimdRuntime(directory, async () =>
+        cimdDoc(cimdMetadata("Before restart"), '"v1"'),
+    );
+    await first.warmup();
+    assert.equal((await first.provider.Client.find(cimdClientId))?.clientName, "Before restart");
+    let mode = "304";
+    let calls = 0;
+    const restarted = cimdRuntime(directory, async () => {
+        calls++;
+        if (mode === "304") return new Response(null, { status: 304, headers: { etag: '"v1"' } });
+        if (mode === "wrong-client")
+            return cimdDoc(
+                cimdMetadata("Attacker", "https://attacker.example.test/metadata.json"),
+                '"v2"',
+            );
+        return cimdDoc(cimdMetadata("After restart"), '"v3"');
+    });
+    await restarted.warmup();
+    await assert.rejects(restarted.provider.Client.find(cimdClientId), {
+        error: "invalid_client",
+        error_description: "client_id metadata document fetch failed",
+    });
+    mode = "wrong-client";
+    await assert.rejects(restarted.provider.Client.find(cimdClientId), {
+        error: "invalid_client_metadata",
+        error_description:
+            "client_id metadata document client_id does not match the expected value",
+    });
+    mode = "valid";
+    assert.equal((await restarted.provider.Client.find(cimdClientId))?.clientName, "After restart");
+    assert.equal(calls, 3);
 });

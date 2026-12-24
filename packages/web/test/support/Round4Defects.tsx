@@ -1,10 +1,8 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
-import { Audit } from "../../src/view/page/activity/audit/Page.js";
 import { approvalOperationKey } from "../../src/state/Operation.js";
-import { WebStore } from "../../src/state/Store.js";
-import { WebTestDomains, withWebDomains } from "./DomainHarness.js";
-import { auditCall, deferred, setupAudit } from "./BetaMatrixHarness.js";
+import { WebTestDomains } from "./DomainHarness.js";
+import { auditCall, deferred, renderAuditRoute, setupAudit } from "./BetaMatrixHarness.js";
 import { round4Calls } from "./Round4Harness.js";
 
 // Shared by the package regressions and the opt-in reproducer.
@@ -35,16 +33,7 @@ export function registerRound4WebDefects() {
         const domains = new WebTestDomains();
         domains.setInstances([{ name: "alpha" }]);
         domains.setToolCalls("alpha", round4Calls(45));
-        render(
-            withWebDomains(
-                domains,
-                <Audit
-                    store={new WebStore(domains.domains)}
-                    navigate={() => undefined}
-                    route={{ page: "audit", view: "timeline", scope: { kind: "all" } }}
-                />,
-            ),
-        );
+        renderAuditRoute(domains);
         fireEvent.click(screen.getByRole("button", { name: "Next page" }));
         fireEvent.click(screen.getByRole("button", { name: "Next page" }));
         act(() => domains.setToolCalls("alpha", round4Calls(5)));
@@ -61,20 +50,11 @@ export function registerRound4WebDefects() {
         const readDetail = vi
             .spyOn(domains.toolCalls, "readDetail")
             .mockImplementation(async () => [await pending.promise]);
-        render(
-            withWebDomains(
-                domains,
-                <Audit
-                    store={new WebStore(domains.domains)}
-                    navigate={() => undefined}
-                    route={{
-                        page: "audit",
-                        view: "timeline",
-                        scope: { kind: "instance", instance: "alpha" },
-                    }}
-                />,
-            ),
-        );
+        renderAuditRoute(domains, {
+            page: "audit",
+            view: "timeline",
+            scope: { kind: "instance", instance: "alpha" },
+        });
         fireEvent.click(screen.getByText("bash_run"));
         await waitFor(() => expect(readDetail).toHaveBeenCalledOnce());
         act(() =>
@@ -109,19 +89,10 @@ export function registerRound4WebDefects() {
         const decideBeta = vi.spyOn(domains.approval("beta"), "decide");
         const alphaDecision = store.decideTool("alpha", alpha.approvalId, "approve");
         await entered.promise;
-        render(
-            withWebDomains(
-                domains,
-                <Audit
-                    store={store}
-                    navigate={() => undefined}
-                    route={{
-                        page: "audit",
-                        view: "timeline",
-                        scope: { kind: "instance", instance: "beta" },
-                    }}
-                />,
-            ),
+        renderAuditRoute(
+            domains,
+            { page: "audit", view: "timeline", scope: { kind: "instance", instance: "beta" } },
+            store,
         );
         fireEvent.click(screen.getByRole("button", { name: "Approve" }));
         await act(async () => {
@@ -129,13 +100,15 @@ export function registerRound4WebDefects() {
                 within(screen.getByRole("dialog")).getByRole("button", { name: "Approve" }),
             );
         });
-        expect(decideAlpha).toHaveBeenCalledExactlyOnceWith(
-            alpha.approvalId,
-            "approve",
-            undefined,
-            expect.any(AbortSignal),
-        );
-        expect((decideAlpha.mock.calls[0]![3] as AbortSignal).aborted).toBe(false);
+        for (const spy of [decideAlpha]) {
+            expect(spy).toHaveBeenCalledExactlyOnceWith(
+                alpha.approvalId,
+                "approve",
+                undefined,
+                expect.any(AbortSignal),
+            );
+            expect((spy.mock.calls[0]![3] as AbortSignal).aborted).toBe(false);
+        }
         pending.resolve();
         await act(async () => {
             await alphaDecision;

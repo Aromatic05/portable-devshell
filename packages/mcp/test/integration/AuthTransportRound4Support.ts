@@ -3,12 +3,16 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { asInstanceName } from "@portable-devshell/shared";
+import {
+    asInstanceName,
+    type ControlMcpContextMode,
+    type JsonValue,
+    type ToolCallExecutor,
+} from "@portable-devshell/shared";
 import { createAuditRuntime } from "../../../core/src/audit/index.ts";
 import { WorkerInstanceTool } from "../../../core/src/toolcall/execution/Tool.ts";
 import { ToolCallHistory } from "../../../core/src/toolcall/execution/record/History.ts";
 import { WorkerToolCallScheduler } from "../../../core/src/toolcall/execution/Scheduler.ts";
-import type { JsonValue, ControlMcpContextMode } from "@portable-devshell/shared";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
 import { requireTcpPort } from "../../../../test/TestHttpSupport.ts";
 import { McpOAuthProtectedResource } from "../../src/oauth/Route.ts";
@@ -23,7 +27,9 @@ import { Round4MemoryHttp } from "./AuthTransportRound4MemoryHttp.ts";
 import { parseMcpHttpResponse } from "../TestMcpHttpResponse.ts";
 
 export const resourceUri = "test://round4/authenticated-resource";
+export const round5ResourceUri = "test://round5/authenticated-resource";
 export const config = { requiredScopes: ["mcp"], resourceName: "round4" };
+
 export interface RpcPayload {
     error?: { code: number; message: string; data?: { code?: string } };
     result?: {
@@ -35,14 +41,47 @@ export interface RpcPayload {
     };
 }
 
-// TCP by default, explicit memory HTTP simulation when requested. Real Express,
-// OIDC/file adapter, MCP, Context, execution scheduler and SQLite audit in both.
-// The leaf executor is supplied by each test; no actual Worker process is used.
-export async function authFixture(t: TestContext, mode: ControlMcpContextMode = "explicit") {
-    const directory = await createTestTempDirectory("round4-auth-transport");
-    const simulated = process.env.ROUND4_MCP_TRANSPORT === "memory";
+export function barrier() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+        resolve = done;
+    });
+    return { promise, resolve };
+}
+
+export async function bounded<T>(promise: Promise<T>, label = "Round4"): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            promise,
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(
+                    () => reject(new Error(`${label} causal barrier timed out`)),
+                    5_000,
+                );
+            }),
+        ]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+export async function authFixture(
+    t: TestContext,
+    mode: ControlMcpContextMode = "explicit",
+    opts: { forceTcp?: boolean; label?: "round4" | "round5" } = {},
+) {
+    const label = opts.label ?? "round4";
+    const uri = label === "round5" ? round5ResourceUri : resourceUri;
+    const authConfig = { requiredScopes: ["mcp"], resourceName: label };
+    const directory = await createTestTempDirectory(
+        label === "round5" ? "round5-native-mcp" : "round4-auth-transport",
+    );
+    const simulated = !opts.forceTcp && process.env.ROUND4_MCP_TRANSPORT === "memory";
     t.diagnostic(
-        `transport=${simulated ? "memory HTTP simulation (no TCP)" : "loopback TCP"}; Worker=simulated`,
+        opts.forceTcp
+            ? "REAL_HTTP_INTEGRATION: loopback TCP; real OAuth/Context/SQLite; injected execution leaf"
+            : `transport=${simulated ? "memory HTTP simulation (no TCP)" : "loopback TCP"}; Worker=simulated`,
     );
     const http = simulated
         ? new Round4MemoryHttp()
@@ -59,21 +98,24 @@ export async function authFixture(t: TestContext, mode: ControlMcpContextMode = 
             streamWaiters.shift()?.();
         return response;
     };
-    await http.start();
+    try {
+        await http.start();
+    } catch (error) {
+        await rm(directory, { recursive: true, force: true });
+        throw error;
+    }
     const origin = `http://127.0.0.1:${requireTcpPort(http.address)}`;
     const resource = new URL(`${origin}/demo/mcp`);
-    const oauth = new McpOAuthProtectedResource(config, origin, directory);
+    const oauth = new McpOAuthProtectedResource(authConfig, origin, directory);
     await oauth.warmup();
     const detachOAuth = oauth.attach(http);
-    // Provision fixture credentials through OIDC models sharing the real file
-    // adapter with the HTTP provider. No user auth or production state is read.
     const seed = new McpOAuthProviderRuntime({
         approvals: new McpOAuthApprovalService(directory),
-        config,
+        config: authConfig,
         publicBaseUrl: origin,
         storageDir: directory,
     });
-    const releaseSeed = seed.registerResource(resource, config);
+    const releaseSeed = seed.registerResource(resource, authConfig);
     await seed.warmup();
     const dispatches: Array<{ tool: string; input: JsonValue }> = [];
     const audit = createAuditRuntime({
@@ -91,7 +133,7 @@ export async function authFixture(t: TestContext, mode: ControlMcpContextMode = 
         toolCallScheduler: scheduler,
         toolInvoker: {
             async invoke() {
-                throw new Error("Round4 leaf executor must be registered");
+                throw new Error(`${label} leaf executor must be registered`);
             },
         },
     });
@@ -116,17 +158,17 @@ export async function authFixture(t: TestContext, mode: ControlMcpContextMode = 
                     instanceName: name,
                     contextMode,
                     instanceRoutingEnabled: true,
-                    auth: { enabled: true, provider: "oauth2", oauth2: config },
+                    auth: { enabled: true, provider: "oauth2", oauth2: authConfig },
                     context: runtime.contextTransport,
                     tools: runtime.toolCallRuntime.api,
                     toolSource: runtime.toolSource,
                     extensions: new McpExtensionRegistry([
                         {
-                            id: "round4-resource",
+                            id: `${label}-resource`,
                             resources: [
                                 {
-                                    uri: resourceUri,
-                                    name: "Round4",
+                                    uri,
+                                    name: label === "round5" ? "Round5" : "Round4",
                                     mimeType: "text/plain",
                                     read() {
                                         reads++;
@@ -169,10 +211,11 @@ export async function authFixture(t: TestContext, mode: ControlMcpContextMode = 
             body: (text ? JSON.parse(text) : {}) as Record<string, string>,
         };
     };
-    const issue = async (label: string, subject = seed.accountId) => {
-        const clientId = await seed.registerFirstPartyWebClient(`${origin}/callback-${label}`, [
-            "mcp",
-        ]);
+    const issue = async (clientLabel: string, subject = seed.accountId) => {
+        const clientId = await seed.registerFirstPartyWebClient(
+            `${origin}/callback-${clientLabel}`,
+            ["mcp"],
+        );
         const client = await seed.provider.Client.find(clientId);
         assert.ok(client);
         const grant = new seed.provider.Grant({ accountId: seed.accountId, clientId });
@@ -194,17 +237,7 @@ export async function authFixture(t: TestContext, mode: ControlMcpContextMode = 
         assert.equal(issued.status, 200, JSON.stringify(issued));
         assert.ok(issued.body.access_token);
         if (subject !== seed.accountId) {
-            // The embedded issuer has one local owner. Synthetic second-subject
-            // access records test the resource boundary, not a multi-user login.
-            const token = await seed.provider.AccessToken.find(issued.body.access_token!);
-            assert.ok(token);
-            const payload = await seed.provider.AccessToken.adapter.find(token.jti);
-            assert.ok(payload);
-            await seed.provider.AccessToken.adapter.upsert(
-                token.jti,
-                { ...payload, accountId: subject },
-                3600,
-            );
+            await mutateAccessToken(seed, issued.body.access_token!, { accountId: subject });
         }
         return {
             clientId,
@@ -230,15 +263,16 @@ export async function authFixture(t: TestContext, mode: ControlMcpContextMode = 
             },
             signal: AbortSignal.timeout(5_000),
         });
-        return {
-            status: response.status,
-            headers: response.headers,
-            payload: parseMcpHttpResponse<RpcPayload>(await response.text()),
-        };
+        const body = await response.text();
+        const payload =
+            response.status === 404 && response.headers.get("content-type")?.includes("text/html")
+                ? ({} as RpcPayload)
+                : parseMcpHttpResponse<RpcPayload>(body);
+        return { status: response.status, headers: response.headers, payload };
     };
     const connect = async (token: string) => {
         const client = new Client(
-            { name: "round4-two-client", version: "1" },
+            { name: `${label}-two-client`, version: "1" },
             { versionNegotiation: { mode: "auto" } },
         );
         t.after(() => client.close());
@@ -273,6 +307,61 @@ export async function authFixture(t: TestContext, mode: ControlMcpContextMode = 
     };
 }
 
+export async function mutateAccessToken(
+    seed: McpOAuthProviderRuntime,
+    tokenValue: string,
+    patch: Record<string, unknown>,
+) {
+    const access = await seed.provider.AccessToken.find(tokenValue);
+    assert.ok(access);
+    const original = await seed.provider.AccessToken.adapter.find(access.jti);
+    assert.ok(original);
+    await seed.provider.AccessToken.adapter.upsert(access.jti, { ...original, ...patch }, 3600);
+    return { access, original };
+}
+
+export async function installWaitTool(
+    t: TestContext,
+    execute: ToolCallExecutor,
+    opts: {
+        connectClient?: boolean;
+        forceTcp?: boolean;
+        label?: "round4" | "round5";
+        subject?: string;
+        toolName?: string;
+        workspaceName?: string;
+    } = {},
+) {
+    const toolName = opts.toolName ?? "beta_wait";
+    const f = await authFixture(t, "explicit", { forceTcp: opts.forceTcp, label: opts.label });
+    const registration = f.runtime.toolSource.register("demo", [
+        {
+            name: toolName,
+            group: opts.label === "round5" ? "round5" : "beta",
+            description: "Controlled cancellable leaf",
+            inputSchema: { type: "object", properties: {} },
+            outputSchema: { type: "object" },
+            requiredCapabilities: [],
+        },
+    ]);
+    const release = f.runtime.toolCallRuntime.hooks.registerExecute(toolName, execute);
+    t.after(() => {
+        release();
+        registration.dispose();
+    });
+    const owner = await f.issue("owner", opts.subject);
+    const client = opts.connectClient === false ? undefined : await f.connect(owner.token);
+    const ctxId = contextId(
+        (
+            await f.raw(owner.token, "tools/call", {
+                name: "environ_info",
+                arguments: { workspace: join(f.directory, opts.workspaceName ?? "work") },
+            })
+        ).payload,
+    );
+    return { ...f, owner, client, ctxId };
+}
+
 export function contextId(payload: RpcPayload): string {
     assert.equal(payload.error, undefined, JSON.stringify(payload));
     assert.equal(payload.result?.isError, false, JSON.stringify(payload));
@@ -296,6 +385,11 @@ export function extractContextIdFromResult(result: unknown): string | undefined 
         if (match?.[1] !== undefined) return match[1];
     }
     return undefined;
+}
+
+export function payloadJson(payload: RpcPayload): Record<string, JsonValue> {
+    if (payload.result?.structuredContent !== undefined) return payload.result.structuredContent;
+    return JSON.parse(payload.result?.content?.[0]?.text ?? "") as Record<string, JsonValue>;
 }
 
 export function resultText(result: unknown): string {

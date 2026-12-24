@@ -2,36 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import type { AuthExplainResult, ObjectMethodSummary } from "@portable-devshell/shared";
 
 import type { ExplorerSpaceOption } from "../model/Tree.js";
+import { ActionBtn, Banner, Datalist, Tag, useAsyncAction } from "./Primitives.js";
 
-function traceOutcome(step: string): "deny" | "pass" | "skip" {
-    const lower = step.toLowerCase();
-    if (lower.includes("deny") || lower.includes("block") || lower.includes("reject"))
-        return "deny";
-    if (lower.includes("skip")) return "skip";
-    return "pass";
-}
+const traceOutcome = (step: string) =>
+    /deny|block|reject/iu.test(step) ? "deny" : /skip/iu.test(step) ? "skip" : "pass";
 
-function compactSubjectId(subjectId: string): string {
-    if (subjectId.length <= 24) return subjectId;
-    const colon = subjectId.indexOf(":");
-    if (colon > 0 && colon < 12) {
-        const prefix = subjectId.slice(0, colon + 1);
-        const rest = subjectId.slice(colon + 1);
-        if (rest.length > 16) return `${prefix}${rest.slice(0, 8)}…${rest.slice(-6)}`;
+function compactSubjectId(id: string): string {
+    if (id.length <= 24) return id;
+    const colon = id.indexOf(":");
+    if (colon > 0 && colon < 12 && id.length - colon - 1 > 16) {
+        return `${id.slice(0, colon + 1)}${id.slice(colon + 1, colon + 9)}…${id.slice(-6)}`;
     }
-    return `${subjectId.slice(0, 12)}…${subjectId.slice(-6)}`;
+    return `${id.slice(0, 12)}…${id.slice(-6)}`;
 }
 
-export function AccessPanel({
-    activeSpace,
-    allowPathEdit = false,
-    availablePaths,
-    defaultMethod,
-    methods,
-    onExplain,
-    path,
-    spaces,
-}: {
+export function AccessPanel(p: {
     activeSpace: ExplorerSpaceOption;
     allowPathEdit?: boolean;
     availablePaths?: readonly string[];
@@ -41,50 +26,42 @@ export function AccessPanel({
     path: string;
     spaces: readonly ExplorerSpaceOption[];
 }) {
+    const allowPathEdit = p.allowPathEdit ?? false;
     const [targetPath, setTargetPath] = useState(
-        allowPathEdit ? (availablePaths?.[0] ?? path) : path,
+        allowPathEdit ? (p.availablePaths?.[0] ?? p.path) : p.path,
     );
-    const [method, setMethod] = useState(defaultMethod ?? methods[0]?.name ?? "get");
-    const [asSpace, setAsSpace] = useState(activeSpace.as ?? "");
-    const [loading, setLoading] = useState(false);
-    const [result, setResult] = useState<AuthExplainResult | undefined>(undefined);
-    const [error, setError] = useState<string | undefined>(undefined);
-    const methodsRef = useRef(methods);
-    methodsRef.current = methods;
-    const availablePathsRef = useRef(availablePaths);
-    availablePathsRef.current = availablePaths;
+    const [method, setMethod] = useState(p.defaultMethod ?? p.methods[0]?.name ?? "get");
+    const [asSpace, setAsSpace] = useState(p.activeSpace.as ?? "");
+    const [result, setResult] = useState<AuthExplainResult>();
+    const action = useAsyncAction();
+    const methodsRef = useRef(p.methods);
+    methodsRef.current = p.methods;
+    const pathsRef = useRef(p.availablePaths);
+    pathsRef.current = p.availablePaths;
 
     useEffect(() => {
-        setTargetPath(allowPathEdit ? (availablePathsRef.current?.[0] ?? path) : path);
+        setTargetPath(allowPathEdit ? (pathsRef.current?.[0] ?? p.path) : p.path);
         setMethod(
-            defaultMethod ?? (allowPathEdit ? "get" : (methodsRef.current[0]?.name ?? "get")),
+            p.defaultMethod ?? (allowPathEdit ? "get" : (methodsRef.current[0]?.name ?? "get")),
         );
-        setAsSpace(activeSpace.as ?? "");
+        setAsSpace(p.activeSpace.as ?? "");
         setResult(undefined);
-        setError(undefined);
-    }, [activeSpace.as, allowPathEdit, defaultMethod, path]);
+        action.setError(undefined);
+    }, [p.activeSpace.as, allowPathEdit, p.defaultMethod, p.path]);
 
     useEffect(() => {
-        if (!allowPathEdit) return;
-        const first = availablePaths?.[0];
-        if (!first) return;
-        setTargetPath((prev) => (prev.trim().length === 0 ? first : prev));
-    }, [allowPathEdit, availablePaths]);
+        const first = p.availablePaths?.[0];
+        if (allowPathEdit && first)
+            setTargetPath((prev) => (prev.trim().length === 0 ? first : prev));
+    }, [allowPathEdit, p.availablePaths]);
 
-    const run = async () => {
-        const effectivePath = allowPathEdit ? targetPath.trim() : path;
+    const run = () => {
+        const effectivePath = allowPathEdit ? targetPath.trim() : p.path;
         if (!effectivePath || !method.trim()) return;
-        setLoading(true);
-        setError(undefined);
-        try {
-            setResult(await onExplain(effectivePath, method.trim(), asSpace || undefined));
-        } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setLoading(false);
-        }
+        void action.run("explain", async () =>
+            setResult(await p.onExplain(effectivePath, method.trim(), asSpace || undefined)),
+        );
     };
-
     const datalistId = allowPathEdit ? "explorer-access-paths" : undefined;
 
     return (
@@ -94,13 +71,13 @@ export function AccessPanel({
                     "Test whether a space is authorized to call a method on any object path."
                 ) : (
                     <>
-                        Simulate authorization for <code className="explorer-mono">{path}</code>{" "}
+                        Simulate authorization for <code className="explorer-mono">{p.path}</code>{" "}
                         from root, instance, or context perspectives.
                     </>
                 )}
             </p>
             <div className="explorer-access-form">
-                {allowPathEdit ? (
+                {allowPathEdit && (
                     <label className="form-field">
                         <span>Target Path</span>
                         <input
@@ -110,20 +87,16 @@ export function AccessPanel({
                             type="text"
                             value={targetPath}
                         />
-                        {availablePaths && availablePaths.length > 0 ? (
-                            <datalist id={datalistId}>
-                                {availablePaths.map((p) => (
-                                    <option key={p} value={p} />
-                                ))}
-                            </datalist>
-                        ) : null}
+                        {p.availablePaths && p.availablePaths.length > 0 && datalistId && (
+                            <Datalist id={datalistId} items={p.availablePaths} />
+                        )}
                     </label>
-                ) : null}
+                )}
                 <label className="form-field">
                     <span>Method</span>
-                    {!allowPathEdit && methods.length > 0 ? (
+                    {!allowPathEdit && p.methods.length > 0 ? (
                         <select onChange={(e) => setMethod(e.target.value)} value={method}>
-                            {methods.map((m) => (
+                            {p.methods.map((m) => (
                                 <option key={m.name} value={m.name}>
                                     {m.name}
                                 </option>
@@ -141,33 +114,29 @@ export function AccessPanel({
                 <label className="form-field">
                     <span>As Space</span>
                     <select onChange={(e) => setAsSpace(e.target.value)} value={asSpace}>
-                        {spaces.map((s) => (
+                        {p.spaces.map((s) => (
                             <option key={s.id} value={s.as ?? ""}>
                                 {s.label}
                             </option>
                         ))}
                     </select>
                 </label>
-                <button
-                    className="explorer-exec-btn"
-                    disabled={loading || (allowPathEdit && !targetPath.trim()) || !method.trim()}
-                    onClick={() => void run()}
-                    type="button"
-                >
-                    {loading ? "Checking…" : "Explain"}
-                </button>
+                <ActionBtn
+                    busy={action.busy}
+                    busyLabel="Checking…"
+                    disabled={(allowPathEdit && !targetPath.trim()) || !method.trim()}
+                    label="Explain"
+                    onClick={run}
+                    variant="exec"
+                />
             </div>
-            {error ? (
-                <div className="explorer-banner deny" role="alert">
-                    {error}
-                </div>
-            ) : null}
-            {result ? (
+            {action.error && <Banner tone="deny">{action.error}</Banner>}
+            {result && (
                 <div className="explorer-explain-card">
                     <div className={`explorer-banner ${result.allowed ? "allow" : "deny"}`}>
                         <strong>{result.allowed ? "ALLOWED" : "DENIED"}</strong>
-                        <span className="explorer-tag neutral">{result.layer}</span>
-                        {result.code ? <code className="explorer-mono">{result.code}</code> : null}
+                        <Tag>{result.layer}</Tag>
+                        {result.code && <code className="explorer-mono">{result.code}</code>}
                         <p className="explorer-banner-reason">{result.reason}</p>
                     </div>
                     <table className="explorer-table">
@@ -184,7 +153,7 @@ export function AccessPanel({
                                 <td className="explorer-table-key">Actor</td>
                                 <td>
                                     {result.actor.kind}
-                                    {result.actor.subjectId ? (
+                                    {result.actor.subjectId && (
                                         <>
                                             {" "}
                                             <code
@@ -194,18 +163,18 @@ export function AccessPanel({
                                                 ({compactSubjectId(result.actor.subjectId)})
                                             </code>
                                         </>
-                                    ) : null}
+                                    )}
                                 </td>
                             </tr>
-                            {result.targetUuid ? (
+                            {result.targetUuid && (
                                 <tr>
                                     <td className="explorer-table-key">Target UUID</td>
                                     <td className="explorer-mono">{result.targetUuid}</td>
                                 </tr>
-                            ) : null}
+                            )}
                         </tbody>
                     </table>
-                    {result.trace && result.trace.length > 0 ? (
+                    {result.trace && result.trace.length > 0 && (
                         <div className="explorer-trace">
                             {result.trace.map((step, idx) => (
                                 <span
@@ -217,9 +186,9 @@ export function AccessPanel({
                                 </span>
                             ))}
                         </div>
-                    ) : null}
+                    )}
                 </div>
-            ) : null}
+            )}
         </div>
     );
 }

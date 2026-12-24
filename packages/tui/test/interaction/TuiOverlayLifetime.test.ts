@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { TuiKeyDispatcher } from "../../src/interaction/Input.ts";
-import { deferred, renderRound4Overlay, round4Tui } from "../support/Round4Harness.ts";
+import { deferred, renderTuiOverlay, round4Tui } from "../support/TuiTestHarness.ts";
 
 async function pressEscape(harness: ReturnType<typeof round4Tui>) {
     const intents = new TuiKeyDispatcher().dispatch(
@@ -25,7 +25,7 @@ test("H-T1: generic Escape must preserve an in-flight destructive confirmation",
     const accepted = harness.dispatcher.dispatch({ type: "confirm.accept" });
     await entered.promise;
     await pressEscape(harness);
-    const text = await renderRound4Overlay(harness);
+    const text = await renderTuiOverlay(harness);
     pending.resolve();
     await accepted;
     assert.match(text, /Delete alpha/u);
@@ -47,10 +47,10 @@ test("H-T2: completion of dismissed alpha future must not close a replacement be
     await pressEscape(harness);
     harness.store.setSelectedInstance("beta");
     await harness.confirm("beta");
-    assert.match(await renderRound4Overlay(harness), /Delete beta/u);
+    assert.match(await renderTuiOverlay(harness), /Delete beta/u);
     pending.resolve();
     await accepted;
-    assert.match(await renderRound4Overlay(harness), /Delete beta/u);
+    assert.match(await renderTuiOverlay(harness), /Delete beta/u);
     assert.equal(harness.top()?.kind, "confirmation");
 });
 
@@ -71,7 +71,7 @@ test("H-T3: old alpha rejection must not inject its error into a replacement bet
     await harness.confirm("beta");
     pending.reject(new Error("alpha resource locked by checkpoint 42"));
     await accepted;
-    const text = await renderRound4Overlay(harness);
+    const text = await renderTuiOverlay(harness);
     assert.match(text, /Delete beta/u);
     assert.doesNotMatch(text, /alpha resource locked/u);
 });

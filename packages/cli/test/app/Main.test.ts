@@ -12,6 +12,51 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { CONTROL_PROTOCOL_VERSION, ControlPathHome } from "@portable-devshell/shared";
 
 import { CliMain } from "../../src/app/Main.js";
+import {
+    createBuffer,
+    readySnapshot,
+    stoppedSnapshot,
+    testClients,
+} from "../support/CliTestSupport.js";
+
+function noopLifecycle() {
+    return {
+        async logs() {
+            return "";
+        },
+        async start() {
+            return { instanceCount: 0, running: true };
+        },
+        async status() {
+            return { instanceCount: 0, running: true };
+        },
+        async stop() {
+            return { instanceCount: 0, running: false };
+        },
+    };
+}
+
+function logEntry(seq: number, message: string, instanceName = "demo-local") {
+    return { at: "", instanceName, message, seq, stream: "stdout" as const };
+}
+
+function createCli(
+    client: Record<string, unknown>,
+    options: Omit<
+        ConstructorParameters<typeof CliMain>[0],
+        "createCliClients" | "stderr" | "stdout"
+    > = {},
+) {
+    const stdout = createBuffer();
+    const stderr = createBuffer();
+    const cli = new CliMain({
+        createCliClients: () => testClients(client),
+        stderr,
+        stdout,
+        ...options,
+    });
+    return { cli, stderr, stdout };
+}
 
 test("CliMain prints the application version without contacting Control", async () => {
     const stdout = createBuffer();
@@ -345,44 +390,8 @@ test("CliMain handles control lifecycle commands and exit code mapping", async (
     const failureCli = new CliMain({
         createCliClients: () =>
             testClients({
-                async callTool() {
-                    throw new Error("unused");
-                },
-                async createInstance() {
-                    throw new Error("unused");
-                },
-                async getInstanceCreateSchema() {
-                    throw new Error("unused");
-                },
                 async getSnapshot() {
-                    throw {
-                        code: "control.instanceNotFound",
-                        message: "missing",
-                    };
-                },
-                async listInstances() {
-                    return [];
-                },
-                async readLogs() {
-                    return [];
-                },
-                async readToolCalls() {
-                    return [];
-                },
-                async refreshStatus() {
-                    throw new Error("unused");
-                },
-                async startInstance() {
-                    throw new Error("unused");
-                },
-                async stopInstance() {
-                    throw new Error("unused");
-                },
-                async subscribe() {
-                    throw new Error("unused");
-                },
-                async validateInstanceCreateDraft() {
-                    throw new Error("unused");
+                    throw { code: "control.instanceNotFound", message: "missing" };
                 },
             }),
         createLifecycleManager: async () => lifecycle,
@@ -864,81 +873,30 @@ test("CliMain routes the tui command through the injected runtime", async () => 
 });
 
 test("CliMain renders structured remote errors in verbose mode", async () => {
-    const stdout = createBuffer();
-    const stderr = createBuffer();
-    const cli = new CliMain({
-        createCliClients: () =>
-            testClients({
-                async callTool() {
-                    throw new Error("unused");
-                },
-                async createInstance() {
-                    throw new Error("unused");
-                },
-                async getInstanceCreateSchema() {
-                    throw new Error("unused");
-                },
-                async getSnapshot() {
-                    throw {
-                        causeBody: {
-                            code: "core.providerFailed",
-                            message: "ssh exited",
-                            retryable: false,
-                        },
-                        code: "core.workerStartFailed",
-                        details: {
-                            commandDisplay: "ssh demo -- sh -lc pwd",
-                            exitCode: 255,
-                            operation: "start",
-                            provider: "ssh",
-                            stderrTail: "Permission denied\n",
-                        },
-                        message: "Worker start failed for instance demo-ssh.",
+    const { cli, stderr, stdout } = createCli(
+        {
+            async getSnapshot() {
+                throw {
+                    causeBody: {
+                        code: "core.providerFailed",
+                        message: "ssh exited",
                         retryable: false,
-                    };
-                },
-                async listInstances() {
-                    return [];
-                },
-                async readLogs() {
-                    return [];
-                },
-                async readToolCalls() {
-                    return [];
-                },
-                async refreshStatus() {
-                    throw new Error("unused");
-                },
-                async startInstance() {
-                    throw new Error("unused");
-                },
-                async stopInstance() {
-                    throw new Error("unused");
-                },
-                async subscribe() {
-                    throw new Error("unused");
-                },
-                async validateInstanceCreateDraft() {
-                    throw new Error("unused");
-                },
-            }),
-        createLifecycleManager: async () => ({
-            async logs() {
-                return "";
+                    },
+                    code: "core.workerStartFailed",
+                    details: {
+                        commandDisplay: "ssh demo -- sh -lc pwd",
+                        exitCode: 255,
+                        operation: "start",
+                        provider: "ssh",
+                        stderrTail: "Permission denied\n",
+                    },
+                    message: "Worker start failed for instance demo-ssh.",
+                    retryable: false,
+                };
             },
-            async start() {
-                return { instanceCount: 0, running: true };
-            },
-            async status() {
-                return { instanceCount: 0, running: true };
-            },
-            async stop() {
-                return { instanceCount: 0, running: false };
-            },
-        }),
-        stderr,
-        stdout,
-    });
+        },
+        { createLifecycleManager: async () => noopLifecycle() },
+    );
 
     assert.equal(await cli.run(["--verbose", "instance", "status", "demo-ssh"]), 1);
     assert.match(stderr.flush(), /command: ssh demo -- sh -lc pwd/u);
@@ -946,75 +904,21 @@ test("CliMain renders structured remote errors in verbose mode", async () => {
 });
 
 test("CliMain routes interactive instance.start relay output to stderr", async () => {
-    const stdout = createBuffer();
-    const stderr = createBuffer();
-    const client = {
-        async callTool() {
-            throw new Error("unused");
-        },
-        async createInstance() {
-            throw new Error("unused");
-        },
-        async getInstanceCreateSchema() {
-            throw new Error("unused");
-        },
-        async getSnapshot() {
-            throw new Error("unused");
-        },
-        async listInstances() {
-            return [];
-        },
-        async readLogs() {
-            return [];
-        },
-        async readToolCalls() {
-            return [];
-        },
-        async refreshStatus() {
-            throw new Error("unused");
-        },
-        async startInstance(_instance: string, relay?: { output: { write(chunk: string): void } }) {
-            relay?.output.write("Password: ");
-            return {
-                connectionState: "connected",
-                daemonState: "running",
-                lastSeq: 1,
-                name: "demo-ssh",
-                ready: true,
-                status: "ready",
-            };
-        },
-        async stopInstance() {
-            throw new Error("unused");
-        },
-        async subscribe() {
-            throw new Error("unused");
-        },
-        async validateInstanceCreateDraft() {
-            throw new Error("unused");
-        },
-    };
-
-    const cli = new CliMain({
-        createCliClients: () => testClients(client),
-        createLifecycleManager: async () => ({
-            async logs() {
-                return "";
+    const { cli, stderr, stdout } = createCli(
+        {
+            async startInstance(
+                _instance: string,
+                relay?: { output: { write(chunk: string): void } },
+            ) {
+                relay?.output.write("Password: ");
+                return readySnapshot("demo-ssh", 1);
             },
-            async start() {
-                return { instanceCount: 0, running: true };
-            },
-            async status() {
-                return { instanceCount: 0, running: true };
-            },
-            async stop() {
-                return { instanceCount: 0, running: false };
-            },
-        }),
-        stdin: Readable.from(["secret\n"]),
-        stderr,
-        stdout,
-    });
+        },
+        {
+            createLifecycleManager: async () => noopLifecycle(),
+            stdin: Readable.from(["secret\n"]),
+        },
+    );
 
     assert.equal(await cli.run(["instance", "start", "demo-ssh"]), 0);
     assert.equal(stderr.flush(), "Password: ");
@@ -1022,8 +926,6 @@ test("CliMain routes interactive instance.start relay output to stderr", async (
 });
 
 test("CliMain handles instance logs follow and tool call through injected client", async () => {
-    const stdout = createBuffer();
-    const stderr = createBuffer();
     const stream = {
         async nextEvent() {
             return {
@@ -1036,131 +938,43 @@ test("CliMain handles instance logs follow and tool call through injected client
         close() {},
     };
     let readCount = 0;
-    const client = {
-        async callTool() {
-            return { exitCode: 0, stderr: "", stdout: "/tmp/ws\n" };
-        },
-        async createInstance() {
-            throw new Error("unused");
-        },
-        async getInstanceCreateSchema() {
-            throw new Error("unused");
-        },
-        async getSnapshot() {
-            return {
-                lastSeq: 1,
-                snapshot: {
-                    connectionState: "connected",
-                    daemonState: "running",
-                    lastSeq: 1,
-                    name: "demo-local",
-                    ready: true,
-                    status: "ready",
-                },
-            };
-        },
-        async listInstances() {
-            return [];
-        },
-        async readLogs() {
-            readCount += 1;
-            return readCount === 1
-                ? [
-                      {
-                          at: "",
-                          instanceName: "demo-local",
-                          message: "before\n",
-                          seq: 1,
-                          stream: "stdout" as const,
-                      },
-                  ]
-                : [
-                      {
-                          at: "",
-                          instanceName: "demo-local",
-                          message: "after\n",
-                          seq: 2,
-                          stream: "stdout" as const,
-                      },
-                  ];
-        },
-        async readToolCalls() {
-            return [];
-        },
-        async refreshStatus() {
-            throw new Error("unused");
-        },
-        async startInstance() {
-            throw new Error("unused");
-        },
-        async stopInstance() {
-            throw new Error("unused");
-        },
-        async subscribe() {
-            return stream;
-        },
-        async validateInstanceCreateDraft() {
-            throw new Error("unused");
-        },
-    };
-
-    const cli = new CliMain({
-        createCliClients: () => testClients(client),
-        createLifecycleManager: async () => ({
-            async logs() {
-                return "";
+    const { cli, stderr, stdout } = createCli(
+        {
+            async callTool() {
+                return { exitCode: 0, stderr: "", stdout: "/tmp/ws\n" };
             },
-            async start() {
-                return { instanceCount: 0, running: true };
+            async getSnapshot() {
+                return { lastSeq: 1, snapshot: readySnapshot("demo-local", 1) };
             },
-            async status() {
-                return { instanceCount: 0, running: true };
+            async readLogs() {
+                readCount += 1;
+                return readCount === 1 ? [logEntry(1, "before\n")] : [logEntry(2, "after\n")];
             },
-            async stop() {
-                return { instanceCount: 0, running: false };
+            async subscribe() {
+                return stream;
             },
-        }),
-        followEventLimit: 1,
-        stderr,
-        stdout,
-    });
+        },
+        { createLifecycleManager: async () => noopLifecycle(), followEventLimit: 1 },
+    );
 
     assert.equal(await cli.run(["instance", "logs", "demo-local", "-f"]), 0);
     assert.equal(stdout.flush(), "[1] stdout before\n[2] stdout after\n");
 
-    assert.equal(
-        await cli.run([
-            "instance",
-            "call",
-            "demo-local",
-            "/tmp/ws",
-            "bash_run",
-            '{"command":"pwd","waitMs":30000}',
-        ]),
-        0,
-    );
+    const callArgs = [
+        "instance",
+        "call",
+        "demo-local",
+        "/tmp/ws",
+        "bash_run",
+        '{"command":"pwd","waitMs":30000}',
+    ];
+    assert.equal(await cli.run(callArgs), 0);
     const callOutput = stdout.flush();
     assert.match(callOutput, /tool: bash_run/u);
     assert.match(callOutput, /stdout:\n\/tmp\/ws/u);
 
-    assert.equal(
-        await cli.run([
-            "--output",
-            "json",
-            "instance",
-            "call",
-            "demo-local",
-            "/tmp/ws",
-            "bash_run",
-            '{"command":"pwd","waitMs":30000}',
-        ]),
-        0,
-    );
-    assert.deepEqual(JSON.parse(stdout.flush()), {
-        exitCode: 0,
-        stderr: "",
-        stdout: "/tmp/ws\n",
-    });
+    assert.equal(await cli.run(["--output", "json", ...callArgs]), 0);
+    assert.deepEqual(JSON.parse(stdout.flush()), { exitCode: 0, stderr: "", stdout: "/tmp/ws\n" });
 
     readCount = 0;
     assert.equal(await cli.run(["--output", "jsonl", "instance", "logs", "demo-local", "-f"]), 0);
@@ -1170,22 +984,7 @@ test("CliMain handles instance logs follow and tool call through injected client
             .trim()
             .split("\n")
             .map((line) => JSON.parse(line)),
-        [
-            {
-                at: "",
-                instanceName: "demo-local",
-                message: "before\n",
-                seq: 1,
-                stream: "stdout",
-            },
-            {
-                at: "",
-                instanceName: "demo-local",
-                message: "after\n",
-                seq: 2,
-                stream: "stdout",
-            },
-        ],
+        [logEntry(1, "before\n"), logEntry(2, "after\n")],
     );
 
     assert.equal(await cli.run(["--output", "json", "instance", "logs", "demo-local", "-f"]), 2);
@@ -1194,16 +993,11 @@ test("CliMain handles instance logs follow and tool call through injected client
 });
 
 test("CliMain follows instance logs without skipping events between initial pull and subscribe", async () => {
-    const stdout = createBuffer();
-    const stderr = createBuffer();
     const stream = {
         delivered: false,
         close() {},
         async nextEvent() {
-            if (this.delivered) {
-                throw new Error("unexpected extra event");
-            }
-
+            if (this.delivered) throw new Error("unexpected extra event");
             this.delivered = true;
             return {
                 event: "toolCall.completed",
@@ -1214,97 +1008,24 @@ test("CliMain follows instance logs without skipping events between initial pull
         },
     };
     let initialLogsRead = false;
-    const client = {
-        async callTool() {
-            throw new Error("unused");
-        },
-        async createInstance() {
-            throw new Error("unused");
-        },
-        async getInstanceCreateSchema() {
-            throw new Error("unused");
-        },
-        async getSnapshot() {
-            return {
-                lastSeq: initialLogsRead ? 2 : 1,
-                snapshot: {
-                    connectionState: "connected",
-                    daemonState: "running",
-                    lastSeq: initialLogsRead ? 2 : 1,
-                    name: "demo-local",
-                    ready: true,
-                    status: "ready",
-                },
-            };
-        },
-        async listInstances() {
-            return [];
-        },
-        async readLogs(_: string, query?: { fromSeq?: number; limit?: number }) {
-            if (query?.fromSeq === 2) {
-                return [
-                    {
-                        at: "",
-                        instanceName: "demo-local",
-                        message: "after\n",
-                        seq: 2,
-                        stream: "stdout" as const,
-                    },
-                ];
-            }
-
-            initialLogsRead = true;
-            return [
-                {
-                    at: "",
-                    instanceName: "demo-local",
-                    message: "before\n",
-                    seq: 1,
-                    stream: "stdout" as const,
-                },
-            ];
-        },
-        async readToolCalls() {
-            return [];
-        },
-        async refreshStatus() {
-            throw new Error("unused");
-        },
-        async startInstance() {
-            throw new Error("unused");
-        },
-        async stopInstance() {
-            throw new Error("unused");
-        },
-        async subscribe(_: string, fromSeq: number) {
-            assert.equal(fromSeq, 2);
-            return stream;
-        },
-        async validateInstanceCreateDraft() {
-            throw new Error("unused");
-        },
-    };
-
-    const cli = new CliMain({
-        createCliClients: () => testClients(client),
-        createLifecycleManager: async () => ({
-            async logs() {
-                return "";
+    const { cli, stderr, stdout } = createCli(
+        {
+            async getSnapshot() {
+                const seq = initialLogsRead ? 2 : 1;
+                return { lastSeq: seq, snapshot: readySnapshot("demo-local", seq) };
             },
-            async start() {
-                return { instanceCount: 0, running: true };
+            async readLogs(_: string, query?: { fromSeq?: number; limit?: number }) {
+                if (query?.fromSeq === 2) return [logEntry(2, "after\n")];
+                initialLogsRead = true;
+                return [logEntry(1, "before\n")];
             },
-            async status() {
-                return { instanceCount: 0, running: true };
+            async subscribe(_: string, fromSeq: number) {
+                assert.equal(fromSeq, 2);
+                return stream;
             },
-            async stop() {
-                return { instanceCount: 0, running: false };
-            },
-        }),
-        followEventLimit: 1,
-        stderr,
-        stdout,
-    });
+        },
+        { createLifecycleManager: async () => noopLifecycle(), followEventLimit: 1 },
+    );
 
     assert.equal(await cli.run(["instance", "logs", "demo-local", "-f"]), 0);
     assert.equal(stdout.flush(), "[1] stdout before\n[2] stdout after\n");
@@ -1312,8 +1033,6 @@ test("CliMain follows instance logs without skipping events between initial pull
 });
 
 test("CliMain recovers instance log follow when subscribe returns stream.gap", async () => {
-    const stdout = createBuffer();
-    const stderr = createBuffer();
     const stream = {
         close() {},
         async nextEvent() {
@@ -1327,124 +1046,30 @@ test("CliMain recovers instance log follow when subscribe returns stream.gap", a
     };
     let snapshotCount = 0;
     let subscribeCount = 0;
-    const client = {
-        async callTool() {
-            throw new Error("unused");
-        },
-        async createInstance() {
-            throw new Error("unused");
-        },
-        async getInstanceCreateSchema() {
-            throw new Error("unused");
-        },
-        async getSnapshot() {
-            snapshotCount += 1;
-
-            return {
-                lastSeq: snapshotCount === 1 ? 1 : 3,
-                snapshot: {
-                    connectionState: "connected",
-                    daemonState: "running",
-                    lastSeq: snapshotCount === 1 ? 1 : 3,
-                    name: "demo-local",
-                    ready: true,
-                    status: "ready",
-                },
-            };
-        },
-        async listInstances() {
-            return [];
-        },
-        async readLogs(_: string, query?: { fromSeq?: number; limit?: number }) {
-            if (query?.fromSeq === 2) {
-                return [
-                    {
-                        at: "",
-                        instanceName: "demo-local",
-                        message: "gap-a\n",
-                        seq: 2,
-                        stream: "stdout" as const,
-                    },
-                    {
-                        at: "",
-                        instanceName: "demo-local",
-                        message: "gap-b\n",
-                        seq: 3,
-                        stream: "stdout" as const,
-                    },
-                ];
-            }
-
-            if (query?.fromSeq === 4) {
-                return [
-                    {
-                        at: "",
-                        instanceName: "demo-local",
-                        message: "after\n",
-                        seq: 4,
-                        stream: "stdout" as const,
-                    },
-                ];
-            }
-
-            return [
-                {
-                    at: "",
-                    instanceName: "demo-local",
-                    message: "before\n",
-                    seq: 1,
-                    stream: "stdout" as const,
-                },
-            ];
-        },
-        async readToolCalls() {
-            return [];
-        },
-        async refreshStatus() {
-            throw new Error("unused");
-        },
-        async startInstance() {
-            throw new Error("unused");
-        },
-        async stopInstance() {
-            throw new Error("unused");
-        },
-        async subscribe(_: string, fromSeq: number) {
-            subscribeCount += 1;
-
-            if (subscribeCount === 1) {
-                assert.equal(fromSeq, 2);
-                throw { code: "stream.gap", message: "gap" };
-            }
-
-            assert.equal(fromSeq, 4);
-            return stream;
-        },
-        async validateInstanceCreateDraft() {
-            throw new Error("unused");
-        },
-    };
-
-    const cli = new CliMain({
-        createCliClients: () => testClients(client),
-        createLifecycleManager: async () => ({
-            async logs() {
-                return "";
+    const { cli, stderr, stdout } = createCli(
+        {
+            async getSnapshot() {
+                snapshotCount += 1;
+                const seq = snapshotCount === 1 ? 1 : 3;
+                return { lastSeq: seq, snapshot: readySnapshot("demo-local", seq) };
             },
-            async start() {
-                return { instanceCount: 0, running: true };
+            async readLogs(_: string, query?: { fromSeq?: number; limit?: number }) {
+                if (query?.fromSeq === 2) return [logEntry(2, "gap-a\n"), logEntry(3, "gap-b\n")];
+                if (query?.fromSeq === 4) return [logEntry(4, "after\n")];
+                return [logEntry(1, "before\n")];
             },
-            async status() {
-                return { instanceCount: 0, running: true };
+            async subscribe(_: string, fromSeq: number) {
+                subscribeCount += 1;
+                if (subscribeCount === 1) {
+                    assert.equal(fromSeq, 2);
+                    throw { code: "stream.gap", message: "gap" };
+                }
+                assert.equal(fromSeq, 4);
+                return stream;
             },
-            async stop() {
-                return { instanceCount: 0, running: false };
-            },
-        }),
-        followEventLimit: 1,
-        stderr,
-        stdout,
-    });
+        },
+        { createLifecycleManager: async () => noopLifecycle(), followEventLimit: 1 },
+    );
 
     assert.equal(await cli.run(["instance", "logs", "demo-local", "-f"]), 0);
     assert.equal(
@@ -1455,8 +1080,6 @@ test("CliMain recovers instance log follow when subscribe returns stream.gap", a
 });
 
 test("CliMain recovers watch status when subscribe returns stream.gap", async () => {
-    const stdout = createBuffer();
-    const stderr = createBuffer();
     const stream = {
         close() {},
         async nextEvent() {
@@ -1470,95 +1093,29 @@ test("CliMain recovers watch status when subscribe returns stream.gap", async ()
     };
     let snapshotCount = 0;
     let subscribeCount = 0;
-    const client = {
-        async callTool() {
-            throw new Error("unused");
-        },
-        async createInstance() {
-            throw new Error("unused");
-        },
-        async getInstanceCreateSchema() {
-            throw new Error("unused");
-        },
-        async getSnapshot() {
-            snapshotCount += 1;
-
-            return {
-                lastSeq: snapshotCount === 1 ? 1 : 3,
-                snapshot: {
-                    connectionState: snapshotCount === 1 ? "disconnected" : "connected",
-                    daemonState: snapshotCount === 1 ? "stopped" : "running",
-                    lastSeq: snapshotCount === 1 ? 1 : 3,
-                    name: "demo-local",
-                    ready: snapshotCount !== 1,
-                    status: snapshotCount === 1 ? "stopped" : "ready",
-                },
-            };
-        },
-        async listInstances() {
-            return [];
-        },
-        async readLogs() {
-            return [];
-        },
-        async readToolCalls() {
-            return [];
-        },
-        async refreshStatus() {
-            return {
-                lastSeq: 4,
-                snapshot: {
-                    connectionState: "connected",
-                    daemonState: "running",
-                    lastSeq: 4,
-                    name: "demo-local",
-                    ready: true,
-                    status: "ready",
-                },
-            };
-        },
-        async startInstance() {
-            throw new Error("unused");
-        },
-        async stopInstance() {
-            throw new Error("unused");
-        },
-        async subscribe(_: string, fromSeq: number) {
-            subscribeCount += 1;
-
-            if (subscribeCount === 1) {
-                assert.equal(fromSeq, 2);
-                throw { code: "stream.gap", message: "gap" };
-            }
-
-            assert.equal(fromSeq, 4);
-            return stream;
-        },
-        async validateInstanceCreateDraft() {
-            throw new Error("unused");
-        },
-    };
-
-    const cli = new CliMain({
-        createCliClients: () => testClients(client),
-        createLifecycleManager: async () => ({
-            async logs() {
-                return "";
+    const { cli, stderr, stdout } = createCli(
+        {
+            async getSnapshot() {
+                snapshotCount += 1;
+                return snapshotCount === 1
+                    ? { lastSeq: 1, snapshot: stoppedSnapshot("demo-local", 1) }
+                    : { lastSeq: 3, snapshot: readySnapshot("demo-local", 3) };
             },
-            async start() {
-                return { instanceCount: 0, running: true };
+            async refreshStatus() {
+                return { lastSeq: 4, snapshot: readySnapshot("demo-local", 4) };
             },
-            async status() {
-                return { instanceCount: 0, running: true };
+            async subscribe(_: string, fromSeq: number) {
+                subscribeCount += 1;
+                if (subscribeCount === 1) {
+                    assert.equal(fromSeq, 2);
+                    throw { code: "stream.gap", message: "gap" };
+                }
+                assert.equal(fromSeq, 4);
+                return stream;
             },
-            async stop() {
-                return { instanceCount: 0, running: false };
-            },
-        }),
-        followEventLimit: 1,
-        stderr,
-        stdout,
-    });
+        },
+        { createLifecycleManager: async () => noopLifecycle(), followEventLimit: 1 },
+    );
 
     assert.equal(await cli.run(["watch", "status", "demo-local"]), 0);
     assert.equal(
@@ -1571,107 +1128,50 @@ test("CliMain recovers watch status when subscribe returns stream.gap", async ()
 });
 
 test("CliMain runs interactive instance create through control rpc", async () => {
-    const stdout = createBuffer();
-    const stderr = createBuffer();
     const calls: string[] = [];
-    const client = {
-        async callTool() {
-            throw new Error("unused");
-        },
-        async createInstance(draft: Record<string, unknown>) {
-            calls.push("create");
-            assert.equal(draft.name, "demo-local");
-            assert.equal(draft.provider, "local");
-            assert.equal("workerBinaryPath" in draft, false);
-            return {
-                enabled: true,
-                mcpPath: "/demo-local/mcp",
-                name: "demo-local",
-                snapshot: {
-                    connectionState: "disconnected",
-                    daemonState: "stopped",
-                    lastSeq: 0,
-                    name: "demo-local",
-                    ready: false,
-                    status: "stopped",
-                },
-            };
-        },
-        async getInstanceCreateSchema() {
-            calls.push("schema");
-            return {
-                defaultModelExtensions: ["instance"],
-                defaultEnabled: true,
-                defaultMcpEnabled: true,
-                defaultProvider: "local",
-                defaultSecurityMode: "disabled",
-                providers: ["local", "ssh", "docker", "podman"] as const,
-            };
-        },
-        async getSnapshot() {
-            throw new Error("unused");
-        },
-        async listInstances() {
-            return [];
-        },
-        async readLogs() {
-            return [];
-        },
-        async readToolCalls() {
-            return [];
-        },
-        async refreshStatus() {
-            throw new Error("unused");
-        },
-        async startInstance() {
-            throw new Error("unused");
-        },
-        async stopInstance() {
-            throw new Error("unused");
-        },
-        async subscribe() {
-            throw new Error("unused");
-        },
-        async validateInstanceCreateDraft(draft: Record<string, unknown>) {
-            calls.push("validate");
-            assert.equal(draft.name, "demo-local");
-            return {
-                enabled: true,
-                extensions: {},
-                mcp: {
-                    auth: { mode: "none" },
+    const { cli, stderr, stdout } = createCli(
+        {
+            async createInstance(draft: Record<string, unknown>) {
+                calls.push("create");
+                assert.equal(draft.name, "demo-local");
+                assert.equal(draft.provider, "local");
+                assert.equal("workerBinaryPath" in draft, false);
+                return {
                     enabled: true,
-                    path: "/demo-local/mcp",
-                },
-                name: "demo-local",
-                provider: "local",
-                security: {
-                    mode: "disabled",
-                },
-            };
+                    mcpPath: "/demo-local/mcp",
+                    name: "demo-local",
+                    snapshot: stoppedSnapshot("demo-local", 0),
+                };
+            },
+            async getInstanceCreateSchema() {
+                calls.push("schema");
+                return {
+                    defaultModelExtensions: ["instance"],
+                    defaultEnabled: true,
+                    defaultMcpEnabled: true,
+                    defaultProvider: "local",
+                    defaultSecurityMode: "disabled",
+                    providers: ["local", "ssh", "docker", "podman"] as const,
+                };
+            },
+            async validateInstanceCreateDraft(draft: Record<string, unknown>) {
+                calls.push("validate");
+                assert.equal(draft.name, "demo-local");
+                return {
+                    enabled: true,
+                    extensions: {},
+                    mcp: { auth: { mode: "none" }, enabled: true, path: "/demo-local/mcp" },
+                    name: "demo-local",
+                    provider: "local",
+                    security: { mode: "disabled" },
+                };
+            },
         },
-    };
-
-    const cli = new CliMain({
-        createCliClients: () => testClients(client),
-        createLifecycleManager: async () => ({
-            async logs() {
-                return "";
-            },
-            async start() {
-                return { instanceCount: 0, running: true };
-            },
-            async status() {
-                return { instanceCount: 0, running: true };
-            },
-            async stop() {
-                return { instanceCount: 0, running: false };
-            },
-        }),
-        stdin: Readable.from(["demo-local\n", "\n"]),
-        stderr,
-        stdout,
-    });
+        {
+            createLifecycleManager: async () => noopLifecycle(),
+            stdin: Readable.from(["demo-local\n", "\n"]),
+        },
+    );
 
     assert.equal(await cli.run(["instance", "create"]), 0);
     assert.deepEqual(calls, ["schema", "validate", "create"]);
@@ -1684,24 +1184,6 @@ test("CliMain runs interactive instance create through control rpc", async () =>
     assert.doesNotMatch(output, /env entries:/u);
     assert.equal(stderr.flush(), "");
 });
-
-function createBuffer(): {
-    flush: () => string;
-    write: (chunk: string) => void;
-} {
-    const chunks: string[] = [];
-
-    return {
-        flush() {
-            const value = chunks.join("");
-            chunks.length = 0;
-            return value;
-        },
-        write(chunk: string) {
-            chunks.push(chunk);
-        },
-    };
-}
 
 test("CliMain resolves local lifecycle and builtin help despite an incompatible Control protocol", async () => {
     const stdout = createBuffer();
@@ -1986,112 +1468,3 @@ test("terminal is registered as a builtin command for offline help and typo sugg
     assert.equal(await onlineCli.run(["terminl"]), 2);
     assert.match(stderr.flush(), /Did you mean "terminal"\?/u);
 });
-
-function testClients(client: Record<string, unknown>) {
-    const invoke = (name: string, args: unknown[]) => {
-        const method = client[name];
-        if (typeof method !== "function") {
-            throw new Error(`Test client method ${name} is not available.`);
-        }
-        return Reflect.apply(method, client, args) as unknown;
-    };
-    return {
-        close: () => (typeof client.close === "function" ? invoke("close", []) : undefined),
-        reconnect: async () =>
-            typeof client.reconnect === "function" ? await invoke("reconnect", []) : undefined,
-        server: {
-            async hello() {
-                if (typeof client.hello === "function") {
-                    return await invoke("hello", []);
-                }
-                return {
-                    capabilities: ["request", "stream", "streamResume"],
-                    protocolVersion: CONTROL_PROTOCOL_VERSION,
-                };
-            },
-        },
-        artifact: {
-            cancelTransfer: (...args: unknown[]) => invoke("cancelTransfer", args),
-            createShare: (...args: unknown[]) => invoke("createShare", args),
-            getTransfer: (...args: unknown[]) => invoke("getTransfer", args),
-            listShares: (...args: unknown[]) => invoke("listShares", args),
-            listTransfers: (...args: unknown[]) => invoke("listTransfers", args),
-            revokeShare: (...args: unknown[]) => invoke("revokeShare", args),
-            startTransfer: (...args: unknown[]) => invoke("startTransfer", args),
-        },
-        approval: (instance: string) => ({
-            decide: (...args: unknown[]) => invoke("decideToolApproval", [instance, ...args]),
-            get: (...args: unknown[]) => invoke("getToolApproval", [instance, ...args]),
-            list: (...args: unknown[]) => invoke("listToolApprovals", [instance, ...args]),
-        }),
-        cli: {
-            command: (...args: unknown[]) => invoke("cliCommand", args),
-            commands: (...args: unknown[]) =>
-                typeof client.cliCommands === "function" ? invoke("cliCommands", args) : [],
-        },
-        config: {
-            get: (...args: unknown[]) => invoke("getConfig", args),
-            getMessagePreferences: (...args: unknown[]) => invoke("getMessagePreferences", args),
-            update: (...args: unknown[]) => invoke("updateConfig", args),
-            updateMessagePreferences: (...args: unknown[]) =>
-                invoke("updateMessagePreferences", args),
-            validate: (...args: unknown[]) => invoke("validateConfig", args),
-        },
-        context: {
-            disable: (...args: unknown[]) => invoke("contextDisable", args),
-            list: (...args: unknown[]) => invoke("contextList", args),
-            renew: (...args: unknown[]) => invoke("contextRenew", args),
-        },
-        contextMessage: {
-            listContextMessages: (...args: unknown[]) => invoke("listContextMessages", args),
-            listMessageEntries: (...args: unknown[]) => invoke("listMessageEntries", args),
-            queueContextMessage: (...args: unknown[]) => invoke("createContextMessage", args),
-        },
-        extension: {
-            disable: (...args: unknown[]) => invoke("extensionDisable", args),
-            enable: (...args: unknown[]) => invoke("extensionEnable", args),
-            get: (...args: unknown[]) => invoke("extensionGet", args),
-            install: (...args: unknown[]) => invoke("extensionInstall", args),
-            list: (...args: unknown[]) => invoke("extensionList", args),
-            reload: (...args: unknown[]) => invoke("extensionReload", args),
-            remove: (...args: unknown[]) => invoke("extensionRemove", args),
-        },
-        instance: {
-            create: (...args: unknown[]) => invoke("createInstance", args),
-            createSchema: (...args: unknown[]) => invoke("getInstanceCreateSchema", args),
-            delete: (...args: unknown[]) => invoke("deleteInstance", args),
-            disable: (...args: unknown[]) => invoke("disableInstance", args),
-            enable: (...args: unknown[]) => invoke("enableInstance", args),
-            list: (...args: unknown[]) => invoke("listInstances", args),
-            validateCreate: (...args: unknown[]) => invoke("validateInstanceCreateDraft", args),
-        },
-        mcp: {
-            decideApproval: (...args: unknown[]) => invoke("decideMcpApproval", args),
-            listApprovals: (...args: unknown[]) => invoke("listMcpApprovals", args),
-            status: (...args: unknown[]) => invoke("mcpStatus", args),
-        },
-        overview: {
-            get: (...args: unknown[]) => invoke("overview", args),
-        },
-        reverse: {
-            createCode: (...args: unknown[]) => invoke("createReverseDeviceCode", args),
-            revokeToken: (...args: unknown[]) => invoke("revokeReverseDeviceToken", args),
-            rotateToken: (...args: unknown[]) => invoke("rotateReverseDeviceToken", args),
-        },
-        runtime: (instance: string) => ({
-            refresh: (...args: unknown[]) => invoke("refreshStatus", [instance, ...args]),
-            snapshot: (...args: unknown[]) => invoke("getSnapshot", [instance, ...args]),
-            start: (...args: unknown[]) => invoke("startInstance", [instance, ...args]),
-            stop: (...args: unknown[]) => invoke("stopInstance", [instance, ...args]),
-            readLogs: (...args: unknown[]) => invoke("readLogs", [instance, ...args]),
-            subscribe: (...args: unknown[]) => invoke("subscribe", [instance, ...args]),
-        }),
-        web: {
-            applications: (...args: unknown[]) => invoke("webApplications", args),
-        },
-        tool: (instance: string) => ({
-            call: (...args: unknown[]) => invoke("callTool", [instance, ...args]),
-            listCalls: (...args: unknown[]) => invoke("listToolCalls", [instance, ...args]),
-        }),
-    } as never;
-}

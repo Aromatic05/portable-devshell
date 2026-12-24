@@ -2,64 +2,17 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import test from "node:test";
 import { throwIfToolCallAborted } from "../../../core/src/toolcall/execution/Error.ts";
-import type { ToolCallExecutor } from "@portable-devshell/shared";
-import { authFixture, contextId, resourceUri, resourceText } from "./AuthTransportRound4Support.ts";
-
-function barrier() {
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => {
-        resolve = done;
-    });
-    return { promise, resolve };
-}
-function bounded<T>(promise: Promise<T>): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("Round4 causal barrier timed out")), 5_000);
-        promise.then(
-            (value) => {
-                clearTimeout(timer);
-                resolve(value);
-            },
-            (error) => {
-                clearTimeout(timer);
-                reject(error);
-            },
-        );
-    });
-}
-async function install(t: Parameters<typeof authFixture>[0], execute: ToolCallExecutor) {
-    const f = await authFixture(t);
-    const registration = f.runtime.toolSource.register("demo", [
-        {
-            name: "beta_wait",
-            group: "beta",
-            description: "Round4 cancellable leaf",
-            inputSchema: { type: "object", properties: {} },
-            outputSchema: { type: "object" },
-            requiredCapabilities: [],
-        },
-    ]);
-    const release = f.runtime.toolCallRuntime.hooks.registerExecute("beta_wait", execute);
-    t.after(() => {
-        release();
-        registration.dispose();
-    });
-    const owner = await f.issue("owner");
-    const client = await f.connect(owner.token);
-    const ctxId = contextId(
-        (
-            await f.raw(owner.token, "tools/call", {
-                name: "environ_info",
-                arguments: { workspace: join(f.directory, "work") },
-            })
-        ).payload,
-    );
-    return { ...f, owner, client, ctxId };
-}
+import {
+    barrier,
+    bounded,
+    installWaitTool,
+    resourceText,
+    resourceUri,
+} from "./AuthTransportRound4Support.ts";
 
 test("round4 missing explicit Context fails before the execution target even with valid session metadata", async (t) => {
     let executions = 0;
-    const f = await install(t, () => {
+    const f = await installWaitTool(t, () => {
         executions++;
         return { ok: true };
     });
@@ -72,7 +25,7 @@ test("round4 missing explicit Context fails before the execution target even wit
     assert.equal(response.payload.error?.data?.code, "mcp.contextInvalid");
     assert.equal(f.dispatches.length, before);
     assert.equal(executions, 0);
-    const own = await f.client.callTool({ name: "beta_wait", arguments: { ctxId: f.ctxId } });
+    const own = await f.client!.callTool({ name: "beta_wait", arguments: { ctxId: f.ctxId } });
     assert.equal(own.isError, false);
     assert.equal(executions, 1);
 });
@@ -81,7 +34,7 @@ test("round4 Context disabled during review is reauthorized before execution and
     let executions = 0;
     const entered = barrier();
     const proceed = barrier();
-    const f = await install(t, () => {
+    const f = await installWaitTool(t, () => {
         executions++;
         return { ok: true };
     });
@@ -117,7 +70,7 @@ test("round4 Context disabled during review is reauthorized before execution and
 
 test("round4 inbound ctxId rewrite cannot cross principal authority at invocation", async (t) => {
     let executions = 0;
-    const f = await install(t, () => {
+    const f = await installWaitTool(t, () => {
         executions++;
         return { ok: true };
     });
@@ -158,7 +111,7 @@ test("round4 mid-stream client abort with the execution cancellation contract re
     const aborted = barrier();
     const settled = barrier();
     const releaseLeaf = barrier();
-    const f = await install(t, async (_id, _input, _value, signal) => {
+    const f = await installWaitTool(t, async (_id, _input, _value, signal) => {
         assert.ok(signal);
         signal.addEventListener("abort", () => aborted.resolve(), { once: true });
         entered.resolve();
@@ -171,15 +124,13 @@ test("round4 mid-stream client abort with the execution cancellation contract re
     const peerClient = await f.connect(peer.token);
     const streaming = f.nextStream();
     const controller = new AbortController();
-    const pending = f.client.callTool(
+    const pending = f.client!.callTool(
         { name: "beta_wait", arguments: { ctxId: f.ctxId } },
         { signal: controller.signal },
     );
     const failure = assert.rejects(pending);
     await bounded(entered.promise);
     await bounded(streaming);
-    // The request has reached the product target; headers/SSE are produced by
-    // the actual Node adapter. Cancellation is client-owned, never forced drain.
     controller.abort(new Error("round4 remote caller cancelled"));
     await failure;
     try {
@@ -202,14 +153,14 @@ test("round4 mid-stream client abort with the execution cancellation contract re
 test("round4 revocation blocks subsequent admission while already admitted work completes normally", async (t) => {
     const entered = barrier();
     const proceed = barrier();
-    const f = await install(t, async (_id, _input, _value, signal) => {
+    const f = await installWaitTool(t, async (_id, _input, _value, signal) => {
         entered.resolve();
         await proceed.promise;
         assert.equal(signal?.aborted, false);
         return { completed: true };
     });
     t.after(proceed.resolve);
-    const pending = f.client.callTool({ name: "beta_wait", arguments: { ctxId: f.ctxId } });
+    const pending = f.client!.callTool({ name: "beta_wait", arguments: { ctxId: f.ctxId } });
     await bounded(entered.promise);
     assert.equal(
         (await f.form("/revoke", { token: f.owner.token, client_id: f.owner.clientId })).status,

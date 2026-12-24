@@ -1,70 +1,36 @@
 import assert from "node:assert/strict";
 import { Agent, request } from "node:http";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import type { ToolCallExecutor } from "@portable-devshell/shared";
 import { throwIfToolCallAborted } from "../../../core/src/toolcall/execution/Error.ts";
 import {
     authFixture,
+    barrier,
+    bounded,
     contextId,
+    installWaitTool,
+    mutateAccessToken,
     payloadJson,
-    resourceUri,
+    round5ResourceUri as resourceUri,
     type RpcPayload,
-} from "./Round5NativeHttpFixture.ts";
+} from "./AuthTransportRound4Support.ts";
 import { modernRequestInit, modernRpcHeaders, modernRpcRequest } from "./ModernProtocol.ts";
 import { parseMcpHttpResponse } from "../TestMcpHttpResponse.ts";
 
-function barrier() {
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => {
-        resolve = done;
+const r5Fixture = (t: TestContext) =>
+    authFixture(t, "explicit", { forceTcp: true, label: "round5" });
+const r5Bounded = <T>(p: Promise<T>) => bounded(p, "Round5");
+const install = (t: TestContext, execute: ToolCallExecutor) =>
+    installWaitTool(t, execute, {
+        connectClient: false,
+        forceTcp: true,
+        label: "round5",
+        subject: "round5-owner",
+        toolName: "round5_wait",
+        workspaceName: "owner",
     });
-    return { promise, resolve };
-}
-async function bounded<T>(promise: Promise<T>): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-        return await Promise.race([
-            promise,
-            new Promise<never>((_, reject) => {
-                timer = setTimeout(
-                    () => reject(new Error("Round5 causal barrier timed out")),
-                    5_000,
-                );
-            }),
-        ]);
-    } finally {
-        clearTimeout(timer);
-    }
-}
-async function install(t: Parameters<typeof authFixture>[0], execute: ToolCallExecutor) {
-    const f = await authFixture(t);
-    const registration = f.runtime.toolSource.register("demo", [
-        {
-            name: "round5_wait",
-            group: "round5",
-            description: "Controlled native HTTP execution leaf",
-            inputSchema: { type: "object", properties: {} },
-            outputSchema: { type: "object" },
-            requiredCapabilities: [],
-        },
-    ]);
-    const release = f.runtime.toolCallRuntime.hooks.registerExecute("round5_wait", execute);
-    t.after(() => {
-        release();
-        registration.dispose();
-    });
-    const owner = await f.issue("owner", "round5-owner");
-    const ctxId = contextId(
-        (
-            await f.raw(owner.token, "tools/call", {
-                name: "environ_info",
-                arguments: { workspace: join(f.directory, "owner") },
-            })
-        ).payload,
-    );
-    return { ...f, owner, ctxId };
-}
+
 function stream(
     f: Awaited<ReturnType<typeof install>>,
     token: string,
@@ -98,15 +64,15 @@ test("round5 REAL_HTTP_INTEGRATION quiet SSE heartbeats are request scoped besid
     });
     t.after(proceed.resolve);
     const pending = stream(f, f.owner.token, f.ctxId, AbortSignal.timeout(8_000));
-    await bounded(entered.promise);
-    const response = await bounded(pending);
+    await r5Bounded(entered.promise);
+    const response = await r5Bounded(pending);
     assert.equal(response.status, 200);
     assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream\b/u);
     assert.equal(response.headers.get("mcp-session-id"), null);
     assert.ok(response.body);
     const reader = response.body.getReader();
     for (let index = 0; index < 2; index++) {
-        const frame = await bounded(reader.read());
+        const frame = await r5Bounded(reader.read());
         assert.equal(frame.done, false);
         assert.match(new TextDecoder().decode(frame.value), /^:/u);
     }
@@ -118,7 +84,7 @@ test("round5 REAL_HTTP_INTEGRATION quiet SSE heartbeats are request scoped besid
     proceed.resolve();
     let text = "";
     for (;;) {
-        const chunk = await bounded(reader.read());
+        const chunk = await r5Bounded(reader.read());
         if (chunk.done) break;
         text += new TextDecoder().decode(chunk.value);
     }
@@ -147,7 +113,7 @@ test("round5 real HTTP overlapping RPC IDs do not authorize a peer Context toolc
         ).payload,
     );
     const pending = stream(f, f.owner.token, f.ctxId, AbortSignal.timeout(8_000));
-    await bounded(entered.promise);
+    await r5Bounded(entered.promise);
     const stolen = await stream(f, peer.token, f.ctxId, AbortSignal.timeout(5_000));
     const text = await stolen.text();
     assert.equal(parseMcpHttpResponse<RpcPayload>(text).error?.data?.code, "mcp.contextInvalid");
@@ -174,23 +140,15 @@ for (const [label, patch] of [
     ["exact-second expiry", { exp: 0 }],
 ] as const) {
     test(`round5 real HTTP rejects ${label} before resource or Context dispatch`, async (t) => {
-        const f = await authFixture(t);
+        const f = await r5Fixture(t);
         const owner = await f.issue("owner");
         assert.equal(
             (await f.raw(owner.token, "resources/read", { uri: resourceUri })).status,
             200,
         );
-        const access = await f.seed.provider.AccessToken.find(owner.token);
-        assert.ok(access);
-        const original = await f.seed.provider.AccessToken.adapter.find(access.jti);
-        assert.ok(original);
         const mutation =
             label === "exact-second expiry" ? { exp: Math.floor(Date.now() / 1000) } : patch;
-        await f.seed.provider.AccessToken.adapter.upsert(
-            access.jti,
-            { ...original, ...mutation },
-            3600,
-        );
+        const { access } = await mutateAccessToken(f.seed, owner.token, mutation);
         assert.ok(await f.seed.provider.AccessToken.adapter.find(access.jti));
         const denied = await f.raw(owner.token, "resources/read", { uri: resourceUri });
         assert.equal(denied.status, 401);
@@ -217,7 +175,7 @@ for (const [label, header, value] of [
     ["unsupported protocol", "mcp-protocol-version", "1900-01-01"],
 ] as const) {
     test(`round5 real HTTP ${label} rejects before resource execution and drains`, async (t) => {
-        const f = await authFixture(t);
+        const f = await r5Fixture(t);
         const owner = await f.issue("owner");
         const init = modernRequestInit(
             "resources/read",
@@ -241,12 +199,12 @@ for (const [label, header, value] of [
 
 for (const framing of ["malformed-json", "declared-oversize", "chunked-oversize"] as const) {
     test(`round5 real HTTP ${framing} fails at body stage and releases drain accounting`, async (t) => {
-        const f = await authFixture(t);
+        const f = await r5Fixture(t);
         const owner = await f.issue("owner");
         const agent = new Agent({ keepAlive: true, maxSockets: 1 });
         t.after(() => agent.destroy());
         const body = framing === "malformed-json" ? "{broken" : " ".repeat(16 * 1024 * 1024 + 1);
-        const response = await bounded(
+        const response = await r5Bounded(
             new Promise<{ status: number; body: string }>((resolve, reject) => {
                 const req = request(
                     f.resource,
@@ -310,20 +268,20 @@ test("round5 real HTTP interrupted SSE aborts its producer and records cancellat
     t.after(proceed.resolve);
     const controller = new AbortController();
     const pending = stream(f, f.owner.token, f.ctxId, controller.signal);
-    await bounded(entered.promise);
-    const response = await bounded(pending);
+    await r5Bounded(entered.promise);
+    const response = await r5Bounded(pending);
     assert.ok(response.body);
     const reader = response.body.getReader();
-    assert.equal((await bounded(reader.read())).done, false);
+    assert.equal((await r5Bounded(reader.read())).done, false);
     const interrupted = assert.rejects(reader.read(), /abort/iu);
     controller.abort();
     await interrupted;
     try {
-        await bounded(aborted.promise);
+        await r5Bounded(aborted.promise);
     } finally {
         proceed.resolve();
     }
-    await bounded(settled.promise);
+    await r5Bounded(settled.promise);
     await f.protocol.drain({ timeoutMs: 1_000 });
     const peer = await f.issue("peer", "round5-peer");
     assert.equal((await f.raw(peer.token, "resources/read", { uri: resourceUri })).status, 200);
@@ -345,17 +303,9 @@ test("round5 real HTTP bearer expiry denies new work without cancelling an admit
     });
     t.after(proceed.resolve);
     const pending = stream(f, f.owner.token, f.ctxId, AbortSignal.timeout(8_000));
-    await bounded(entered.promise);
-    const response = await bounded(pending);
-    const access = await f.seed.provider.AccessToken.find(f.owner.token);
-    assert.ok(access);
-    const original = await f.seed.provider.AccessToken.adapter.find(access.jti);
-    assert.ok(original);
-    await f.seed.provider.AccessToken.adapter.upsert(
-        access.jti,
-        { ...original, exp: Math.floor(Date.now() / 1000) },
-        3600,
-    );
+    await r5Bounded(entered.promise);
+    const response = await r5Bounded(pending);
+    await mutateAccessToken(f.seed, f.owner.token, { exp: Math.floor(Date.now() / 1000) });
     assert.equal(
         (
             await f.raw(f.owner.token, "tools/call", {
@@ -388,8 +338,8 @@ test("round5 real HTTP route restart preserves an old SSE response and restores 
     });
     t.after(proceed.resolve);
     const pending = stream(f, f.owner.token, f.ctxId, AbortSignal.timeout(8_000));
-    await bounded(entered.promise);
-    const response = await bounded(pending);
+    await r5Bounded(entered.promise);
+    const response = await r5Bounded(pending);
     try {
         f.protocol.stop();
         assert.equal((await f.raw(f.owner.token, "resources/list")).status, 404);
@@ -407,8 +357,6 @@ test("round5 real HTTP route restart preserves an old SSE response and restores 
         );
         await f.protocol.drain({ timeoutMs: 1_000 });
     } finally {
-        // Release the active response before the fixture's drain/HTTP stop.
-        // Node test cleanup hook ordering is not a valid synchronization barrier.
         proceed.resolve();
     }
 });

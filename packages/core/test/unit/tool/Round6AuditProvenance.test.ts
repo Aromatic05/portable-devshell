@@ -2,19 +2,115 @@ import assert from "node:assert/strict";
 import { appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { createRemoteError, runtimeErrorCodes } from "@portable-devshell/shared";
+import { createAuditRuntime } from "../../../src/audit/index.ts";
 import { barrier, round4Target } from "./Round4Harness.ts";
 import { approvalRequested, durableCalls } from "./Round6AuditFixture.ts";
 
 const options = { timeout: 10_000 };
 
+async function openTarget(t: TestContext) {
+    const h = await round4Target();
+    t.after(() => h.close());
+    return h;
+}
+
+function installTrigger(t: TestContext, databasePath: string, sql: string) {
+    const db = new DatabaseSync(databasePath);
+    t.after(() => db.close());
+    db.exec(sql);
+    return db;
+}
+
+test("round4: adapted Unicode terminal output survives a fresh SQLite runtime with exact Context projection", async (t) => {
+    const h = await openTarget(t);
+    const output = { text: "中文\u0000😀".repeat(20_000), nested: { completed: true } };
+    h.runtime.hooks.registerExecute("local_effect", async () => ({ private: "unadapted" }));
+    assert.deepEqual(
+        await h.runtime.api.call(
+            "round4",
+            "local_effect",
+            { token: "owned-input" },
+            {
+                source: "mcp",
+                ctxId: "durable-context",
+                requestId: "durable-request",
+                workspace: h.directory,
+            },
+            undefined,
+            async () => output,
+        ),
+        output,
+    );
+    const [record] = await h.history.read();
+    assert.ok(record);
+    await h.audit.close();
+    const reopened = createAuditRuntime({
+        instanceName: h.instanceName,
+        filePath: h.databasePath,
+        eventBufferSize: 100,
+    });
+    t.after(() => reopened.close());
+    assert.deepEqual(reopened.api.toolCalls.readQuery({ callIds: [record.callId] }), [record]);
+    assert.deepEqual(record.output, output);
+    assert.equal(record.ctxId, "durable-context");
+    assert.equal(record.requestId, "durable-request");
+    assert.deepEqual(reopened.api.toolCalls.readQuery({ ctxId: "foreign-context" }), []);
+    const [projected] = reopened.api.toolCalls.readQuery({
+        includeInput: false,
+        includeOutput: false,
+    });
+    assert.equal(projected?.output, undefined);
+    assert.equal(projected?.input, undefined);
+    assert.equal(projected?.callId, record.callId);
+});
+
+test("round4: SQLite terminal insert failure preserves execution result and leaves scheduler reusable", async (t) => {
+    const h = await openTarget(t);
+    h.audit.api.toolCalls.readQuery();
+    const fault = installTrigger(
+        t,
+        h.databasePath,
+        `CREATE TRIGGER round4_fail_terminal BEFORE INSERT ON audit_records
+        WHEN NEW.collection = 'toolCalls' BEGIN SELECT RAISE(ABORT, 'round4 disk write rejected'); END`,
+    );
+    const warnings = t.mock.method(console, "warn", () => {});
+    let executions = 0;
+    h.runtime.hooks.registerExecute("local_effect", async () => ({ execution: ++executions }));
+    assert.deepEqual(
+        await h.runtime.api.call(
+            "round4",
+            "local_effect",
+            {},
+            { source: "cli", ctxId: "fault-context" },
+        ),
+        { execution: 1 },
+    );
+    assert.equal(h.history.hasActiveForContext("fault-context"), false);
+    assert.equal(warnings.mock.callCount(), 1);
+    assert.match(String(warnings.mock.calls[0]?.arguments[1]), /round4 disk write rejected/);
+    fault.exec("DROP TRIGGER round4_fail_terminal");
+    assert.deepEqual(
+        await h.runtime.api.call(
+            "round4",
+            "local_effect",
+            {},
+            { source: "cli", ctxId: "healthy-context" },
+        ),
+        { execution: 2 },
+    );
+    const [record] = await h.history.read({ ctxId: "healthy-context" });
+    assert.equal(record?.status, "completed");
+    assert.deepEqual(record?.output, { execution: 2 });
+    assert.equal(executions, 2);
+});
+
 test(
     "round6: progress rewrite failure after commit cannot expose raw terminal output or repeat execution",
     options,
     async (t) => {
-        const h = await round4Target();
-        t.after(() => h.close());
+        const h = await openTarget(t);
         const path = join(h.directory, "progress-effect");
         const progress: unknown[] = [];
         h.runtime.hooks.registerExecute(
@@ -80,14 +176,15 @@ test(
     "round6: SQLite completion-event rejection preserves the committed terminal row and later failure accounting",
     options,
     async (t) => {
-        const h = await round4Target();
-        t.after(() => h.close());
+        const h = await openTarget(t);
         h.audit.api.toolCalls.readQuery();
-        const database = new DatabaseSync(h.databasePath);
-        t.after(() => database.close());
-        database.exec(`CREATE TRIGGER round6_terminal_event BEFORE INSERT ON audit_records
-        WHEN NEW.collection = 'events' AND json_extract(NEW.payload, '$.type') = 'toolCall.completed'
-        BEGIN SELECT RAISE(ABORT, 'round6 completion event unavailable'); END`);
+        const database = installTrigger(
+            t,
+            h.databasePath,
+            `CREATE TRIGGER round6_terminal_event BEFORE INSERT ON audit_records
+            WHEN NEW.collection = 'events' AND json_extract(NEW.payload, '$.type') = 'toolCall.completed'
+            BEGIN SELECT RAISE(ABORT, 'round6 completion event unavailable'); END`,
+        );
         const warnings = t.mock.method(console, "warn", () => {});
         const path = join(h.directory, "event-fault-effect");
         h.runtime.hooks.registerExecute("local_effect", async () => {
@@ -139,28 +236,27 @@ for (const winner of ["approve", "deny"] as const) {
         `round6: competing Approval ${winner} first has one durable winner and matching pipeline effect`,
         options,
         async (t) => {
-            const h = await round4Target();
-            t.after(() => h.close());
+            const h = await openTarget(t);
             const path = join(h.directory, "decision-effect");
-            // Create the file before the call so denial can assert exact absence of effects.
             await appendFile(path, "");
             h.runtime.hooks.registerExecute("local_effect", async () => {
                 await appendFile(path, "once\n");
                 return { approved: true };
             });
             const requested = approvalRequested(h);
-            const call = h.runtime.api.call(
-                "round4",
-                "local_effect",
-                { account: "round6" },
-                {
-                    source: "web",
-                    ctxId: "decision-context",
-                    requestId: "decision-request",
-                    workspace: h.directory,
-                },
-            );
-            const outcome = Promise.allSettled([call]);
+            const outcome = Promise.allSettled([
+                h.runtime.api.call(
+                    "round4",
+                    "local_effect",
+                    { account: "round6" },
+                    {
+                        source: "web",
+                        ctxId: "decision-context",
+                        requestId: "decision-request",
+                        workspace: h.directory,
+                    },
+                ),
+            ]);
             const id = await requested;
             const decisions = await Promise.allSettled([
                 h.approval.decideApproval(id, {
@@ -175,11 +271,12 @@ for (const winner of ["approve", "deny"] as const) {
                 }),
             ]);
             assert.equal(decisions[0]!.status, "fulfilled");
-            assert.equal(decisions[1]!.status, "rejected");
             assert.ok(decisions[1]!.status === "rejected");
             assert.equal(decisions[1]!.reason.code, runtimeErrorCodes.approvalAlreadyDecided);
-            const [result] = await outcome;
-            assert.equal(result!.status, winner === "approve" ? "fulfilled" : "rejected");
+            assert.equal(
+                (await outcome)[0]!.status,
+                winner === "approve" ? "fulfilled" : "rejected",
+            );
             const approval = await h.approval.getApproval(id);
             assert.equal(approval.status, winner === "approve" ? "approved" : "denied");
             assert.equal(approval.decision?.reason, "first");
@@ -193,7 +290,7 @@ for (const winner of ["approve", "deny"] as const) {
             assert.equal(record.status, winner === "approve" ? "completed" : "denied");
             assert.equal(await readFile(path, "utf8"), winner === "approve" ? "once\n" : "");
             assert.equal(
-                h.events.filter((event) => event.type === `approval.${approval.status}`).length,
+                h.events.filter((e) => e.type === `approval.${approval.status}`).length,
                 1,
             );
             assert.deepEqual(await h.approval.listPendingApprovals(), []);
@@ -237,14 +334,16 @@ test(
             return {};
         });
         const controller = new AbortController();
-        const call = h.runtime.api.call(
-            "round4",
-            "local_effect",
-            {},
-            { source: "cli", ctxId: "approved-abort" },
-            controller.signal,
+        const rejected = assert.rejects(
+            h.runtime.api.call(
+                "round4",
+                "local_effect",
+                {},
+                { source: "cli", ctxId: "approved-abort" },
+                controller.signal,
+            ),
+            { code: runtimeErrorCodes.toolCallCancelled },
         );
-        const rejected = assert.rejects(call, { code: runtimeErrorCodes.toolCallCancelled });
         const id = await requested;
         await h.approval.decideApproval(id, { decision: "approve", decidedBy: "cli" });
         await rewriting.promise;
@@ -283,14 +382,10 @@ test(
             await release.promise;
             return { id };
         });
-        const context = {
-            source: "cli" as const,
-            ctxId: "same-context",
-            requestId: "same-request",
-        };
+        const ctx = { source: "cli" as const, ctxId: "same-context", requestId: "same-request" };
         const calls = [
-            h.runtime.api.call("round4", "local_effect", { n: 1 }, context),
-            h.runtime.api.call("round4", "local_effect", { n: 2 }, context),
+            h.runtime.api.call("round4", "local_effect", { n: 1 }, ctx),
+            h.runtime.api.call("round4", "local_effect", { n: 2 }, ctx),
         ];
         await entered.promise;
         const active = await h.history.read({ ctxId: "same-context" });
@@ -305,9 +400,7 @@ test(
         for (const record of records) {
             assert.equal(record.status, "completed");
             assert.equal(record.requestId, "same-request");
-            assert.ok(
-                results.some((result) => JSON.stringify(result) === JSON.stringify(record.output)),
-            );
+            assert.ok(results.some((r) => JSON.stringify(r) === JSON.stringify(record.output)));
         }
         assert.equal(h.history.hasActiveForContext("same-context"), false);
     },
@@ -317,8 +410,7 @@ test(
     "round6: invocation preparation failure records original input without executing and next call can commit",
     options,
     async (t) => {
-        const h = await round4Target();
-        t.after(() => h.close());
+        const h = await openTarget(t);
         const path = join(h.directory, "preparation-effect");
         await appendFile(path, "");
         h.runtime.hooks.registerExecute("local_effect", async (_id, input) => {
@@ -330,11 +422,7 @@ test(
                 "round4",
                 "local_effect",
                 { original: true },
-                {
-                    source: "mcp",
-                    ctxId: "preparation-context",
-                    requestId: "preparation-request",
-                },
+                { source: "mcp", ctxId: "preparation-context", requestId: "preparation-request" },
                 undefined,
                 undefined,
                 async () => {

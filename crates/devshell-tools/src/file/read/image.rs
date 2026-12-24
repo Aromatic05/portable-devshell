@@ -1,11 +1,19 @@
 use std::fs::File;
-use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
+#[cfg(feature = "multimodal")]
+use std::io::{BufRead, BufReader, Cursor};
+use std::io::{Read, Seek, SeekFrom};
 
+#[cfg(feature = "multimodal")]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+#[cfg(feature = "multimodal")]
 use image::codecs::jpeg::JpegEncoder;
+#[cfg(feature = "multimodal")]
 use image::codecs::png::PngEncoder;
+#[cfg(feature = "multimodal")]
 use image::imageops::FilterType;
+#[cfg(feature = "multimodal")]
 use image::metadata::Orientation;
+#[cfg(feature = "multimodal")]
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, RgbImage};
 
 use crate::ToolError;
@@ -36,6 +44,7 @@ impl RasterImageFormat {
         }
     }
 
+    #[cfg(feature = "multimodal")]
     fn image_format(self) -> ImageFormat {
         match self {
             Self::Png => ImageFormat::Png,
@@ -48,9 +57,11 @@ impl RasterImageFormat {
 
 #[derive(Clone, Debug)]
 pub struct ImageProbe {
+    #[cfg(feature = "multimodal")]
     pub format: RasterImageFormat,
     pub width: u32,
     pub height: u32,
+    #[cfg(feature = "multimodal")]
     pub orientation: Orientation,
 }
 
@@ -76,34 +87,42 @@ pub struct BatchImageBudget {
 
 impl BatchImageBudget {
     pub fn reserve(&mut self, bytes: usize) -> Result<(), ToolError> {
-        if self.count >= MAX_BATCH_IMAGES {
-            return Err(ToolError::new(
-                "file.imageBatchLimitExceeded",
-                format!(
-                    "file_read batch exceeds the maximum of {MAX_BATCH_IMAGES} images per call; split image reads into smaller batches"
-                ),
-            )
-            .with_details(serde_json::json!({
-                "maxImages": MAX_BATCH_IMAGES,
-                "currentImages": self.count,
-            })));
+        #[cfg(not(feature = "multimodal"))]
+        {
+            let _ = bytes;
+            return Err(multimodal_disabled());
         }
-        if self.total_bytes.saturating_add(bytes) > MAX_BATCH_IMAGE_BYTES {
-            return Err(ToolError::new(
-                "file.imageBatchLimitExceeded",
-                format!(
-                    "file_read batch exceeds the {MAX_BATCH_IMAGE_BYTES}-byte total image payload limit; split image reads into smaller batches"
-                ),
-            )
-            .with_details(serde_json::json!({
-                "maxBytes": MAX_BATCH_IMAGE_BYTES,
-                "currentBytes": self.total_bytes,
-                "nextImageBytes": bytes,
-            })));
+        #[cfg(feature = "multimodal")]
+        {
+            if self.count >= MAX_BATCH_IMAGES {
+                return Err(ToolError::new(
+                    "file.imageBatchLimitExceeded",
+                    format!(
+                        "file_read batch exceeds the maximum of {MAX_BATCH_IMAGES} images per call; split image reads into smaller batches"
+                    ),
+                )
+                .with_details(serde_json::json!({
+                    "maxImages": MAX_BATCH_IMAGES,
+                    "currentImages": self.count,
+                })));
+            }
+            if self.total_bytes.saturating_add(bytes) > MAX_BATCH_IMAGE_BYTES {
+                return Err(ToolError::new(
+                    "file.imageBatchLimitExceeded",
+                    format!(
+                        "file_read batch exceeds the {MAX_BATCH_IMAGE_BYTES}-byte total image payload limit; split image reads into smaller batches"
+                    ),
+                )
+                .with_details(serde_json::json!({
+                    "maxBytes": MAX_BATCH_IMAGE_BYTES,
+                    "currentBytes": self.total_bytes,
+                    "nextImageBytes": bytes,
+                })));
+            }
+            self.count += 1;
+            self.total_bytes = self.total_bytes.saturating_add(bytes);
+            Ok(())
         }
-        self.count += 1;
-        self.total_bytes = self.total_bytes.saturating_add(bytes);
-        Ok(())
     }
 }
 
@@ -138,13 +157,43 @@ pub fn sniff_file_header(file: &mut File) -> Result<Vec<u8>, ToolError> {
     Ok(header)
 }
 
-/// Probe raster image dimensions and orientation from file headers without decoding pixels.
-pub fn probe_image_file(file: &mut File) -> Result<Option<ImageProbe>, ToolError> {
-    let header = sniff_file_header(file)?;
-    let Some(format) = detect_raster_image_magic(&header) else {
-        return Ok(None);
-    };
-    let reader = BufReader::new(file);
+#[cfg(not(feature = "multimodal"))]
+fn multimodal_disabled() -> ToolError {
+    ToolError::new(
+        "file.multimodalDisabled",
+        "image reading requires devshell-tools built with the `multimodal` feature",
+    )
+}
+
+#[cfg(not(feature = "multimodal"))]
+pub fn probe_image_file(_file: &mut File) -> Result<Option<ImageProbe>, ToolError> {
+    Ok(None)
+}
+
+#[cfg(not(feature = "multimodal"))]
+pub fn read_and_process_image_file(
+    _file: &mut File,
+    _file_len: u64,
+    _page: Option<u32>,
+    _label: Option<String>,
+) -> Result<ProcessedImage, ToolError> {
+    Err(multimodal_disabled())
+}
+
+#[cfg(not(feature = "multimodal"))]
+pub fn process_image_bytes(
+    _raw_bytes: &[u8],
+    _page: Option<u32>,
+    _label: Option<String>,
+) -> Result<ProcessedImage, ToolError> {
+    Err(multimodal_disabled())
+}
+
+#[cfg(feature = "multimodal")]
+fn probe_image_reader<R: BufRead + Seek>(
+    reader: R,
+    format: RasterImageFormat,
+) -> Result<ImageProbe, ToolError> {
     let mut decoder = ImageReader::with_format(reader, format.image_format())
         .into_decoder()
         .map_err(|error| {
@@ -156,61 +205,63 @@ pub fn probe_image_file(file: &mut File) -> Result<Option<ImageProbe>, ToolError
     let (raw_width, raw_height) = decoder.dimensions();
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let (width, height) = oriented_dimensions(raw_width, raw_height, orientation);
-    Ok(Some(ImageProbe {
+    Ok(ImageProbe {
         format,
         width,
         height,
         orientation,
-    }))
+    })
 }
 
+/// Probe raster image dimensions and orientation from file headers without decoding pixels.
+#[cfg(feature = "multimodal")]
+pub fn probe_image_file(file: &mut File) -> Result<Option<ImageProbe>, ToolError> {
+    let header = sniff_file_header(file)?;
+    let Some(format) = detect_raster_image_magic(&header) else {
+        return Ok(None);
+    };
+    Ok(Some(probe_image_reader(BufReader::new(file), format)?))
+}
+
+#[cfg(feature = "multimodal")]
 pub fn probe_image_bytes(bytes: &[u8]) -> Result<Option<ImageProbe>, ToolError> {
     let Some(format) = detect_raster_image_magic(bytes) else {
         return Ok(None);
     };
-    let mut decoder = ImageReader::with_format(Cursor::new(bytes), format.image_format())
-        .into_decoder()
-        .map_err(|error| {
-            ToolError::new(
-                "file.imageDecodeFailed",
-                format!("failed to inspect {} header: {error}", format.media_type()),
-            )
-        })?;
-    let (raw_width, raw_height) = decoder.dimensions();
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let (width, height) = oriented_dimensions(raw_width, raw_height, orientation);
-    Ok(Some(ImageProbe {
-        format,
-        width,
-        height,
-        orientation,
-    }))
+    Ok(Some(probe_image_reader(Cursor::new(bytes), format)?))
 }
 
+#[cfg(feature = "multimodal")]
+fn validate_image_input_len(len: u64, noun: &str) -> Result<(), ToolError> {
+    if len == 0 {
+        return Err(ToolError::new(
+            "file.imageDecodeFailed",
+            format!("image {noun} is empty"),
+        ));
+    }
+    if len > MAX_IMAGE_INPUT_BYTES {
+        return Err(ToolError::new(
+            "file.imageTooLarge",
+            format!(
+                "image {noun} ({len} bytes) exceeds the {MAX_IMAGE_INPUT_BYTES}-byte input limit"
+            ),
+        )
+        .with_details(serde_json::json!({
+            "bytes": len,
+            "maxBytes": MAX_IMAGE_INPUT_BYTES,
+        })));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "multimodal")]
 pub fn read_and_process_image_file(
     file: &mut File,
     file_len: u64,
     page: Option<u32>,
     label: Option<String>,
 ) -> Result<ProcessedImage, ToolError> {
-    if file_len == 0 {
-        return Err(ToolError::new(
-            "file.imageDecodeFailed",
-            "image file is empty",
-        ));
-    }
-    if file_len > MAX_IMAGE_INPUT_BYTES {
-        return Err(ToolError::new(
-            "file.imageTooLarge",
-            format!(
-                "image file ({file_len} bytes) exceeds the {MAX_IMAGE_INPUT_BYTES}-byte input limit"
-            ),
-        )
-        .with_details(serde_json::json!({
-            "bytes": file_len,
-            "maxBytes": MAX_IMAGE_INPUT_BYTES,
-        })));
-    }
+    validate_image_input_len(file_len, "file")?;
     let probe = probe_image_file(file)?.ok_or_else(|| {
         ToolError::new(
             "file.imageDecodeFailed",
@@ -234,30 +285,13 @@ pub fn read_and_process_image_file(
     process_image_bytes_with_probe(&bytes, probe, page, label)
 }
 
+#[cfg(feature = "multimodal")]
 pub fn process_image_bytes(
     bytes: &[u8],
     page: Option<u32>,
     label: Option<String>,
 ) -> Result<ProcessedImage, ToolError> {
-    if bytes.is_empty() {
-        return Err(ToolError::new(
-            "file.imageDecodeFailed",
-            "image payload is empty",
-        ));
-    }
-    if bytes.len() as u64 > MAX_IMAGE_INPUT_BYTES {
-        return Err(ToolError::new(
-            "file.imageTooLarge",
-            format!(
-                "image payload ({} bytes) exceeds the {MAX_IMAGE_INPUT_BYTES}-byte input limit",
-                bytes.len()
-            ),
-        )
-        .with_details(serde_json::json!({
-            "bytes": bytes.len(),
-            "maxBytes": MAX_IMAGE_INPUT_BYTES,
-        })));
-    }
+    validate_image_input_len(bytes.len() as u64, "payload")?;
     let probe = probe_image_bytes(bytes)?.ok_or_else(|| {
         ToolError::new(
             "file.imageDecodeFailed",
@@ -268,6 +302,7 @@ pub fn process_image_bytes(
     process_image_bytes_with_probe(bytes, probe, page, label)
 }
 
+#[cfg(feature = "multimodal")]
 fn process_image_bytes_with_probe(
     bytes: &[u8],
     probe: ImageProbe,
@@ -288,14 +323,9 @@ fn process_image_bytes_with_probe(
                 bytes: original_bytes,
                 width: probe.width,
                 height: probe.height,
-                original_bytes: None,
-                original_width: None,
-                original_height: None,
-                resized: None,
-                blake3: None,
-                image_ref: None,
                 page,
                 label,
+                ..FileReadImageAttachment::default()
             },
             presented: PresentedImage {
                 media_type: source_media_type.to_string(),
@@ -330,6 +360,7 @@ fn process_image_bytes_with_probe(
         || out_height != probe.height
         || encoded_bytes.len() as u64 != original_bytes
         || out_media_type != source_media_type;
+    let dims_changed = out_width != probe.width || out_height != probe.height;
 
     Ok(ProcessedImage {
         attachment: FileReadImageAttachment {
@@ -338,15 +369,12 @@ fn process_image_bytes_with_probe(
             width: out_width,
             height: out_height,
             original_bytes: resized.then_some(original_bytes),
-            original_width: (out_width != probe.width || out_height != probe.height)
-                .then_some(probe.width),
-            original_height: (out_width != probe.width || out_height != probe.height)
-                .then_some(probe.height),
+            original_width: dims_changed.then_some(probe.width),
+            original_height: dims_changed.then_some(probe.height),
             resized: resized.then_some(true),
-            blake3: None,
-            image_ref: None,
             page,
             label,
+            ..FileReadImageAttachment::default()
         },
         presented: PresentedImage {
             media_type: out_media_type.to_string(),
@@ -357,6 +385,7 @@ fn process_image_bytes_with_probe(
     })
 }
 
+#[cfg(feature = "multimodal")]
 fn resize_and_encode(
     mut img: DynamicImage,
     source_format: RasterImageFormat,
@@ -400,6 +429,7 @@ fn resize_and_encode(
     })))
 }
 
+#[cfg(feature = "multimodal")]
 fn encode_png(img: &DynamicImage) -> Result<Vec<u8>, ToolError> {
     let rgba = img.to_rgba8();
     let mut out = Vec::new();
@@ -419,6 +449,7 @@ fn encode_png(img: &DynamicImage) -> Result<Vec<u8>, ToolError> {
     Ok(out)
 }
 
+#[cfg(feature = "multimodal")]
 fn encode_jpeg(rgb: &RgbImage, quality: u8) -> Result<Vec<u8>, ToolError> {
     let mut out = Vec::new();
     JpegEncoder::new_with_quality(&mut out, quality)
@@ -437,6 +468,7 @@ fn encode_jpeg(rgb: &RgbImage, quality: u8) -> Result<Vec<u8>, ToolError> {
     Ok(out)
 }
 
+#[cfg(feature = "multimodal")]
 fn flatten_to_rgb(img: &DynamicImage) -> RgbImage {
     if !img.color().has_alpha() {
         return img.to_rgb8();
@@ -458,6 +490,7 @@ fn flatten_to_rgb(img: &DynamicImage) -> RgbImage {
     out
 }
 
+#[cfg(feature = "multimodal")]
 fn check_pixel_limit(width: u32, height: u32) -> Result<(), ToolError> {
     if width == 0 || height == 0 {
         return Err(ToolError::new(
@@ -483,6 +516,7 @@ fn check_pixel_limit(width: u32, height: u32) -> Result<(), ToolError> {
     Ok(())
 }
 
+#[cfg(feature = "multimodal")]
 fn oriented_dimensions(width: u32, height: u32, orientation: Orientation) -> (u32, u32) {
     match orientation {
         Orientation::Rotate90
@@ -493,6 +527,6 @@ fn oriented_dimensions(width: u32, height: u32, orientation: Orientation) -> (u3
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "multimodal"))]
 #[path = "image_tests.rs"]
 mod tests;

@@ -9,10 +9,7 @@ import type {
 
 import {
     TuiAppStore,
-    TuiCommandDispatcher,
-    TuiFocusManager,
     TuiKeyDispatcher,
-    buildFocusGraphForState,
     selectFooterShortcuts,
     topTuiOverlay,
     type TuiCommandDispatcherOptions,
@@ -21,6 +18,7 @@ import {
 import { buildHelpPageBoxes } from "../../src/view/page/Help.ts";
 import { buildContextualHelpLines } from "../../src/state/route/Help.ts";
 import { TuiTestDomains } from "../support/DomainHarness.ts";
+import { createTuiDispatcher, createTuiFocusManager } from "../support/TuiTestHarness.ts";
 
 function makeInvite(overrides: Partial<ReverseInviteRecord> = {}): ReverseInviteRecord {
     return {
@@ -63,41 +61,8 @@ function createHarness(overrides: Partial<TuiCommandDispatcherOptions> = {}) {
     store.setFocusScope("mainBoxes");
     store.setMainFocusId("create-instance");
 
-    const focusManager = new TuiFocusManager(store, {
-        boxIdForLine: () => undefined,
-        currentPage: () => store.getState().ui.selectedPage,
-        expandedKeyFor: () => undefined,
-        graphFor: (page, mode) =>
-            buildFocusGraphForState(
-                {
-                    ...store.getState(),
-                    interaction: {
-                        ...store.getState().interaction,
-                        focusScope: mode,
-                    },
-                    ui: {
-                        ...store.getState().ui,
-                        selectedPage: page,
-                    },
-                },
-                domains.reader,
-            ),
-        mode: () => store.getState().interaction.focusScope,
-    });
-    const dispatcher = new TuiCommandDispatcher({
-        focusManager,
-        mainViewportRows: () => 24,
-        onApprovalDecision: async () => undefined,
-        onInstanceAction: async () => undefined,
-        onOpenTerminal: async () => undefined,
-        onPageReload: async () => undefined,
-        onQuit: async () => undefined,
-        onRedraw: () => undefined,
-        onToolCall: async () => true,
-        projection: domains.projection,
-        store,
-        ...overrides,
-    });
+    const focusManager = createTuiFocusManager(store, domains);
+    const dispatcher = createTuiDispatcher(store, domains, focusManager, overrides);
     const keys = new TuiKeyDispatcher();
 
     async function press(key: TuiKeyPress) {

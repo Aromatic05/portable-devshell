@@ -1,9 +1,12 @@
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::fs::File;
 #[cfg(not(unix))]
 use std::io;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 #[cfg(unix)]
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -17,29 +20,93 @@ use super::{
     ResolvedTarget, existing_entry,
 };
 
+fn canonical_root_and_segments(
+    workspace: &Path,
+    requested: &RequestedPath,
+) -> Result<(PathBuf, Vec<OsString>), PathError> {
+    let root = workspace
+        .canonicalize()
+        .map_err(|error| PathError::new(PathErrorKind::WriteFailed, error.to_string()))?;
+    let segments = workspace_segments(requested)?;
+    Ok((root, segments))
+}
+
+fn join_segments(root: &Path, segments: &[OsString]) -> PathBuf {
+    segments
+        .iter()
+        .fold(root.to_path_buf(), |path, segment| path.join(segment))
+}
+
+#[cfg(unix)]
+fn unix_dir_flags() -> nix::fcntl::OFlag {
+    use nix::fcntl::OFlag;
+    OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW
+}
+
+#[cfg(unix)]
+fn open_unix_root(root: &Path) -> Result<OwnedFd, PathError> {
+    nix::fcntl::open(root, unix_dir_flags(), nix::sys::stat::Mode::empty())
+        .map_err(|error| PathError::new(PathErrorKind::WriteFailed, error.to_string()))
+}
+
+#[cfg(unix)]
+fn walk_unix_parents(
+    mut parent_fd: OwnedFd,
+    parents: &[OsString],
+    requested: &RequestedPath,
+) -> Result<OwnedFd, PathError> {
+    for segment in parents {
+        parent_fd = nix::fcntl::openat(
+            &parent_fd,
+            segment.as_os_str(),
+            unix_dir_flags(),
+            nix::sys::stat::Mode::empty(),
+        )
+        .map_err(|error| map_resolution_error(error, requested))?;
+    }
+    Ok(parent_fd)
+}
+
+#[cfg(unix)]
+fn unix_fd_path(fd: &OwnedFd, fallback: &Path) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = fallback;
+        PathBuf::from("/proc/self/fd").join(fd.as_raw_fd().to_string())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = fd;
+        fallback.to_path_buf()
+    }
+}
+
+#[cfg(unix)]
+fn unix_parent_target_path(parent_fd: &OwnedFd, name: &OsString, canonical: &Path) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = canonical;
+        unix_fd_path(parent_fd, canonical).join(name)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (parent_fd, name);
+        canonical.to_path_buf()
+    }
+}
+
 #[cfg(unix)]
 pub(super) fn resolve_workspace_existing(
     workspace: &Path,
     requested: &RequestedPath,
 ) -> Result<ResolvedPath, PathError> {
-    use nix::fcntl::{OFlag, open, openat};
+    use nix::fcntl::{OFlag, openat};
     use nix::sys::stat::Mode;
 
-    let root = workspace
-        .canonicalize()
-        .map_err(|error| PathError::new(PathErrorKind::WriteFailed, error.to_string()))?;
-    let root_fd = open(
-        &root,
-        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
-        Mode::empty(),
-    )
-    .map_err(|error| PathError::new(PathErrorKind::WriteFailed, error.to_string()))?;
-    let segments = workspace_segments(requested)?;
-    if segments.is_empty() {
-        #[cfg(target_os = "linux")]
-        let access = descriptor_path(&root_fd);
-        #[cfg(not(target_os = "linux"))]
-        let access = root.clone();
+    let (root, segments) = canonical_root_and_segments(workspace, requested)?;
+    let root_fd = open_unix_root(&root)?;
+    let Some((name, parents)) = segments.split_last() else {
+        let access = unix_fd_path(&root_fd, &root);
         let directory = Arc::new(CapabilityDir::from_std_file(File::from(root_fd)));
         return Ok(ResolvedPath {
             canonical: root,
@@ -48,19 +115,9 @@ pub(super) fn resolve_workspace_existing(
             anchored_access: Some(AnchoredAccess::Directory(directory)),
             anchored_target: None,
         });
-    }
+    };
 
-    let mut parent_fd = root_fd;
-    for segment in &segments[..segments.len() - 1] {
-        parent_fd = openat(
-            &parent_fd,
-            segment.as_os_str(),
-            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
-            Mode::empty(),
-        )
-        .map_err(|error| map_resolution_error(error, requested))?;
-    }
-    let name = segments.last().expect("workspace target segment exists");
+    let parent_fd = walk_unix_parents(root_fd, parents, requested)?;
     let final_fd = openat(
         &parent_fd,
         name.as_os_str(),
@@ -68,17 +125,9 @@ pub(super) fn resolve_workspace_existing(
         Mode::empty(),
     )
     .map_err(|error| map_resolution_error(error, requested))?;
-    let canonical = segments
-        .iter()
-        .fold(root, |path, segment| path.join(segment));
-    #[cfg(target_os = "linux")]
-    let access = descriptor_path(&final_fd);
-    #[cfg(not(target_os = "linux"))]
-    let access = canonical.clone();
-    #[cfg(target_os = "linux")]
-    let target = descriptor_path(&parent_fd).join(name);
-    #[cfg(not(target_os = "linux"))]
-    let target = canonical.clone();
+    let canonical = join_segments(&root, &segments);
+    let access = unix_fd_path(&final_fd, &canonical);
+    let target = unix_parent_target_path(&parent_fd, name, &canonical);
 
     let parent_directory = Arc::new(CapabilityDir::from_std_file(File::from(parent_fd)));
     let final_file = File::from(final_fd);
@@ -108,44 +157,19 @@ pub(super) fn resolve_workspace_create(
     workspace: &Path,
     requested: &RequestedPath,
 ) -> Result<ResolvedPath, PathError> {
-    use nix::fcntl::{OFlag, open, openat};
-    use nix::sys::stat::Mode;
-
-    let root = workspace
-        .canonicalize()
-        .map_err(|error| PathError::new(PathErrorKind::WriteFailed, error.to_string()))?;
-    let segments = workspace_segments(requested)?;
+    let (root, segments) = canonical_root_and_segments(workspace, requested)?;
     let (name, parents) = segments.split_last().ok_or_else(|| {
         PathError::new(
             PathErrorKind::InvalidPath,
             "workspace root cannot be created",
         )
     })?;
-    let mut parent_fd = open(
-        &root,
-        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
-        Mode::empty(),
-    )
-    .map_err(|error| PathError::new(PathErrorKind::WriteFailed, error.to_string()))?;
-    for segment in parents {
-        parent_fd = openat(
-            &parent_fd,
-            segment.as_os_str(),
-            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
-            Mode::empty(),
-        )
-        .map_err(|error| map_resolution_error(error, requested))?;
-    }
-    let canonical = segments
-        .iter()
-        .fold(root, |path, segment| path.join(segment));
-    #[cfg(target_os = "linux")]
-    let target = descriptor_path(&parent_fd).join(name);
-    #[cfg(not(target_os = "linux"))]
-    let target = canonical.clone();
+    let parent_fd = walk_unix_parents(open_unix_root(&root)?, parents, requested)?;
+    let canonical = join_segments(&root, &segments);
+    let target = unix_parent_target_path(&parent_fd, name, &canonical);
     let parent_directory = Arc::new(CapabilityDir::from_std_file(File::from(parent_fd)));
     Ok(ResolvedPath {
-        canonical: canonical.clone(),
+        canonical,
         access: target.clone(),
         target,
         anchored_access: None,
@@ -161,42 +185,28 @@ pub(super) fn resolve_workspace_entry(
     workspace: &Path,
     requested: &RequestedPath,
 ) -> Result<ResolvedEntry, PathError> {
-    use nix::fcntl::{OFlag, open, openat};
-    use nix::sys::stat::Mode;
-
-    let root = workspace
-        .canonicalize()
-        .map_err(|error| PathError::new(PathErrorKind::WriteFailed, error.to_string()))?;
-    let segments = workspace_segments(requested)?;
-    let canonical = segments
-        .iter()
-        .fold(root.clone(), |path, segment| path.join(segment));
-    let mut parent_fd = open(
-        &root,
-        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
-        Mode::empty(),
-    )
-    .map_err(|error| PathError::new(PathErrorKind::WriteFailed, error.to_string()))?;
-    if segments.is_empty() {
+    let (root, segments) = canonical_root_and_segments(workspace, requested)?;
+    let canonical = join_segments(&root, &segments);
+    let mut parent_fd = open_unix_root(&root)?;
+    let Some((name, parents)) = segments.split_last() else {
         let directory = Arc::new(CapabilityDir::from_std_file(File::from(parent_fd)));
-        let target = ResolvedTarget {
+        return existing_entry(ResolvedTarget {
             path: root.clone(),
             directory: ResolvedDirectory {
                 path: root,
                 capability: Some(directory),
             },
             relative: PathBuf::new(),
-        };
-        return existing_entry(target);
-    }
+        });
+    };
 
     let mut parent_path = root;
-    for segment in &segments[..segments.len() - 1] {
-        match openat(
+    for segment in parents {
+        match nix::fcntl::openat(
             &parent_fd,
             segment.as_os_str(),
-            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
-            Mode::empty(),
+            unix_dir_flags(),
+            nix::sys::stat::Mode::empty(),
         ) {
             Ok(next) => {
                 parent_fd = next;
@@ -206,46 +216,38 @@ pub(super) fn resolve_workspace_entry(
             Err(error) => return Err(map_resolution_error(error, requested)),
         }
     }
-    let name = segments.last().expect("workspace target segment exists");
     let directory = Arc::new(CapabilityDir::from_std_file(File::from(parent_fd)));
-    let target = ResolvedTarget {
+    existing_entry(ResolvedTarget {
         path: canonical,
         directory: ResolvedDirectory {
             path: parent_path,
             capability: Some(directory),
         },
         relative: PathBuf::from(name),
-    };
-    existing_entry(target)
+    })
 }
 
 #[cfg(windows)]
-pub(super) fn resolve_workspace_existing(
-    workspace: &Path,
+fn open_windows_root(
+    root: &Path,
     requested: &RequestedPath,
-) -> Result<ResolvedPath, PathError> {
-    let root = workspace
-        .canonicalize()
-        .map_err(|error| PathError::new(PathErrorKind::WriteFailed, error.to_string()))?;
-    let segments = workspace_segments(requested)?;
+) -> Result<(Arc<CapabilityDir>, Vec<Arc<CapabilityDir>>), PathError> {
     let root_directory = Arc::new(
-        CapabilityDir::open_ambient_dir(&root, ambient_authority())
+        CapabilityDir::open_ambient_dir(root, ambient_authority())
             .map_err(|error| map_capability_resolution_error(error, requested))?,
     );
-    let mut guards = vec![root_directory.clone()];
-    let mut parent = root_directory;
-    if segments.is_empty() {
-        return Ok(ResolvedPath {
-            canonical: root.clone(),
-            target: root.clone(),
-            access: root,
-            anchored_access: Some(AnchoredAccess::Directory(parent)),
-            anchored_target: None,
-            _anchor_guards: Arc::new(guards),
-        });
-    }
+    let guards = vec![root_directory.clone()];
+    Ok((root_directory, guards))
+}
 
-    for segment in &segments[..segments.len() - 1] {
+#[cfg(windows)]
+fn walk_windows_parents(
+    mut parent: Arc<CapabilityDir>,
+    parents: &[OsString],
+    requested: &RequestedPath,
+    guards: &mut Vec<Arc<CapabilityDir>>,
+) -> Result<Arc<CapabilityDir>, PathError> {
+    for segment in parents {
         reject_workspace_symlink(&parent, Path::new(segment), requested)?;
         let next = Arc::new(
             parent
@@ -255,15 +257,33 @@ pub(super) fn resolve_workspace_existing(
         guards.push(next.clone());
         parent = next;
     }
-    let name = segments.last().expect("workspace target segment exists");
-    reject_workspace_symlink(&parent, Path::new(name), requested)?;
-    let metadata = parent
+    Ok(parent)
+}
+
+#[cfg(windows)]
+pub(super) fn resolve_workspace_existing(
+    workspace: &Path,
+    requested: &RequestedPath,
+) -> Result<ResolvedPath, PathError> {
+    let (root, segments) = canonical_root_and_segments(workspace, requested)?;
+    let (root_directory, mut guards) = open_windows_root(&root, requested)?;
+    let Some((name, parents)) = segments.split_last() else {
+        return Ok(ResolvedPath {
+            canonical: root.clone(),
+            target: root.clone(),
+            access: root,
+            anchored_access: Some(AnchoredAccess::Directory(root_directory)),
+            anchored_target: None,
+            _anchor_guards: Arc::new(guards),
+        });
+    };
+
+    let parent_directory = walk_windows_parents(root_directory, parents, requested, &mut guards)?;
+    reject_workspace_symlink(&parent_directory, Path::new(name), requested)?;
+    let metadata = parent_directory
         .metadata(Path::new(name))
         .map_err(|error| map_capability_resolution_error(error, requested))?;
-    let canonical = segments
-        .iter()
-        .fold(root, |path, segment| path.join(segment));
-    let parent_directory = parent;
+    let canonical = join_segments(&root, &segments);
     let anchored_access = if metadata.is_dir() {
         let directory = Arc::new(
             parent_directory
@@ -298,35 +318,16 @@ pub(super) fn resolve_workspace_create(
     workspace: &Path,
     requested: &RequestedPath,
 ) -> Result<ResolvedPath, PathError> {
-    let root = workspace
-        .canonicalize()
-        .map_err(|error| PathError::new(PathErrorKind::WriteFailed, error.to_string()))?;
-    let segments = workspace_segments(requested)?;
+    let (root, segments) = canonical_root_and_segments(workspace, requested)?;
     let (name, parents) = segments.split_last().ok_or_else(|| {
         PathError::new(
             PathErrorKind::InvalidPath,
             "workspace root cannot be created",
         )
     })?;
-    let root_directory = Arc::new(
-        CapabilityDir::open_ambient_dir(&root, ambient_authority())
-            .map_err(|error| map_capability_resolution_error(error, requested))?,
-    );
-    let mut guards = vec![root_directory.clone()];
-    let mut parent = root_directory;
-    for segment in parents {
-        reject_workspace_symlink(&parent, Path::new(segment), requested)?;
-        let next = Arc::new(
-            parent
-                .open_dir(Path::new(segment))
-                .map_err(|error| map_capability_resolution_error(error, requested))?,
-        );
-        guards.push(next.clone());
-        parent = next;
-    }
-    let canonical = segments
-        .iter()
-        .fold(root, |path, segment| path.join(segment));
+    let (root_directory, mut guards) = open_windows_root(&root, requested)?;
+    let parent = walk_windows_parents(root_directory, parents, requested, &mut guards)?;
+    let canonical = join_segments(&root, &segments);
     Ok(ResolvedPath {
         canonical: canonical.clone(),
         access: canonical.clone(),
@@ -345,20 +346,11 @@ pub(super) fn resolve_workspace_entry(
     workspace: &Path,
     requested: &RequestedPath,
 ) -> Result<ResolvedEntry, PathError> {
-    let root = workspace
-        .canonicalize()
-        .map_err(|error| PathError::new(PathErrorKind::WriteFailed, error.to_string()))?;
-    let segments = workspace_segments(requested)?;
-    let canonical = segments
-        .iter()
-        .fold(root.clone(), |path, segment| path.join(segment));
-    let root_directory = Arc::new(
-        CapabilityDir::open_ambient_dir(&root, ambient_authority())
-            .map_err(|error| map_capability_resolution_error(error, requested))?,
-    );
-    let mut guards = vec![root_directory.clone()];
-    if segments.is_empty() {
-        let target = ResolvedTarget {
+    let (root, segments) = canonical_root_and_segments(workspace, requested)?;
+    let canonical = join_segments(&root, &segments);
+    let (root_directory, mut guards) = open_windows_root(&root, requested)?;
+    let Some((name, parents)) = segments.split_last() else {
+        return existing_entry(ResolvedTarget {
             path: root.clone(),
             directory: ResolvedDirectory {
                 path: root,
@@ -366,13 +358,12 @@ pub(super) fn resolve_workspace_entry(
             },
             relative: PathBuf::new(),
             _anchor_guards: Arc::new(guards),
-        };
-        return existing_entry(target);
-    }
+        });
+    };
 
     let mut parent = root_directory;
     let mut parent_path = root;
-    for segment in &segments[..segments.len() - 1] {
+    for segment in parents {
         let metadata = match parent.symlink_metadata(Path::new(segment)) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -407,8 +398,7 @@ pub(super) fn resolve_workspace_entry(
         parent = next;
         parent_path.push(segment);
     }
-    let name = segments.last().expect("workspace target segment exists");
-    let target = ResolvedTarget {
+    existing_entry(ResolvedTarget {
         path: canonical,
         directory: ResolvedDirectory {
             path: parent_path,
@@ -416,8 +406,7 @@ pub(super) fn resolve_workspace_entry(
         },
         relative: PathBuf::from(name),
         _anchor_guards: Arc::new(guards),
-    };
-    existing_entry(target)
+    })
 }
 
 #[cfg(windows)]
@@ -472,11 +461,6 @@ pub(super) fn workspace_segments(requested: &RequestedPath) -> Result<Vec<OsStri
         .components()
         .map(|component| component.as_os_str().to_owned())
         .collect())
-}
-
-#[cfg(target_os = "linux")]
-fn descriptor_path(fd: &OwnedFd) -> PathBuf {
-    PathBuf::from("/proc/self/fd").join(fd.as_raw_fd().to_string())
 }
 
 #[cfg(unix)]

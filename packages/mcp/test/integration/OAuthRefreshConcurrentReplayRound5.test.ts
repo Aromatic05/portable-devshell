@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { authFixture, resourceUri } from "./Round5NativeHttpFixture.ts";
+import { authFixture, round5ResourceUri as resourceUri } from "./AuthTransportRound4Support.ts";
 
 // One request wins the concurrent refresh race. Replay must revoke its successor family.
 test("round5 real HTTP concurrent refresh replay revokes winning token but preserves peer", async (t) => {
-    const f = await authFixture(t);
+    const f = await authFixture(t, "explicit", { forceTcp: true, label: "round5" });
     const owner = await f.issue("owner");
     const peer = await f.issue("peer");
     const fields = {

@@ -865,12 +865,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "computer-use-linux",
- "dimpl",
- "getrandom 0.4.3",
+ "devshell-webrtc",
  "image",
  "libc",
- "rcgen",
- "ring",
  "serde",
  "serde_json",
  "str0m",
@@ -879,6 +876,19 @@ dependencies = [
  "wayland-protocols-misc",
  "windows",
  "x11rb",
+]
+
+[[package]]
+name = "devshell-webrtc"
+version = "1.5.0"
+dependencies = [
+ "dimpl",
+ "getrandom 0.4.3",
+ "libc",
+ "rcgen",
+ "ring",
+ "str0m",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

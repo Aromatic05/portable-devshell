@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Input, type JsonValue, type ObjectMethodSummary } from "@portable-devshell/shared";
+import { Errors, Input, type JsonValue, type ObjectMethodSummary } from "@portable-devshell/shared";
 
 import { ObjectField, type FieldSpec } from "../../../component/ObjectField.js";
-import { ChevronIcon, InlineConfirmButton } from "./Primitives.js";
+import { humanizeKey } from "../renderer/ConfigEditor.js";
+import * as P from "./Primitives.js";
 
 const BUILTIN_METHOD_SUMMARIES: Readonly<Record<string, string>> = {
     authorize: "Authorize a peer node grant.",
@@ -93,61 +94,37 @@ function compactMethodSummary(
 ): { readonly full?: string; readonly short: string } {
     const raw = (method.summary ?? method.description ?? "").trim();
     if (raw.length > 0) {
-        const firstSentence = raw.split(/(?<=[.!?])\s+/u)[0] ?? raw;
-        const short =
-            firstSentence.length > 100 ? `${firstSentence.slice(0, 97).trimEnd()}…` : firstSentence;
+        const first = raw.split(/(?<=[.!?])\s+/u)[0] ?? raw;
+        const short = first.length > 100 ? `${first.slice(0, 97).trimEnd()}…` : first;
         return { full: raw !== short ? raw : undefined, short };
     }
     if (path === "/extensions") {
-        if (method.name === "disable") {
+        if (method.name === "disable")
             return { short: "Disable an extension ({ extensionId, cascade? })." };
-        }
-        if (method.name === "remove") {
+        if (method.name === "remove")
             return { short: "Uninstall an extension ({ extensionId, purge? })." };
-        }
-        if (method.name === "enable" || method.name === "reload" || method.name === "get") {
+        if (["enable", "reload", "get"].includes(method.name)) {
             return { short: `${BUILTIN_METHOD_SUMMARIES[method.name]} ({ extensionId }).` };
         }
     }
     return { short: BUILTIN_METHOD_SUMMARIES[method.name] ?? "" };
 }
 
-function humanizeParamKey(key: string): string {
-    return key
-        .replace(/([a-z0-9])([A-Z])/gu, "$1 $2")
-        .replace(/[_-]+/gu, " ")
-        .trim()
-        .split(/\s+/u)
-        .map((w) => {
-            const lower = w.toLowerCase();
-            if (lower === "id" || lower === "url" || lower === "mcp" || lower === "cwd") {
-                return lower.toUpperCase();
-            }
-            return lower.charAt(0).toUpperCase() + lower.slice(1);
-        })
-        .join(" ");
-}
-
 function extractFlatFields(
     schema: JsonValue | undefined,
 ): readonly { key: string; spec: FieldSpec }[] | undefined {
-    if (!Input.isRecord(schema) || schema.type !== "object" || !Input.isRecord(schema.properties)) {
+    if (!Input.isRecord(schema) || schema.type !== "object" || !Input.isRecord(schema.properties))
         return undefined;
-    }
-    const required = new Set(
-        Array.isArray(schema.required)
-            ? schema.required.filter((r): r is string => typeof r === "string")
-            : [],
-    );
+    const req = new Set(P.asStrings(schema.required));
     const entries = Object.entries(schema.properties);
     if (entries.length === 0 || entries.length > 16) return undefined;
     const fields: { key: string; spec: FieldSpec }[] = [];
     for (const [key, prop] of entries) {
-        if (!Input.isRecord(prop)) return undefined;
-        const t = prop.type;
-        if (t !== "string" && t !== "number" && t !== "integer" && t !== "boolean") {
+        if (
+            !Input.isRecord(prop) ||
+            !["string", "number", "integer", "boolean"].includes(String(prop.type))
+        )
             return undefined;
-        }
         const options =
             Array.isArray(prop.enum) && prop.enum.every((v): v is string => typeof v === "string")
                 ? prop.enum
@@ -155,14 +132,14 @@ function extractFlatFields(
         fields.push({
             key,
             spec: {
-                label: typeof prop.title === "string" ? prop.title : humanizeParamKey(key),
+                label: typeof prop.title === "string" ? prop.title : humanizeKey(key),
                 ...(options ? { options } : {}),
                 ...(typeof prop.description === "string" ? { placeholder: prop.description } : {}),
-                required: required.has(key),
+                required: req.has(key),
                 type:
-                    t === "boolean"
+                    prop.type === "boolean"
                         ? "boolean"
-                        : t === "number" || t === "integer"
+                        : prop.type === "number" || prop.type === "integer"
                           ? "number"
                           : "string",
             },
@@ -180,10 +157,10 @@ function buildSchemaSkeleton(schema: JsonValue | undefined): JsonValue | undefin
         : Array.isArray(schema.oneOf)
           ? schema.oneOf
           : undefined;
-    if (variants && variants.length > 0) {
-        const nonNull = variants.find((v) => Input.isRecord(v) && v.type !== "null");
-        return buildSchemaSkeleton(nonNull ?? variants[0]);
-    }
+    if (variants?.length)
+        return buildSchemaSkeleton(
+            variants.find((v) => Input.isRecord(v) && v.type !== "null") ?? variants[0],
+        );
     const t = Array.isArray(schema.type)
         ? schema.type.find((x) => x !== "null")
         : typeof schema.type === "string"
@@ -192,36 +169,29 @@ function buildSchemaSkeleton(schema: JsonValue | undefined): JsonValue | undefin
     if (t === "object" || Input.isRecord(schema.properties)) {
         const out: Record<string, JsonValue> = {};
         if (Input.isRecord(schema.properties)) {
-            const req = new Set(
-                Array.isArray(schema.required)
-                    ? schema.required.filter((r): r is string => typeof r === "string")
-                    : [],
-            );
+            const req = new Set(P.asStrings(schema.required));
             const entries = Object.entries(schema.properties);
-            const pick = req.size > 0 ? entries.filter(([k]) => req.has(k)) : entries.slice(0, 6);
-            for (const [k, v] of pick) {
+            for (const [k, v] of req.size > 0
+                ? entries.filter(([k]) => req.has(k))
+                : entries.slice(0, 6)) {
                 const sub = buildSchemaSkeleton(v);
                 if (sub !== undefined) out[k] = sub;
             }
         }
         return out;
     }
-    if (t === "array") return [];
-    if (t === "boolean") return false;
-    if (t === "number" || t === "integer") return 0;
-    if (t === "string") return "";
-    return undefined;
+    return t === "array"
+        ? []
+        : t === "boolean"
+          ? false
+          : t === "number" || t === "integer"
+            ? 0
+            : t === "string"
+              ? ""
+              : undefined;
 }
 
-export function MethodsPanel({
-    allowWorkspace,
-    disabled,
-    methods,
-    mode,
-    onInvoke,
-    path,
-    stateSnapshot,
-}: {
+export function MethodsPanel(p: {
     allowWorkspace: boolean;
     disabled?: boolean;
     methods: readonly ObjectMethodSummary[];
@@ -231,39 +201,29 @@ export function MethodsPanel({
     stateSnapshot?: JsonValue;
 }) {
     const visible =
-        mode === "config"
-            ? methods.filter(
-                  (m) =>
-                      m.name === "update" ||
-                      m.name === "validate" ||
-                      m.name === "get" ||
-                      m.name === "schema",
-              )
-            : methods;
+        p.mode === "config"
+            ? p.methods.filter((m) => ["update", "validate", "get", "schema"].includes(m.name))
+            : p.methods;
     const validateMethod =
-        mode === "config" ? methods.find((m) => m.name === "validate" && m.allowed) : undefined;
-
-    if (visible.length === 0) {
-        return <p className="explorer-empty-hint">No methods available on this object.</p>;
-    }
-
+        p.mode === "config" ? p.methods.find((m) => m.name === "validate" && m.allowed) : undefined;
+    if (visible.length === 0) return <P.Empty>No methods available on this object.</P.Empty>;
     return (
         <div className="explorer-methods">
             {visible.map((method) => (
                 <MethodCard
-                    defaultOpen={mode === "config" && method.name === "update"}
-                    disabled={disabled}
+                    defaultOpen={p.mode === "config" && method.name === "update"}
+                    disabled={p.disabled}
                     initialValue={
-                        mode === "config" &&
+                        p.mode === "config" &&
                         (method.name === "update" || method.name === "validate")
-                            ? stateSnapshot
+                            ? p.stateSnapshot
                             : undefined
                     }
-                    key={`${path}:${method.name}`}
+                    key={`${p.path}:${method.name}`}
                     method={method}
-                    needsWorkspace={allowWorkspace && !!method.requiresWorkspace}
-                    onInvoke={onInvoke}
-                    path={path}
+                    needsWorkspace={p.allowWorkspace && !!method.requiresWorkspace}
+                    onInvoke={p.onInvoke}
+                    path={p.path}
                     validateMethod={method.name === "update" ? validateMethod : undefined}
                 />
             ))}
@@ -271,16 +231,7 @@ export function MethodsPanel({
     );
 }
 
-function MethodCard({
-    defaultOpen,
-    disabled,
-    initialValue,
-    method,
-    needsWorkspace,
-    onInvoke,
-    path,
-    validateMethod,
-}: {
+function MethodCard(p: {
     defaultOpen: boolean;
     disabled?: boolean;
     initialValue?: JsonValue;
@@ -290,78 +241,83 @@ function MethodCard({
     path: string;
     validateMethod?: ObjectMethodSummary;
 }) {
+    const { method } = p;
     const fields = extractFlatFields(method.inputSchema);
     const skeletonJson = useMemo(() => {
-        if (initialValue !== undefined || method.inputSchema === undefined) return "";
+        if (p.initialValue !== undefined || method.inputSchema === undefined) return "";
         const skel = buildSchemaSkeleton(method.inputSchema);
         return skel !== undefined ? JSON.stringify(skel, null, 2) : "";
-    }, [initialValue, method.inputSchema]);
-    const [open, setOpen] = useState(defaultOpen);
+    }, [p.initialValue, method.inputSchema]);
+    const [open, setOpen] = useState(p.defaultOpen);
     const [rawMode, setRawMode] = useState(fields === undefined);
     const [formValues, setFormValues] = useState<Record<string, JsonValue | undefined>>(() =>
-        Input.isRecord(initialValue) ? { ...initialValue } : {},
+        Input.isRecord(p.initialValue) ? { ...p.initialValue } : {},
     );
     const [rawText, setRawText] = useState(() =>
-        initialValue !== undefined ? JSON.stringify(initialValue, null, 2) : skeletonJson,
+        p.initialValue !== undefined ? JSON.stringify(p.initialValue, null, 2) : skeletonJson,
     );
     const dirtyRef = useRef(false);
     const [workspace, setWorkspace] = useState("");
-    const [running, setRunning] = useState(false);
-    const [result, setResult] = useState<JsonValue | undefined>(undefined);
-    const [error, setError] = useState<string | undefined>(undefined);
+    const [result, setResult] = useState<JsonValue>();
+    const action = P.useAsyncAction();
 
     useEffect(() => {
-        if (initialValue === undefined || dirtyRef.current) return;
-        if (Input.isRecord(initialValue)) setFormValues({ ...initialValue });
-        setRawText(JSON.stringify(initialValue, null, 2));
-    }, [initialValue]);
+        if (p.initialValue === undefined || dirtyRef.current) return;
+        if (Input.isRecord(p.initialValue)) setFormValues({ ...p.initialValue });
+        setRawText(JSON.stringify(p.initialValue, null, 2));
+    }, [p.initialValue]);
 
-    const buildPayload = (): { ok: true; value?: JsonValue } | { ok: false; error: string } => {
+    const run = (targetMethod: string) => {
+        let value: JsonValue | undefined;
         if (!rawMode && fields) {
             const out: Record<string, JsonValue> = {};
-            for (const { key } of fields) {
-                const v = formValues[key];
-                if (v !== undefined) out[key] = v;
+            for (const { key } of fields)
+                if (formValues[key] !== undefined) out[key] = formValues[key]!;
+            value = out;
+        } else if (rawText.trim()) {
+            try {
+                value = JSON.parse(rawText.trim()) as JsonValue;
+            } catch (err) {
+                return action.setError(`Invalid JSON: ${Errors.message(err)}`);
             }
-            return { ok: true, value: out };
         }
-        const trimmed = rawText.trim();
-        if (!trimmed) return { ok: true, value: undefined };
-        try {
-            return { ok: true, value: JSON.parse(trimmed) as JsonValue };
-        } catch (err) {
-            return {
-                ok: false,
-                error: `Invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
-            };
-        }
-    };
-
-    const run = async (targetMethod: string) => {
-        const parsed = buildPayload();
-        if (!parsed.ok) {
-            setError(parsed.error);
-            return;
-        }
-        setRunning(true);
-        setError(undefined);
-        try {
+        void action.run(targetMethod, async () =>
             setResult(
-                await onInvoke(
+                await p.onInvoke(
                     targetMethod,
-                    parsed.value,
-                    needsWorkspace ? workspace.trim() : undefined,
+                    value,
+                    p.needsWorkspace ? workspace.trim() : undefined,
                 ),
-            );
+            ),
+        );
+    };
+
+    const toggleMode = () => {
+        if (!rawMode) {
+            setRawText(JSON.stringify(formValues, null, 2));
+            return (action.setError(undefined), setRawMode(true));
+        }
+        if (!rawText.trim()) {
+            setFormValues({});
+            return (action.setError(undefined), setRawMode(false));
+        }
+        try {
+            const parsed = JSON.parse(rawText.trim()) as JsonValue;
+            if (!Input.isRecord(parsed))
+                return action.setError("Cannot switch to Form view: JSON root must be an object.");
+            setFormValues({ ...parsed });
+            action.setError(undefined);
+            setRawMode(false);
         } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setRunning(false);
+            action.setError(
+                `Fix invalid JSON before switching to Form view: ${Errors.message(err)}`,
+            );
         }
     };
 
-    const canRun = method.allowed && !disabled && !running;
-    const summary = compactMethodSummary(method, path);
+    const canRun = method.allowed && !p.disabled && !action.busy;
+    const runDisabled = !canRun || (p.needsWorkspace && !workspace.trim());
+    const summary = compactMethodSummary(method, p.path);
 
     return (
         <section
@@ -373,25 +329,23 @@ function MethodCard({
                 type="button"
             >
                 <span className="explorer-method-title">
-                    <span className={`explorer-tag ${method.mutating ? "warn" : "allow"}`}>
+                    <P.Tag tone={method.mutating ? "warn" : "allow"}>
                         {method.mutating ? "WRITE" : "READ"}
-                    </span>
+                    </P.Tag>
                     <strong>{method.name}</strong>
-                    {!method.allowed ? <span className="explorer-tag deny">denied</span> : null}
-                    {method.requiresWorkspace ? (
-                        <span className="explorer-tag neutral">workspace</span>
-                    ) : null}
+                    {!method.allowed && <P.Tag tone="deny">denied</P.Tag>}
+                    {method.requiresWorkspace && <P.Tag>workspace</P.Tag>}
                 </span>
                 <span className="explorer-method-summary">{summary.short}</span>
-                <ChevronIcon open={open} />
+                <P.ChevronIcon open={open} />
             </button>
-            {open ? (
+            {open && (
                 <div className="explorer-method-body">
-                    {summary.full ? <p className="explorer-muted">{summary.full}</p> : null}
-                    {!method.allowed && method.deniedReason ? (
-                        <div className="explorer-banner deny">Denied: {method.deniedReason}</div>
-                    ) : null}
-                    {needsWorkspace ? (
+                    {summary.full && <p className="explorer-muted">{summary.full}</p>}
+                    {!method.allowed && method.deniedReason && (
+                        <P.Banner tone="deny">Denied: {method.deniedReason}</P.Banner>
+                    )}
+                    {p.needsWorkspace && (
                         <label className="form-field">
                             <span>Workspace</span>
                             <input
@@ -402,57 +356,24 @@ function MethodCard({
                                 value={workspace}
                             />
                         </label>
-                    ) : null}
-                    {fields ? (
+                    )}
+                    {fields && (
                         <div className="explorer-try-head">
-                            <span className="explorer-muted">Parameters</span>
-                            <button
-                                className="explorer-tonal-btn sm"
-                                onClick={() => {
-                                    if (!rawMode) {
-                                        setRawText(JSON.stringify(formValues, null, 2));
-                                        setError(undefined);
-                                        setRawMode(true);
-                                    } else {
-                                        const trimmed = rawText.trim();
-                                        if (!trimmed) {
-                                            setFormValues({});
-                                            setError(undefined);
-                                            setRawMode(false);
-                                        } else {
-                                            try {
-                                                const parsed = JSON.parse(trimmed) as JsonValue;
-                                                if (!Input.isRecord(parsed)) {
-                                                    setError(
-                                                        "Cannot switch to Form view: JSON root must be an object.",
-                                                    );
-                                                    return;
-                                                }
-                                                setFormValues({ ...parsed });
-                                                setError(undefined);
-                                                setRawMode(false);
-                                            } catch (err) {
-                                                setError(
-                                                    `Fix invalid JSON before switching to Form view: ${err instanceof Error ? err.message : String(err)}`,
-                                                );
-                                            }
-                                        }
-                                    }
-                                }}
-                                type="button"
-                            >
-                                {rawMode ? "Form view" : "Raw JSON"}
-                            </button>
+                            <P.Muted>Parameters</P.Muted>
+                            <P.ActionBtn
+                                label={rawMode ? "Form view" : "Raw JSON"}
+                                onClick={toggleMode}
+                            />
                         </div>
-                    ) : null}
+                    )}
                     {!rawMode && fields ? (
                         <div className="explorer-form-grid">
                             {fields.map(({ key, spec }) => (
                                 <ObjectField
-                                    change={(val) => {
-                                        dirtyRef.current = true;
-                                        setFormValues((prev) => ({ ...prev, [key]: val }));
-                                    }}
+                                    change={(val) => (
+                                        (dirtyRef.current = true),
+                                        setFormValues((prev) => ({ ...prev, [key]: val }))
+                                    )}
                                     disabled={!canRun}
                                     key={key}
                                     spec={spec}
@@ -466,10 +387,10 @@ function MethodCard({
                                 aria-label={`${method.name} JSON input`}
                                 className="explorer-try-textarea"
                                 disabled={!canRun}
-                                onChange={(e) => {
-                                    dirtyRef.current = true;
-                                    setRawText(e.target.value);
-                                }}
+                                onChange={(e) => (
+                                    (dirtyRef.current = true),
+                                    setRawText(e.target.value)
+                                )}
                                 placeholder={
                                     method.inputSchema !== undefined
                                         ? '{"key": "value"}'
@@ -478,62 +399,57 @@ function MethodCard({
                                 rows={method.inputSchema !== undefined ? 5 : 3}
                                 value={rawText}
                             />
-                            {method.inputSchema !== undefined ? (
-                                <details className="explorer-collapsible-section">
-                                    <summary className="explorer-collapsible-summary">
-                                        <span>Input schema reference</span>
-                                    </summary>
+                            {method.inputSchema !== undefined && (
+                                <P.CollapsibleSection title="Input schema reference">
                                     <pre className="explorer-invoke-output compact">
                                         {JSON.stringify(method.inputSchema, null, 2)}
                                     </pre>
-                                </details>
-                            ) : null}
+                                </P.CollapsibleSection>
+                            )}
                         </>
                     )}
                     <div className="explorer-method-actions">
-                        {validateMethod ? (
-                            <button
-                                className="explorer-tonal-btn"
+                        {p.validateMethod && (
+                            <P.ActionBtn
                                 disabled={!canRun}
-                                onClick={() => void run(validateMethod.name)}
-                                type="button"
-                            >
-                                Validate
-                            </button>
-                        ) : null}
+                                label="Validate"
+                                onClick={() => run(p.validateMethod!.name)}
+                                variant="tonal"
+                            />
+                        )}
                         {method.mutating ? (
-                            <InlineConfirmButton
+                            <P.InlineConfirmButton
                                 busyLabel="Running…"
                                 className="explorer-exec-btn"
                                 confirmLabel={`Confirm Run ${method.name}`}
-                                disabled={!canRun || (needsWorkspace && !workspace.trim())}
-                                isBusy={running}
+                                disabled={runDisabled}
+                                isBusy={action.busy}
                                 label={`Run ${method.name}`}
-                                onConfirm={() => void run(method.name)}
+                                onConfirm={() => run(method.name)}
                             />
                         ) : (
-                            <button
-                                className="explorer-exec-btn"
-                                disabled={!canRun || (needsWorkspace && !workspace.trim())}
-                                onClick={() => void run(method.name)}
-                                type="button"
-                            >
-                                {running ? "Running…" : `Run ${method.name}`}
-                            </button>
+                            <P.ActionBtn
+                                busy={action.busy}
+                                busyLabel="Running…"
+                                disabled={runDisabled}
+                                label={`Run ${method.name}`}
+                                onClick={() => run(method.name)}
+                                variant="exec"
+                            />
                         )}
                     </div>
-                    {error ? (
+                    {action.error && (
                         <pre className="explorer-invoke-output error" role="alert">
-                            {error}
+                            {action.error}
                         </pre>
-                    ) : null}
-                    {result !== undefined ? (
+                    )}
+                    {result !== undefined && (
                         <pre className="explorer-invoke-output">
                             {JSON.stringify(result, null, 2)}
                         </pre>
-                    ) : null}
+                    )}
                 </div>
-            ) : null}
+            )}
         </section>
     );
 }

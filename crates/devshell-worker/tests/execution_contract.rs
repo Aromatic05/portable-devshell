@@ -10,67 +10,88 @@ mod unix {
 
     use super::support::TestEnv;
 
-    fn bash_call(env: &TestEnv, instance: &str, input: Value) -> Value {
-        env.rpc(
+    fn start_with_config(
+        env: &TestEnv,
+        instance: &str,
+        config: Value,
+        extra_env: &[(&str, Option<&str>)],
+    ) {
+        let mut cmd = env.command_with_env("DEVSHELL_WORKER_EXECUTION_CONFIG", &config.to_string());
+        for (k, v) in extra_env {
+            match v {
+                Some(val) => {
+                    cmd.env(k, val);
+                }
+                None => {
+                    cmd.env_remove(k);
+                }
+            }
+        }
+        cmd.args(["start", "--instance", instance])
+            .assert()
+            .success();
+    }
+
+    fn bash_raw(env: &TestEnv, instance: &str, input: Value) -> Value {
+        env.rpc_req(
             instance,
             "tool",
-            &json!({
-                "protocol": "rpc",
-                "type": "request",
-                "id": "environment-check",
-                "method": "bash_run",
-                "message": {
-                    "input": input,
-                    "context": { "workspace": env.workspace() }
-                }
+            "environment-check",
+            "bash_run",
+            json!({
+                "input": input, "context": { "workspace": env.workspace() }
             }),
         )
+    }
+
+    fn bash_ok(env: &TestEnv, instance: &str, input: Value) -> Value {
+        let res = bash_raw(env, instance, input);
+        assert_eq!(res["type"], "reply", "{res}");
+        res["message"].clone()
+    }
+
+    fn pty_ok(env: &TestEnv, instance: &str, ctx: &str, command: &str) -> Value {
+        let run = env.rpc_req(instance, "tool", ctx, "bash_run", json!({
+            "input": { "command": command, "waitMs": 3000, "pty": true },
+            "context": { "workspace": env.workspace(), "source": "mcp", "ctxId": ctx, "requestId": ctx }
+        }));
+        assert_eq!(run["type"], "reply", "{run}");
+        assert_eq!(run["message"]["task"]["status"], "0", "{run}");
+        run["message"].clone()
     }
 
     #[test]
     fn daemon_and_process_environment_hooks_are_inherited_by_bash() {
         let env = TestEnv::new();
         let instance = "execution-hooks";
-        let config = json!({
-            "environment": [
-                {
-                    "order": 100,
-                    "name": "variables",
-                    "phase": "daemon",
-                    "content": { "set": { "DAEMON_STAGE": "daemon-ready" } }
-                },
-                {
-                    "order": 200,
-                    "name": "variables",
-                    "content": {
-                        "set": { "PROCESS_STAGE": "process-ready", "OVERWRITE": "hook-value" },
-                        "unset": ["REMOVE_ME"]
-                    }
-                }
-            ]
-        });
-        env.command_with_env("DEVSHELL_WORKER_EXECUTION_CONFIG", &config.to_string())
-            .env("REMOVE_ME", "inherited")
-            .args(["start", "--instance", instance])
-            .assert()
-            .success();
+        start_with_config(
+            &env,
+            instance,
+            json!({
+                "environment": [
+                    { "order": 100, "name": "variables", "phase": "daemon", "content": { "set": { "DAEMON_STAGE": "daemon-ready" } } },
+                    { "order": 200, "name": "variables", "content": { "set": { "PROCESS_STAGE": "process-ready", "OVERWRITE": "hook-value" }, "unset": ["REMOVE_ME"] } }
+                ]
+            }),
+            &[("REMOVE_ME", Some("inherited"))],
+        );
 
-        let result = bash_call(
+        let msg = bash_ok(
             &env,
             instance,
             json!({
                 "command": "printf '%s|%s|%s|%s|%s' \"$DAEMON_STAGE\" \"$PROCESS_STAGE\" \"$OVERWRITE\" \"${REMOVE_ME-absent}\" \"${DEVSHELL_WORKER_EXECUTION_CONFIG-absent}\"",
-                "waitMs": 10000,
-                "env": { "OVERWRITE": "explicit-value" }
+                "waitMs": 10000, "env": { "OVERWRITE": "explicit-value" }
             }),
         );
-        assert_eq!(result["type"], "reply", "{result}");
-        assert_eq!(result["message"]["exitCode"], 0, "{result}");
         assert_eq!(
-            result["message"]["stdout"],
-            "daemon-ready|process-ready|explicit-value|absent|absent"
+            (&msg["exitCode"], &msg["stdout"]),
+            (
+                &json!(0),
+                &json!("daemon-ready|process-ready|explicit-value|absent|absent")
+            )
         );
-        env.json_command(&["stop", "--instance", instance]);
+        env.stop(instance);
     }
 
     #[test]
@@ -78,247 +99,183 @@ mod unix {
         if !Command::new("direnv")
             .arg("version")
             .output()
-            .is_ok_and(|out| out.status.success())
+            .is_ok_and(|o| o.status.success())
         {
             return;
         }
         let env = TestEnv::new();
         let instance = "execution-direnv";
-        let rc = env.workspace().join(".envrc");
-        fs::write(&rc, "export EXECUTION_DIRENV_PROBE=from-envrc\n").unwrap();
-        let authorized = Command::new("direnv")
+        let rc = env.write(".envrc", "export EXECUTION_DIRENV_PROBE=from-envrc\n");
+        let auth = Command::new("direnv")
             .args(["allow", rc.to_str().unwrap()])
             .env("HOME", env.home())
             .output()
             .unwrap();
-        assert!(authorized.status.success(), "{:?}", authorized);
+        assert!(auth.status.success(), "{auth:?}");
 
-        let config = json!({
-            "environment": [{
-                "order": 100, "name": "direnv", "content": { "required": true },
-                "driver": {
-                    "name": "direnv",
-                    "version": 1,
-                    "executable": "direnv",
-                    "args": ["export", "json"]
-                }
-            }]
-        });
-        env.command_with_env("DEVSHELL_WORKER_EXECUTION_CONFIG", &config.to_string())
-            .args(["start", "--instance", instance])
-            .assert()
-            .success();
-        let result = bash_call(
+        start_with_config(
             &env,
             instance,
             json!({
-                "command": "printf '%s' \"$EXECUTION_DIRENV_PROBE\"",
-                "waitMs": 10000
+                "environment": [{
+                    "order": 100, "name": "direnv", "content": { "required": true },
+                    "driver": { "name": "direnv", "version": 1, "executable": "direnv", "args": ["export", "json"] }
+                }]
             }),
+            &[],
         );
-        assert_eq!(result["type"], "reply", "{result}");
-        assert_eq!(result["message"]["stdout"], "from-envrc", "{result}");
-        env.json_command(&["stop", "--instance", instance]);
+        let msg = bash_ok(
+            &env,
+            instance,
+            json!({ "command": "printf '%s' \"$EXECUTION_DIRENV_PROBE\"", "waitMs": 10000 }),
+        );
+        assert_eq!(msg["stdout"], "from-envrc", "{msg}");
+        env.stop(instance);
     }
 
     #[test]
     fn custom_environment_driver_receives_prior_hook_environment() {
         let env = TestEnv::new();
         let instance = "execution-custom-driver";
-        let driver = env.workspace().join("execution-driver.sh");
-        fs::write(
-            &driver,
+        let driver = env.write(
+            "execution-driver.sh",
             "#!/bin/sh\nprintf '{\"GENERIC_DRIVER_PROBE\":\"%s\"}' \"$DRIVER_INPUT\"\n",
-        )
-        .unwrap();
+        );
         fs::set_permissions(&driver, fs::Permissions::from_mode(0o700)).unwrap();
-        let config = json!({ "environment": [
-            { "order": 100, "name": "variables",
-              "content": { "set": { "DRIVER_INPUT": "from-previous-hook" } } },
-            { "order": 200, "name": "custom-driver", "content": { "required": true },
-              "driver": { "name": "custom-driver", "version": 1, "executable": driver } }
-        ] });
-        env.command_with_env("DEVSHELL_WORKER_EXECUTION_CONFIG", &config.to_string())
-            .args(["start", "--instance", instance])
-            .assert()
-            .success();
-        let result = bash_call(
+        start_with_config(
             &env,
             instance,
-            json!({
-                "command": "printf '%s' \"$GENERIC_DRIVER_PROBE\"",
-                "waitMs": 10000
-            }),
+            json!({ "environment": [
+            { "order": 100, "name": "variables", "content": { "set": { "DRIVER_INPUT": "from-previous-hook" } } },
+            { "order": 200, "name": "custom-driver", "content": { "required": true }, "driver": { "name": "custom-driver", "version": 1, "executable": driver } }
+        ] }),
+            &[],
         );
-        assert_eq!(result["type"], "reply", "{result}");
         assert_eq!(
-            result["message"]["stdout"], "from-previous-hook",
-            "{result}"
+            bash_ok(
+                &env,
+                instance,
+                json!({ "command": "printf '%s' \"$GENERIC_DRIVER_PROBE\"", "waitMs": 10000 })
+            )["stdout"],
+            "from-previous-hook"
         );
-        env.json_command(&["stop", "--instance", instance]);
+        env.stop(instance);
     }
 
     #[test]
     fn optional_driver_partial_patch_is_rolled_back_before_later_hooks() {
         let env = TestEnv::new();
         let instance = "execution-hook-rollback";
-        let config = json!({ "environment": [
-            { "order": 100, "name": "variables", "content": {
-                "set": { "EXECUTION_LAYER": "original" },
-                "unset": ["EXECUTION_REMOVED"]
-            } },
-            { "order": 200, "name": "broken-driver", "driver": {
-                "name": "broken-driver", "version": 1, "executable": "/bin/sh",
-                "args": ["-c", "printf '%s' '{\"EXECUTION_LAYER\":\"poisoned\",\"ZZ_INVALID\":42}'"]
-            } },
-            { "order": 300, "name": "observer", "content": { "required": true }, "driver": {
-                "name": "observer", "version": 1, "executable": "/bin/sh",
-                "args": ["-c", "printf '{\"EXECUTION_OBSERVED\":\"%s|%s\"}' \"$EXECUTION_LAYER\" \"${EXECUTION_REMOVED-absent}\""]
-            } },
-            { "order": 400, "name": "variables", "content": {
-                "set": { "EXECUTION_LAYER": "final" }
-            } }
-        ] });
-        env.command_with_env("DEVSHELL_WORKER_EXECUTION_CONFIG", &config.to_string())
-            .env("EXECUTION_REMOVED", "inherited")
-            .args(["start", "--instance", instance])
-            .assert()
-            .success();
-
-        let result = bash_call(
+        start_with_config(
             &env,
             instance,
-            json!({
-                "command": "printf '%s|%s' \"$EXECUTION_LAYER\" \"$EXECUTION_OBSERVED\"",
-                "waitMs": 10000
-            }),
+            json!({ "environment": [
+            { "order": 100, "name": "variables", "content": { "set": { "EXECUTION_LAYER": "original" }, "unset": ["EXECUTION_REMOVED"] } },
+            { "order": 200, "name": "broken-driver", "driver": { "name": "broken-driver", "version": 1, "executable": "/bin/sh", "args": ["-c", "printf '%s' '{\"EXECUTION_LAYER\":\"poisoned\",\"ZZ_INVALID\":42}'"] } },
+            { "order": 300, "name": "observer", "content": { "required": true }, "driver": { "name": "observer", "version": 1, "executable": "/bin/sh", "args": ["-c", "printf '{\"EXECUTION_OBSERVED\":\"%s|%s\"}' \"$EXECUTION_LAYER\" \"${EXECUTION_REMOVED-absent}\""] } },
+            { "order": 400, "name": "variables", "content": { "set": { "EXECUTION_LAYER": "final" } } }
+        ] }),
+            &[("EXECUTION_REMOVED", Some("inherited"))],
         );
-        assert_eq!(result["type"], "reply", "{result}");
-        assert_eq!(result["message"]["exitCode"], 0, "{result}");
+        let msg = bash_ok(
+            &env,
+            instance,
+            json!({ "command": "printf '%s|%s' \"$EXECUTION_LAYER\" \"$EXECUTION_OBSERVED\"", "waitMs": 10000 }),
+        );
         assert_eq!(
-            result["message"]["stdout"], "final|original|absent",
-            "{result}"
+            (&msg["exitCode"], &msg["stdout"]),
+            (&json!(0), &json!("final|original|absent"))
         );
-        env.json_command(&["stop", "--instance", instance]);
+        env.stop(instance);
     }
 
     #[test]
     fn required_driver_failure_recovers_without_leaking_call_environment() {
         let env = TestEnv::new();
         let instance = "execution-driver-recovery";
-        let patch = env.workspace().join("driver-patch.json");
-        let marker = env.workspace().join("command-ran");
-        let config = json!({ "environment": [{
+        start_with_config(
+            &env,
+            instance,
+            json!({ "environment": [{
             "order": 100, "name": "recoverable", "content": { "required": true },
-            "driver": {
-                "name": "recoverable", "version": 1, "executable": "/bin/sh",
-                "args": ["-c", "test -f driver-patch.json || { printf 'patch unavailable' >&2; exit 23; }; cat driver-patch.json"]
-            }
-        }] });
-        env.command_with_env("DEVSHELL_WORKER_EXECUTION_CONFIG", &config.to_string())
-            .env_remove("EXECUTION_TRANSIENT")
-            .args(["start", "--instance", instance])
-            .assert()
-            .success();
+            "driver": { "name": "recoverable", "version": 1, "executable": "/bin/sh", "args": ["-c", "test -f driver-patch.json || { printf 'patch unavailable' >&2; exit 23; }; cat driver-patch.json"] }
+        }] }),
+            &[("EXECUTION_TRANSIENT", None)],
+        );
 
-        let failed = bash_call(
+        let failed = bash_raw(
             &env,
             instance,
             json!({ "command": "printf ran > command-ran", "waitMs": 10000 }),
         );
-        assert_eq!(failed["type"], "error", "{failed}");
         assert_eq!(
-            failed["error"]["code"], "execution.providerFailed",
-            "{failed}"
+            (&failed["type"], &failed["error"]["code"]),
+            (&json!("error"), &json!("execution.providerFailed"))
         );
         assert_eq!(
             failed["error"]["message"],
-            "required execution provider recoverable failed: patch unavailable",
-            "{failed}"
+            "required execution provider recoverable failed: patch unavailable"
         );
-        assert!(!marker.exists());
+        assert!(!env.workspace().join("command-ran").exists());
 
-        fs::write(
-            &patch,
+        env.write(
+            "driver-patch.json",
             r#"{"EXECUTION_SESSION":"recovered","EXECUTION_TRANSIENT":"hook-value"}"#,
-        )
-        .unwrap();
-        let recovered = bash_call(
+        );
+        let recovered = bash_ok(
             &env,
             instance,
             json!({
                 "command": "printf '%s|%s' \"$EXECUTION_SESSION\" \"$EXECUTION_TRANSIENT\"",
-                "waitMs": 10000,
-                "env": { "EXECUTION_TRANSIENT": "request-value" }
+                "waitMs": 10000, "env": { "EXECUTION_TRANSIENT": "request-value" }
             }),
         );
-        assert_eq!(recovered["type"], "reply", "{recovered}");
-        assert_eq!(recovered["message"]["exitCode"], 0, "{recovered}");
         assert_eq!(
-            recovered["message"]["stdout"], "recovered|request-value",
-            "{recovered}"
+            (&recovered["exitCode"], &recovered["stdout"]),
+            (&json!(0), &json!("recovered|request-value"))
         );
 
-        fs::write(&patch, r#"{"EXECUTION_SESSION":"next-call"}"#).unwrap();
-        let isolated = bash_call(
+        env.write("driver-patch.json", r#"{"EXECUTION_SESSION":"next-call"}"#);
+        let isolated = bash_ok(
             &env,
             instance,
             json!({
-                "command": "printf '%s|%s' \"$EXECUTION_SESSION\" \"${EXECUTION_TRANSIENT-absent}\"",
-                "waitMs": 10000
+                "command": "printf '%s|%s' \"$EXECUTION_SESSION\" \"${EXECUTION_TRANSIENT-absent}\"", "waitMs": 10000
             }),
         );
-        assert_eq!(isolated["type"], "reply", "{isolated}");
-        assert_eq!(isolated["message"]["exitCode"], 0, "{isolated}");
         assert_eq!(
-            isolated["message"]["stdout"], "next-call|absent",
-            "{isolated}"
+            (&isolated["exitCode"], &isolated["stdout"]),
+            (&json!(0), &json!("next-call|absent"))
         );
-        env.json_command(&["stop", "--instance", instance]);
+        env.stop(instance);
     }
 
     #[test]
     fn ordered_environment_hooks_reach_a_managed_task() {
         let env = TestEnv::new();
         let instance = "execution-tmux-environment";
-        let config = json!({ "environment": [
-            { "order": 100, "name": "variables", "content": { "set": { "LAYER": "first" } } },
-            { "order": 200, "name": "variables", "content": {
-                "set": { "LAYER": "second" }, "unset": ["REMOVE_ME"]
-            } }
-        ] });
-        env.command_with_env("DEVSHELL_WORKER_EXECUTION_CONFIG", &config.to_string())
-            .env("REMOVE_ME", "inherited")
-            .args(["start", "--instance", instance])
-            .assert()
-            .success();
-        let run = env.rpc(
+        start_with_config(
+            &env,
             instance,
-            "tool",
-            &json!({
-                "protocol": "rpc", "type": "request", "id": "execution-tmux-run",
-                "method": "bash_run",
-                "message": {
-                    "input": {
-                        "command": "printf '%s|%s\\n' \"$LAYER\" \"${REMOVE_ME-missing}\"",
-                        "waitMs": 3000, "pty": true
-                    },
-                    "context": {
-                        "workspace": env.workspace(), "source": "mcp",
-                        "ctxId": "ctx-execution", "requestId": "pty-execution-run"
-                    }
-                }
-            }),
+            json!({ "environment": [
+            { "order": 100, "name": "variables", "content": { "set": { "LAYER": "first" } } },
+            { "order": 200, "name": "variables", "content": { "set": { "LAYER": "second" }, "unset": ["REMOVE_ME"] } }
+        ] }),
+            &[("REMOVE_ME", Some("inherited"))],
         );
-        assert_eq!(run["type"], "reply", "{run}");
-        assert_eq!(run["message"]["task"]["status"], "0", "{run}");
+        let msg = pty_ok(
+            &env,
+            instance,
+            "ctx-execution",
+            "printf '%s|%s\\n' \"$LAYER\" \"${REMOVE_ME-missing}\"",
+        );
         assert!(
-            run["message"]["stdout"]
+            msg["stdout"]
                 .as_str()
-                .is_some_and(|output| output.lines().any(|line| line == "second|missing")),
-            "{run}"
+                .is_some_and(|o| o.lines().any(|l| l == "second|missing")),
+            "{msg}"
         );
-        env.json_command(&["stop", "--instance", instance]);
+        env.stop(instance);
     }
 
     #[test]
@@ -337,51 +294,36 @@ mod unix {
                 "/bin/true",
             ])
             .output()
-            .is_ok_and(|out| out.status.success())
+            .is_ok_and(|o| o.status.success())
         {
             return;
         }
         let env = TestEnv::new();
         let instance = "execution-process-sandbox";
-        let config = json!({ "sandbox": {
-            "name": "bubblewrap",
-            "content": { "args": ["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--proc", "/proc"] }
-        } });
-        env.command_with_env("DEVSHELL_WORKER_EXECUTION_CONFIG", &config.to_string())
-            .args(["start", "--instance", instance])
-            .assert()
-            .success();
-        let bash = bash_call(
+        start_with_config(
             &env,
             instance,
-            json!({
-                "command": "printf sandbox-bash", "waitMs": 10000
-            }),
+            json!({ "sandbox": {
+            "name": "bubblewrap",
+            "content": { "args": ["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--proc", "/proc"] }
+        } }),
+            &[],
         );
-        assert_eq!(bash["message"]["stdout"], "sandbox-bash", "{bash}");
-        let task = env.rpc(
-            instance,
-            "tool",
-            &json!({
-                "protocol": "rpc", "type": "request", "id": "sandbox-pty-run",
-                "method": "bash_run",
-                "message": {
-                    "input": { "command": "printf 'sandbox-task\\n'", "waitMs": 3000, "pty": true },
-                    "context": {
-                        "workspace": env.workspace(), "source": "mcp",
-                        "ctxId": "ctx-sandbox", "requestId": "sandbox-pty-run"
-                    }
-                }
-            }),
+        assert_eq!(
+            bash_ok(
+                &env,
+                instance,
+                json!({ "command": "printf sandbox-bash", "waitMs": 10000 })
+            )["stdout"],
+            "sandbox-bash"
         );
-        assert_eq!(task["type"], "reply", "{task}");
-        assert_eq!(task["message"]["task"]["status"], "0", "{task}");
+        let msg = pty_ok(&env, instance, "ctx-sandbox", "printf 'sandbox-task\\n'");
         assert!(
-            task["message"]["stdout"]
+            msg["stdout"]
                 .as_str()
-                .is_some_and(|output| output.lines().any(|line| line == "sandbox-task")),
-            "{task}"
+                .is_some_and(|o| o.lines().any(|l| l == "sandbox-task")),
+            "{msg}"
         );
-        env.json_command(&["stop", "--instance", instance]);
+        env.stop(instance);
     }
 }

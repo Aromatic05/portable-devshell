@@ -1,17 +1,16 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { Audit } from "../../src/view/page/activity/audit/Page.js";
 import { WebStore } from "../../src/state/Store.js";
+import { renderAuditRoute } from "../support/BetaMatrixHarness.js";
 import {
     round4Calls,
     round4Domains,
     round4Goal,
     startRound4Peer,
 } from "../support/Round4Harness.js";
-import { withWebDomains } from "../support/DomainHarness.js";
 
 const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -43,22 +42,11 @@ it("round5: durable completed activity reappears after the Audit component remou
     await peer.put("alpha", "calls", round4Calls(1));
     await domains.toolCalls.load("alpha");
     const route = { page: "audit", view: "timeline", scope: { kind: "all" } } as const;
-    const renderAudit = () =>
-        withWebDomains(
-            domains.harness,
-            <Audit store={store} navigate={() => undefined} route={route} />,
-        );
-    const first = render(renderAudit());
+    const first = renderAuditRoute(domains.harness, route, store);
     expect(await screen.findByText("operation_000")).toBeInTheDocument();
     first.unmount();
     const restarted = await restartDomains(database, domains);
-    const freshStore = new WebStore(restarted.domains.harness.domains);
-    const replay = render(
-        withWebDomains(
-            restarted.domains.harness,
-            <Audit store={freshStore} navigate={() => undefined} route={route} />,
-        ),
-    );
+    const replay = renderAuditRoute(restarted.domains.harness, route);
     expect(screen.queryByText("operation_000")).not.toBeInTheDocument();
     await restarted.domains.toolCalls.load("alpha");
     expect(await screen.findByText("operation_000")).toBeInTheDocument();
@@ -74,27 +62,13 @@ it("round5: persisted running call output is restored on a new Audit mount", asy
     await peer.put("alpha", "calls", [{ ...call, status: "running", output: undefined }]);
     await domains.toolCalls.load("alpha");
     const route = { page: "audit", view: "call", instance: "alpha", callId: call.callId } as const;
-    const first = render(
-        withWebDomains(
-            domains.harness,
-            <Audit store={store} navigate={() => undefined} route={route} />,
-        ),
-    );
+    const first = renderAuditRoute(domains.harness, route, store);
     expect((await screen.findAllByText("running")).length).toBeGreaterThan(0);
     first.unmount();
     await peer.put("alpha", "calls", [{ ...call, output: { stdout: "crash-recovered-output" } }]);
     const restarted = await restartDomains(database, domains);
     await restarted.domains.toolCalls.load("alpha");
-    render(
-        withWebDomains(
-            restarted.domains.harness,
-            <Audit
-                store={new WebStore(restarted.domains.harness.domains)}
-                navigate={() => undefined}
-                route={route}
-            />,
-        ),
-    );
+    renderAuditRoute(restarted.domains.harness, route);
     expect(await screen.findByText(/crash-recovered-output/u)).toBeInTheDocument();
     expect(screen.getByText("operation_000").closest("summary")).toHaveTextContent("completed");
 });
@@ -106,12 +80,7 @@ it("round5: stream event arriving while mounted is durable and survives a later 
     await domains.toolCalls.load("alpha");
     await waitFor(async () => expect((await peer.subscribers())["alpha:tool"]).toBe(1));
     const route = { page: "audit", view: "call", instance: "alpha", callId: call.callId } as const;
-    const first = render(
-        withWebDomains(
-            domains.harness,
-            <Audit store={store} navigate={() => undefined} route={route} />,
-        ),
-    );
+    const first = renderAuditRoute(domains.harness, route, store);
     await act(async () =>
         peer.put("alpha", "calls", [{ ...call, output: { stdout: "stream-then-replay" } }], {
             instanceName: "alpha",
@@ -124,21 +93,12 @@ it("round5: stream event arriving while mounted is durable and survives a later 
     first.unmount();
     const restarted = await restartDomains(database, domains);
     await restarted.domains.toolCalls.load("alpha");
-    render(
-        withWebDomains(
-            restarted.domains.harness,
-            <Audit
-                store={new WebStore(restarted.domains.harness.domains)}
-                navigate={() => undefined}
-                route={route}
-            />,
-        ),
-    );
+    renderAuditRoute(restarted.domains.harness, route);
     expect(await screen.findByText(/stream-then-replay/u)).toBeInTheDocument();
 });
 
 it("round5: persisted records stay instance scoped when another instance reloads", async () => {
-    const { peer, domains, store, database } = await fixture();
+    const { peer, domains, store } = await fixture();
     await peer.put("alpha", "calls", round4Calls(1));
     await peer.put(
         "beta",
@@ -152,19 +112,10 @@ it("round5: persisted records stay instance scoped when another instance reloads
     );
     await domains.toolCalls.load("alpha");
     await domains.toolCalls.load("beta");
-    render(
-        withWebDomains(
-            domains.harness,
-            <Audit
-                store={store}
-                navigate={() => undefined}
-                route={{
-                    page: "audit",
-                    view: "timeline",
-                    scope: { kind: "instance", instance: "beta" },
-                }}
-            />,
-        ),
+    renderAuditRoute(
+        domains.harness,
+        { page: "audit", view: "timeline", scope: { kind: "instance", instance: "beta" } },
+        store,
     );
     expect(await screen.findByText("beta_operation")).toBeInTheDocument();
     expect(screen.queryByText("operation_000")).not.toBeInTheDocument();

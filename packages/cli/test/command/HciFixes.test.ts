@@ -12,20 +12,7 @@ import { CliMain } from "../../src/app/Main.js";
 import { CliParser } from "../../src/command/Parse.js";
 import { renderCliUsage } from "../../src/command/Usage.js";
 import { createCliRuntimeAdapter } from "../../src/transport/Runtime.js";
-
-function createBuffer() {
-    let text = "";
-    return {
-        flush: () => {
-            const current = text;
-            text = "";
-            return current;
-        },
-        write: (chunk: string) => {
-            text += chunk;
-        },
-    };
-}
+import { createBuffer } from "../support/CliTestSupport.js";
 
 const okHello = async () => ({
     capabilities: ["request"],

@@ -27,28 +27,24 @@ struct Fixture {
 impl Fixture {
     fn start() -> Self {
         let env = TestEnv::new();
-        let instance = INSTANCE;
         let child = env
             .std_command()
-            .args(["_process-host", "--instance", instance])
+            .args(["_process-host", "--instance", INSTANCE])
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
         let mut fixture = Self {
             child,
-            socket: env.socket_file(instance).with_file_name("process.sock"),
+            socket: env.socket_file(INSTANCE).with_file_name("process.sock"),
             env,
             generation: String::new(),
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if let Ok(response) = request(&fixture.socket, "process.handshake", json!({}))
-                && response["ok"] == true
+            if let Ok(resp) = request(&fixture.socket, "process.handshake", json!({}))
+                && resp["ok"] == true
             {
-                fixture.generation = response["result"]["generation"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned();
+                fixture.generation = resp["result"]["generation"].as_str().unwrap().to_owned();
                 break;
             }
             assert!(
@@ -60,13 +56,23 @@ impl Fixture {
         fixture
     }
 
-    fn call(&self, method: &str, mut input: Value) -> Value {
-        if method != "process.handshake" {
+    fn call_raw(&self, method: &str, mut input: Value) -> Value {
+        if method != "process.handshake" && input.get("generation").is_none() {
             input["generation"] = json!(self.generation);
         }
-        let result = request(&self.socket, method, input).unwrap();
+        request(&self.socket, method, input).unwrap()
+    }
+
+    fn call(&self, method: &str, input: Value) -> Value {
+        let result = self.call_raw(method, input);
         assert_eq!(result["ok"], true, "{result}");
         result["result"].clone()
+    }
+
+    fn call_err(&self, method: &str, input: Value, code: &str) {
+        let reply = self.call_raw(method, input);
+        assert_eq!(reply["ok"], false, "{method}: {reply}");
+        assert_eq!(reply["error"]["code"], code, "{method}: {reply}");
     }
 
     fn spawn(&self, command: &str, tty: bool, stdin: Option<&str>, keep_stdin: bool) -> String {
@@ -85,19 +91,25 @@ impl Fixture {
     fn read(&self, id: &str, from_seq: u64, wait_ms: u64) -> Value {
         self.call(
             "process.v1.read",
-            json!({
-                "id": id, "fromSeq": from_seq, "waitMs": wait_ms,
-            }),
+            json!({ "id": id, "fromSeq": from_seq, "waitMs": wait_ms }),
         )
     }
 
     fn input(&self, id: &str, bytes: &[u8]) {
         self.call(
             "process.v1.input",
-            json!({
-                "id": id, "dataBase64": STANDARD.encode(bytes),
-            }),
+            json!({ "id": id, "dataBase64": STANDARD.encode(bytes) }),
         );
+    }
+
+    fn capture(&self, id: &str, channel: &str, limit: Value) -> Vec<u8> {
+        let page = self.call(
+            "process.v1.capture",
+            json!({ "id": id, "channel": channel, "offset": 0, "limit": limit }),
+        );
+        STANDARD
+            .decode(page["dataBase64"].as_str().unwrap())
+            .unwrap()
     }
 }
 
@@ -111,7 +123,7 @@ impl Drop for Fixture {
             "process.v1.retire",
             json!({"generation": self.generation}),
         )
-        .is_ok_and(|response| response["ok"] == true);
+        .is_ok_and(|r| r["ok"] == true);
         if !retired {
             let _ = self.child.kill();
         }
@@ -155,20 +167,15 @@ fn output(page: &Value, channel: &str) -> String {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|frame| frame["channel"] == channel)
-        .flat_map(|frame| {
-            STANDARD
-                .decode(frame["dataBase64"].as_str().unwrap())
-                .unwrap()
-        })
+        .filter(|f| f["channel"] == channel)
+        .flat_map(|f| STANDARD.decode(f["dataBase64"].as_str().unwrap()).unwrap())
         .collect();
     String::from_utf8(bytes).unwrap()
 }
 
 fn wait_for_output(fixture: &Fixture, id: &str, channel: &str, marker: &str) {
     let deadline = Instant::now() + Duration::from_secs(5);
-    let mut cursor = 0;
-    let mut received = String::new();
+    let (mut cursor, mut received) = (0, String::new());
     loop {
         let page = fixture.read(id, cursor, 500);
         received.push_str(&output(&page, channel));
@@ -200,6 +207,33 @@ fn finish(fixture: &Fixture, id: &str) -> Value {
     }
 }
 
+fn poll_inspect_contains(
+    fixture: &WorkerFixture,
+    id: &str,
+    generation: &Value,
+    needle: &str,
+) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let msg = fixture.terminal_ok(
+            "terminal.inspect",
+            json!({ "terminalId": id, "generation": generation }),
+        );
+        if msg["lines"].as_array().is_some_and(|lines| {
+            lines
+                .iter()
+                .any(|l| l.as_str().is_some_and(|s| s.contains(needle)))
+        }) {
+            return msg;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "terminal.inspect did not observe {needle}: {msg}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 #[test]
 fn raw_spawn_rejects_lease_metadata_and_owner_injection() {
     let fixture = Fixture::start();
@@ -212,16 +246,11 @@ fn raw_spawn_rejects_lease_metadata_and_owner_injection() {
             json!({"leaseId": "injected", "ttlMs": 1000, "owner": owner}),
         ),
     ] {
-        let reply = request(
-            &fixture.socket,
+        fixture.call_err(
             "process.v1.spawn",
-            json!({
-                "generation": fixture.generation, "command": "true",
-                "cwd": fixture.env.protocol_workspace(), "tty": true, (field): value,
-            }),
-        )
-        .unwrap();
-        assert_eq!(reply["error"]["code"], "rpc.invalidParams", "{reply}");
+            json!({ "command": "true", "cwd": fixture.env.protocol_workspace(), "tty": true, (field): value }),
+            "rpc.invalidParams",
+        );
     }
     assert_eq!(fixture.call("process.v1.list", json!({})), json!([]));
 }
@@ -231,136 +260,106 @@ fn hosted_terminal_lease_rejects_another_owner_on_worker_join_and_kill() {
     let fixture = Fixture::start();
     let owner = json!(["peer", "terminal", "terminal", "grant"]);
     let created = fixture.call("process.v1.spawnLeasedTerminal", json!({
-        "spawn": {
-            "command": "", "interactive": true, "tty": true, "cwd": fixture.env.protocol_workspace(),
-        },
-        "lease": {"leaseId": "owned", "ttlMs": 60_000, "owner": owner},
+        "spawn": { "command": "", "interactive": true, "tty": true, "cwd": fixture.env.protocol_workspace() },
+        "lease": { "leaseId": "owned", "ttlMs": 60_000, "owner": owner },
     }));
     fixture.env.json_command(&["start", "--instance", INSTANCE]);
-    let denied = |port: &str, method: &str, message: Value| {
-        let reply = fixture.env.rpc(INSTANCE, port, &json!({
-            "protocol": "rpc", "type": "request", "id": method, "method": method, "message": message,
-        }));
-        assert_eq!(reply["error"]["code"], "permission_denied", "{reply}");
-    };
-    denied(
-        "artifact",
-        "artifact.receive.begin",
-        json!({
-            "workspace": fixture.env.protocol_workspace(), "targetPath": "./lease.bin",
-            "operationLeaseId": "owned", "descriptor": {
-                "type": "file", "name": "lease.bin", "mediaType": "application/octet-stream",
-                "payloadBytes": 0, "payloadBlake3": blake3::hash(b"").to_hex().to_string(),
-            },
-        }),
-    );
-    denied(
-        "core",
-        "worker.operationLease.revoke",
-        json!({"leaseId": "owned"}),
-    );
-    denied(
-        "terminal",
-        "terminal.operationLease.renew",
-        json!({"leaseId": "owned", "ttlMs": 1}),
-    );
-    denied(
-        "terminal",
-        "terminal.kill",
-        json!({
-            "terminalId": created["id"], "generation": 1, "version": created["terminal"]["version"],
-            "clientSeq": 1, "owner": owner,
-        }),
-    );
-    denied(
-        "terminal",
-        "terminal.attach",
-        json!({
-            "terminalId": created["id"], "generation": 1, "fromSeq": 0, "restore": false,
-        }),
-    );
-    denied(
-        "terminal",
-        "terminal.write",
-        json!({
-            "terminalId": created["id"], "generation": 1, "version": created["terminal"]["version"],
-            "clientSeq": 1, "data": "aGVsbG8K",
-        }),
-    );
-    denied(
-        "terminal",
-        "terminal.resize",
-        json!({
-            "terminalId": created["id"], "generation": 1, "version": created["terminal"]["version"],
-            "clientSeq": 1, "cols": 100, "rows": 30,
-        }),
-    );
-    denied(
-        "terminal",
-        "terminal.control",
-        json!({
-            "terminalId": created["id"], "generation": 1, "controller": null,
-        }),
-    );
-    denied(
-        "terminal",
-        "terminal.control",
-        json!({
-            "terminalId": created["id"], "generation": 1, "controller": "ctrl-1", "renew": true,
-        }),
-    );
-    denied(
-        "terminal",
-        "terminal.inspect",
-        json!({
-            "terminalId": created["id"], "generation": 1,
-        }),
-    );
-    denied(
-        "terminal",
-        "terminal.directOffer",
-        json!({
-            "terminalId": created["id"], "generation": 1, "sdp": "v=0\r\n",
-        }),
-    );
-    denied(
-        "terminal",
-        "terminal.directInvalidate",
-        json!({
-            "terminalId": created["id"],
-        }),
-    );
+
+    let tid = created["id"].as_str().unwrap();
+    let version = created["terminal"]["version"].as_u64().unwrap();
+    for (port, method, message) in [
+        (
+            "artifact",
+            "artifact.receive.begin",
+            json!({
+                "workspace": fixture.env.protocol_workspace(), "targetPath": "./lease.bin",
+                "operationLeaseId": "owned", "descriptor": {
+                    "type": "file", "name": "lease.bin", "mediaType": "application/octet-stream",
+                    "payloadBytes": 0, "payloadBlake3": blake3::hash(b"").to_hex().to_string(),
+                },
+            }),
+        ),
+        (
+            "core",
+            "worker.operationLease.revoke",
+            json!({"leaseId": "owned"}),
+        ),
+        (
+            "terminal",
+            "terminal.operationLease.renew",
+            json!({"leaseId": "owned", "ttlMs": 1}),
+        ),
+        (
+            "terminal",
+            "terminal.kill",
+            json!({ "terminalId": tid, "generation": 1, "version": version, "clientSeq": 1, "owner": owner }),
+        ),
+        (
+            "terminal",
+            "terminal.attach",
+            json!({ "terminalId": tid, "generation": 1, "fromSeq": 0, "restore": false }),
+        ),
+        (
+            "terminal",
+            "terminal.write",
+            json!({ "terminalId": tid, "generation": 1, "version": version, "clientSeq": 1, "data": "aGVsbG8K" }),
+        ),
+        (
+            "terminal",
+            "terminal.resize",
+            json!({ "terminalId": tid, "generation": 1, "version": version, "clientSeq": 1, "cols": 100, "rows": 30 }),
+        ),
+        (
+            "terminal",
+            "terminal.control",
+            json!({ "terminalId": tid, "generation": 1, "controller": null }),
+        ),
+        (
+            "terminal",
+            "terminal.control",
+            json!({ "terminalId": tid, "generation": 1, "controller": "ctrl-1", "renew": true }),
+        ),
+        (
+            "terminal",
+            "terminal.inspect",
+            json!({ "terminalId": tid, "generation": 1 }),
+        ),
+        (
+            "terminal",
+            "terminal.directOffer",
+            json!({ "terminalId": tid, "generation": 1, "sdp": "v=0\r\n" }),
+        ),
+        (
+            "terminal",
+            "terminal.directInvalidate",
+            json!({ "terminalId": tid }),
+        ),
+    ] {
+        let reply = fixture.env.rpc_req(INSTANCE, port, method, method, message);
+        assert_eq!(
+            reply["error"]["code"], "permission_denied",
+            "{method}: {reply}"
+        );
+    }
 
     // Peer B (different host or credential) is rejected on Process Host terminal RPCs,
     // while Peer A from another source port succeeds across all terminal RPCs.
     let peer_a_other_port = json!(["peer", "core", "core", "grant"]);
     let peer_b = json!(["peer-b", "terminal", "terminal", "grant"]);
     let peer_a_wrong_cred = json!(["peer", "terminal", "terminal", "other-grant"]);
-    let tid = created["id"].as_str().unwrap();
-    let version = created["terminal"]["version"].as_u64().unwrap();
-
     for unauthorized in [&peer_b, &peer_a_wrong_cred] {
         for (method, params) in [
             (
                 "process.v1.terminalAttach",
-                json!({
-                    "terminal": { "terminalId": tid, "generation": 1, "fromSeq": 0, "restore": false },
-                    "owner": unauthorized,
-                }),
+                json!({ "terminal": { "terminalId": tid, "generation": 1, "fromSeq": 0, "restore": false }, "owner": unauthorized }),
             ),
             (
                 "process.v1.terminalWrite",
-                json!({
-                    "terminal": { "terminalId": tid, "generation": 1, "version": version, "clientSeq": 1, "data": "YQ==" },
-                    "owner": unauthorized,
-                }),
+                json!({ "terminal": { "terminalId": tid, "generation": 1, "version": version, "clientSeq": 1, "data": "YQ==" }, "owner": unauthorized }),
             ),
             (
                 "process.v1.terminalResize",
-                json!({
-                    "terminal": { "terminalId": tid, "generation": 1, "version": version, "clientSeq": 1, "cols": 90, "rows": 25 },
-                    "owner": unauthorized,
-                }),
+                json!({ "terminal": { "terminalId": tid, "generation": 1, "version": version, "clientSeq": 1, "cols": 90, "rows": 25 }, "owner": unauthorized }),
             ),
             (
                 "process.v1.inspect",
@@ -383,32 +382,17 @@ fn hosted_terminal_lease_rejects_another_owner_on_worker_join_and_kill() {
                 json!({ "id": tid, "takeover": true, "remote": true, "owner": unauthorized }),
             ),
         ] {
-            let mut params = params;
-            params["generation"] = json!(fixture.generation);
-            let reply = request(&fixture.socket, method, params).unwrap();
-            assert_eq!(
-                reply["ok"], false,
-                "{method} should fail for {unauthorized}: {reply}"
-            );
-            assert_eq!(
-                reply["error"]["code"], "permission_denied",
-                "{method} for {unauthorized}: {reply}"
-            );
+            fixture.call_err(method, params, "permission_denied");
         }
     }
 
-    // Peer A from another source port succeeds across attach/inspect/authorize/control/write/resize.
     fixture.call(
         "process.v1.terminalAuthorize",
         json!({ "id": tid, "owner": peer_a_other_port }),
     );
-    let attached = fixture.call(
-        "process.v1.terminalAttach",
-        json!({
-            "terminal": { "terminalId": tid, "generation": 1, "fromSeq": 0, "restore": false },
-            "owner": peer_a_other_port,
-        }),
-    );
+    let attached = fixture.call("process.v1.terminalAttach", json!({
+        "terminal": { "terminalId": tid, "generation": 1, "fromSeq": 0, "restore": false }, "owner": peer_a_other_port,
+    }));
     assert_eq!(attached["session"]["terminalId"], tid);
     fixture.call(
         "process.v1.inspect",
@@ -417,13 +401,7 @@ fn hosted_terminal_lease_rejects_another_owner_on_worker_join_and_kill() {
     let (sub_first, _sub_stream) = request_stream(
         &fixture.socket,
         "process.v1.subscribe",
-        json!({
-            "generation": fixture.generation,
-            "id": tid,
-            "takeover": true,
-            "remote": true,
-            "owner": peer_a_other_port,
-        }),
+        json!({ "generation": fixture.generation, "id": tid, "takeover": true, "remote": true, "owner": peer_a_other_port }),
     )
     .unwrap();
     assert_eq!(sub_first["ok"], true, "{sub_first}");
@@ -435,35 +413,22 @@ fn hosted_terminal_lease_rejects_another_owner_on_worker_join_and_kill() {
         "process.v1.renewControl",
         json!({ "id": tid, "controller": controller, "owner": peer_a_other_port }),
     );
-    let resized = fixture.call(
-        "process.v1.terminalResize",
-        json!({
-            "terminal": {
-                "terminalId": tid, "generation": 1, "version": version,
-                "clientSeq": 1, "controller": controller, "cols": 90, "rows": 25,
-            },
-            "owner": peer_a_other_port,
-        }),
-    );
-    let next_version = resized["version"].as_u64().unwrap();
-    fixture.call(
-        "process.v1.terminalWrite",
-        json!({
-            "terminal": {
-                "terminalId": tid, "generation": 1, "version": next_version,
-                "clientSeq": 2, "controller": controller, "data": "Cg==",
-            },
-            "owner": peer_a_other_port,
-        }),
-    );
+    let next_version = fixture.call("process.v1.terminalResize", json!({
+        "terminal": { "terminalId": tid, "generation": 1, "version": version, "clientSeq": 1, "controller": controller, "cols": 90, "rows": 25 },
+        "owner": peer_a_other_port,
+    }))["version"].as_u64().unwrap();
+    fixture.call("process.v1.terminalWrite", json!({
+        "terminal": { "terminalId": tid, "generation": 1, "version": next_version, "clientSeq": 2, "controller": controller, "data": "Cg==" },
+        "owner": peer_a_other_port,
+    }));
     fixture.call(
         "process.v1.releaseControl",
         json!({ "id": tid, "controller": controller, "owner": peer_a_other_port }),
     );
 
-    fixture.env.json_command(&["stop", "--instance", INSTANCE]);
+    fixture.env.stop(INSTANCE);
     assert_eq!(
-        fixture.call("process.v1.describe", json!({"id": created["id"]}))["state"],
+        fixture.call("process.v1.describe", json!({"id": tid}))["state"],
         "running"
     );
 }
@@ -474,10 +439,7 @@ fn completed_tasks_remain_available_during_capture_and_durable_wait() {
     let (created, mut lease) = request_stream(
         &fixture.socket,
         "process.v1.spawn",
-        json!({
-            "generation": fixture.generation, "retain": true,
-            "command": "printf retained", "cwd": fixture.env.protocol_workspace(),
-        }),
+        json!({ "generation": fixture.generation, "retain": true, "command": "printf retained", "cwd": fixture.env.protocol_workspace() }),
     )
     .unwrap();
     assert_eq!(created["ok"], true, "{created}");
@@ -489,62 +451,41 @@ fn completed_tasks_remain_available_during_capture_and_durable_wait() {
         json!({"id": waited, "owner": "wait-call"}),
     );
     finish(&fixture, &waited);
-    for _ in 0..62 {
+    for _ in 0..63 {
         let id = fixture.spawn(":", false, None, false);
         finish(&fixture, &id);
     }
-    let new = fixture.spawn(":", false, None, false);
-    finish(&fixture, &new);
     for (id, expected) in [(held, "retained"), (waited.as_str(), "waited")] {
-        let page = fixture.call(
-            "process.v1.capture",
-            json!({
-                "id": id, "channel": "stdout", "offset": 0, "limit": 32,
-            }),
-        );
         assert_eq!(
-            STANDARD
-                .decode(page["dataBase64"].as_str().unwrap())
-                .unwrap(),
+            fixture.capture(id, "stdout", json!(32)),
             expected.as_bytes()
         );
     }
     assert_eq!(
         fixture.call(
             "process.v1.confirmWait",
-            json!({
-                "id": waited, "owner": "wait-call",
-            })
+            json!({"id": waited, "owner": "wait-call"})
         )["retained"],
         true
     );
-    // Close the lease and wait for the Host to drop its reference before
-    // checking reclamation. This is a protocol boundary, not a timed race.
+    // Close the lease and wait for the Host to drop its reference before checking reclamation.
     lease.shutdown(std::net::Shutdown::Write).unwrap();
     assert_eq!(lease.read(&mut [0]).unwrap(), 0);
-    let new = fixture.spawn(":", false, None, false);
-    finish(&fixture, &new);
-    let missing = request(
-        &fixture.socket,
+    let id = fixture.spawn(":", false, None, false);
+    finish(&fixture, &id);
+    fixture.call_err(
         "process.v1.describe",
-        json!({
-            "generation": fixture.generation, "id": held,
-        }),
-    )
-    .unwrap();
-    assert_eq!(missing["error"]["code"], "process.notFound", "{missing}");
+        json!({"id": held}),
+        "process.notFound",
+    );
     fixture.call("process.v1.reconcileWait", json!({"owners": []}));
-    let new = fixture.spawn(":", false, None, false);
-    finish(&fixture, &new);
-    let missing = request(
-        &fixture.socket,
+    let id = fixture.spawn(":", false, None, false);
+    finish(&fixture, &id);
+    fixture.call_err(
         "process.v1.describe",
-        json!({
-            "generation": fixture.generation, "id": waited,
-        }),
-    )
-    .unwrap();
-    assert_eq!(missing["error"]["code"], "process.notFound", "{missing}");
+        json!({"id": waited}),
+        "process.notFound",
+    );
 }
 
 #[test]
@@ -559,49 +500,52 @@ fn dual_stream_capture_pages_use_one_journal_boundary() {
     let boundary = fixture.read(&id, 0, 0)["process"].clone();
     let seq = boundary["latestSeq"].as_u64().unwrap();
 
-    let capture = |channel, limit: Value| {
-        let page = fixture.call(
-            "process.v1.capture",
-            json!({
-                "id": id, "channel": channel, "offset": 0, "limit": limit,
-            }),
-        );
-        STANDARD
-            .decode(page["dataBase64"].as_str().unwrap())
-            .unwrap()
-    };
-    let stdout = capture(
+    let stdout = fixture.capture(
+        &id,
         "stdout",
         boundary["capture"]["stdout"]["storedBytes"].clone(),
     );
-    // Publish both streams after stdout was read, but before stderr is paged.
     fixture.input(&id, b"next\n");
     wait_for_output(&fixture, &id, "stdout", "new-out");
     wait_for_output(&fixture, &id, "stderr", "new-err");
-    let stderr = capture(
+    let stderr = fixture.capture(
+        &id,
         "stderr",
         boundary["capture"]["stderr"]["storedBytes"].clone(),
     );
-    assert_eq!(stdout, b"old-out");
-    assert_eq!(stderr, b"old-err");
+    assert_eq!(
+        (stdout.as_slice(), stderr.as_slice()),
+        (b"old-out".as_slice(), b"old-err".as_slice())
+    );
 
     let next = fixture.read(&id, seq, 0);
-    assert_eq!(output(&next, "stdout"), "new-out");
-    assert_eq!(output(&next, "stderr"), "new-err");
-    assert_eq!(next["process"]["capture"]["stdout"]["storedBytes"], 14);
-    assert_eq!(next["process"]["capture"]["stderr"]["storedBytes"], 14);
+    assert_eq!(
+        (output(&next, "stdout"), output(&next, "stderr")),
+        ("new-out".into(), "new-err".into())
+    );
+    assert_eq!(
+        (
+            &next["process"]["capture"]["stdout"]["storedBytes"],
+            &next["process"]["capture"]["stderr"]["storedBytes"]
+        ),
+        (&json!(14), &json!(14))
+    );
     let quiet = fixture.read(&id, next["latestSeq"].as_u64().unwrap(), 0);
-    assert_eq!(quiet["process"]["state"], "running");
-    assert_eq!(quiet["frames"], json!([]));
+    assert_eq!(
+        (&quiet["process"]["state"], &quiet["frames"]),
+        (&json!("running"), &json!([]))
+    );
 }
 
 #[test]
 fn independent_host_owns_pipe_and_pty_across_request_disconnects() {
     let fixture = Fixture::start();
-    let pid = fixture.call("process.handshake", json!({}))["pid"]
-        .as_u64()
-        .unwrap();
-    assert_eq!(pid, u64::from(fixture.child.id()));
+    assert_eq!(
+        fixture.call("process.handshake", json!({}))["pid"]
+            .as_u64()
+            .unwrap(),
+        u64::from(fixture.child.id())
+    );
 
     let pipe = fixture.spawn(
         "printf 'ready\\n'; IFS= read -r value; printf 'out:%s\\n' \"$value\"; printf 'error\\n' >&2; exit 7",
@@ -610,11 +554,17 @@ fn independent_host_owns_pipe_and_pty_across_request_disconnects() {
     wait_for_output(&fixture, &pipe, "stdout", "ready");
     fixture.input(&pipe, b"hello\n");
     let finished = finish(&fixture, &pipe);
-    assert_eq!(finished["process"]["state"], "exited");
-    assert_eq!(finished["process"]["exit"]["exitCode"], 7);
-    assert_eq!(output(&finished, "stdout"), "ready\nout:hello\n");
-    assert_eq!(output(&finished, "stderr"), "error\n");
-    // A separate reader sees the same output; no global cursor is consumed.
+    assert_eq!(
+        (
+            &finished["process"]["state"],
+            &finished["process"]["exit"]["exitCode"]
+        ),
+        (&json!("exited"), &json!(7))
+    );
+    assert_eq!(
+        (output(&finished, "stdout"), output(&finished, "stderr")),
+        ("ready\nout:hello\n".into(), "error\n".into())
+    );
     assert_eq!(finished, fixture.read(&pipe, 0, 0));
 
     let eof = fixture.spawn("cat", false, Some("initial stdin\n"), false);
@@ -637,12 +587,19 @@ fn independent_host_owns_pipe_and_pty_across_request_disconnects() {
         json!({ "id": pty, "cols": 100, "rows": 40 }),
     );
     let resized = fixture.call("process.v1.inspect", json!({"id": pty}));
-    assert_eq!(resized["cols"], 100);
-    assert_eq!(resized["rows"], 40);
+    assert_eq!(
+        (&resized["cols"], &resized["rows"]),
+        (&json!(100), &json!(40))
+    );
     fixture.input(&pty, b"world\n");
     let finished = finish(&fixture, &pty);
-    assert_eq!(finished["process"]["state"], "exited");
-    assert_eq!(finished["process"]["exit"]["exitCode"], 9);
+    assert_eq!(
+        (
+            &finished["process"]["state"],
+            &finished["process"]["exit"]["exitCode"]
+        ),
+        (&json!("exited"), &json!(9))
+    );
     assert!(output(&finished, "terminal").contains("received:world"));
     let final_screen = fixture.call("process.v1.inspect", json!({"id": pty}));
     assert_eq!(final_screen["seq"], finished["process"]["latestSeq"]);
@@ -663,9 +620,7 @@ fn independent_host_owns_pipe_and_pty_across_request_disconnects() {
 
     let running = fixture.spawn("sleep 30", false, None, false);
     fixture.call("process.v1.kill", json!({ "id": running }));
-    let killed = finish(&fixture, &running);
-    assert_eq!(killed["process"]["exit"]["signal"], 9);
-    // Retiring this isolated host also terminates any remaining live task.
+    assert_eq!(finish(&fixture, &running)["process"]["exit"]["signal"], 9);
     let _ = fixture.spawn("sleep 30", true, None, true);
     fixture.call("process.v1.retire", json!({}));
 }
@@ -674,8 +629,10 @@ fn independent_host_owns_pipe_and_pty_across_request_disconnects() {
 fn worker_restart_preserves_process_host_and_retirement_releases_it() {
     let fixture = Fixture::start();
     let before = fixture.call("process.handshake", json!({}));
-    assert_eq!(before["instance"], INSTANCE);
-    assert_eq!(before["version"], 2);
+    assert_eq!(
+        (&before["instance"], &before["version"]),
+        (&json!(INSTANCE), &json!(2))
+    );
     let task = fixture.spawn(
         "printf 'ready\\n'; IFS= read -r value; printf 'received:%s\\n' \"$value\"",
         false,
@@ -683,16 +640,19 @@ fn worker_restart_preserves_process_host_and_retirement_releases_it() {
         true,
     );
     wait_for_output(&fixture, &task, "stdout", "ready");
-    let listed = fixture.env.json_command(&["terminal", "list"]);
     assert!(
-        listed
+        fixture
+            .env
+            .json_command(&["terminal", "list"])
             .as_array()
             .unwrap()
             .iter()
-            .any(|entry| entry["id"] == task)
+            .any(|e| e["id"] == task)
     );
-    let start = fixture.env.json_command(&["start", "--instance", INSTANCE]);
-    assert_eq!(start["started"], true);
+    assert_eq!(
+        fixture.env.json_command(&["start", "--instance", INSTANCE])["started"],
+        true
+    );
     assert_eq!(
         fixture.env.json_command(&["stop", "--instance", INSTANCE])["stopped"],
         true
@@ -701,21 +661,17 @@ fn worker_restart_preserves_process_host_and_retirement_releases_it() {
         fixture.env.json_command(&["start", "--instance", INSTANCE])["started"],
         true
     );
-    let after = fixture.call("process.handshake", json!({}));
-    assert_eq!(after, before);
+    assert_eq!(fixture.call("process.handshake", json!({})), before);
     assert_eq!(fixture.read(&task, 0, 0)["process"]["state"], "running");
-    let wrong_generation = request(
-        &fixture.socket,
+    fixture.call_err(
         "process.v1.kill",
         json!({"id": task, "generation": "previous-generation"}),
-    )
-    .unwrap();
-    assert_eq!(wrong_generation["error"]["code"], "process.staleGeneration");
+        "process.staleGeneration",
+    );
     fixture.input(&task, b"reconnected\n");
-    let finished = finish(&fixture, &task);
-    assert!(output(&finished, "stdout").contains("received:reconnected"));
+    assert!(output(&finish(&fixture, &task), "stdout").contains("received:reconnected"));
     let _running = fixture.spawn("sleep 30", true, None, true);
-    fixture.env.json_command(&["stop", "--instance", INSTANCE]);
+    fixture.env.stop(INSTANCE);
     assert_eq!(
         fixture
             .env
@@ -750,33 +706,34 @@ impl LocalAttach {
         ];
         let mut environment: std::collections::BTreeMap<_, _> = std::env::vars_os().collect();
         for (key, value) in command.get_envs() {
-            if let Some(value) = value {
-                environment.insert(key.to_owned(), value.to_owned());
-            } else {
-                environment.remove(key);
+            match value {
+                Some(v) => {
+                    environment.insert(key.to_owned(), v.to_owned());
+                }
+                None => {
+                    environment.remove(key);
+                }
             }
         }
         let environment: Vec<_> = environment
             .into_iter()
-            .map(|(key, value)| {
-                let mut bytes = key.as_bytes().to_vec();
+            .map(|(k, v)| {
+                let mut bytes = k.as_bytes().to_vec();
                 bytes.push(b'=');
-                bytes.extend_from_slice(value.as_bytes());
+                bytes.extend_from_slice(v.as_bytes());
                 CString::new(bytes).unwrap()
             })
             .collect();
         let argv: Vec<_> = args
             .iter()
-            .map(|arg| arg.as_ptr())
+            .map(|a| a.as_ptr())
             .chain(std::iter::once(std::ptr::null()))
             .collect();
         let envp: Vec<_> = environment
             .iter()
-            .map(|value| value.as_ptr())
+            .map(|v| v.as_ptr())
             .chain(std::iter::once(std::ptr::null()))
             .collect();
-        // forkpty installs the controlling terminal before the child execs.
-        // All arguments are prepared in the parent; the child only calls execve/_exit.
         let (child, master) = match unsafe {
             forkpty(
                 Some(&Winsize {
@@ -816,7 +773,6 @@ impl LocalAttach {
             master: Some(master),
             received: Vec::new(),
         };
-        // The native CLI publishes this only after raw mode and control are active.
         attach.expect("[CONTROL]");
         attach
     }
@@ -846,13 +802,13 @@ impl LocalAttach {
             if self
                 .received
                 .windows(marker.len())
-                .any(|bytes| bytes == marker.as_bytes())
+                .any(|b| b == marker.as_bytes())
             {
                 return;
             }
             match self.master.as_mut().unwrap().read(&mut buffer) {
                 Ok(n) if n != 0 => self.received.extend_from_slice(&buffer[..n]),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(10))
                 }
                 other => panic!(
@@ -881,16 +837,14 @@ impl LocalAttach {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut buffer = [0u8; 8192];
         loop {
-            // Keep the master consuming output while the slave flushes and closes.
-            // Darwin can wait for pending terminal output during process exit.
             match self.master.as_mut().unwrap().read(&mut buffer) {
                 Ok(n) => self.received.extend_from_slice(&buffer[..n]),
-                Err(error)
+                Err(e)
                     if matches!(
-                        error.kind(),
+                        e.kind(),
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-                    ) || error.raw_os_error() == Some(nix::libc::EIO) => {}
-                Err(error) => panic!("read while detaching: {error}"),
+                    ) || e.raw_os_error() == Some(nix::libc::EIO) => {}
+                Err(e) => panic!("read while detaching: {e}"),
             }
             if let Some(status) = self.try_wait() {
                 assert_eq!(status, nix::sys::wait::WaitStatus::Exited(self.child, 0));
@@ -911,7 +865,6 @@ impl Drop for LocalAttach {
         if self.reaped || self.try_wait().is_some() {
             return;
         }
-        // Release the PTY master before waiting for a killed terminal client.
         drop(self.master.take());
         let _ = nix::sys::signal::kill(self.child, nix::sys::signal::Signal::SIGKILL);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -932,69 +885,66 @@ fn worker_command_and_native_attach_share_one_pty() {
         "command": "stty -echo; printf 'attach-ready\\n'; IFS= read -r human; printf 'human:%s\\n' \"$human\"; printf '\\033]2;raw-title\\007'; IFS= read -r model; printf 'model:%s\\n' \"$model\"",
         "pty": true, "waitMs": 20,
     }));
-    assert_eq!(started["termination"], "running");
-    assert_eq!(started["task"]["pty"], true);
+    assert_eq!(
+        (&started["termination"], &started["task"]["pty"]),
+        (&json!("running"), &json!(true))
+    );
     let task = started["task"]["id"].as_str().unwrap().to_owned();
-    let listed = fixture.env.json_command(&["terminal", "list"]);
     assert!(
-        listed
+        fixture
+            .env
+            .json_command(&["terminal", "list"])
             .as_array()
             .unwrap()
             .iter()
-            .any(|item| item["id"] == task && item["instance"] == INSTANCE)
+            .any(|i| i["id"] == task && i["instance"] == INSTANCE)
     );
+
     let mut attach = LocalAttach::start(&fixture.env, &task);
     attach.expect("attach-ready");
-    let rejected = fixture.env.rpc(
-        INSTANCE,
-        "tool",
-        &json!({
-            "protocol": "rpc", "type": "request", "id": "model-during-takeover",
-            "method": "task_input",
-            "message": {"input": {"task": task, "input": "unwanted\n"},
-                "context": {"workspace": fixture.env.protocol_workspace()}}
-        }),
-    );
+    let rejected = fixture.tool_raw("task_input", json!({"task": task, "input": "unwanted\n"}));
     assert_eq!(rejected["type"], "error", "{rejected}");
-    let observed_during_takeover = fixture.tool("task_input", json!({"task": task, "waitMs": 0}));
-    assert_eq!(
-        observed_during_takeover["task"]["humanControl"], true,
-        "{observed_during_takeover}"
-    );
     assert!(
         rejected["error"]["message"]
             .as_str()
             .unwrap()
             .contains("controlled by another participant")
     );
+    assert_eq!(
+        fixture.tool("task_input", json!({"task": task, "waitMs": 0}))["task"]["humanControl"],
+        true
+    );
+
     attach.input(b"operator\n");
     attach.expect("human:operator");
-    // The live client must receive the original OSC control sequence,
-    // which cannot be reconstructed from the visible screen.
     attach.expect("\x1b]2;raw-title\x07");
     attach.detach();
+
     let inspected = fixture.tool("task_inspect", json!({"task": task}));
-    assert_eq!(inspected["task"], task);
-    assert_eq!(inspected["state"], "running");
-    assert_eq!(inspected["humanControl"], false);
-    assert!(inspected.get("formatted").is_none(), "{inspected}");
-    assert!(inspected.get("restore").is_none(), "{inspected}");
+    assert_eq!(
+        (
+            &inspected["task"],
+            &inspected["state"],
+            &inspected["humanControl"]
+        ),
+        (&json!(task), &json!("running"), &json!(false))
+    );
+    assert!(
+        inspected.get("formatted").is_none() && inspected.get("restore").is_none(),
+        "{inspected}"
+    );
     assert!(
         inspected["text"]
             .as_str()
             .unwrap()
             .contains("human:operator")
     );
+
     fixture.tool("task_input", json!({"task": task, "input": "agent\n"}));
     let finished = fixture.wait_task(&task, Value::Null);
     assert_eq!(finished["exitCode"], 0);
-    assert!(
-        finished["stdout"]
-            .as_str()
-            .unwrap()
-            .contains("human:operator")
-    );
-    assert!(finished["stdout"].as_str().unwrap().contains("model:agent"));
+    let out = finished["stdout"].as_str().unwrap();
+    assert!(out.contains("human:operator") && out.contains("model:agent"));
 }
 
 #[test]
@@ -1004,33 +954,40 @@ fn hosted_pipe_wait_deadline_and_retained_output() {
         "command": "while [ ! -f pipe-release ]; do sleep 0.05; done; printf 'out:pipe\\n'; printf 'error\\n' >&2; exit 7",
         "waitMs": 0,
     }));
-    assert_eq!(task["termination"], "running");
-    assert_eq!(task["task"]["pty"], false);
-    let id = task["task"]["id"].as_str().unwrap();
-    let write_denied = fixture.tool_raw("task_input", json!({"task": id, "input": "pipe\n"}));
-    assert_eq!(write_denied["type"], "error", "{write_denied}");
-    assert_eq!(write_denied["error"]["code"], "process.stdinClosed");
     assert_eq!(
-        write_denied["error"]["message"],
+        (&task["termination"], &task["task"]["pty"]),
+        (&json!("running"), &json!(false))
+    );
+    let id = task["task"]["id"].as_str().unwrap();
+    let err = fixture.tool_err(
+        "task_input",
+        json!({"task": id, "input": "pipe\n"}),
+        "process.stdinClosed",
+    );
+    assert_eq!(
+        err["message"],
         "stdin is closed for non-PTY tasks; use task_manage(command=\"close\", task=...) to stop a running task, or rerun bash_run with pty=true for interactive input"
     );
-    std::fs::write(fixture.env.workspace().join("pipe-release"), b"").unwrap();
+    fixture.env.write("pipe-release", b"");
     let result = fixture.wait_task(id, task["cursor"].clone());
-    assert_eq!(result["exitCode"], 7);
-    assert_eq!(result["stdout"], "out:pipe\n");
-    assert_eq!(result["stderr"], "error\n");
+    assert_eq!(
+        (&result["exitCode"], &result["stdout"], &result["stderr"]),
+        (&json!(7), &json!("out:pipe\n"), &json!("error\n"))
+    );
 
     let large = fixture.tool(
         "bash_run",
-        json!({
-            "command": "head -c 6291456 /dev/zero | tr '\\000' x",
-            "waitMs": 10000,
-        }),
+        json!({ "command": "head -c 6291456 /dev/zero | tr '\\000' x", "waitMs": 10000 }),
     );
-    assert_eq!(large["exitCode"], 0, "{large}");
-    assert_eq!(large["stdoutBytes"], 6291456);
-    assert_eq!(large["stdoutTruncated"], true);
-    assert_eq!(large["stdoutArtifact"]["storedBytes"], 6291456);
+    assert_eq!(
+        (
+            &large["exitCode"],
+            &large["stdoutBytes"],
+            &large["stdoutTruncated"],
+            &large["stdoutArtifact"]["storedBytes"]
+        ),
+        (&json!(0), &json!(6291456), &json!(true), &json!(6291456))
+    );
 }
 
 #[test]
@@ -1041,121 +998,126 @@ fn remote_terminal_rpc_controls_the_model_pty_and_releases_it() {
         "pty": true, "waitMs": 20,
     }));
     let id = started["task"]["id"].as_str().unwrap();
-    let call = |method: &str, message: Value| {
-        fixture.env.rpc(INSTANCE, "terminal", &json!({
-        "protocol": "rpc", "type": "request", "id": method, "method": method, "message": message
-    }))
-    };
-    let listed = call("terminal.list", json!({}));
-    assert_eq!(listed["type"], "reply", "{listed}");
-    let descriptor = listed["message"]
+    let listed = fixture.terminal_ok("terminal.list", json!({}));
+    let descriptor = listed
         .as_array()
         .unwrap()
         .iter()
-        .find(|item| item["terminalId"] == id)
+        .find(|i| i["terminalId"] == id)
         .unwrap();
-    let taken = call(
+    let taken = fixture.terminal_ok(
         "terminal.control",
         json!({"terminalId": id, "generation": descriptor["generation"]}),
     );
-    assert_eq!(taken["type"], "reply", "{taken}");
-    let token = taken["message"]["controller"].as_str().unwrap();
-    let rejected = fixture.env.rpc(INSTANCE, "tool", &json!({
-        "protocol": "rpc", "type": "request", "id": "model-during-remote-control", "method": "task_input",
-        "message": {"input": {"task": id, "input": "unwanted\n"}, "context": {"workspace": fixture.env.protocol_workspace()}}
-    }));
-    assert_eq!(rejected["type"], "error", "{rejected}");
-    let observed_during_takeover = fixture.tool("task_input", json!({"task": id, "waitMs": 0}));
+    let token = taken["controller"].as_str().unwrap();
+
     assert_eq!(
-        observed_during_takeover["task"]["humanControl"], true,
-        "{observed_during_takeover}"
+        fixture.tool_raw("task_input", json!({"task": id, "input": "unwanted\n"}))["type"],
+        "error"
     );
-    let resized = call(
-        "terminal.resize",
-        json!({"terminalId": id, "generation": descriptor["generation"], "version": taken["message"]["session"]["version"], "clientSeq": 1, "controller": token, "cols": 101, "rows": 31}),
+    assert_eq!(
+        fixture.tool("task_input", json!({"task": id, "waitMs": 0}))["task"]["humanControl"],
+        true
     );
-    assert_eq!(resized["type"], "reply", "{resized}");
-    let written = call(
+
+    let resized = fixture.terminal_ok("terminal.resize", json!({
+        "terminalId": id, "generation": descriptor["generation"], "version": taken["session"]["version"],
+        "clientSeq": 1, "controller": token, "cols": 101, "rows": 31,
+    }));
+    fixture.terminal_ok(
         "terminal.write",
-        json!({"terminalId": id, "generation": descriptor["generation"], "version": resized["message"]["version"], "clientSeq": 2, "controller": token, "data": STANDARD.encode("operator\n")}),
+        json!({
+            "terminalId": id, "generation": descriptor["generation"], "version": resized["version"],
+            "clientSeq": 2, "controller": token, "data": STANDARD.encode("operator\n"),
+        }),
     );
-    assert_eq!(written["type"], "reply", "{written}");
-    let released = call(
+    fixture.terminal_ok(
         "terminal.control",
         json!({"terminalId": id, "generation": descriptor["generation"], "controller": token}),
     );
-    assert_eq!(released["type"], "reply", "{released}");
     fixture.tool("task_input", json!({"task": id, "input": "agent\n"}));
     let result = fixture.wait_task(id, Value::Null);
     assert_eq!(result["exitCode"], 0, "{result}");
-    assert!(
-        result["stdout"]
-            .as_str()
-            .unwrap()
-            .contains("remote:operator")
-    );
-    assert!(result["stdout"].as_str().unwrap().contains("model:agent"));
+    let out = result["stdout"].as_str().unwrap();
+    assert!(out.contains("remote:operator") && out.contains("model:agent"));
 }
 
 #[test]
 fn persistent_terminal_auto_respawns_after_exit_and_closes_cleanly() {
     let fixture = WorkerFixture::start("process-persistent");
-    let created = fixture.tool(
-        "task_manage",
-        json!({
-            "command": "create",
-            "name": "dev-shell",
-            "cwd": "./",
-            "shell": "/bin/sh",
-            "cols": 90,
-            "rows": 30
-        }),
-    );
+    let created = fixture.tool("task_manage", json!({
+        "command": "create", "name": "dev-shell", "cwd": "./", "shell": "/bin/sh", "cols": 90, "rows": 30
+    }));
     assert!(
         created["cursor"]
             .as_str()
-            .is_some_and(|cursor| cursor.starts_with("tc3_")),
-        "task_manage(create) must return an initial opaque cursor: {created}"
+            .is_some_and(|c| c.starts_with("tc3_")),
+        "{created}"
     );
     let summary = &created["task"];
-    assert_eq!(summary["kind"], "terminal", "{created}");
-    assert_eq!(summary["persistent"], true, "{created}");
-    assert_eq!(summary["pty"], true, "{created}");
-    assert_eq!(summary["state"], "running", "{created}");
-    assert_eq!(summary["name"], "dev-shell", "{created}");
-    assert_eq!(summary["command"], "/bin/sh", "{created}");
-    assert!(summary["cwd"].as_str().is_some(), "{created}");
+    assert_eq!(
+        (
+            &summary["kind"],
+            &summary["persistent"],
+            &summary["pty"],
+            &summary["state"],
+            &summary["name"],
+            &summary["command"]
+        ),
+        (
+            &json!("terminal"),
+            &json!(true),
+            &json!(true),
+            &json!("running"),
+            &json!("dev-shell"),
+            &json!("/bin/sh")
+        )
+    );
     assert!(
-        summary["createdAtMs"].as_u64().unwrap_or(0) > 0,
+        summary["cwd"].as_str().is_some() && summary["createdAtMs"].as_u64().unwrap_or(0) > 0,
         "{created}"
     );
     let id = summary["id"].as_str().unwrap().to_owned();
 
-    // Also start a non-persistent task to verify task_manage(list) distinguishes both kinds.
-    let job = fixture.tool("bash_run", json!({"command": "printf listed-job"}));
-    let job_id = job["task"]["id"].as_str().unwrap().to_owned();
-
+    let job_id = fixture.tool("bash_run", json!({"command": "printf listed-job"}))["task"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let listed = fixture.tool("task_manage", json!({"command": "list"}));
     let tasks = listed["tasks"].as_array().unwrap();
     let term_entry = tasks
         .iter()
-        .find(|entry| entry["id"] == id)
+        .find(|e| e["id"] == id)
         .expect("terminal in list");
-    assert_eq!(term_entry["kind"], "terminal");
-    assert_eq!(term_entry["persistent"], true);
-    assert_eq!(term_entry["name"], "dev-shell");
-    assert_eq!(term_entry["command"], "/bin/sh");
+    assert_eq!(
+        (
+            &term_entry["kind"],
+            &term_entry["persistent"],
+            &term_entry["name"],
+            &term_entry["command"]
+        ),
+        (
+            &json!("terminal"),
+            &json!(true),
+            &json!("dev-shell"),
+            &json!("/bin/sh")
+        )
+    );
     assert!(term_entry["cwd"].as_str().is_some());
     let job_entry = tasks
         .iter()
-        .find(|entry| entry["id"] == job_id)
+        .find(|e| e["id"] == job_id)
         .expect("task in list");
-    assert_eq!(job_entry["kind"], "task");
-    assert_eq!(job_entry["persistent"], false);
-    assert_eq!(job_entry["command"], "printf listed-job");
+    assert_eq!(
+        (
+            &job_entry["kind"],
+            &job_entry["persistent"],
+            &job_entry["command"]
+        ),
+        (&json!("task"), &json!(false), &json!("printf listed-job"))
+    );
     assert!(job_entry["cwd"].as_str().is_some());
 
-    // Write a command and verify PTY echo settle captures both echo and command output.
     let extract_pid = |text: &str, marker: &str| -> Option<String> {
         text.split(marker).skip(1).find_map(|rest| {
             let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -1164,38 +1126,19 @@ fn persistent_terminal_auto_respawns_after_exit_and_closes_cleanly() {
     };
     let first = fixture.tool(
         "task_input",
-        json!({
-            "task": id,
-            "input": "printf '\\nFIRST-PID:%s\\n' \"$$\"\n",
-            "waitMs": 5000
-        }),
+        json!({ "task": id, "input": "printf '\\nFIRST-PID:%s\\n' \"$$\"\n", "waitMs": 5000 }),
     );
     assert_eq!(first["termination"], "running", "{first}");
-    assert!(
-        first["task"].get("alternateScreen").is_none(),
-        "normal screen must omit alternateScreen on TaskDescriptor: {first}"
-    );
-    let first_stdout = first["stdout"].as_str().unwrap();
-    let first_pid = extract_pid(first_stdout, "FIRST-PID:")
-        .unwrap_or_else(|| panic!("missing FIRST-PID in {first_stdout:?}"));
+    assert!(first["task"].get("alternateScreen").is_none(), "{first}");
+    let first_pid = extract_pid(first["stdout"].as_str().unwrap(), "FIRST-PID:")
+        .unwrap_or_else(|| panic!("missing FIRST-PID in {first}"));
     let mut cursor = first["cursor"].as_str().unwrap().to_owned();
     assert!(cursor.starts_with("tc3_"), "{cursor}");
 
-    // Entering alternate screen sets alternateScreen: true on TaskDescriptor.
-    let alt_enter = fixture.tool(
-        "task_input",
-        json!({
-            "task": id,
-            "input": "printf '\\033[?1049hALT-ACTIVE\\n'\n",
-            "cursor": cursor,
-            "waitMs": 2000
-        }),
-    );
-    cursor = alt_enter["cursor"].as_str().unwrap().to_owned();
-    let mut alt_seen = alt_enter["stdout"].as_str().unwrap().contains("ALT-ACTIVE");
-    let mut alt_reply = alt_enter;
+    let mut alt_reply = fixture.tool("task_input", json!({ "task": id, "input": "printf '\\033[?1049hALT-ACTIVE\\n'\n", "cursor": cursor, "waitMs": 2000 }));
+    cursor = alt_reply["cursor"].as_str().unwrap().to_owned();
     let alt_deadline = Instant::now() + Duration::from_secs(5);
-    while !alt_seen {
+    while !alt_reply["stdout"].as_str().unwrap().contains("ALT-ACTIVE") {
         assert!(
             Instant::now() < alt_deadline,
             "did not observe ALT-ACTIVE: {alt_reply}"
@@ -1205,36 +1148,17 @@ fn persistent_terminal_auto_respawns_after_exit_and_closes_cleanly() {
             json!({"task": id, "cursor": cursor, "waitMs": 500}),
         );
         cursor = alt_reply["cursor"].as_str().unwrap().to_owned();
-        alt_seen = alt_reply["stdout"].as_str().unwrap().contains("ALT-ACTIVE");
     }
     assert_eq!(alt_reply["task"]["alternateScreen"], true, "{alt_reply}");
 
-    // Exit the interactive shell; persistent terminal must automatically respawn a fresh shell.
-    let after_exit = fixture.tool(
-        "task_input",
-        json!({
-            "task": id,
-            "input": "printf '\\033[?1049h'; exit\n",
-            "cursor": cursor,
-            "waitMs": 1500
-        }),
-    );
+    let after_exit = fixture.tool("task_input", json!({ "task": id, "input": "printf '\\033[?1049h'; exit\n", "cursor": cursor, "waitMs": 1500 }));
     assert_eq!(after_exit["termination"], "running", "{after_exit}");
-    let mut cursor = after_exit["cursor"].as_str().unwrap().to_owned();
+    cursor = after_exit["cursor"].as_str().unwrap().to_owned();
     let mut respawn_output = after_exit["stdout"].as_str().unwrap().to_owned();
 
-    // Send a command to the respawned shell (retry briefly if shell is still initializing).
     let deadline = Instant::now() + Duration::from_secs(5);
     let second_pid = loop {
-        let reply = fixture.tool_raw(
-            "task_input",
-            json!({
-                "task": id,
-                "input": "printf '\\nSECOND-PID:%s\\n' \"$$\"\n",
-                "cursor": cursor,
-                "waitMs": 2000
-            }),
-        );
+        let reply = fixture.tool_raw("task_input", json!({ "task": id, "input": "printf '\\nSECOND-PID:%s\\n' \"$$\"\n", "cursor": cursor, "waitMs": 2000 }));
         if reply["type"] == "reply" {
             let msg = &reply["message"];
             assert_eq!(msg["termination"], "running", "{msg}");
@@ -1254,17 +1178,30 @@ fn persistent_terminal_auto_respawns_after_exit_and_closes_cleanly() {
     assert_ne!(first_pid, second_pid, "respawned shell must have a new PID");
     assert!(
         respawn_output.contains("[shell restarted]"),
-        "expected respawn reset banner in output: {respawn_output:?}"
+        "expected respawn reset banner: {respawn_output:?}"
     );
 
     let inspected = fixture.tool("task_inspect", json!({"task": id}));
-    assert_eq!(inspected["task"], id);
-    assert_eq!(inspected["state"], "running");
-    assert_eq!(inspected["cols"], 90);
-    assert_eq!(inspected["rows"], 30);
-    assert_eq!(inspected["alternateScreen"], false, "{inspected}");
-    assert!(inspected.get("formatted").is_none(), "{inspected}");
-    assert!(inspected.get("restore").is_none(), "{inspected}");
+    assert_eq!(
+        (
+            &inspected["task"],
+            &inspected["state"],
+            &inspected["cols"],
+            &inspected["rows"],
+            &inspected["alternateScreen"]
+        ),
+        (
+            &json!(id),
+            &json!("running"),
+            &json!(90),
+            &json!(30),
+            &json!(false)
+        )
+    );
+    assert!(
+        inspected.get("formatted").is_none() && inspected.get("restore").is_none(),
+        "{inspected}"
+    );
     assert!(
         inspected["text"]
             .as_str()
@@ -1273,52 +1210,41 @@ fn persistent_terminal_auto_respawns_after_exit_and_closes_cleanly() {
         "{inspected}"
     );
 
-    // untilExit is rejected on persistent interactive terminals (they auto-respawn).
-    let until_exit_denied = fixture.tool_raw(
+    fixture.tool_err(
         "task_input",
-        json!({
-            "task": id,
-            "untilExit": true,
-            "waitMs": 500
-        }),
+        json!({ "task": id, "untilExit": true, "waitMs": 500 }),
+        "tool.invalidArguments",
     );
-    assert_eq!(until_exit_denied["type"], "error", "{until_exit_denied}");
-    assert_eq!(until_exit_denied["error"]["code"], "tool.invalidArguments");
 
-    // Writing input without cursor starts at the current tail, not from byte 0.
     let tail_only = fixture.tool(
         "task_input",
-        json!({
-            "task": id,
-            "input": "printf '\\nTAIL-ONLY-MARKER\\n'\n",
-            "waitMs": 2000
-        }),
+        json!({ "task": id, "input": "printf '\\nTAIL-ONLY-MARKER\\n'\n", "waitMs": 2000 }),
     );
     assert_eq!(tail_only["termination"], "running", "{tail_only}");
     let tail_stdout = tail_only["stdout"].as_str().unwrap();
-    assert!(tail_stdout.contains("TAIL-ONLY-MARKER"), "{tail_only}");
     assert!(
-        !tail_stdout.contains(&format!("FIRST-PID:{first_pid}")),
-        "omitting cursor while writing input must not replay earlier transcript: {tail_stdout:?}"
+        tail_stdout.contains("TAIL-ONLY-MARKER")
+            && !tail_stdout.contains(&format!("FIRST-PID:{first_pid}")),
+        "{tail_only}"
     );
     cursor = tail_only["cursor"].as_str().unwrap().to_owned();
 
-    // Explicitly close the persistent terminal; it must NOT respawn and must exit cleanly.
     let closed = fixture.tool("task_manage", json!({"command": "close", "task": id}));
-    assert_eq!(closed["taskId"], id, "{closed}");
-    assert_eq!(closed["killRequested"], true, "{closed}");
-    assert_eq!(closed["state"], "exited", "{closed}");
-
-    // Wait for the terminal after closing; already-closed persistent terminal allows reading final state.
-    let final_state = fixture.tool(
-        "task_input",
-        json!({
-            "task": id,
-            "cursor": cursor,
-            "waitMs": 1000
-        }),
+    assert_eq!(
+        (
+            &closed["taskId"],
+            &closed["killRequested"],
+            &closed["state"]
+        ),
+        (&json!(id), &json!(true), &json!("exited"))
     );
-    assert_ne!(final_state["termination"], "running", "{final_state}");
+    assert_ne!(
+        fixture.tool(
+            "task_input",
+            json!({ "task": id, "cursor": cursor, "waitMs": 1000 })
+        )["termination"],
+        "running"
+    );
 }
 
 #[test]
@@ -1326,12 +1252,7 @@ fn persistent_terminal_rejects_stale_cursor_after_shell_respawn() {
     let fixture = WorkerFixture::start("process-stale-shell-cursor");
     let created = fixture.tool(
         "task_manage",
-        json!({
-            "command": "create",
-            "name": "cursor-shell",
-            "cwd": "./",
-            "shell": "/bin/sh"
-        }),
+        json!({ "command": "create", "name": "cursor-shell", "cwd": "./", "shell": "/bin/sh" }),
     );
     let id = created["task"]["id"].as_str().unwrap().to_owned();
     let stale_cursor = created["cursor"].as_str().unwrap().to_owned();
@@ -1339,11 +1260,7 @@ fn persistent_terminal_rejects_stale_cursor_after_shell_respawn() {
 
     let first = fixture.tool(
         "task_input",
-        json!({
-            "task": id,
-            "input": "printf '\\033[?1049h'; exit\n",
-            "waitMs": 1500
-        }),
+        json!({ "task": id, "input": "printf '\\033[?1049h'; exit\n", "waitMs": 1500 }),
     );
     assert_eq!(first["termination"], "running", "{first}");
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -1359,34 +1276,20 @@ fn persistent_terminal_rejects_stale_cursor_after_shell_respawn() {
     }
 
     for input in [None, Some("printf 'MUST-NOT-RUN\\n'\n")] {
-        let mut request = json!({
-            "task": id,
-            "cursor": stale_cursor,
-            "waitMs": 0
-        });
+        let mut req = json!({ "task": id, "cursor": stale_cursor, "waitMs": 0 });
         if let Some(input) = input {
-            request["input"] = json!(input);
+            req["input"] = json!(input);
         }
-        let rejected = fixture.tool_raw("task_input", request);
-        assert_eq!(rejected["type"], "error", "{rejected}");
+        let err = fixture.tool_err("task_input", req, "process.staleCursor");
         assert_eq!(
-            rejected["error"]["code"], "process.staleCursor",
-            "{rejected}"
-        );
-        assert_eq!(
-            rejected["error"]["message"],
-            "task cursor belongs to a previous shell instance; omit cursor to read from the current shell instance",
-            "{rejected}"
+            err["message"],
+            "task cursor belongs to a previous shell instance; omit cursor to read from the current shell instance"
         );
     }
 
     let fresh = fixture.tool(
         "task_input",
-        json!({
-            "task": id,
-            "input": "printf 'AFTER-RESPAWN-OK\\n'\n",
-            "waitMs": 2000
-        }),
+        json!({ "task": id, "input": "printf 'AFTER-RESPAWN-OK\\n'\n", "waitMs": 2000 }),
     );
     assert_eq!(fresh["termination"], "running", "{fresh}");
     assert!(
@@ -1401,21 +1304,21 @@ fn persistent_terminal_rejects_stale_cursor_after_shell_respawn() {
 #[test]
 fn task_input_preserves_split_utf8_on_both_pipes() {
     let fixture = WorkerFixture::start("process-cursor-utf8");
-    let started = fixture.tool(
-        "bash_run",
-        json!({
-            "command": r"printf 'out\344'; printf 'err\360\237' >&2; while [ ! -f release-utf8 ]; do sleep 0.02; done; printf '\270\255'; printf '\232\200' >&2",
-            "waitMs": 500,
-        }),
-    );
+    let started = fixture.tool("bash_run", json!({
+        "command": r"printf 'out\344'; printf 'err\360\237' >&2; while [ ! -f release-utf8 ]; do sleep 0.02; done; printf '\270\255'; printf '\232\200' >&2",
+        "waitMs": 500,
+    }));
     let id = started["task"]["id"].as_str().unwrap();
-    std::fs::write(fixture.env.workspace().join("release-utf8"), b"").unwrap();
+    fixture.env.write("release-utf8", b"");
     let rest = fixture.wait_task(id, started["cursor"].clone());
-    assert_eq!(started["stdout"], "out", "{started}");
-    assert_eq!(started["stderr"], "err", "{started}");
-    assert_eq!(rest["stdout"], "中", "{rest}");
-    assert_eq!(rest["stderr"], "🚀", "{rest}");
-    assert_eq!(rest["exitCode"], 0, "{rest}");
+    assert_eq!(
+        (&started["stdout"], &started["stderr"]),
+        (&json!("out"), &json!("err"))
+    );
+    assert_eq!(
+        (&rest["stdout"], &rest["stderr"], &rest["exitCode"]),
+        (&json!("中"), &json!("🚀"), &json!(0))
+    );
 }
 
 #[test]
@@ -1423,37 +1326,28 @@ fn task_input_opaque_cursor_and_manage_validation() {
     let fixture = WorkerFixture::start("process-cursor-validation");
     let started = fixture.tool(
         "bash_run",
-        json!({
-            "command": "printf 'line-1\\n'; sleep 0.15; printf 'line-2\\n'",
-            "waitMs": 0
-        }),
+        json!({ "command": "printf 'line-1\\n'; sleep 0.15; printf 'line-2\\n'", "waitMs": 0 }),
     );
     let id = started["task"]["id"].as_str().unwrap().to_owned();
     let cursor1 = started["cursor"].as_str().unwrap().to_owned();
     assert!(cursor1.starts_with("tc3_"), "{started}");
 
-    // Invalid cursor must fail with tool.invalidArguments.
-    let bad_cursor = fixture.tool_raw(
+    let err = fixture.tool_err(
         "task_input",
         json!({"task": id, "cursor": "not-a-cursor", "waitMs": 100}),
+        "tool.invalidArguments",
     );
-    assert_eq!(bad_cursor["type"], "error", "{bad_cursor}");
-    assert_eq!(bad_cursor["error"]["code"], "tool.invalidArguments");
-    assert_eq!(bad_cursor["error"]["message"], "invalid task cursor");
+    assert_eq!(err["message"], "invalid task cursor");
 
-    // Incremental polling via opaque cursor collects remaining output without duplication.
     let mut combined = started["stdout"].as_str().unwrap().to_owned();
     let rest = fixture.tool(
         "task_input",
-        json!({
-            "task": id,
-            "cursor": cursor1,
-            "waitMs": 5000,
-            "untilExit": true
-        }),
+        json!({ "task": id, "cursor": cursor1, "waitMs": 5000, "untilExit": true }),
     );
-    assert_eq!(rest["termination"], "exited", "{rest}");
-    assert_eq!(rest["untilExit"], true, "{rest}");
+    assert_eq!(
+        (&rest["termination"], &rest["untilExit"]),
+        (&json!("exited"), &json!(true))
+    );
     combined.push_str(rest["stdout"].as_str().unwrap());
     assert_eq!(combined, "line-1\nline-2\n");
 
@@ -1461,18 +1355,13 @@ fn task_input_opaque_cursor_and_manage_validation() {
         "bash_run",
         json!({"command": "printf 12345678901234567890"}),
     );
-    let mixed = fixture.tool_raw(
+    let err = fixture.tool_err(
         "task_input",
         json!({"task": other["task"]["id"], "cursor": rest["cursor"], "waitMs": 0}),
+        "tool.invalidArguments",
     );
-    assert_eq!(mixed["type"], "error", "{mixed}");
-    assert_eq!(mixed["error"]["code"], "tool.invalidArguments", "{mixed}");
-    assert_eq!(
-        mixed["error"]["message"], "task cursor does not belong to task",
-        "{mixed}"
-    );
+    assert_eq!(err["message"], "task cursor does not belong to task");
 
-    // task_manage validation checks.
     for invalid in [
         json!({"command": "close"}),
         json!({"command": "close", "task": "   "}),
@@ -1480,61 +1369,41 @@ fn task_input_opaque_cursor_and_manage_validation() {
         json!({"command": "create", "workdir": "./"}),
         json!({"command": "unknown"}),
     ] {
-        let response = fixture.tool_raw("task_manage", invalid.clone());
-        assert_eq!(response["type"], "error", "{invalid}: {response}");
+        assert_eq!(
+            fixture.tool_raw("task_manage", invalid.clone())["type"],
+            "error",
+            "{invalid}"
+        );
     }
 
-    // Known fields from another command do not invalidate an otherwise clear operation.
-    let listed_with_extra = fixture.tool(
-        "task_manage",
-        json!({"command": "list", "task": id, "name": "ignored", "cwd": "ignored"}),
+    assert!(
+        fixture.tool(
+            "task_manage",
+            json!({"command": "list", "task": id, "name": "ignored", "cwd": "ignored"})
+        )["tasks"]
+            .is_array()
     );
-    assert!(listed_with_extra["tasks"].is_array(), "{listed_with_extra}");
-
-    let created_with_extra = fixture.tool(
-        "task_manage",
-        json!({
-            "command": "create",
-            "task": id,
-            "name": "lenient-create",
-            "cwd": "./",
-            "shell": "/bin/sh",
-            "cols": 80,
-            "rows": 24
-        }),
-    );
-    let terminal_id = created_with_extra["task"]["id"].as_str().unwrap();
-    let closed_with_extra = fixture.tool(
-        "task_manage",
-        json!({
-            "command": "close",
-            "task": terminal_id,
-            "name": "ignored",
-            "cwd": "ignored",
-            "shell": "/bin/sh",
-            "cols": 80,
-            "rows": 24
-        }),
-    );
-    assert_eq!(
-        closed_with_extra["taskId"], terminal_id,
-        "{closed_with_extra}"
-    );
+    let created = fixture.tool("task_manage", json!({ "command": "create", "task": id, "name": "lenient-create", "cwd": "./", "shell": "/bin/sh", "cols": 80, "rows": 24 }));
+    let tid = created["task"]["id"].as_str().unwrap();
+    let closed = fixture.tool("task_manage", json!({ "command": "close", "task": tid, "name": "ignored", "cwd": "ignored", "shell": "/bin/sh", "cols": 80, "rows": 24 }));
+    assert_eq!(closed["taskId"], tid, "{closed}");
 }
 
 #[test]
 fn persistent_terminal_rapid_exit_breaks_respawn_loop() {
     let fixture = WorkerFixture::start("process-respawn-circuit");
-    let created = fixture.tool(
+    let false_bin = if cfg!(target_os = "macos") {
+        "/usr/bin/false"
+    } else {
+        "/bin/false"
+    };
+    let id = fixture.tool(
         "task_manage",
-        json!({
-            "command": "create",
-            "name": "broken-shell",
-            "cwd": "./",
-            "shell": if cfg!(target_os = "macos") { "/usr/bin/false" } else { "/bin/false" }
-        }),
-    );
-    let id = created["task"]["id"].as_str().unwrap().to_owned();
+        json!({ "command": "create", "name": "broken-shell", "cwd": "./", "shell": false_bin }),
+    )["task"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let deadline = Instant::now() + Duration::from_secs(6);
     loop {
         let listed = fixture.tool("task_manage", json!({"command": "list"}));
@@ -1542,7 +1411,7 @@ fn persistent_terminal_rapid_exit_breaks_respawn_loop() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|item| item["id"] == id)
+            .find(|i| i["id"] == id)
             .expect("terminal listed");
         if entry["state"] == "failed" {
             break;
@@ -1557,29 +1426,25 @@ fn persistent_terminal_rapid_exit_breaks_respawn_loop() {
         json!({"task": id, "waitMs": 0}),
         json!({"task": id, "input": "\n", "waitMs": 0}),
     ] {
-        let reply = fixture.tool_raw("task_input", input);
-        assert_eq!(reply["type"], "error", "{reply}");
-        assert_eq!(reply["error"]["code"], "process.taskFailed", "{reply}");
+        let err = fixture.tool_err("task_input", input, "process.taskFailed");
         assert_eq!(
-            reply["error"]["message"], "persistent terminal shell exited repeatedly",
-            "{reply}"
+            err["message"],
+            "persistent terminal shell exited repeatedly"
         );
     }
-    let healthy = fixture.tool("bash_run", json!({"command": "printf healthy"}));
-    assert_eq!(healthy["stdout"], "healthy", "{healthy}");
+    assert_eq!(
+        fixture.tool("bash_run", json!({"command": "printf healthy"}))["stdout"],
+        "healthy"
+    );
 }
 
 #[test]
 fn task_input_without_cursor_reports_timeout_when_no_new_output_follows_input() {
     let fixture = WorkerFixture::start("process-input-timeout-reason");
-    let started = fixture.tool(
-        "bash_run",
-        json!({
-            "command": "stty -echo; printf 'READY\\n'; IFS= read -r line; printf 'GOT:%s\\n' \"$line\"",
-            "pty": true,
-            "waitMs": 300
-        }),
-    );
+    let started = fixture.tool("bash_run", json!({
+        "command": "stty -echo; printf 'READY\\n'; IFS= read -r line; printf 'GOT:%s\\n' \"$line\"",
+        "pty": true, "waitMs": 300
+    }));
     let id = started["task"]["id"].as_str().unwrap().to_owned();
     assert_eq!(started["termination"], "running", "{started}");
     assert!(
@@ -1587,29 +1452,16 @@ fn task_input_without_cursor_reports_timeout_when_no_new_output_follows_input() 
         "{started}"
     );
 
-    // Send a character without newline while echo is disabled and cursor is omitted:
-    // latestSeq is already > 0 from READY, yet no new output arrives after input.
     let no_response = fixture.tool(
         "task_input",
-        json!({
-            "task": id,
-            "input": "a",
-            "waitMs": 200
-        }),
+        json!({ "task": id, "input": "a", "waitMs": 200 }),
     );
-    assert_eq!(no_response["termination"], "running", "{no_response}");
-    assert_eq!(no_response["waitReason"], "timeout", "{no_response}");
+    assert_eq!(
+        (&no_response["termination"], &no_response["waitReason"]),
+        (&json!("running"), &json!("timeout"))
+    );
 
-    let done = fixture.tool(
-        "task_input",
-        json!({
-            "task": id,
-            "input": "bc\n",
-            "cursor": no_response["cursor"],
-            "waitMs": 3000,
-            "untilExit": true
-        }),
-    );
+    let done = fixture.tool("task_input", json!({ "task": id, "input": "bc\n", "cursor": no_response["cursor"], "waitMs": 3000, "untilExit": true }));
     assert_eq!(done["termination"], "exited", "{done}");
     assert!(
         done["stdout"].as_str().unwrap().contains("GOT:abc"),
@@ -1622,38 +1474,21 @@ fn task_input_on_exited_pty_reports_process_exited_and_allows_reads() {
     let fixture = WorkerFixture::start("process-exited-pty-input");
     let finished = fixture.tool(
         "bash_run",
-        json!({
-            "command": "printf 'PTY-DONE\\n'",
-            "pty": true,
-            "waitMs": 5000
-        }),
+        json!({ "command": "printf 'PTY-DONE\\n'", "pty": true, "waitMs": 5000 }),
     );
     assert_eq!(finished["termination"], "exited", "{finished}");
     let id = finished["task"]["id"].as_str().unwrap();
 
-    let denied = fixture.tool_raw(
+    let err = fixture.tool_err(
         "task_input",
-        json!({
-            "task": id,
-            "input": "hello\n",
-            "waitMs": 0
-        }),
+        json!({ "task": id, "input": "hello\n", "waitMs": 0 }),
+        "process.exited",
     );
-    assert_eq!(denied["type"], "error", "{denied}");
-    assert_eq!(denied["error"]["code"], "process.exited", "{denied}");
     assert_eq!(
-        denied["error"]["message"],
-        "process has already exited; omit input to read retained output",
-        "{denied}"
+        err["message"],
+        "process has already exited; omit input to read retained output"
     );
-
-    let read_back = fixture.tool(
-        "task_input",
-        json!({
-            "task": id,
-            "waitMs": 0
-        }),
-    );
+    let read_back = fixture.tool("task_input", json!({ "task": id, "waitMs": 0 }));
     assert_eq!(read_back["termination"], "exited", "{read_back}");
     assert!(
         read_back["stdout"].as_str().unwrap().contains("PTY-DONE"),
@@ -1664,29 +1499,23 @@ fn task_input_on_exited_pty_reports_process_exited_and_allows_reads() {
 #[test]
 fn task_input_settle_cap_returns_promptly_under_continuous_output() {
     let fixture = WorkerFixture::start("process-settle-cap");
-    let started = fixture.tool(
-        "bash_run",
-        json!({
-            "command": "stty -echo; printf 'READY\\n'; IFS= read -r _; while true; do printf 'tick\\n'; sleep 0.03; done",
-            "pty": true,
-            "waitMs": 500
-        }),
-    );
+    let started = fixture.tool("bash_run", json!({
+        "command": "stty -echo; printf 'READY\\n'; IFS= read -r _; while true; do printf 'tick\\n'; sleep 0.03; done",
+        "pty": true, "waitMs": 500
+    }));
     assert_eq!(started["termination"], "running", "{started}");
     let id = started["task"]["id"].as_str().unwrap();
 
     let begin = Instant::now();
     let reply = fixture.tool(
         "task_input",
-        json!({
-            "task": id,
-            "input": "go\n",
-            "waitMs": 5000
-        }),
+        json!({ "task": id, "input": "go\n", "waitMs": 5000 }),
     );
     let elapsed = begin.elapsed();
-    assert_eq!(reply["termination"], "running", "{reply}");
-    assert_eq!(reply["waitReason"], "output", "{reply}");
+    assert_eq!(
+        (&reply["termination"], &reply["waitReason"]),
+        (&json!("running"), &json!("output"))
+    );
     assert!(
         reply["stdout"].as_str().unwrap().contains("tick"),
         "{reply}"
@@ -1704,43 +1533,35 @@ fn task_input_does_not_short_circuit_wait_ms_on_pty_echo_only() {
         "bash_run",
         json!({
             "command": "printf 'READY\\n'; while IFS= read -r cmd; do sh -c \"$cmd\"; done",
-            "pty": true,
-            "waitMs": 500
+            "pty": true, "waitMs": 500
         }),
     );
     assert_eq!(started["termination"], "running", "{started}");
     let id = started["task"]["id"].as_str().unwrap().to_owned();
 
-    // Delayed command: PTY echoes immediately, real output arrives at ~350ms (> 150ms settle).
     let delayed = fixture.tool(
         "task_input",
-        json!({
-            "task": id,
-            "input": "sleep 0.35; printf 'DELAYED-OUT\\n'\n",
-            "waitMs": 2500
-        }),
+        json!({ "task": id, "input": "sleep 0.35; printf 'DELAYED-OUT\\n'\n", "waitMs": 2500 }),
     );
-    assert_eq!(delayed["termination"], "running", "{delayed}");
-    assert_eq!(delayed["waitReason"], "output", "{delayed}");
+    assert_eq!(
+        (&delayed["termination"], &delayed["waitReason"]),
+        (&json!("running"), &json!("output"))
+    );
     assert!(
         delayed["stdout"].as_str().unwrap().contains("DELAYED-OUT"),
-        "PTY echo must not short-circuit before command output arrives: {delayed}"
+        "{delayed}"
     );
 
-    // Silent command: PTY echoes immediately, no program output follows -> should wait full waitMs.
     let begin = Instant::now();
     let silent = fixture.tool(
         "task_input",
-        json!({
-            "task": id,
-            "cursor": delayed["cursor"],
-            "input": "sleep 5\n",
-            "waitMs": 500
-        }),
+        json!({ "task": id, "cursor": delayed["cursor"], "input": "sleep 5\n", "waitMs": 500 }),
     );
     let elapsed = begin.elapsed();
-    assert_eq!(silent["termination"], "running", "{silent}");
-    assert_eq!(silent["waitReason"], "timeout", "{silent}");
+    assert_eq!(
+        (&silent["termination"], &silent["waitReason"]),
+        (&json!("running"), &json!("timeout"))
+    );
     assert!(
         elapsed >= Duration::from_millis(450),
         "echo-only output should wait until waitMs expires (elapsed: {elapsed:?}, reply: {silent})"
@@ -1751,122 +1572,73 @@ fn task_input_does_not_short_circuit_wait_ms_on_pty_echo_only() {
 fn task_input_supports_tmux_send_keys_literal_mode_and_empty_array_poll() {
     let fixture = WorkerFixture::start("process-tmux-send-keys");
 
-    // 1. Raw-mode PTY verifies exact terminal bytes for named keys and modifiers.
-    let raw_pty = fixture.tool(
-        "bash_run",
-        json!({
-            "command": "stty raw -echo; printf 'RAW-READY\\n'; dd bs=1 count=17 2>/dev/null | od -An -tx1 -v",
-            "pty": true,
-            "waitMs": 500
-        }),
-    );
-    assert_eq!(raw_pty["termination"], "running", "{raw_pty}");
-    let raw_id = raw_pty["task"]["id"].as_str().unwrap().to_owned();
-    let encoded = fixture.tool(
-        "task_input",
-        json!({
-            "task": raw_id,
-            "input": ["A", "Enter", "C-c", "C-d", "Escape", "Up", "S-Tab", "C-Left"],
-            "untilExit": true,
-            "waitMs": 5000
-        }),
-    );
-    assert_eq!(encoded["termination"], "exited", "{encoded}");
-    let hex_bytes: Vec<&str> = encoded["stdout"]
-        .as_str()
-        .unwrap()
-        .split_whitespace()
-        .collect();
-    assert_eq!(
-        hex_bytes,
-        vec![
-            "41", "0d", "03", "04", "1b", "1b", "5b", "41", "1b", "5b", "5a", "1b", "5b", "31",
-            "3b", "35", "44"
-        ],
-        "unexpected raw PTY bytes: {encoded}"
-    );
+    for (count, input, literal, expected_hex) in [
+        (
+            17,
+            json!([
+                "A", "Enter", "C-c", "C-d", "Escape", "Up", "S-Tab", "C-Left"
+            ]),
+            false,
+            vec![
+                "41", "0d", "03", "04", "1b", "1b", "5b", "41", "1b", "5b", "5a", "1b", "5b", "31",
+                "3b", "35", "44",
+            ],
+        ),
+        (
+            10,
+            json!(["Enter", "C-c", "Up"]),
+            true,
+            vec!["45", "6e", "74", "65", "72", "43", "2d", "63", "55", "70"],
+        ),
+    ] {
+        let pty = fixture.tool("bash_run", json!({
+            "command": format!("stty raw -echo; printf 'READY\\n'; dd bs=1 count={count} 2>/dev/null | od -An -tx1 -v"),
+            "pty": true, "waitMs": 500
+        }));
+        assert_eq!(pty["termination"], "running", "{pty}");
+        let mut req =
+            json!({ "task": pty["task"]["id"], "input": input, "untilExit": true, "waitMs": 5000 });
+        if literal {
+            req["literal"] = json!(true);
+        }
+        let out = fixture.tool("task_input", req);
+        assert_eq!(out["termination"], "exited", "{out}");
+        let hex: Vec<&str> = out["stdout"].as_str().unwrap().split_whitespace().collect();
+        assert_eq!(hex, expected_hex, "unexpected raw PTY bytes: {out}");
+    }
 
-    // 2. literal: true bypasses key-name lookup.
-    let literal_pty = fixture.tool(
-        "bash_run",
-        json!({
-            "command": "stty raw -echo; printf 'LIT-READY\\n'; dd bs=1 count=10 2>/dev/null | od -An -tx1 -v",
-            "pty": true,
-            "waitMs": 500
-        }),
-    );
-    assert_eq!(literal_pty["termination"], "running", "{literal_pty}");
-    let literal_id = literal_pty["task"]["id"].as_str().unwrap().to_owned();
-    let literal_out = fixture.tool(
-        "task_input",
-        json!({
-            "task": literal_id,
-            "input": ["Enter", "C-c", "Up"],
-            "literal": true,
-            "untilExit": true,
-            "waitMs": 5000
-        }),
-    );
-    assert_eq!(literal_out["termination"], "exited", "{literal_out}");
-    let literal_hex: Vec<&str> = literal_out["stdout"]
-        .as_str()
-        .unwrap()
-        .split_whitespace()
-        .collect();
-    assert_eq!(
-        literal_hex,
-        vec!["45", "6e", "74", "65", "72", "43", "2d", "63", "55", "70"],
-        "literal mode should send raw ASCII bytes for key names: {literal_out}"
-    );
-
-    // 3. Echo-wait debounce works with ["...", "Enter"] token arrays too.
-    let shell_pty = fixture.tool(
+    let shell = fixture.tool(
         "bash_run",
         json!({
             "command": "printf 'SH-READY\\n'; while IFS= read -r cmd; do sh -c \"$cmd\"; done",
-            "pty": true,
-            "waitMs": 500
+            "pty": true, "waitMs": 500
         }),
     );
-    assert_eq!(shell_pty["termination"], "running", "{shell_pty}");
-    let shell_id = shell_pty["task"]["id"].as_str().unwrap().to_owned();
-    let delayed = fixture.tool(
-        "task_input",
-        json!({
-            "task": shell_id,
-            "input": ["sleep 0.35; printf 'TMUX-DELAYED\\n'", "Enter"],
-            "waitMs": 2500
-        }),
-    );
+    assert_eq!(shell["termination"], "running", "{shell}");
+    let shell_id = shell["task"]["id"].as_str().unwrap().to_owned();
+    let delayed = fixture.tool("task_input", json!({ "task": shell_id, "input": ["sleep 0.35; printf 'TMUX-DELAYED\\n'", "Enter"], "waitMs": 2500 }));
     assert_eq!(delayed["waitReason"], "output", "{delayed}");
     assert!(
         delayed["stdout"].as_str().unwrap().contains("TMUX-DELAYED"),
-        "expected delayed output after Enter token: {delayed}"
+        "{delayed}"
     );
 
-    // 4. Empty token array [] is treated as a read-only poll (allowed on pipe tasks).
     let pipe = fixture.tool(
         "bash_run",
-        json!({
-            "command": "printf 'PIPE-POLL\\n'; sleep 2",
-            "waitMs": 200
-        }),
+        json!({ "command": "printf 'PIPE-POLL\\n'; sleep 2", "waitMs": 200 }),
     );
     assert_eq!(pipe["termination"], "running", "{pipe}");
     let pipe_id = pipe["task"]["id"].as_str().unwrap().to_owned();
     let polled = fixture.tool(
         "task_input",
-        json!({
-            "task": pipe_id,
-            "input": [],
-            "waitMs": 0
-        }),
+        json!({ "task": pipe_id, "input": [], "waitMs": 0 }),
     );
     assert_eq!(polled["termination"], "running", "{polled}");
     assert!(
         polled["stdout"].as_str().unwrap().contains("PIPE-POLL"),
-        "empty input array should read pipe output without error: {polled}"
+        "{polled}"
     );
+
     fixture.tool("task_manage", json!({"command": "close", "task": shell_id}));
     fixture.tool("task_manage", json!({"command": "close", "task": pipe_id}));
 }
@@ -1874,25 +1646,31 @@ fn task_input_supports_tmux_send_keys_literal_mode_and_empty_array_poll() {
 #[test]
 fn persistent_terminal_closes_promptly_during_respawn_backoff() {
     let fixture = WorkerFixture::start("process-close-during-backoff");
-    let created = fixture.tool(
+    let false_bin = if cfg!(target_os = "macos") {
+        "/usr/bin/false"
+    } else {
+        "/bin/false"
+    };
+    let id = fixture.tool(
         "task_manage",
-        json!({
-            "command": "create",
-            "name": "backoff-shell",
-            "cwd": "./",
-            "shell": if cfg!(target_os = "macos") { "/usr/bin/false" } else { "/bin/false" }
-        }),
-    );
-    let id = created["task"]["id"].as_str().unwrap().to_owned();
-    // Wait briefly so at least one rapid exit occurs and the supervisor enters backoff.
+        json!({ "command": "create", "name": "backoff-shell", "cwd": "./", "shell": false_bin }),
+    )["task"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     std::thread::sleep(Duration::from_millis(120));
 
     let begin = Instant::now();
     let closed = fixture.tool("task_manage", json!({"command": "close", "task": id}));
     let elapsed = begin.elapsed();
-    assert_eq!(closed["taskId"], id, "{closed}");
-    assert_eq!(closed["killRequested"], true, "{closed}");
-    assert_eq!(closed["state"], "exited", "{closed}");
+    assert_eq!(
+        (
+            &closed["taskId"],
+            &closed["killRequested"],
+            &closed["state"]
+        ),
+        (&json!(id), &json!(true), &json!("exited"))
+    );
     assert!(
         elapsed < Duration::from_millis(1000),
         "close should wake up backoff wait promptly (elapsed: {elapsed:?})"
@@ -1905,7 +1683,6 @@ fn human_created_terminal_can_be_adopted_by_model_and_managed_by_name() {
     let fixture = WorkerFixture::start(instance);
     let ws = fixture.env.protocol_workspace();
 
-    // Create via CLI before any Process Host exists (delegates through running Worker daemon).
     let created = fixture.env.json_command(&[
         "terminal",
         "create",
@@ -1918,28 +1695,33 @@ fn human_created_terminal_can_be_adopted_by_model_and_managed_by_name() {
         "--detach",
     ]);
     let id = created["id"].as_str().expect("created id").to_owned();
-    assert_eq!(created["instance"], instance, "{created}");
-    assert_eq!(created["name"], "human-dev", "{created}");
-    assert_eq!(created["persistent"], true, "{created}");
-    assert_eq!(created["state"], "running", "{created}");
-
-    // Model discovers the human-created terminal in the same workspace and operates it.
-    let listed = fixture.tool("task_manage", json!({"command": "list"}));
-    let tasks = listed["tasks"].as_array().expect("tasks array");
-    assert!(
-        tasks
-            .iter()
-            .any(|entry| entry["id"] == id && entry["name"] == "human-dev"),
-        "model should discover human-created terminal: {listed}"
+    assert_eq!(
+        (
+            &created["instance"],
+            &created["name"],
+            &created["persistent"],
+            &created["state"]
+        ),
+        (
+            &json!(instance),
+            &json!("human-dev"),
+            &json!(true),
+            &json!("running")
+        )
     );
 
+    let listed = fixture.tool("task_manage", json!({"command": "list"}));
+    assert!(
+        listed["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == id && e["name"] == "human-dev"),
+        "{listed}"
+    );
     let reply = fixture.tool(
         "task_input",
-        json!({
-            "task": id,
-            "input": "printf 'MODEL_ADOPTED_OK\\n'\r",
-            "waitMs": 5000
-        }),
+        json!({ "task": id, "input": "printf 'MODEL_ADOPTED_OK\\n'\r", "waitMs": 5000 }),
     );
     assert!(
         reply["stdout"]
@@ -1949,7 +1731,6 @@ fn human_created_terminal_can_be_adopted_by_model_and_managed_by_name() {
         "{reply}"
     );
 
-    // Human inspects by name without entering raw attach mode.
     let inspected = fixture
         .env
         .json_command(&["terminal", "inspect", "human-dev"]);
@@ -1962,7 +1743,6 @@ fn human_created_terminal_can_be_adopted_by_model_and_managed_by_name() {
         "{inspected}"
     );
 
-    // Human lists as table and closes by name.
     let table_output = fixture
         .env
         .std_command()
@@ -1971,59 +1751,49 @@ fn human_created_terminal_can_be_adopted_by_model_and_managed_by_name() {
         .unwrap();
     assert!(table_output.status.success());
     let table_text = String::from_utf8_lossy(&table_output.stdout);
-    assert!(table_text.contains("human-dev"), "{table_text}");
-    assert!(table_text.contains("terminal"), "{table_text}");
+    assert!(
+        table_text.contains("human-dev") && table_text.contains("terminal"),
+        "{table_text}"
+    );
 
     let closed = fixture
         .env
         .json_command(&["terminal", "close", "human-dev"]);
-    assert_eq!(closed["taskId"], id, "{closed}");
-    assert_eq!(closed["killRequested"], true, "{closed}");
-    assert_eq!(closed["state"], "exited", "{closed}");
+    assert_eq!(
+        (
+            &closed["taskId"],
+            &closed["killRequested"],
+            &closed["state"]
+        ),
+        (&json!(id), &json!(true), &json!("exited"))
+    );
 }
 
 #[test]
 fn native_attach_supports_live_takeover_toggle_and_name_lookup() {
-    let instance = "process-live-toggle";
-    let fixture = WorkerFixture::start(instance);
-    let created = fixture.tool(
+    let fixture = WorkerFixture::start("process-live-toggle");
+    let id = fixture.tool(
         "task_manage",
-        json!({
-            "command": "create",
-            "name": "live-toggle",
-            "cwd": "./"
-        }),
-    );
-    let id = created["task"]["id"].as_str().unwrap().to_owned();
+        json!({ "command": "create", "name": "live-toggle", "cwd": "./" }),
+    )["task"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
-    // Attach by terminal name with initial takeover.
     let mut attach = LocalAttach::start(&fixture.env, "live-toggle");
     attach.input(b"printf 'HUMAN_INIT_OK\\n'\r");
     attach.expect("HUMAN_INIT_OK");
-
-    // While human holds control, model input is rejected.
-    let rejected = fixture.tool_raw(
+    fixture.tool_err(
         "task_input",
         json!({"task": id, "input": "printf 'BLOCKED\\n'\r"}),
-    );
-    assert_eq!(rejected["type"], "error", "{rejected}");
-    assert_eq!(
-        rejected["error"]["code"], "process.controlOwned",
-        "{rejected}"
+        "process.controlOwned",
     );
 
-    // Human presses Ctrl+] t to release control and switch to OBSERVE mode live.
     attach.input(&[0x1d, b't']);
     attach.expect("[OBSERVE]");
-
-    // Model can now write while the human watches live in the same attach session.
     let model_reply = fixture.tool(
         "task_input",
-        json!({
-            "task": id,
-            "input": "printf 'MODEL_WHILE_OBSERVING\\n'\r",
-            "waitMs": 5000
-        }),
+        json!({ "task": id, "input": "printf 'MODEL_WHILE_OBSERVING\\n'\r", "waitMs": 5000 }),
     );
     assert!(
         model_reply["stdout"]
@@ -2034,263 +1804,163 @@ fn native_attach_supports_live_takeover_toggle_and_name_lookup() {
     );
     attach.expect("MODEL_WHILE_OBSERVING");
 
-    // Human presses Ctrl+] t again to reclaim control live.
     attach.received.clear();
     attach.input(&[0x1d, b't']);
     attach.expect("[CONTROL]");
-
-    let rejected_again = fixture.tool_raw(
+    fixture.tool_err(
         "task_input",
         json!({"task": id, "input": "printf 'BLOCKED_AGAIN\\n'\r"}),
-    );
-    assert_eq!(rejected_again["type"], "error", "{rejected_again}");
-    assert_eq!(
-        rejected_again["error"]["code"], "process.controlOwned",
-        "{rejected_again}"
+        "process.controlOwned",
     );
 
-    // Detach immediately with Ctrl+] d.
     attach.input(&[0x1d, b'd']);
     attach.wait_detached();
-
-    // Close cleanly.
-    let closed = fixture.tool("task_manage", json!({"command": "close", "task": id}));
-    assert_eq!(closed["state"], "exited", "{closed}");
+    assert_eq!(
+        fixture.tool("task_manage", json!({"command": "close", "task": id}))["state"],
+        "exited"
+    );
 }
 
 #[test]
 fn terminal_descriptor_metadata_inspect_and_release_restores_pre_takeover_size() {
-    let instance = "terminal-meta-resize-restore";
-    let fixture = WorkerFixture::start(instance);
-    let call = |method: &str, message: Value| {
-        fixture.env.rpc(
-            instance,
-            "terminal",
-            &json!({
-                "protocol": "rpc",
-                "type": "request",
-                "id": method,
-                "method": method,
-                "message": message
-            }),
-        )
-    };
-    let opened = call(
+    let fixture = WorkerFixture::start("terminal-meta-resize-restore");
+    let desc = fixture.terminal_ok(
         "terminal.open",
         json!({
-            "cols": 120,
-            "rows": 36,
-            "cwd": "./",
-            "workspace": fixture.env.protocol_workspace(),
-            "name": "human-shell",
-            "persistent": true
+            "cols": 120, "rows": 36, "cwd": "./", "workspace": fixture.env.protocol_workspace(),
+            "name": "human-shell", "persistent": true
         }),
     );
-    assert_eq!(opened["type"], "reply", "{opened}");
-    let descriptor = &opened["message"];
-    let id = descriptor["terminalId"].as_str().unwrap().to_owned();
-    assert_eq!(descriptor["name"], "human-shell", "{descriptor}");
-    assert_eq!(descriptor["persistent"], true, "{descriptor}");
-    assert_eq!(descriptor["humanControl"], false, "{descriptor}");
-    assert_eq!(descriptor["cols"], 120, "{descriptor}");
-    assert_eq!(descriptor["rows"], 36, "{descriptor}");
+    let id = desc["terminalId"].as_str().unwrap().to_owned();
+    assert_eq!(
+        (
+            &desc["name"],
+            &desc["persistent"],
+            &desc["humanControl"],
+            &desc["cols"],
+            &desc["rows"]
+        ),
+        (
+            &json!("human-shell"),
+            &json!(true),
+            &json!(false),
+            &json!(120),
+            &json!(36)
+        )
+    );
 
-    let written = call(
+    fixture.terminal_ok(
         "terminal.write",
         json!({
-            "terminalId": id,
-            "generation": descriptor["generation"],
-            "version": descriptor["version"],
-            "clientSeq": 1,
-            "data": STANDARD.encode("echo INSPECT_MARKER_42\r")
+            "terminalId": id, "generation": desc["generation"], "version": desc["version"],
+            "clientSeq": 1, "data": STANDARD.encode("echo INSPECT_MARKER_42\r")
         }),
     );
-    assert_eq!(written["type"], "reply", "{written}");
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let inspected = loop {
-        let inspected = call(
-            "terminal.inspect",
-            json!({"terminalId": id, "generation": descriptor["generation"]}),
-        );
-        assert_eq!(inspected["type"], "reply", "{inspected}");
-        if inspected["message"]["lines"]
-            .as_array()
-            .is_some_and(|lines| {
-                lines.iter().any(|line| {
-                    line.as_str()
-                        .is_some_and(|s| s.contains("INSPECT_MARKER_42"))
-                })
-            })
-        {
-            break inspected;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "terminal.inspect did not observe INSPECT_MARKER_42: {inspected}"
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    };
-    assert_eq!(inspected["message"]["cols"], 120, "{inspected}");
-    assert_eq!(inspected["message"]["rows"], 36, "{inspected}");
+    let inspected = poll_inspect_contains(&fixture, &id, &desc["generation"], "INSPECT_MARKER_42");
     assert_eq!(
-        inspected["message"]["session"]["name"], "human-shell",
-        "{inspected}"
-    );
-    let lines = inspected["message"]["lines"].as_array().unwrap();
-    assert!(!lines.is_empty(), "{inspected}");
-    assert!(
-        lines.iter().any(|line| line
-            .as_str()
-            .is_some_and(|s| s.contains("INSPECT_MARKER_42"))),
-        "{inspected}"
+        (
+            &inspected["cols"],
+            &inspected["rows"],
+            &inspected["session"]["name"]
+        ),
+        (&json!(120), &json!(36), &json!("human-shell"))
     );
     assert!(
-        inspected["message"]["cursor"]["row"].is_u64(),
-        "{inspected}"
-    );
-    assert!(
-        inspected["message"]["cursor"]["col"].is_u64(),
-        "{inspected}"
+        !inspected["lines"].as_array().unwrap().is_empty()
+            && inspected["cursor"]["row"].is_u64()
+            && inspected["cursor"]["col"].is_u64()
     );
 
-    let control = call(
+    let control = fixture.terminal_ok(
         "terminal.control",
-        json!({"terminalId": id, "generation": descriptor["generation"]}),
+        json!({"terminalId": id, "generation": desc["generation"]}),
     );
-    assert_eq!(control["type"], "reply", "{control}");
-    let controller = control["message"]["controller"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(
-        control["message"]["session"]["humanControl"], true,
-        "{control}"
-    );
+    let controller = control["controller"].as_str().unwrap().to_owned();
+    assert_eq!(control["session"]["humanControl"], true, "{control}");
 
-    let resized = call(
-        "terminal.resize",
-        json!({
-            "terminalId": id,
-            "generation": descriptor["generation"],
-            "version": control["message"]["session"]["version"],
-            "clientSeq": 2,
-            "controller": controller,
-            "cols": 60,
-            "rows": 20
-        }),
-    );
-    assert_eq!(resized["type"], "reply", "{resized}");
-
-    let during = call(
+    let resized = fixture.terminal_ok("terminal.resize", json!({
+        "terminalId": id, "generation": desc["generation"], "version": control["session"]["version"],
+        "clientSeq": 2, "controller": controller, "cols": 60, "rows": 20
+    }));
+    let during = fixture.terminal_ok(
         "terminal.inspect",
-        json!({"terminalId": id, "generation": descriptor["generation"]}),
+        json!({"terminalId": id, "generation": desc["generation"]}),
     );
-    assert_eq!(during["message"]["cols"], 60, "{during}");
-    assert_eq!(during["message"]["rows"], 20, "{during}");
+    assert_eq!((&during["cols"], &during["rows"]), (&json!(60), &json!(20)));
 
-    let released = call(
+    let released = fixture.terminal_ok(
         "terminal.control",
-        json!({
-            "terminalId": id,
-            "generation": descriptor["generation"],
-            "controller": controller
-        }),
+        json!({ "terminalId": id, "generation": desc["generation"], "controller": controller }),
     );
-    assert_eq!(released["type"], "reply", "{released}");
-    assert_eq!(released["message"]["released"], true, "{released}");
-    assert_eq!(released["message"]["session"]["cols"], 120, "{released}");
-    assert_eq!(released["message"]["session"]["rows"], 36, "{released}");
     assert_eq!(
-        released["message"]["session"]["humanControl"], false,
-        "{released}"
+        (
+            &released["released"],
+            &released["session"]["cols"],
+            &released["session"]["rows"],
+            &released["session"]["humanControl"]
+        ),
+        (&json!(true), &json!(120), &json!(36), &json!(false))
     );
     assert!(
-        released["message"]["session"]["version"].as_u64().unwrap()
-            > resized["message"]["version"].as_u64().unwrap(),
+        released["session"]["version"].as_u64().unwrap() > resized["version"].as_u64().unwrap(),
         "{released}"
     );
 
-    // Releasing control after a human resize restores pre-takeover dimensions (120x36).
-    let after = call(
+    let after = fixture.terminal_ok(
         "terminal.inspect",
-        json!({"terminalId": id, "generation": descriptor["generation"]}),
+        json!({"terminalId": id, "generation": desc["generation"]}),
     );
-    assert_eq!(after["type"], "reply", "{after}");
-    assert_eq!(after["message"]["cols"], 120, "{after}");
-    assert_eq!(after["message"]["rows"], 36, "{after}");
     assert_eq!(
-        after["message"]["session"]["humanControl"], false,
-        "{after}"
+        (
+            &after["cols"],
+            &after["rows"],
+            &after["session"]["humanControl"]
+        ),
+        (&json!(120), &json!(36), &json!(false))
     );
-
-    let closed = fixture.tool("task_manage", json!({"command": "close", "task": id}));
-    assert_eq!(closed["state"], "exited", "{closed}");
+    assert_eq!(
+        fixture.tool("task_manage", json!({"command": "close", "task": id}))["state"],
+        "exited"
+    );
 }
 
 #[test]
 fn pipe_tasks_expose_observe_and_kill_via_terminal_rpc_and_open_accepts_shell() {
-    let instance = "terminal-pipe-and-shell";
-    let fixture = WorkerFixture::start(instance);
-    let call = |method: &str, message: Value| {
-        fixture.env.rpc(
-            instance,
-            "terminal",
-            &json!({
-                "protocol": "rpc",
-                "type": "request",
-                "id": method,
-                "method": method,
-                "message": message
-            }),
-        )
-    };
-
-    let started = fixture.tool(
+    let fixture = WorkerFixture::start("terminal-pipe-and-shell");
+    let pipe_id = fixture.tool(
         "bash_run",
-        json!({
-            "command": "printf 'PIPE_READY\\n'; sleep 30",
-            "pty": false,
-            "waitMs": 20
-        }),
-    );
-    let pipe_id = started["task"]["id"].as_str().unwrap().to_owned();
+        json!({ "command": "printf 'PIPE_READY\\n'; sleep 30", "pty": false, "waitMs": 20 }),
+    )["task"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
-    let listed = call("terminal.list", json!({}));
-    assert_eq!(listed["type"], "reply", "{listed}");
-    let pipe_desc = listed["message"]
+    let listed = fixture.terminal_ok("terminal.list", json!({}));
+    let pipe_desc = listed
         .as_array()
         .unwrap()
         .iter()
-        .find(|item| item["terminalId"] == pipe_id)
-        .expect("pipe task should appear in terminal.list")
+        .find(|i| i["terminalId"] == pipe_id)
+        .expect("pipe in terminal.list")
         .clone();
-    assert_eq!(pipe_desc["pty"], false, "{pipe_desc}");
-    assert_eq!(pipe_desc["cols"], 0, "{pipe_desc}");
-    assert_eq!(pipe_desc["rows"], 0, "{pipe_desc}");
+    assert_eq!(
+        (&pipe_desc["pty"], &pipe_desc["cols"], &pipe_desc["rows"]),
+        (&json!(false), &json!(0), &json!(0))
+    );
 
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let attached = call(
-            "terminal.attach",
-            json!({
-                "terminalId": pipe_id,
-                "generation": pipe_desc["generation"],
-                "fromSeq": 0,
-                "restore": true
-            }),
-        );
-        assert_eq!(attached["type"], "reply", "{attached}");
-        assert!(attached["message"].get("snapshot").is_none(), "{attached}");
-        let replay_text: String = attached["message"]["replay"]
+        let attached = fixture.terminal_ok("terminal.attach", json!({ "terminalId": pipe_id, "generation": pipe_desc["generation"], "fromSeq": 0, "restore": true }));
+        assert!(attached.get("snapshot").is_none(), "{attached}");
+        let replay_text: String = attached["replay"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|frame| {
-                let bytes = STANDARD
-                    .decode(frame["dataBase64"].as_str().unwrap())
-                    .unwrap();
-                String::from_utf8_lossy(&bytes).into_owned()
+            .map(|f| {
+                String::from_utf8_lossy(
+                    &STANDARD.decode(f["dataBase64"].as_str().unwrap()).unwrap(),
+                )
+                .into_owned()
             })
             .collect();
         if replay_text.contains("PIPE_READY") {
@@ -2303,106 +1973,45 @@ fn pipe_tasks_expose_observe_and_kill_via_terminal_rpc_and_open_accepts_shell() 
         std::thread::sleep(Duration::from_millis(20));
     }
 
-    let control_err = call(
-        "terminal.control",
-        json!({"terminalId": pipe_id, "generation": pipe_desc["generation"]}),
-    );
-    assert_eq!(control_err["type"], "error", "{control_err}");
-    assert_eq!(
-        control_err["error"]["code"], "process.notTerminal",
-        "{control_err}"
-    );
-
-    let write_err = call(
-        "terminal.write",
-        json!({
-            "terminalId": pipe_id,
-            "generation": pipe_desc["generation"],
-            "version": pipe_desc["version"],
-            "clientSeq": 1,
-            "data": STANDARD.encode("echo nope\n")
-        }),
-    );
-    assert_eq!(write_err["type"], "error", "{write_err}");
-    assert_eq!(
-        write_err["error"]["code"], "process.notTerminal",
-        "{write_err}"
-    );
-
-    let inspect_err = call(
-        "terminal.inspect",
-        json!({"terminalId": pipe_id, "generation": pipe_desc["generation"]}),
-    );
-    assert_eq!(inspect_err["type"], "error", "{inspect_err}");
-    assert_eq!(
-        inspect_err["error"]["code"], "process.notTerminal",
-        "{inspect_err}"
-    );
-
-    let killed_pipe = call(
-        "terminal.kill",
-        json!({
-            "terminalId": pipe_id,
-            "generation": pipe_desc["generation"],
-            "version": pipe_desc["version"],
-            "clientSeq": 2
-        }),
-    );
-    assert_eq!(killed_pipe["type"], "reply", "{killed_pipe}");
-    let waited = fixture.wait_task(&pipe_id, Value::Null);
-    assert_ne!(waited["task"]["status"], "running", "{waited}");
-
-    let opened_shell = call(
-        "terminal.open",
-        json!({
-            "cols": 80,
-            "rows": 24,
-            "cwd": "./",
-            "workspace": fixture.env.protocol_workspace(),
-            "shell": "/bin/sh",
-            "command": "printf 'SHELL_OVERRIDE_OK\\n'"
-        }),
-    );
-    assert_eq!(opened_shell["type"], "reply", "{opened_shell}");
-    let shell_desc = &opened_shell["message"];
-    assert_eq!(shell_desc["pty"], true, "{shell_desc}");
-    let shell_id = shell_desc["terminalId"].as_str().unwrap();
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let inspected = call(
+    for (method, msg) in [
+        (
+            "terminal.control",
+            json!({"terminalId": pipe_id, "generation": pipe_desc["generation"]}),
+        ),
+        (
+            "terminal.write",
+            json!({"terminalId": pipe_id, "generation": pipe_desc["generation"], "version": pipe_desc["version"], "clientSeq": 1, "data": STANDARD.encode("echo nope\n")}),
+        ),
+        (
             "terminal.inspect",
-            json!({"terminalId": shell_id, "generation": shell_desc["generation"]}),
-        );
-        assert_eq!(inspected["type"], "reply", "{inspected}");
-        if inspected["message"]["lines"]
-            .as_array()
-            .is_some_and(|lines| {
-                lines.iter().any(|line| {
-                    line.as_str()
-                        .is_some_and(|s| s.contains("SHELL_OVERRIDE_OK"))
-                })
-            })
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "shell override terminal did not output SHELL_OVERRIDE_OK: {inspected}"
-        );
-        std::thread::sleep(Duration::from_millis(25));
+            json!({"terminalId": pipe_id, "generation": pipe_desc["generation"]}),
+        ),
+    ] {
+        fixture.terminal_err(method, msg, "process.notTerminal");
     }
 
-    let killed_shell = call(
-        "terminal.kill",
+    fixture.terminal_ok("terminal.kill", json!({ "terminalId": pipe_id, "generation": pipe_desc["generation"], "version": pipe_desc["version"], "clientSeq": 2 }));
+    assert_ne!(
+        fixture.wait_task(&pipe_id, Value::Null)["task"]["status"],
+        "running"
+    );
+
+    let shell_desc = fixture.terminal_ok(
+        "terminal.open",
         json!({
-            "terminalId": shell_id,
-            "generation": shell_desc["generation"],
-            "version": shell_desc["version"],
-            "clientSeq": 3
+            "cols": 80, "rows": 24, "cwd": "./", "workspace": fixture.env.protocol_workspace(),
+            "shell": "/bin/sh", "command": "printf 'SHELL_OVERRIDE_OK\\n'"
         }),
     );
-    assert_eq!(killed_shell["type"], "reply", "{killed_shell}");
+    assert_eq!(shell_desc["pty"], true, "{shell_desc}");
+    let shell_id = shell_desc["terminalId"].as_str().unwrap();
+    poll_inspect_contains(
+        &fixture,
+        shell_id,
+        &shell_desc["generation"],
+        "SHELL_OVERRIDE_OK",
+    );
+    fixture.terminal_ok("terminal.kill", json!({ "terminalId": shell_id, "generation": shell_desc["generation"], "version": shell_desc["version"], "clientSeq": 3 }));
 }
 
 #[test]
@@ -2410,7 +2019,7 @@ fn process_host_self_retires_when_socket_or_lock_is_deleted() {
     for delete_lock in [false, true] {
         let mut fixture = Fixture::start();
         let pid_file = fixture.env.workspace().join("child.pid");
-        let _task_id = fixture.spawn(
+        let _ = fixture.spawn(
             &format!("echo $$ > '{}' && sleep 60", pid_file.display()),
             false,
             None,
@@ -2432,12 +2041,13 @@ fn process_host_self_retires_when_socket_or_lock_is_deleted() {
         };
 
         if delete_lock {
-            let lock_file = fixture
-                .env
-                .instance_root(INSTANCE)
-                .join("state")
-                .join("process-host.lock");
-            std::fs::remove_file(&lock_file).unwrap();
+            std::fs::remove_file(
+                fixture
+                    .env
+                    .instance_root(INSTANCE)
+                    .join("state/process-host.lock"),
+            )
+            .unwrap();
         } else {
             std::fs::remove_file(&fixture.socket).unwrap();
         }
@@ -2447,12 +2057,7 @@ fn process_host_self_retires_when_socket_or_lock_is_deleted() {
         assert!(status.success(), "expected clean exit, got {status:?}");
 
         let reap_deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            // SAFETY: kill(pid, 0) only probes process existence.
-            let alive = unsafe { libc::kill(child_pid, 0) } == 0;
-            if !alive {
-                break;
-            }
+        while unsafe { libc::kill(child_pid, 0) } == 0 {
             assert!(
                 Instant::now() < reap_deadline,
                 "managed child pid {child_pid} survived orphaned process host exit"
@@ -2465,78 +2070,29 @@ fn process_host_self_retires_when_socket_or_lock_is_deleted() {
 #[test]
 fn process_kill_and_natural_exit_unbind_leased_terminals() {
     let fixture = Fixture::start();
+    let check_lease =
+        |lease_id: &str| {
+            fixture.call("process.v1.terminalLeaseUpdate", json!({
+            "lease": { "leaseId": lease_id, "ttlMs": 60_000, "owner": null }, "extend": false,
+        }))["remainingMs"].clone()
+        };
+    let spawn_leased = |lease_id: &str, stdin: &str| {
+        fixture.call("process.v1.spawnLeasedTerminal", json!({
+            "spawn": { "command": "", "interactive": true, "tty": true, "cols": 80, "rows": 24, "cwd": fixture.env.protocol_workspace(), "stdin": stdin },
+            "lease": { "leaseId": lease_id, "ttlMs": 60_000, "owner": null },
+        }))["id"].as_str().unwrap().to_string()
+    };
 
-    let spawned_kill = fixture.call(
-        "process.v1.spawnLeasedTerminal",
-        json!({
-            "spawn": {
-                "command": "",
-                "interactive": true,
-                "tty": true,
-                "cols": 80,
-                "rows": 24,
-                "cwd": fixture.env.protocol_workspace(),
-                "stdin": "sleep 60\r",
-            },
-            "lease": { "leaseId": "lease-kill", "ttlMs": 60_000, "owner": null },
-        }),
-    );
-    let kill_id = spawned_kill["id"].as_str().unwrap().to_string();
-    assert!(
-        fixture.call(
-            "process.v1.terminalLeaseUpdate",
-            json!({
-                "lease": { "leaseId": "lease-kill", "ttlMs": 60_000, "owner": null },
-                "extend": false,
-            }),
-        )["remainingMs"]
-            .is_u64()
-    );
+    let kill_id = spawn_leased("lease-kill", "sleep 60\r");
+    assert!(check_lease("lease-kill").is_u64());
     fixture.call("process.v1.kill", json!({ "id": kill_id }));
-    assert!(
-        fixture.call(
-            "process.v1.terminalLeaseUpdate",
-            json!({
-                "lease": { "leaseId": "lease-kill", "ttlMs": 60_000, "owner": null },
-                "extend": false,
-            }),
-        )["remainingMs"]
-            .is_null()
-    );
+    assert!(check_lease("lease-kill").is_null());
 
-    let spawned_exit = fixture.call(
-        "process.v1.spawnLeasedTerminal",
-        json!({
-            "spawn": {
-                "command": "",
-                "interactive": true,
-                "tty": true,
-                "cols": 80,
-                "rows": 24,
-                "cwd": fixture.env.protocol_workspace(),
-                "stdin": "exit 0\r",
-            },
-            "lease": { "leaseId": "lease-exit", "ttlMs": 60_000, "owner": null },
-        }),
-    );
-    let exit_id = spawned_exit["id"].as_str().unwrap().to_string();
+    let exit_id = spawn_leased("lease-exit", "exit 0\r");
     let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let described = fixture.call("process.v1.describe", json!({ "id": exit_id }));
-        if described["state"] != "running" {
-            break;
-        }
+    while fixture.call("process.v1.describe", json!({ "id": exit_id }))["state"] == "running" {
         assert!(Instant::now() < deadline, "leased terminal did not exit");
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(
-        fixture.call(
-            "process.v1.terminalLeaseUpdate",
-            json!({
-                "lease": { "leaseId": "lease-exit", "ttlMs": 60_000, "owner": null },
-                "extend": false,
-            }),
-        )["remainingMs"]
-            .is_null()
-    );
+    assert!(check_lease("lease-exit").is_null());
 }

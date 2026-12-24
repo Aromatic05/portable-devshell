@@ -73,19 +73,10 @@ pub fn try_read_ipynb_file(
         let content = render_notebook_outline(cells);
         return Ok(Some((
             FileReadOutput {
-                view: FileReadResolvedView::Outline,
                 content: Some(content),
-                metadata: None,
-                truncated: None,
-                next_selector: None,
-                raw_window_selector: None,
                 language: Some(kernel_lang.to_string()),
-                parse_status: None,
                 media_type: Some("application/x-ipynb+json".to_string()),
-                images: None,
-                page_count: None,
-                pages: None,
-                has_text_layer: None,
+                ..FileReadOutput::with_view(FileReadResolvedView::Outline)
             },
             Vec::new(),
         )));
@@ -226,19 +217,13 @@ pub fn try_read_ipynb_file(
 
     Ok(Some((
         FileReadOutput {
-            view: FileReadResolvedView::Content,
             content: Some(content),
-            metadata: None,
             truncated: selector.truncated.then_some(true),
             next_selector: selector.next_selector,
-            raw_window_selector: None,
             language: Some("markdown".to_string()),
-            parse_status: None,
             media_type: Some("application/x-ipynb+json".to_string()),
             images: (!attachments.is_empty()).then_some(attachments),
-            page_count: None,
-            pages: None,
-            has_text_layer: None,
+            ..FileReadOutput::with_view(FileReadResolvedView::Content)
         },
         presented,
     )))

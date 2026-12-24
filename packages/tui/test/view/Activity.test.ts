@@ -6,21 +6,17 @@ import {
     type ArtifactShareResult,
     type ArtifactTransferRecord,
 } from "@portable-devshell/shared";
-import {
-    buildFocusGraphForState,
-    TuiCommandDispatcher,
-    selectMainScreenModel,
-    TuiAppStore,
-    TuiFocusManager,
-    topTuiOverlay,
-} from "@portable-devshell/tui/testing";
+import { TuiAppStore, selectMainScreenModel, topTuiOverlay } from "@portable-devshell/tui/testing";
 import { TuiTestDomains } from "../support/DomainHarness.ts";
+import {
+    createTuiDispatcher,
+    createTuiFocusManager,
+    makeApproval,
+    makeContextRecord,
+    renderInk,
+} from "../support/TuiTestHarness.ts";
 import { projectAuditContexts } from "../../src/state/route/Audit.ts";
 import { buildAuditContextBoxes } from "../../src/view/page/activity/audit/Context.ts";
-import { PassThrough } from "node:stream";
-import { type WriteStream } from "node:tty";
-import { stripVTControlCharacters } from "node:util";
-import { render } from "ink";
 import {
     renderTuiMessageComposerSegments,
     renderTuiMessageHistoryLines,
@@ -80,48 +76,15 @@ import React from "react";
         const store = seededStore(domains);
         const revoked: string[] = [];
         const cancelled: string[] = [];
-        const focusManager = new TuiFocusManager(store, {
-            boxIdForLine: (lineId) =>
-                selectMainScreenModel(store.getState(), domains.reader).boxes.find((box) =>
-                    box.expandedLines.some((line) => line.id === lineId),
-                )?.id,
-            currentPage: () => store.getState().ui.selectedPage,
-            expandedKeyFor: (boxId) =>
-                selectMainScreenModel(store.getState(), domains.reader).boxes.find(
-                    (box) => box.id === boxId,
-                )?.expandedKey,
-            graphFor: (page, mode) =>
-                buildFocusGraphForState(
-                    {
-                        ...store.getState(),
-                        interaction: {
-                            ...store.getState().interaction,
-                            focusScope: mode,
-                        },
-                        ui: { ...store.getState().ui, selectedPage: page },
-                    },
-                    domains.reader,
-                ),
-            mode: () => store.getState().interaction.focusScope,
-        });
-        const dispatcher = new TuiCommandDispatcher({
-            focusManager,
+        const focusManager = createTuiFocusManager(store, domains);
+        const dispatcher = createTuiDispatcher(store, domains, focusManager, {
             mainViewportRows: () => 20,
-            projection: domains.projection,
-            onApprovalDecision: async () => undefined,
             onArtifactCancelTransfer: async (transferId) => {
                 cancelled.push(transferId);
             },
             onArtifactRevokeShare: async (shareId) => {
                 revoked.push(shareId);
             },
-            onOpenTerminal: async () => undefined,
-            onInstanceAction: async () => undefined,
-            onPageReload: async () => undefined,
-            onQuit: async () => undefined,
-            onRedraw: () => undefined,
-            onToolCall: async () => true,
-            store,
         });
 
         const box = selectMainScreenModel(store.getState(), domains.reader).boxes.find(
@@ -335,7 +298,7 @@ import React from "react";
     test("Audit includes pending caller-recorded approvals", () => {
         const domains = new TuiTestDomains();
         domains.setApprovals("alpha", [
-            {
+            makeApproval("alpha", {
                 approvalId: "approval-agent",
                 callId: "call-agent",
                 createdAt: "2026-09-10T12:00:00.000Z",
@@ -343,31 +306,25 @@ import React from "react";
                 expiresAt: "2026-09-10T12:05:00.000Z",
                 extensionId: "agent",
                 inputSummary: "{}",
-                instance: asInstanceName("alpha"),
                 reason: "Approval required.",
                 recording: "caller",
                 riskLevel: "medium",
                 source: "extension",
-                status: "pending",
                 toolName: "file_read",
                 workspace: "/workspace",
-            },
-            {
+            }),
+            makeApproval("alpha", {
                 approvalId: "approval-host",
                 callId: "call-host",
                 createdAt: "2026-09-10T12:01:00.000Z",
                 ctxId: "ctx-host",
                 expiresAt: "2026-09-10T12:06:00.000Z",
                 inputSummary: "{}",
-                instance: asInstanceName("alpha"),
                 reason: "Approval required.",
                 recording: "host",
                 riskLevel: "medium",
-                source: "mcp",
-                status: "pending",
-                toolName: "bash_run",
                 workspace: "/workspace",
-            },
+            }),
         ]);
 
         assert.equal(domains.reader.approval("alpha").approvals.length, 2);
@@ -761,31 +718,17 @@ import React from "react";
             view: "thread",
         });
 
-        const output = new PassThrough() as PassThrough & {
-            columns: number;
-            isTTY: true;
-            rows: number;
-        };
-        output.columns = 80;
-        output.isTTY = true;
-        output.rows = 30;
-        let captured = "";
-        output.on("data", (chunk) => {
-            captured += chunk.toString();
-        });
-        const ink = render(
+        const captured = await renderInk(
             TuiMessagesView({
                 reader: domains.reader,
                 state: store.getState(),
                 viewportRows: 30,
                 width: 80,
             }),
-            { debug: true, stdout: output as unknown as WriteStream },
+            80,
         );
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        ink.cleanup();
 
-        const lines = stripVTControlCharacters(captured).split("\n");
+        const lines = captured.split("\n");
         const lastBodyRow = lines.reduce(
             (latest, line, index) => (line.includes("frame comment") ? index : latest),
             -1,
@@ -834,11 +777,7 @@ import React from "react";
     });
 
     test("TuiComponentTextDetail renders multi-image index badge and navigation hint", async () => {
-        const stdout = new PassThrough();
-        Object.assign(stdout, { columns: 100, isTTY: true, rows: 24 });
-        const chunks: string[] = [];
-        stdout.on("data", (chunk: Buffer) => chunks.push(chunk.toString("utf8")));
-        const app = render(
+        const output = await renderInk(
             React.createElement(TuiComponentTextDetail, {
                 detail: {
                     body: "files:\n  - ./slides.pdf",
@@ -860,11 +799,8 @@ import React from "react";
                 viewportRows: 20,
                 width: 96,
             }),
-            { debug: true, stdout: stdout as unknown as WriteStream },
+            100,
         );
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        app.unmount();
-        const output = stripVTControlCharacters(chunks.join(""));
         assert.match(
             output,
             /\[2\/3\] \.\/slides\.pdf · page 2 · image\/png · 120 bytes · native preview/u,

@@ -21,7 +21,7 @@ import {
     serveSnapshot,
     snapshot,
     unmount,
-} from "./BetaMatrixRound5Harness.js";
+} from "../test/BetaMatrixRound5Harness.js";
 import { AppView } from "./App.js";
 
 afterEach(() => {

@@ -1,5 +1,6 @@
 import { render } from "@testing-library/react";
 import { asInstanceName, type ToolCallRecord } from "@portable-devshell/shared";
+import type { WebRoute } from "../../src/app/Route.js";
 import { Audit } from "../../src/view/page/activity/audit/Page.js";
 import { WebStore } from "../../src/state/Store.js";
 import { WebTestDomains, withWebDomains } from "./DomainHarness.js";
@@ -12,6 +13,33 @@ export function deferred<T>() {
         reject = no;
     });
     return { promise, resolve, reject };
+}
+
+export function auditElement(
+    domains: WebTestDomains,
+    route: Extract<WebRoute, { page: "audit" }> = {
+        page: "audit",
+        view: "timeline",
+        scope: { kind: "all" },
+    },
+    store: WebStore = new WebStore(domains.domains),
+) {
+    return withWebDomains(
+        domains,
+        <Audit navigate={() => undefined} route={route} store={store} />,
+    );
+}
+
+export function renderAuditRoute(
+    domains: WebTestDomains,
+    route: Extract<WebRoute, { page: "audit" }> = {
+        page: "audit",
+        view: "timeline",
+        scope: { kind: "all" },
+    },
+    store: WebStore = new WebStore(domains.domains),
+) {
+    return render(auditElement(domains, route, store));
 }
 
 export function configView() {
