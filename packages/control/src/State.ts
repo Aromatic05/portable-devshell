@@ -100,6 +100,8 @@ export class ControlState {
             declaredSlots: () => this.extensions.listSecretSlots?.() ?? [],
             endpoint: options.internalEndpoint,
             instances: options.instances,
+            isInstanceMasked: (ctxId, instance) =>
+                this.contexts.api.registry.isInstanceMasked?.(ctxId, instance) === true,
             ...(options.persistentSecrets === undefined
                 ? {}
                 : { persistent: options.persistentSecrets }),

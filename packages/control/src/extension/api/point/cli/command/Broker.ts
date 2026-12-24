@@ -36,7 +36,7 @@ import type {
     Principal,
     ProjectedSpaceView,
 } from "../../../../../object/Api.js";
-import { statelessContextIdForInstance } from "../../../../../object/Public.js";
+import { buildInvocationPrincipal } from "../../../../../object/Public.js";
 import { recordAllowAudit, recordErrorAudit } from "../../../../../server/auth/Route.js";
 import type { CliExtensionCommandService } from "./index.js";
 
@@ -399,11 +399,21 @@ export class ModelCommandBroker {
         const entryControlInstances = resolveEntryInstanceControlPermissions({
             runtime: entryDesc,
         });
+        const principal = this.#modelPrincipal(
+            entryInstance,
+            request.ctxId,
+            stateless,
+            `cli:${request.parentCallId}`,
+            request.sessionId,
+        );
+        const view = principal
+            ? this.#deps.objectCore?.projection.project(principal.effectiveSpace)
+            : undefined;
         const outcome = await this.#authorizeAndInvoke({
             argv,
             commandId: commandId ?? "",
             ctxId: request.ctxId,
-            enforceObjectPolicy: false,
+            enforceObjectPolicy: true,
             entryControlInstances,
             entryInstance,
             entryRemoteAcl,
@@ -412,17 +422,12 @@ export class ModelCommandBroker {
                 (t) => output("stderr", t),
             ),
             isAutoRemoteContext: context?.autoRemote === true,
-            principal: this.#modelPrincipal(
-                entryInstance,
-                request.ctxId,
-                stateless,
-                `cli:${request.parentCallId}`,
-                request.sessionId,
-            ),
+            principal,
             requestId: request.sessionId,
             signal,
             stateless,
             targetInstance: name,
+            ...(view === undefined ? {} : { view }),
             workspace: request.workspace,
         });
         if ("denied" in outcome) return await fail(outcome.denied.message, outcome.denied.exitCode);
@@ -460,8 +465,6 @@ export class ModelCommandBroker {
             );
 
         const modelCmd = this.#deps.commands.list().find((c) => c.id === p.commandId);
-        if (p.stateless && p.commandId === "memory")
-            return unavail("visibility", 'CLI command "memory" requires a stateful Context.');
         if (!modelCmd)
             return unavail(
                 "visibility",
@@ -482,16 +485,28 @@ export class ModelCommandBroker {
             );
         }
 
-        if (
-            p.enforceObjectPolicy &&
-            core &&
-            capObj &&
-            p.principal &&
-            p.view &&
-            !p.view.instancesByName.get(p.targetInstance)?.capabilities.has(p.commandId)
-        ) {
-            const d = core.dispatcher.explain(p.principal, auditPath, subMethod);
-            return deny(auditPath, subMethod, d.layer, d.reason, 1, d.targetUuid ?? capObj.uuid);
+        if (p.enforceObjectPolicy && core && capObj && p.principal) {
+            if (
+                p.view &&
+                !p.view.instancesByName.get(p.targetInstance)?.capabilities.has(p.commandId)
+            ) {
+                const d = core.dispatcher.explain(p.principal, auditPath, subMethod);
+                return deny(
+                    auditPath,
+                    subMethod,
+                    d.layer,
+                    d.reason,
+                    1,
+                    d.targetUuid ?? capObj.uuid,
+                );
+            }
+            if (!core.dispatcher.describeObject(p.principal, auditPath)) {
+                return unavail(
+                    "visibility",
+                    `CLI command "${p.commandId}" is not available in this Context.`,
+                    capObj.uuid,
+                );
+            }
         }
         if (p.commandId === "instance" && isControlInstanceAdminOperation(p.argv[0])) {
             const adminError = await this.#checkDelegatedInstanceAdmin(
@@ -678,25 +693,18 @@ export class ModelCommandBroker {
         subjectId: string,
         requestId?: string,
     ): Principal | undefined {
-        const entry = this.#deps.objectCore?.registry.getInstanceByName(entryInstance);
-        if (!entry) return undefined;
-        return {
-            actor: {
-                entryInstanceId: entry.id,
-                entryInstanceName: entry.name,
-                kind: "mcp-client",
-                subjectId,
-            },
+        const registry = this.#deps.objectCore?.registry;
+        if (!registry) return undefined;
+        return buildInvocationPrincipal(registry, {
             audience: "model",
-            effectiveSpace: {
-                ctxId: stateless ? statelessContextIdForInstance(entry.id) : ctxId,
-                entryInstanceId: entry.id,
-                entryInstanceName: entry.name,
-                kind: "context",
-                ...(stateless ? { stateless: true } : {}),
-            },
+            ctxId,
+            entryInstance,
+            localOwner: false,
             ...(requestId === undefined ? {} : { requestId }),
-        };
+            requireRegisteredContext: false,
+            stateless,
+            subjectId,
+        });
     }
 
     #auditDeny(
@@ -775,8 +783,28 @@ export class ModelCommandBroker {
                     : { securityMode: entryConfig.security.mode }),
             });
         }
-        const arg = args[0];
-        if (!arg) return undefined;
+        const terminator = args.indexOf("--");
+        const beforeTerminator = terminator === -1 ? args : args.slice(0, terminator);
+        if (
+            args.length === 0 ||
+            beforeTerminator.some((token) => token === "--help" || token === "-h")
+        ) {
+            return undefined;
+        }
+        let parsedTarget: Record<string, ExtensionJsonValue>;
+        try {
+            parsedTarget = parseCapabilityCliArgs(
+                args,
+                instanceTargetCliMethod(adminOp),
+                `instance ${adminOp}`,
+            );
+        } catch (error) {
+            return error instanceof Error
+                ? error.message
+                : `Invalid instance ${adminOp} arguments.`;
+        }
+        const arg = typeof parsedTarget.instance === "string" ? parsedTarget.instance.trim() : "";
+        if (!arg) return `instance ${adminOp} requires a target instance.`;
         let targetName = arg === "current" ? scope.entryInstance : arg;
         if (!scope.stateless && arg.startsWith("ih-")) {
             try {
@@ -863,6 +891,21 @@ const nonInteractiveIo = (
     },
     writeStderr,
     writeStdout,
+});
+
+const instanceTargetCliMethod = (name: string): CanonicalCapabilityMethodDescriptor => ({
+    audiences: ["model"],
+    cli: { positionals: ["instance"] },
+    inputSchema: {
+        additionalProperties: false,
+        properties: { instance: { minLength: 1, type: "string" } },
+        required: ["instance"],
+        type: "object",
+    },
+    mutating: true,
+    name,
+    summary: "",
+    visibility: "caller",
 });
 
 const INSTANCE_CREATE_CLI_METHOD: CanonicalCapabilityMethodDescriptor = {

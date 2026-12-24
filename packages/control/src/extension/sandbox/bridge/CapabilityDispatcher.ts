@@ -1,15 +1,9 @@
 import { posix } from "node:path";
-import {
-    isRemoteInstanceAllowed,
-    statelessMcpContextId,
-    type ControlInstanceAdminOperation,
-    Input,
-} from "@portable-devshell/shared";
+import { isRemoteInstanceAllowed, statelessMcpContextId, Input } from "@portable-devshell/shared";
+import type { DelegatedInstancePolicy, InstanceManageOperation } from "../../../instance/Api.js";
 import {
     assertDelegatedInstanceManageAuthorized,
     runWithInstanceManageScope,
-    type DelegatedInstancePolicy,
-    type InstanceManageOperation,
 } from "../../../instance/Public.js";
 import type { ExtensionConfig, ExtensionJsonValue } from "@portable-devshell/extension";
 import type {
@@ -695,8 +689,8 @@ export class SandboxCapabilityDispatcher {
             "secrets.has": byField("key", (k) => secrets().has(k)),
             "secrets.list": () => secrets().list(),
 
-            "objects.has": bySpec("objects.has", { method: "ne?", path: "ne" }, (v) =>
-                objects().has(v.path, v.method),
+            "objects.has": bySpec("objects.has", { method: "ne?", path: "ne" }, (v, ctx) =>
+                runWithInstanceManageScope(ctx.scope, () => objects().has(v.path, v.method)),
             ),
             "objects.invoke": async (ctx, input) => {
                 assertNotAborted(ctx, "objects.invoke");
@@ -1214,7 +1208,9 @@ function buildAuthoritativeObjectCallContext(
             requestId: scope.requestId ?? hint?.requestId,
             workspace: scope.localOwner
                 ? (hint?.workspace ?? scope.workspace)
-                : (scope.workspace ?? hint?.workspace),
+                : resolvedInstance === undefined || resolvedInstance === scope.instance
+                  ? scope.workspace
+                  : undefined,
         }),
         localOwner: scope.localOwner,
         signal,
