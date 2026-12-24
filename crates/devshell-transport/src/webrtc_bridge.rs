@@ -234,45 +234,45 @@ impl SessionSink {
 
 static ACTIVE_IN_PROCESS_SESSIONS: AtomicU64 = AtomicU64::new(0);
 
+struct InProcessSessionGuard;
+
+impl InProcessSessionGuard {
+    fn acquire() -> Result<Self, String> {
+        let current = ACTIVE_IN_PROCESS_SESSIONS.fetch_add(1, Ordering::AcqRel);
+        if current as usize >= MAX_IN_PROCESS_SESSIONS {
+            ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
+            return Err("maximum concurrent direct WebRTC sessions reached".to_string());
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for InProcessSessionGuard {
+    fn drop(&mut self) {
+        ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 pub fn accept_offer_in_process(
     offer_sdp: &str,
     stun_servers: &[String],
     include_interfaces: &[String],
     exclude_interfaces: &[String],
 ) -> Result<(String, DirectChannelHandle), String> {
-    let current = ACTIVE_IN_PROCESS_SESSIONS.fetch_add(1, Ordering::AcqRel);
-    if current as usize >= MAX_IN_PROCESS_SESSIONS {
-        ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
-        return Err("maximum concurrent direct WebRTC sessions reached".to_string());
-    }
-    let prepared = prepare_rtc_with_candidates(
+    let session_guard = InProcessSessionGuard::acquire()?;
+    let (mut rtc, bound_sockets) = prepare_rtc_with_candidates(
         stun_servers,
         include_interfaces,
         exclude_interfaces,
         None,
         &[],
-    );
-    let (mut rtc, bound_sockets) = match prepared {
-        Ok(pair) => pair,
-        Err(err) => {
-            ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
-            return Err(err);
-        }
-    };
-    let offer = match SdpOffer::from_sdp_string(offer_sdp) {
-        Ok(offer) => offer,
-        Err(err) => {
-            ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
-            return Err(format!("invalid WebRTC SDP offer: {err}"));
-        }
-    };
-    let answer = match rtc.sdp_api().accept_offer(offer) {
-        Ok(answer) => answer,
-        Err(err) => {
-            ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
-            return Err(format!("failed to accept WebRTC SDP offer: {err}"));
-        }
-    };
+    )?;
+    let offer = SdpOffer::from_sdp_string(offer_sdp)
+        .map_err(|err| format!("invalid WebRTC SDP offer: {err}"))?;
+    let answer = rtc
+        .sdp_api()
+        .accept_offer(offer)
+        .map_err(|err| format!("failed to accept WebRTC SDP offer: {err}"))?;
     let answer_sdp = answer.to_sdp_string();
 
     let (tx, rx) = mpsc::channel::<SessionMsg>();
@@ -280,8 +280,10 @@ pub fn accept_offer_in_process(
     let sender = DirectChannelSender { tx: tx.clone() };
     let sink = SessionSink::InProcess { tx: event_tx };
     thread::spawn(move || {
-        let reason = run_rtc_session(rtc, bound_sockets, None, None, tx, rx, &sink);
-        ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
+        let reason = {
+            let _guard = session_guard;
+            run_rtc_session(rtc, bound_sockets, None, None, tx, rx, &sink)
+        };
         sink.on_closed(reason);
     });
     Ok((
@@ -298,34 +300,19 @@ pub fn dial_in_process(
     include_interfaces: &[String],
     exclude_interfaces: &[String],
 ) -> Result<(String, DirectChannelHandle), String> {
-    let current = ACTIVE_IN_PROCESS_SESSIONS.fetch_add(1, Ordering::AcqRel);
-    if current as usize >= MAX_IN_PROCESS_SESSIONS {
-        ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
-        return Err("maximum concurrent direct WebRTC sessions reached".to_string());
-    }
-    let prepared = prepare_rtc_with_candidates(
+    let session_guard = InProcessSessionGuard::acquire()?;
+    let (mut rtc, bound_sockets) = prepare_rtc_with_candidates(
         stun_servers,
         include_interfaces,
         exclude_interfaces,
         None,
         &[],
-    );
-    let (mut rtc, bound_sockets) = match prepared {
-        Ok(pair) => pair,
-        Err(err) => {
-            ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
-            return Err(err);
-        }
-    };
+    )?;
     let mut change = rtc.sdp_api();
     let cid = change.add_channel(RPC_CHANNEL_LABEL.to_string());
-    let (offer, pending) = match change.apply() {
-        Some(pair) => pair,
-        None => {
-            ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
-            return Err("failed to create WebRTC SDP offer".to_string());
-        }
-    };
+    let (offer, pending) = change
+        .apply()
+        .ok_or_else(|| "failed to create WebRTC SDP offer".to_string())?;
     let offer_sdp = offer.to_sdp_string();
 
     let (tx, rx) = mpsc::channel::<SessionMsg>();
@@ -333,8 +320,10 @@ pub fn dial_in_process(
     let sender = DirectChannelSender { tx: tx.clone() };
     let sink = SessionSink::InProcess { tx: event_tx };
     thread::spawn(move || {
-        let reason = run_rtc_session(rtc, bound_sockets, Some(pending), Some(cid), tx, rx, &sink);
-        ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
+        let reason = {
+            let _guard = session_guard;
+            run_rtc_session(rtc, bound_sockets, Some(pending), Some(cid), tx, rx, &sink)
+        };
         sink.on_closed(reason);
     });
     Ok((
@@ -349,6 +338,72 @@ pub fn dial_in_process(
 struct SessionHandle {
     generation: u64,
     tx: mpsc::Sender<SessionMsg>,
+}
+
+#[derive(Default)]
+struct BridgeSessionTable {
+    active: HashMap<String, SessionHandle>,
+    in_flight: HashMap<String, u64>,
+    closed: bool,
+}
+
+impl BridgeSessionTable {
+    fn unique_count(&self) -> usize {
+        let extra_in_flight = self
+            .in_flight
+            .keys()
+            .filter(|id| !self.active.contains_key(*id))
+            .count();
+        self.active.len() + extra_in_flight
+    }
+
+    fn reserve(&mut self, session_id: &str, generation: u64) -> Result<(), String> {
+        if self.closed {
+            return Err("WebRTC bridge is shutting down".to_string());
+        }
+        if self.unique_count() >= MAX_SESSIONS
+            && !self.active.contains_key(session_id)
+            && !self.in_flight.contains_key(session_id)
+        {
+            return Err("maximum concurrent WebRTC sessions reached".to_string());
+        }
+        self.in_flight.insert(session_id.to_string(), generation);
+        Ok(())
+    }
+
+    fn cancel_in_flight(&mut self, session_id: &str, generation: u64) {
+        if self.in_flight.get(session_id) == Some(&generation) {
+            self.in_flight.remove(session_id);
+        }
+    }
+
+    fn close_session(&mut self, session_id: &str) -> Option<SessionHandle> {
+        self.in_flight.remove(session_id);
+        self.active.remove(session_id)
+    }
+
+    fn close_all(&mut self) -> Vec<SessionHandle> {
+        self.closed = true;
+        self.in_flight.clear();
+        self.active.drain().map(|(_, h)| h).collect()
+    }
+}
+
+struct InFlightSessionGuard {
+    sessions: Arc<Mutex<BridgeSessionTable>>,
+    session_id: String,
+    generation: u64,
+    committed: bool,
+}
+
+impl Drop for InFlightSessionGuard {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        guard.cancel_in_flight(&self.session_id, self.generation);
+    }
 }
 
 struct FrameWriter {
@@ -399,7 +454,8 @@ impl FrameWriter {
 pub fn run_stdio() -> Result<String, String> {
     let _ = devshell_worker_core::home::set_stable_working_directory(None);
     let writer = Arc::new(FrameWriter::new(Box::new(io::stdout())));
-    let sessions: Arc<Mutex<HashMap<String, SessionHandle>>> = Arc::new(Mutex::new(HashMap::new()));
+    let sessions: Arc<Mutex<BridgeSessionTable>> =
+        Arc::new(Mutex::new(BridgeSessionTable::default()));
     let next_generation = Arc::new(AtomicU64::new(1));
 
     let mut reader = BufReader::new(io::stdin());
@@ -446,7 +502,7 @@ pub fn run_stdio() -> Result<String, String> {
                 let data = payload[2 + sid_len..].to_vec();
                 let tx = {
                     let guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.get(session_id).map(|h| h.tx.clone())
+                    guard.active.get(session_id).map(|h| h.tx.clone())
                 };
                 if let Some(tx) = tx {
                     let _ = tx.send(SessionMsg::OutboundData(data));
@@ -456,10 +512,11 @@ pub fn run_stdio() -> Result<String, String> {
         }
     }
 
-    // Stdin closed: cleanly signal all active sessions to shut down.
+    // Stdin closed: mark bridge closed so in-flight setup threads abort cleanly,
+    // and signal all active sessions to shut down.
     let handles: Vec<SessionHandle> = {
         let mut guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
-        guard.drain().map(|(_, h)| h).collect()
+        guard.close_all()
     };
     for handle in handles {
         let _ = handle.tx.send(SessionMsg::Close);
@@ -470,7 +527,7 @@ pub fn run_stdio() -> Result<String, String> {
 
 fn handle_command(
     cmd: BridgeCommand,
-    sessions: &Arc<Mutex<HashMap<String, SessionHandle>>>,
+    sessions: &Arc<Mutex<BridgeSessionTable>>,
     next_generation: &Arc<AtomicU64>,
     writer: &Arc<FrameWriter>,
 ) {
@@ -484,14 +541,25 @@ fn handle_command(
             udp_port_range,
             ice_candidates,
         } => {
+            let generation = next_generation.fetch_add(1, Ordering::Relaxed);
+            {
+                let mut guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                if let Err(message) = guard.reserve(&session_id, generation) {
+                    writer.send_event(&BridgeEvent::Error {
+                        session_id,
+                        message,
+                    });
+                    return;
+                }
+            }
             let sessions = Arc::clone(sessions);
-            let next_generation = Arc::clone(next_generation);
             let writer = Arc::clone(writer);
             // Run socket binding + STUN discovery off the stdin loop so concurrent
             // sessions never block each other.
             thread::spawn(move || {
                 match start_offer_session(
                     session_id.clone(),
+                    generation,
                     &sdp,
                     &stun_servers,
                     &include_interfaces,
@@ -499,15 +567,15 @@ fn handle_command(
                     udp_port_range,
                     &ice_candidates,
                     &sessions,
-                    &next_generation,
                     &writer,
                 ) {
-                    Ok(answer_sdp) => {
+                    Ok(Some(answer_sdp)) => {
                         writer.send_event(&BridgeEvent::Answer {
                             session_id,
                             sdp: answer_sdp,
                         });
                     }
+                    Ok(None) => {}
                     Err(message) => {
                         writer.send_event(&BridgeEvent::Error {
                             session_id,
@@ -525,27 +593,38 @@ fn handle_command(
             udp_port_range,
             ice_candidates,
         } => {
+            let generation = next_generation.fetch_add(1, Ordering::Relaxed);
+            {
+                let mut guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                if let Err(message) = guard.reserve(&session_id, generation) {
+                    writer.send_event(&BridgeEvent::Error {
+                        session_id,
+                        message,
+                    });
+                    return;
+                }
+            }
             let sessions = Arc::clone(sessions);
-            let next_generation = Arc::clone(next_generation);
             let writer = Arc::clone(writer);
             thread::spawn(move || {
                 match start_dial_session(
                     session_id.clone(),
+                    generation,
                     &stun_servers,
                     &include_interfaces,
                     &exclude_interfaces,
                     udp_port_range,
                     &ice_candidates,
                     &sessions,
-                    &next_generation,
                     &writer,
                 ) {
-                    Ok(offer_sdp) => {
+                    Ok(Some(offer_sdp)) => {
                         writer.send_event(&BridgeEvent::Offer {
                             session_id,
                             sdp: offer_sdp,
                         });
                     }
+                    Ok(None) => {}
                     Err(message) => {
                         writer.send_event(&BridgeEvent::Error {
                             session_id,
@@ -558,7 +637,7 @@ fn handle_command(
         BridgeCommand::Answer { session_id, sdp } => {
             let tx = {
                 let guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
-                guard.get(&session_id).map(|h| h.tx.clone())
+                guard.active.get(&session_id).map(|h| h.tx.clone())
             };
             if let Some(tx) = tx {
                 let _ = tx.send(SessionMsg::AcceptAnswer(sdp));
@@ -572,7 +651,7 @@ fn handle_command(
         BridgeCommand::Close { session_id } => {
             let removed = {
                 let mut guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
-                guard.remove(&session_id)
+                guard.close_session(&session_id)
             };
             if let Some(handle) = removed {
                 let _ = handle.tx.send(SessionMsg::Close);
@@ -625,7 +704,15 @@ fn prepare_rtc_with_candidates(
         &mut added_addrs,
     );
     for bound in &bound_sockets {
-        let _ = bound.socket.set_read_timeout(Some(UDP_READ_TIMEOUT));
+        bound
+            .socket
+            .set_read_timeout(Some(UDP_READ_TIMEOUT))
+            .map_err(|err| {
+                format!(
+                    "failed to set WebRTC UDP read timeout on {}: {err}",
+                    bound.local_addr
+                )
+            })?;
     }
     Ok((rtc, bound_sockets))
 }
@@ -633,22 +720,22 @@ fn prepare_rtc_with_candidates(
 #[allow(clippy::too_many_arguments)]
 fn start_offer_session(
     session_id: String,
+    generation: u64,
     offer_sdp: &str,
     stun_servers: &[String],
     include_interfaces: &[String],
     exclude_interfaces: &[String],
     udp_port_range: Option<(u16, u16)>,
     ice_candidates: &[String],
-    sessions: &Arc<Mutex<HashMap<String, SessionHandle>>>,
-    next_generation: &Arc<AtomicU64>,
+    sessions: &Arc<Mutex<BridgeSessionTable>>,
     writer: &Arc<FrameWriter>,
-) -> Result<String, String> {
-    {
-        let guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.len() >= MAX_SESSIONS && !guard.contains_key(&session_id) {
-            return Err("maximum concurrent WebRTC sessions reached".to_string());
-        }
-    }
+) -> Result<Option<String>, String> {
+    let mut in_flight_guard = InFlightSessionGuard {
+        sessions: Arc::clone(sessions),
+        session_id: session_id.clone(),
+        generation,
+        committed: false,
+    };
 
     let (mut rtc, bound_sockets) = prepare_rtc_with_candidates(
         stun_servers,
@@ -665,37 +752,38 @@ fn start_offer_session(
         .map_err(|e| format!("failed to accept WebRTC SDP offer: {e}"))?;
     let answer_sdp = answer.to_sdp_string();
 
-    register_and_spawn_session(
+    let registered = register_and_spawn_session(
         session_id,
+        generation,
         rtc,
         bound_sockets,
         None,
         None,
         sessions,
-        next_generation,
         writer,
     )?;
-    Ok(answer_sdp)
+    in_flight_guard.committed = true;
+    Ok(registered.then_some(answer_sdp))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn start_dial_session(
     session_id: String,
+    generation: u64,
     stun_servers: &[String],
     include_interfaces: &[String],
     exclude_interfaces: &[String],
     udp_port_range: Option<(u16, u16)>,
     ice_candidates: &[String],
-    sessions: &Arc<Mutex<HashMap<String, SessionHandle>>>,
-    next_generation: &Arc<AtomicU64>,
+    sessions: &Arc<Mutex<BridgeSessionTable>>,
     writer: &Arc<FrameWriter>,
-) -> Result<String, String> {
-    {
-        let guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.len() >= MAX_SESSIONS && !guard.contains_key(&session_id) {
-            return Err("maximum concurrent WebRTC sessions reached".to_string());
-        }
-    }
+) -> Result<Option<String>, String> {
+    let mut in_flight_guard = InFlightSessionGuard {
+        sessions: Arc::clone(sessions),
+        session_id: session_id.clone(),
+        generation,
+        committed: false,
+    };
 
     let (mut rtc, bound_sockets) = prepare_rtc_with_candidates(
         stun_servers,
@@ -711,39 +799,40 @@ fn start_dial_session(
         .ok_or_else(|| "failed to create WebRTC SDP offer".to_string())?;
     let offer_sdp = offer.to_sdp_string();
 
-    register_and_spawn_session(
+    let registered = register_and_spawn_session(
         session_id,
+        generation,
         rtc,
         bound_sockets,
         Some(pending),
         Some(cid),
         sessions,
-        next_generation,
         writer,
     )?;
-    Ok(offer_sdp)
+    in_flight_guard.committed = true;
+    Ok(registered.then_some(offer_sdp))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn register_and_spawn_session(
     session_id: String,
+    generation: u64,
     rtc: Rtc,
     bound_sockets: Vec<BoundSocket>,
     pending_offer: Option<SdpPendingOffer>,
     expected_cid: Option<ChannelId>,
-    sessions: &Arc<Mutex<HashMap<String, SessionHandle>>>,
-    next_generation: &Arc<AtomicU64>,
+    sessions: &Arc<Mutex<BridgeSessionTable>>,
     writer: &Arc<FrameWriter>,
-) -> Result<(), String> {
-    let generation = next_generation.fetch_add(1, Ordering::Relaxed);
+) -> Result<bool, String> {
     let (tx, rx) = mpsc::channel::<SessionMsg>();
 
     {
         let mut guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.len() >= MAX_SESSIONS && !guard.contains_key(&session_id) {
-            return Err("maximum concurrent WebRTC sessions reached".to_string());
+        if guard.closed || guard.in_flight.get(&session_id) != Some(&generation) {
+            return Ok(false);
         }
-        if let Some(prev) = guard.insert(
+        guard.in_flight.remove(&session_id);
+        if let Some(prev) = guard.active.insert(
             session_id.clone(),
             SessionHandle {
                 generation,
@@ -773,16 +862,17 @@ fn register_and_spawn_session(
         {
             let mut guard = sessions_ref.lock().unwrap_or_else(|e| e.into_inner());
             if guard
+                .active
                 .get(&session_id)
                 .is_some_and(|entry| entry.generation == generation)
             {
-                guard.remove(&session_id);
+                guard.active.remove(&session_id);
             }
         }
         sink.on_closed(reason);
     });
 
-    Ok(())
+    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -804,7 +894,7 @@ fn run_rtc_session(
         let stop_flag = Arc::clone(&stop);
         reader_threads.push(thread::spawn(move || {
             let mut buf = vec![0u8; 65535];
-            while !stop_flag.load(Ordering::Relaxed) {
+            while !stop_flag.load(Ordering::Acquire) {
                 match sock.recv_from(&mut buf) {
                     Ok((n, source)) => {
                         if udp_tx
@@ -1031,7 +1121,7 @@ fn run_rtc_session(
         }
     }
 
-    stop.store(true, Ordering::Relaxed);
+    stop.store(true, Ordering::Release);
     drop(bound_sockets);
     for handle in reader_threads {
         let _ = handle.join();
@@ -1135,6 +1225,7 @@ fn is_transient_udp_recv_error(err: &io::Error) -> bool {
         io::ErrorKind::WouldBlock
             | io::ErrorKind::TimedOut
             | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionRefused
             | io::ErrorKind::Interrupted
     )
 }
@@ -1587,14 +1678,18 @@ fn discover_stun_reflexive(
         let tx_id = generate_stun_transaction_id();
         req[8..20].copy_from_slice(&tx_id);
 
-        let _ = bound.socket.set_read_timeout(Some(STUN_TIMEOUT));
+        if bound.socket.set_read_timeout(Some(STUN_TIMEOUT)).is_err() {
+            continue;
+        }
         if bound.socket.send_to(&req, target).is_err() {
             continue;
         }
         let deadline = Instant::now() + STUN_TIMEOUT;
         let mut resp = [0u8; 256];
         while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-            let _ = bound.socket.set_read_timeout(Some(remaining));
+            if bound.socket.set_read_timeout(Some(remaining)).is_err() {
+                break;
+            }
             let Ok((n, _)) = bound.socket.recv_from(&mut resp) else {
                 break;
             };

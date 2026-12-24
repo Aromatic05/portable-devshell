@@ -39,26 +39,30 @@ fn read_framed_messages(rx: &mpsc::Receiver<Vec<u8>>, buf: &mut Vec<u8>) -> Vec<
 fn full_duplex_large_payload_over_local_udp_webrtc_bridge() {
     let (out_tx, out_rx) = mpsc::channel();
     let writer = Arc::new(FrameWriter::new(Box::new(PipeWriter(out_tx))));
-    let sessions: Arc<Mutex<HashMap<String, SessionHandle>>> = Arc::new(Mutex::new(HashMap::new()));
-    let next_gen = Arc::new(AtomicU64::new(1));
+    let sessions: Arc<Mutex<BridgeSessionTable>> =
+        Arc::new(Mutex::new(BridgeSessionTable::default()));
 
     // Client dials -> offer SDP
+    sessions.lock().unwrap().reserve("client-1", 1).unwrap();
     let offer_sdp = start_dial_session(
         "client-1".to_string(),
+        1,
         &[],
         &[],
         &[],
         None,
         &[],
         &sessions,
-        &next_gen,
         &writer,
     )
-    .expect("dial offer");
+    .expect("dial offer")
+    .expect("client session registered");
 
     // Server accepts offer -> answer SDP
+    sessions.lock().unwrap().reserve("server-1", 2).unwrap();
     let answer_sdp = start_offer_session(
         "server-1".to_string(),
+        2,
         &offer_sdp,
         &[],
         &[],
@@ -66,15 +70,16 @@ fn full_duplex_large_payload_over_local_udp_webrtc_bridge() {
         None,
         &[],
         &sessions,
-        &next_gen,
         &writer,
     )
-    .expect("accept offer");
+    .expect("accept offer")
+    .expect("server session registered");
 
     // Deliver answer to client
     {
         let guard = sessions.lock().unwrap();
         guard
+            .active
             .get("client-1")
             .unwrap()
             .tx
@@ -122,12 +127,14 @@ fn full_duplex_large_payload_over_local_udp_webrtc_bridge() {
             sent = true;
             let guard = sessions.lock().unwrap();
             guard
+                .active
                 .get("client-1")
                 .unwrap()
                 .tx
                 .send(SessionMsg::OutboundData(c2s_payload.clone()))
                 .unwrap();
             guard
+                .active
                 .get("server-1")
                 .unwrap()
                 .tx
@@ -144,7 +151,7 @@ fn full_duplex_large_payload_over_local_udp_webrtc_bridge() {
 
     // Shut down both sessions cleanly
     for sid in ["client-1", "server-1"] {
-        if let Some(h) = sessions.lock().unwrap().remove(sid) {
+        if let Some(h) = sessions.lock().unwrap().close_session(sid) {
             let _ = h.tx.send(SessionMsg::Close);
         }
     }
@@ -350,6 +357,7 @@ fn udp_recv_treats_connreset_and_interrupted_as_transient() {
         io::ErrorKind::WouldBlock,
         io::ErrorKind::TimedOut,
         io::ErrorKind::ConnectionReset,
+        io::ErrorKind::ConnectionRefused,
         io::ErrorKind::Interrupted,
     ] {
         assert!(
@@ -367,4 +375,68 @@ fn udp_recv_treats_connreset_and_interrupted_as_transient() {
             "expected {kind:?} to be fatal"
         );
     }
+}
+
+#[test]
+fn close_or_eof_while_setup_in_flight_prevents_orphaned_session() {
+    let (out_tx, _out_rx) = mpsc::channel();
+    let writer = Arc::new(FrameWriter::new(Box::new(PipeWriter(out_tx))));
+    let sessions: Arc<Mutex<BridgeSessionTable>> =
+        Arc::new(Mutex::new(BridgeSessionTable::default()));
+
+    // Reserve session and cancel it via Close before register_and_spawn_session runs.
+    sessions.lock().unwrap().reserve("s-close", 1).unwrap();
+    assert!(sessions.lock().unwrap().close_session("s-close").is_none());
+    let dial_res = start_dial_session(
+        "s-close".to_string(),
+        1,
+        &[],
+        &[],
+        &[],
+        None,
+        &[],
+        &sessions,
+        &writer,
+    )
+    .unwrap();
+    assert!(
+        dial_res.is_none(),
+        "session closed while in flight must not be registered"
+    );
+    assert!(sessions.lock().unwrap().active.is_empty());
+    assert!(sessions.lock().unwrap().in_flight.is_empty());
+
+    // Reserve another session and simulate stdin EOF (close_all) before registration.
+    sessions.lock().unwrap().reserve("s-eof", 2).unwrap();
+    assert!(sessions.lock().unwrap().close_all().is_empty());
+    let eof_res = start_dial_session(
+        "s-eof".to_string(),
+        2,
+        &[],
+        &[],
+        &[],
+        None,
+        &[],
+        &sessions,
+        &writer,
+    )
+    .unwrap();
+    assert!(
+        eof_res.is_none(),
+        "session after stdin EOF must not be registered"
+    );
+    assert!(sessions.lock().unwrap().active.is_empty());
+    assert!(sessions.lock().unwrap().in_flight.is_empty());
+}
+
+#[test]
+fn in_process_session_guard_releases_slot_on_panic() {
+    let before = ACTIVE_IN_PROCESS_SESSIONS.load(Ordering::Acquire);
+    let panicked = std::panic::catch_unwind(|| {
+        let _guard = InProcessSessionGuard::acquire().expect("acquire slot");
+        assert!(ACTIVE_IN_PROCESS_SESSIONS.load(Ordering::Acquire) >= before + 1);
+        panic!("simulated panic in rtc session");
+    });
+    assert!(panicked.is_err());
+    assert_eq!(ACTIVE_IN_PROCESS_SESSIONS.load(Ordering::Acquire), before);
 }
