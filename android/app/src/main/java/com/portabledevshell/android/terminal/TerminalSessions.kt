@@ -15,6 +15,7 @@ import java.io.BufferedInputStream
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.SocketTimeoutException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -182,7 +183,19 @@ object TerminalSessionFactory {
                 var attempts = 0
                 while (!closed.get() && attempts < 3) {
                     attempts += 1
-                    val candidate = server.accept()
+                    val candidate = try {
+                        server.accept()
+                    } catch (_: SocketTimeoutException) {
+                        if (!closed.get()) {
+                            onStatusChanged(
+                                tabId,
+                                TerminalTabStatus.ERROR,
+                                "Local terminal bridge timed out waiting for connection.",
+                                null,
+                            )
+                        }
+                        return@launch
+                    }
                     candidate.tcpNoDelay = true
                     candidate.soTimeout = 5_000
                     val input = BufferedInputStream(candidate.getInputStream())
@@ -197,7 +210,14 @@ object TerminalSessionFactory {
                 }
                 server.close()
                 val clientSocket = authenticatedSocket ?: run {
-                    onStatusChanged(tabId, TerminalTabStatus.ERROR, "Local terminal bridge authentication timed out.", null)
+                    if (!closed.get()) {
+                        onStatusChanged(
+                            tabId,
+                            TerminalTabStatus.ERROR,
+                            "Local terminal bridge authentication timed out.",
+                            null,
+                        )
+                    }
                     return@launch
                 }
                 val input = authenticatedInput!!

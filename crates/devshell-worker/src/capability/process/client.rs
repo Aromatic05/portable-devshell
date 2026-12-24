@@ -7,7 +7,12 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::capability::rpc::{codec, error::RpcError, request::RpcRequest};
+use crate::capability::rpc::lease::lease_owner;
+use crate::capability::rpc::{
+    codec,
+    error::RpcError,
+    request::{RpcOwner, RpcRequest},
+};
 use crate::instance::InstanceName;
 use crate::instance::storage::{InstanceLock, InstancePaths, ensure_dir};
 use crate::transport::endpoint::channel::{EndpointPaths, LocalIpcStream};
@@ -157,7 +162,7 @@ impl ProcessHostClient {
         id: &str,
         takeover: bool,
     ) -> Result<(Value, LocalIpcStream), RpcError> {
-        self.subscribe_rpc_stream(id, takeover, None, false)
+        self.subscribe_rpc_stream(id, takeover, None, false, None)
     }
 
     pub fn subscribe_from(
@@ -166,11 +171,15 @@ impl ProcessHostClient {
         takeover: bool,
         from_seq: Option<u64>,
     ) -> Result<LocalIpcStream, String> {
-        self.subscribe_stream(id, takeover, from_seq, false)
+        self.subscribe_stream(id, takeover, from_seq, false, None)
     }
 
-    pub(crate) fn subscribe_remote_control(&self, id: &str) -> Result<LocalIpcStream, String> {
-        self.subscribe_stream(id, true, None, true)
+    pub(crate) fn subscribe_remote_control(
+        &self,
+        id: &str,
+        owner: Option<&RpcOwner>,
+    ) -> Result<LocalIpcStream, String> {
+        self.subscribe_stream(id, true, None, true, owner)
     }
 
     fn subscribe_rpc_stream(
@@ -179,12 +188,13 @@ impl ProcessHostClient {
         takeover: bool,
         from_seq: Option<u64>,
         remote: bool,
+        owner: Option<&RpcOwner>,
     ) -> Result<(Value, LocalIpcStream), RpcError> {
         fn transport(error: impl std::fmt::Display) -> RpcError {
             RpcError::new("process.hostFailed", error.to_string())
         }
         let mut channel = self
-            .subscribe_stream(id, takeover, from_seq, remote)
+            .subscribe_stream(id, takeover, from_seq, remote, owner)
             .map_err(transport)?;
         let first = codec::read_response(&mut channel)
             .map_err(transport)?
@@ -212,6 +222,7 @@ impl ProcessHostClient {
         takeover: bool,
         from_seq: Option<u64>,
         remote: bool,
+        owner: Option<&RpcOwner>,
     ) -> Result<LocalIpcStream, String> {
         let mut channel = LocalIpcStream::connect_with_timeout(&self.endpoint, CONNECT_TIMEOUT)
             .map_err(|error| error.to_string())?;
@@ -220,7 +231,14 @@ impl ProcessHostClient {
             &RpcRequest::request(
                 "subscribe",
                 "process.v1.subscribe",
-                json!({"id": id, "generation": self.handshake.generation, "takeover": takeover, "fromSeq": from_seq, "remote": remote}),
+                json!({
+                    "id": id,
+                    "generation": self.handshake.generation,
+                    "takeover": takeover,
+                    "fromSeq": from_seq,
+                    "remote": remote,
+                    "owner": lease_owner(owner),
+                }),
             ),
         )?;
         Ok(channel)

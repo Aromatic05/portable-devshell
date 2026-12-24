@@ -82,6 +82,250 @@ fn set_dir_mode_under_root(root_fd: libc::c_int, rel_dir: &Path, mode: u32) -> R
     Ok(())
 }
 
+#[cfg(unix)]
+fn dup_dir_fd(fd: libc::c_int) -> Result<std::os::fd::OwnedFd, String> {
+    use std::os::fd::FromRawFd;
+    let raw = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+    if raw < 0 {
+        return Err(format!(
+            "dup dir fd failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) })
+}
+
+#[cfg(unix)]
+fn split_parent_and_name(path: &Path) -> Result<(Vec<&std::ffi::OsStr>, &std::ffi::OsStr), String> {
+    let mut segments = Vec::new();
+    for comp in path.components() {
+        let Component::Normal(seg) = comp else {
+            return Err(format!("non-normal path component in {}", path.display()));
+        };
+        segments.push(seg);
+    }
+    let name = segments
+        .pop()
+        .ok_or_else(|| format!("empty relative tar path: {}", path.display()))?;
+    Ok((segments, name))
+}
+
+#[cfg(unix)]
+fn open_existing_dir_under_root(
+    root_fd: libc::c_int,
+    parents: &[&std::ffi::OsStr],
+) -> Result<std::os::fd::OwnedFd, String> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let mut current = dup_dir_fd(root_fd)?;
+    for segment in parents {
+        let next = open_dir_nofollow(Some(current.as_raw_fd()), segment)?;
+        current = unsafe { std::os::fd::OwnedFd::from_raw_fd(next) };
+    }
+    Ok(current)
+}
+
+#[cfg(unix)]
+fn ensure_dir_under_root(
+    root_fd: libc::c_int,
+    parents: &[&std::ffi::OsStr],
+) -> Result<std::os::fd::OwnedFd, String> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    let mut current = dup_dir_fd(root_fd)?;
+    for segment in parents {
+        let c_seg = CString::new(segment.as_bytes())
+            .map_err(|_| "path component contains NUL byte".to_string())?;
+        let mk = unsafe { libc::mkdirat(current.as_raw_fd(), c_seg.as_ptr(), 0o755) };
+        if mk != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::EEXIST) {
+                return Err(format!(
+                    "failed to create directory component {}: {err}",
+                    segment.to_string_lossy()
+                ));
+            }
+        }
+        let next = open_dir_nofollow(Some(current.as_raw_fd()), segment)?;
+        current = unsafe { std::os::fd::OwnedFd::from_raw_fd(next) };
+    }
+    Ok(current)
+}
+
+#[cfg(unix)]
+fn readlink_in_dir(
+    dir_fd: libc::c_int,
+    c_name: &std::ffi::CStr,
+) -> Result<std::ffi::CString, String> {
+    let mut cap = 256usize;
+    loop {
+        let mut buf = vec![0u8; cap];
+        let n = unsafe {
+            libc::readlinkat(
+                dir_fd,
+                c_name.as_ptr(),
+                buf.as_mut_ptr() as *mut libc::c_char,
+                buf.len(),
+            )
+        };
+        if n < 0 {
+            return Err(format!(
+                "readlinkat failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let len = n as usize;
+        if len < buf.len() {
+            buf.truncate(len);
+            return std::ffi::CString::new(buf)
+                .map_err(|_| "symlink target contains NUL byte".to_string());
+        }
+        if cap >= 65536 {
+            return Err("symlink target exceeds maximum length".to_string());
+        }
+        cap *= 2;
+    }
+}
+
+#[cfg(unix)]
+fn materialize_hardlink_under_root(
+    root_fd: libc::c_int,
+    clean_target: &Path,
+    clean_rel: &Path,
+) -> Result<(), String> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let (src_parents, src_name) = split_parent_and_name(clean_target)?;
+    let (dst_parents, dst_name) = split_parent_and_name(clean_rel)?;
+
+    let src_dir = open_existing_dir_under_root(root_fd, &src_parents).map_err(|err| {
+        format!(
+            "refusing unsafe hardlink source {} for {}: {err}",
+            clean_target.display(),
+            clean_rel.display()
+        )
+    })?;
+    let dst_dir = ensure_dir_under_root(root_fd, &dst_parents).map_err(|err| {
+        format!(
+            "refusing unsafe hardlink destination {} -> {}: {err}",
+            clean_rel.display(),
+            clean_target.display()
+        )
+    })?;
+
+    let c_src = CString::new(src_name.as_bytes())
+        .map_err(|_| "hardlink source name contains NUL byte".to_string())?;
+    let c_dst = CString::new(dst_name.as_bytes())
+        .map_err(|_| "hardlink destination name contains NUL byte".to_string())?;
+
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe {
+        libc::fstatat(
+            src_dir.as_raw_fd(),
+            c_src.as_ptr(),
+            &mut stat,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(format!(
+            "failed to stat hardlink target {} for {}: {}",
+            clean_target.display(),
+            clean_rel.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+
+    if unsafe { libc::unlinkat(dst_dir.as_raw_fd(), c_dst.as_ptr(), 0) } != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::ENOENT) {
+            return Err(format!(
+                "failed to replace existing destination {}: {err}",
+                clean_rel.display()
+            ));
+        }
+    }
+
+    match (stat.st_mode as libc::mode_t) & libc::S_IFMT {
+        libc::S_IFLNK => {
+            let link_target = readlink_in_dir(src_dir.as_raw_fd(), &c_src)
+                .map_err(|err| format!("failed to readlink {}: {err}", clean_target.display()))?;
+            if unsafe { libc::symlinkat(link_target.as_ptr(), dst_dir.as_raw_fd(), c_dst.as_ptr()) }
+                != 0
+            {
+                return Err(format!(
+                    "failed to recreate symlink {}: {}",
+                    clean_rel.display(),
+                    std::io::Error::last_os_error()
+                ));
+            }
+            Ok(())
+        }
+        libc::S_IFREG => {
+            let src_raw = unsafe {
+                libc::openat(
+                    src_dir.as_raw_fd(),
+                    c_src.as_ptr(),
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if src_raw < 0 {
+                return Err(format!(
+                    "failed to open hardlink source {}: {}",
+                    clean_target.display(),
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let mut src_file = File::from(unsafe { OwnedFd::from_raw_fd(src_raw) });
+
+            let mode = (stat.st_mode & 0o7777) as libc::c_uint;
+            let dst_raw = unsafe {
+                libc::openat(
+                    dst_dir.as_raw_fd(),
+                    c_dst.as_ptr(),
+                    libc::O_WRONLY
+                        | libc::O_CREAT
+                        | libc::O_EXCL
+                        | libc::O_NOFOLLOW
+                        | libc::O_CLOEXEC,
+                    mode,
+                )
+            };
+            if dst_raw < 0 {
+                return Err(format!(
+                    "failed to create hardlink destination {}: {}",
+                    clean_rel.display(),
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let mut dst_file = File::from(unsafe { OwnedFd::from_raw_fd(dst_raw) });
+            std::io::copy(&mut src_file, &mut dst_file).map_err(|err| {
+                format!(
+                    "failed to materialize hardlink {} -> {}: {err}",
+                    clean_rel.display(),
+                    clean_target.display()
+                )
+            })?;
+            let rc = unsafe { libc::fchmod(dst_file.as_raw_fd(), mode as libc::mode_t) };
+            if rc != 0 {
+                return Err(format!(
+                    "failed to set mode on hardlink {}: {}",
+                    clean_rel.display(),
+                    std::io::Error::last_os_error()
+                ));
+            }
+            Ok(())
+        }
+        _ => Err(format!(
+            "refusing hardlink to non-regular entry {} for {}",
+            clean_target.display(),
+            clean_rel.display()
+        )),
+    }
+}
+
 fn sanitize_tar_rel_path(path: &Path) -> Result<PathBuf, String> {
     let mut clean = PathBuf::new();
     for comp in path.components() {
@@ -276,35 +520,23 @@ fn unpack_tar<R: Read>(reader: R, staging: &Path) -> Result<(), String> {
                 // Android SELinux denies link(2) for untrusted_app; materialize hardlinks as
                 // regular file copies when extracting in rootless (PRoot) mode.
                 if !is_root {
-                    let src = staging.join(&clean_target);
-                    let dst = staging.join(&clean_rel);
-                    if let Some(parent) = dst.parent() {
-                        fs::create_dir_all(parent).map_err(|err| {
-                            format!(
-                                "failed to create parent dir for {}: {err}",
-                                rel_path.display()
-                            )
-                        })?;
+                    #[cfg(unix)]
+                    {
+                        materialize_hardlink_under_root(root_fd, &clean_target, &clean_rel)?;
                     }
-                    let _ = fs::remove_file(&dst);
-                    let meta = fs::symlink_metadata(&src).map_err(|err| {
-                        format!(
-                            "failed to stat hardlink target {} for {}: {err}",
-                            clean_target.display(),
-                            rel_path.display()
-                        )
-                    })?;
-                    if meta.file_type().is_symlink() {
-                        #[cfg(unix)]
-                        {
-                            let target = fs::read_link(&src).map_err(|err| {
-                                format!("failed to readlink {}: {err}", src.display())
-                            })?;
-                            std::os::unix::fs::symlink(&target, &dst).map_err(|err| {
-                                format!("failed to recreate symlink {}: {err}", dst.display())
+                    #[cfg(not(unix))]
+                    {
+                        let src = staging.join(&clean_target);
+                        let dst = staging.join(&clean_rel);
+                        if let Some(parent) = dst.parent() {
+                            fs::create_dir_all(parent).map_err(|err| {
+                                format!(
+                                    "failed to create parent dir for {}: {err}",
+                                    rel_path.display()
+                                )
                             })?;
                         }
-                    } else {
+                        let _ = fs::remove_file(&dst);
                         fs::copy(&src, &dst).map_err(|err| {
                             format!(
                                 "failed to materialize hardlink {} -> {}: {err}",

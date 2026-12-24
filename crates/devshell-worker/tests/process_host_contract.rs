@@ -272,6 +272,195 @@ fn hosted_terminal_lease_rejects_another_owner_on_worker_join_and_kill() {
             "clientSeq": 1, "owner": owner,
         }),
     );
+    denied(
+        "terminal",
+        "terminal.attach",
+        json!({
+            "terminalId": created["id"], "generation": 1, "fromSeq": 0, "restore": false,
+        }),
+    );
+    denied(
+        "terminal",
+        "terminal.write",
+        json!({
+            "terminalId": created["id"], "generation": 1, "version": created["terminal"]["version"],
+            "clientSeq": 1, "data": "aGVsbG8K",
+        }),
+    );
+    denied(
+        "terminal",
+        "terminal.resize",
+        json!({
+            "terminalId": created["id"], "generation": 1, "version": created["terminal"]["version"],
+            "clientSeq": 1, "cols": 100, "rows": 30,
+        }),
+    );
+    denied(
+        "terminal",
+        "terminal.control",
+        json!({
+            "terminalId": created["id"], "generation": 1, "controller": null,
+        }),
+    );
+    denied(
+        "terminal",
+        "terminal.control",
+        json!({
+            "terminalId": created["id"], "generation": 1, "controller": "ctrl-1", "renew": true,
+        }),
+    );
+    denied(
+        "terminal",
+        "terminal.inspect",
+        json!({
+            "terminalId": created["id"], "generation": 1,
+        }),
+    );
+    denied(
+        "terminal",
+        "terminal.directOffer",
+        json!({
+            "terminalId": created["id"], "generation": 1, "sdp": "v=0\r\n",
+        }),
+    );
+    denied(
+        "terminal",
+        "terminal.directInvalidate",
+        json!({
+            "terminalId": created["id"],
+        }),
+    );
+
+    // Peer B (different host or credential) is rejected on Process Host terminal RPCs,
+    // while Peer A from another source port succeeds across all terminal RPCs.
+    let peer_a_other_port = json!(["peer", "core", "core", "grant"]);
+    let peer_b = json!(["peer-b", "terminal", "terminal", "grant"]);
+    let peer_a_wrong_cred = json!(["peer", "terminal", "terminal", "other-grant"]);
+    let tid = created["id"].as_str().unwrap();
+    let version = created["terminal"]["version"].as_u64().unwrap();
+
+    for unauthorized in [&peer_b, &peer_a_wrong_cred] {
+        for (method, params) in [
+            (
+                "process.v1.terminalAttach",
+                json!({
+                    "terminal": { "terminalId": tid, "generation": 1, "fromSeq": 0, "restore": false },
+                    "owner": unauthorized,
+                }),
+            ),
+            (
+                "process.v1.terminalWrite",
+                json!({
+                    "terminal": { "terminalId": tid, "generation": 1, "version": version, "clientSeq": 1, "data": "YQ==" },
+                    "owner": unauthorized,
+                }),
+            ),
+            (
+                "process.v1.terminalResize",
+                json!({
+                    "terminal": { "terminalId": tid, "generation": 1, "version": version, "clientSeq": 1, "cols": 90, "rows": 25 },
+                    "owner": unauthorized,
+                }),
+            ),
+            (
+                "process.v1.inspect",
+                json!({ "id": tid, "owner": unauthorized }),
+            ),
+            (
+                "process.v1.terminalAuthorize",
+                json!({ "id": tid, "owner": unauthorized }),
+            ),
+            (
+                "process.v1.renewControl",
+                json!({ "id": tid, "controller": "ctrl-x", "owner": unauthorized }),
+            ),
+            (
+                "process.v1.releaseControl",
+                json!({ "id": tid, "controller": "ctrl-x", "owner": unauthorized }),
+            ),
+            (
+                "process.v1.subscribe",
+                json!({ "id": tid, "takeover": true, "remote": true, "owner": unauthorized }),
+            ),
+        ] {
+            let mut params = params;
+            params["generation"] = json!(fixture.generation);
+            let reply = request(&fixture.socket, method, params).unwrap();
+            assert_eq!(
+                reply["ok"], false,
+                "{method} should fail for {unauthorized}: {reply}"
+            );
+            assert_eq!(
+                reply["error"]["code"], "permission_denied",
+                "{method} for {unauthorized}: {reply}"
+            );
+        }
+    }
+
+    // Peer A from another source port succeeds across attach/inspect/authorize/control/write/resize.
+    fixture.call(
+        "process.v1.terminalAuthorize",
+        json!({ "id": tid, "owner": peer_a_other_port }),
+    );
+    let attached = fixture.call(
+        "process.v1.terminalAttach",
+        json!({
+            "terminal": { "terminalId": tid, "generation": 1, "fromSeq": 0, "restore": false },
+            "owner": peer_a_other_port,
+        }),
+    );
+    assert_eq!(attached["session"]["terminalId"], tid);
+    fixture.call(
+        "process.v1.inspect",
+        json!({ "id": tid, "owner": peer_a_other_port }),
+    );
+    let (sub_first, _sub_stream) = request_stream(
+        &fixture.socket,
+        "process.v1.subscribe",
+        json!({
+            "generation": fixture.generation,
+            "id": tid,
+            "takeover": true,
+            "remote": true,
+            "owner": peer_a_other_port,
+        }),
+    )
+    .unwrap();
+    assert_eq!(sub_first["ok"], true, "{sub_first}");
+    let controller = sub_first["result"]["controller"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    fixture.call(
+        "process.v1.renewControl",
+        json!({ "id": tid, "controller": controller, "owner": peer_a_other_port }),
+    );
+    let resized = fixture.call(
+        "process.v1.terminalResize",
+        json!({
+            "terminal": {
+                "terminalId": tid, "generation": 1, "version": version,
+                "clientSeq": 1, "controller": controller, "cols": 90, "rows": 25,
+            },
+            "owner": peer_a_other_port,
+        }),
+    );
+    let next_version = resized["version"].as_u64().unwrap();
+    fixture.call(
+        "process.v1.terminalWrite",
+        json!({
+            "terminal": {
+                "terminalId": tid, "generation": 1, "version": next_version,
+                "clientSeq": 2, "controller": controller, "data": "Cg==",
+            },
+            "owner": peer_a_other_port,
+        }),
+    );
+    fixture.call(
+        "process.v1.releaseControl",
+        json!({ "id": tid, "controller": controller, "owner": peer_a_other_port }),
+    );
+
     fixture.env.json_command(&["stop", "--instance", INSTANCE]);
     assert_eq!(
         fixture.call("process.v1.describe", json!({"id": created["id"]}))["state"],
