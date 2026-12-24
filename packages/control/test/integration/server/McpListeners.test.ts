@@ -75,9 +75,30 @@ async function createIndependentConfig(): Promise<ControlConfig> {
     return config;
 }
 
+const lifoCleanups = new WeakMap<TestContext, Array<() => Promise<unknown> | unknown>>();
+function onCleanup(t: TestContext, fn: () => Promise<unknown> | unknown): void {
+    let stack = lifoCleanups.get(t);
+    if (!stack) {
+        stack = [];
+        lifoCleanups.set(t, stack);
+        t.after(async () => {
+            let firstError: unknown;
+            while (stack!.length > 0) {
+                try {
+                    await stack!.pop()!();
+                } catch (error) {
+                    firstError ??= error;
+                }
+            }
+            if (firstError !== undefined) throw firstError;
+        });
+    }
+    stack.push(fn);
+}
+
 async function tempHome(t: TestContext, prefix: string): Promise<string> {
     const dir = await createTestTempDirectory(prefix);
-    t.after(() => rm(dir, { force: true, recursive: true }));
+    onCleanup(t, () => rm(dir, { force: true, recursive: true }));
     return dir;
 }
 
@@ -171,7 +192,7 @@ async function createRuntime(t: TestContext, config: ControlConfig, homeDirector
             );
         },
     };
-    t.after(() => runtime.stop());
+    onCleanup(t, () => runtime.stop());
     return runtime;
 }
 
@@ -228,7 +249,7 @@ async function createEditableModule(t: TestContext, prefix: string, initial: Con
         transport: {} as never,
         web: {} as never,
     });
-    t.after(() => runtime.stop());
+    onCleanup(t, () => runtime.stop());
     return {
         ...createEditors(owners, runtime, serverConfig.apply.bind(serverConfig)),
         owners,

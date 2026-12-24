@@ -116,7 +116,10 @@ export class TerminalStreamController {
             return;
         }
         const seed = await this.#readSeed(stream);
-        if (seed === undefined || this.#options.isClosed()) return;
+        if (seed === undefined || this.#options.isClosed()) {
+            stream.close();
+            return;
+        }
         if (seed.kind !== "seed") {
             stream.close();
             if (seed.kind === "closed" && seed.error !== undefined) throw seed.error;

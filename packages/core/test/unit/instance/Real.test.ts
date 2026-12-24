@@ -66,9 +66,9 @@ async function tempDir(t: TestContext, prefix: string): Promise<string> {
 }
 
 async function realWorkerFixture(t: TestContext, prefix: string, namePrefix: string) {
-    const workspacePath = await tempDir(t, prefix);
-    const homeDirectory = await tempDir(t, `${prefix}-home`);
-    const runtimeDirectory = await tempDir(t, `${prefix}-runtime`);
+    const workspacePath = await createTestTempDirectory(prefix);
+    const homeDirectory = await createTestTempDirectory(`${prefix}-home`);
+    const runtimeDirectory = await createTestTempDirectory(`${prefix}-runtime`);
     const instanceName = asInstanceName(`${namePrefix}-${process.pid}`);
     const instance = createTestWorkerInstance({
         env: {
@@ -82,8 +82,16 @@ async function realWorkerFixture(t: TestContext, prefix: string, namePrefix: str
         workerBinaryPath: workerBinaryPath!,
     });
     t.after(async () => {
-        await instance.supervision.lifecycle.stop();
-        await instance.supervision.close();
+        try {
+            await instance.supervision.lifecycle.stop();
+        } finally {
+            await instance.supervision.close();
+            await Promise.all([
+                rm(workspacePath, { force: true, recursive: true }),
+                rm(homeDirectory, { force: true, recursive: true }),
+                rm(runtimeDirectory, { force: true, recursive: true }),
+            ]);
+        }
     });
     return { workspacePath, homeDirectory, runtimeDirectory, instanceName, instance };
 }
@@ -98,7 +106,7 @@ async function harnessFixture(
         transport?: (base: TestWorkerTransport) => TestWorkerTransport;
     } = {},
 ) {
-    const homeDirectory = await tempDir(t, prefix);
+    const homeDirectory = await createTestTempDirectory(prefix);
     const harness = createWorkerInstanceHarness();
     const instanceName = asInstanceName(name);
     const instance = createTestWorkerInstance({
@@ -114,12 +122,16 @@ async function harnessFixture(
             ? createToolCallRuntime({ resolveTarget: () => toolRuntime.execution.target() })
             : undefined;
     t.after(async () => {
-        ingress?.close();
-        if (toolRuntime) {
-            await toolRuntime.execution.close();
-            await toolRuntime.audit.close();
+        try {
+            ingress?.close();
+            if (toolRuntime) {
+                await toolRuntime.execution.close();
+                await toolRuntime.audit.close();
+            }
+            await instance.supervision.close();
+        } finally {
+            await rm(homeDirectory, { force: true, recursive: true });
         }
-        await instance.supervision.close();
     });
     return { homeDirectory, harness, instanceName, instance, toolRuntime, ingress };
 }
