@@ -78,70 +78,80 @@ export function nextDevelopmentVersion(version, { patch = false } = {}) {
     return `${major}.${minor + 1}.0`;
 }
 
+const workspaceCrates = [
+    {
+        manifestKey: "workerManifest",
+        lockKey: "workerLock",
+        manifestPath: "crates/devshell-worker/Cargo.toml",
+        packageName: "devshell-worker",
+    },
+    {
+        manifestKey: "workerCoreManifest",
+        lockKey: "workerCoreLock",
+        manifestPath: "crates/devshell-worker-core/Cargo.toml",
+        packageName: "devshell-worker-core",
+    },
+    {
+        manifestKey: "transportManifest",
+        lockKey: "transportLock",
+        manifestPath: "crates/devshell-transport/Cargo.toml",
+        packageName: "devshell-transport",
+    },
+    {
+        manifestKey: "toolsManifest",
+        lockKey: "toolsLock",
+        manifestPath: "crates/devshell-tools/Cargo.toml",
+        packageName: "devshell-tools",
+    },
+    {
+        manifestKey: "androidContainerManifest",
+        lockKey: "androidContainerLock",
+        manifestPath: "crates/devshell-android-container/Cargo.toml",
+        packageName: "devshell-android-container",
+    },
+];
+
 export async function readProjectVersions(root = defaultRepoRoot) {
     const packageJson = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
-    const workerCargoToml = await readFile(
-        resolve(root, "crates/devshell-worker/Cargo.toml"),
-        "utf8",
-    );
-    const androidContainerCargoToml = await readFile(
-        resolve(root, "crates/devshell-android-container/Cargo.toml"),
-        "utf8",
-    );
     const cargoLock = await readFile(resolve(root, "Cargo.lock"), "utf8");
-    return {
+    const versions = {
         app: requireVersion(packageJson.version, "package.json"),
-        workerManifest: readCargoPackageVersion(
-            workerCargoToml,
-            "crates/devshell-worker/Cargo.toml",
-        ),
-        workerLock: readCargoLockVersion(cargoLock, "devshell-worker"),
-        androidContainerManifest: readCargoPackageVersion(
-            androidContainerCargoToml,
-            "crates/devshell-android-container/Cargo.toml",
-        ),
-        androidContainerLock: readCargoLockVersion(cargoLock, "devshell-android-container"),
     };
+    for (const crate of workspaceCrates) {
+        const manifest = await readFile(resolve(root, crate.manifestPath), "utf8");
+        versions[crate.manifestKey] = readCargoPackageVersion(manifest, crate.manifestPath);
+        versions[crate.lockKey] = readCargoLockVersion(cargoLock, crate.packageName);
+    }
+    return versions;
 }
 
 export async function setProjectVersion(version, root = defaultRepoRoot) {
     parseVersion(version);
     const packagePath = resolve(root, "package.json");
-    const workerCargoTomlPath = resolve(root, "crates/devshell-worker/Cargo.toml");
-    const androidContainerCargoTomlPath = resolve(
-        root,
-        "crates/devshell-android-container/Cargo.toml",
-    );
     const cargoLockPath = resolve(root, "Cargo.lock");
     const installLocalTestPath = resolve(root, "scripts/install-local.test.mjs");
     const packageJson = JSON.parse(await readFile(packagePath, "utf8"));
-    const workerCargoToml = await readFile(workerCargoTomlPath, "utf8");
-    const androidContainerCargoToml = await readFile(androidContainerCargoTomlPath, "utf8");
     const cargoLock = await readFile(cargoLockPath, "utf8");
     const installLocalTest = await readFile(installLocalTestPath, "utf8");
+    const crateManifests = await Promise.all(
+        workspaceCrates.map(async (crate) => ({
+            crate,
+            content: await readFile(resolve(root, crate.manifestPath), "utf8"),
+            path: resolve(root, crate.manifestPath),
+        })),
+    );
 
     packageJson.version = version;
     await writeFile(packagePath, `${JSON.stringify(packageJson, null, 4)}\n`, "utf8");
-    await writeFile(
-        workerCargoTomlPath,
-        replaceCargoPackageVersion(workerCargoToml, version, "crates/devshell-worker/Cargo.toml"),
-        "utf8",
-    );
-    await writeFile(
-        androidContainerCargoTomlPath,
-        replaceCargoPackageVersion(
-            androidContainerCargoToml,
-            version,
-            "crates/devshell-android-container/Cargo.toml",
-        ),
-        "utf8",
-    );
-    let updatedCargoLock = replaceCargoLockVersion(cargoLock, "devshell-worker", version);
-    updatedCargoLock = replaceCargoLockVersion(
-        updatedCargoLock,
-        "devshell-android-container",
-        version,
-    );
+    let updatedCargoLock = cargoLock;
+    for (const { crate, content, path } of crateManifests) {
+        await writeFile(
+            path,
+            replaceCargoPackageVersion(content, version, crate.manifestPath),
+            "utf8",
+        );
+        updatedCargoLock = replaceCargoLockVersion(updatedCargoLock, crate.packageName, version);
+    }
     await writeFile(cargoLockPath, updatedCargoLock, "utf8");
     await writeFile(
         installLocalTestPath,
@@ -195,9 +205,10 @@ async function requireSynchronizedVersions(root) {
     const versions = await readProjectVersions(root);
     const unique = new Set(Object.values(versions));
     if (unique.size !== 1) {
-        throw new Error(
-            `project versions are inconsistent: app=${versions.app}, workerManifest=${versions.workerManifest}, workerLock=${versions.workerLock}, androidContainerManifest=${versions.androidContainerManifest}, androidContainerLock=${versions.androidContainerLock}`,
-        );
+        const summary = Object.entries(versions)
+            .map(([key, value]) => `${key}=${value}`)
+            .join(", ");
+        throw new Error(`project versions are inconsistent: ${summary}`);
     }
     return versions.app;
 }

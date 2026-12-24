@@ -26,16 +26,29 @@ pub fn open(
 
 pub fn attach(manager: TerminalManager) -> Arc<dyn ControlHandler> {
     control_handler(move |request| {
-        serialize(manager.attach(parse_params::<TerminalAttachInput>(request)?)?)
+        serialize(manager.attach(
+            parse_params::<TerminalAttachInput>(request)?,
+            request.owner.as_ref(),
+        )?)
     })
 }
 
 pub fn write(manager: TerminalManager) -> Arc<dyn ControlHandler> {
-    control_handler(move |request| manager.write(parse_params::<TerminalWriteInput>(request)?))
+    control_handler(move |request| {
+        manager.write(
+            parse_params::<TerminalWriteInput>(request)?,
+            request.owner.as_ref(),
+        )
+    })
 }
 
 pub fn resize(manager: TerminalManager) -> Arc<dyn ControlHandler> {
-    control_handler(move |request| manager.resize(parse_params::<TerminalResizeInput>(request)?))
+    control_handler(move |request| {
+        manager.resize(
+            parse_params::<TerminalResizeInput>(request)?,
+            request.owner.as_ref(),
+        )
+    })
 }
 
 pub fn kill(manager: TerminalManager) -> Arc<dyn ControlHandler> {
@@ -57,18 +70,29 @@ pub fn capabilities() -> serde_json::Value {
 }
 
 pub fn control(manager: TerminalManager) -> Arc<dyn ControlHandler> {
-    control_handler(move |request| manager.control(parse_params::<TerminalControlInput>(request)?))
+    control_handler(move |request| {
+        manager.control(
+            parse_params::<TerminalControlInput>(request)?,
+            request.owner.as_ref(),
+        )
+    })
 }
 
 pub fn inspect(manager: TerminalManager) -> Arc<dyn ControlHandler> {
     control_handler(move |request| {
-        serialize(manager.inspect(parse_params::<TerminalInspectInput>(request)?)?)
+        serialize(manager.inspect(
+            parse_params::<TerminalInspectInput>(request)?,
+            request.owner.as_ref(),
+        )?)
     })
 }
 
 pub fn direct_offer(manager: TerminalManager) -> Arc<dyn ControlHandler> {
     control_handler(move |request| {
-        serialize(manager.direct_offer(parse_params::<TerminalDirectOfferInput>(request)?)?)
+        serialize(manager.direct_offer(
+            parse_params::<TerminalDirectOfferInput>(request)?,
+            request.owner.as_ref(),
+        )?)
     })
 }
 
@@ -79,6 +103,6 @@ pub fn direct_invalidate(manager: TerminalManager) -> Arc<dyn ControlHandler> {
             .get("terminalId")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        Ok(manager.direct_invalidate(terminal_id))
+        manager.direct_invalidate(terminal_id, request.owner.as_ref())
     })
 }

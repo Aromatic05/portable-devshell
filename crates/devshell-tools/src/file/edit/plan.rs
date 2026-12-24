@@ -6,8 +6,10 @@ use crate::ToolError;
 use crate::file::edit::grammar::ParsedOperation;
 use crate::file::edit::patch as context_patch;
 use crate::file::edit::patch::diff;
+use crate::file::edit::patch::stream as context_patch_stream;
 use crate::file::state::{
-    ContextFileSnapshot, FULL_SNAPSHOT_LIMIT, SnapshotContent, TextFile, TextFormat, TextMetadata,
+    ContextFileSnapshot, FULL_SNAPSHOT_LIMIT, SnapshotContent, TextFile, TextFormat,
+    TextInspection, TextMetadata,
 };
 use crate::file::{FileToolState, resolve_create, resolve_create_plan};
 use devshell_worker_core::instance::sandbox::path::ResolvedPath;
@@ -53,8 +55,14 @@ pub(super) struct AppliedPatch {
 }
 
 #[derive(Clone)]
-struct SemanticFile {
-    text: TextFile,
+enum SemanticFile {
+    Full(TextFile),
+    Sparse {
+        disk_source: Option<(String, PathBuf)>,
+        metadata: TextMetadata,
+        format: TextFormat,
+        dirty: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -268,7 +276,7 @@ pub(super) fn validate_semantics(
                     )?;
                     let seen = (1..=text.lines.len()).collect::<BTreeSet<_>>();
                     let snapshot = semantic_snapshot(&path, &text, seen);
-                    virtual_files.insert(path.clone(), Some(SemanticFile { text }));
+                    virtual_files.insert(path.clone(), Some(SemanticFile::Full(text)));
                     local_snapshots.insert(path, snapshot);
                 }
                 PreparedOperation::Patch {
@@ -282,17 +290,88 @@ pub(super) fn validate_semantics(
                     {
                         return Err(snapshot_required(&path));
                     }
-                    let current = semantic_current(call, &display, &path, &virtual_files)?;
-                    let applied =
-                        apply_patch_to_snapshot(call, &path, &current, &patch, base.as_ref())?;
-                    let snapshot = semantic_snapshot(&path, &applied.updated, applied.seen);
-                    virtual_files.insert(
-                        path.clone(),
-                        Some(SemanticFile {
-                            text: applied.updated,
-                        }),
-                    );
-                    local_snapshots.insert(path, snapshot);
+                    if let Some(base) = base.as_ref()
+                        && matches!(base.content, SnapshotContent::Sparse)
+                        && !matches!(virtual_files.get(&path), Some(Some(SemanticFile::Full(_))))
+                    {
+                        let (disk_source, already_dirty) = match virtual_files.get(&path) {
+                            Some(None) => {
+                                return Err(ToolError::new(
+                                    "tool.internalError",
+                                    format!(
+                                        "semantic change-set state marks {} as absent",
+                                        path.display()
+                                    ),
+                                ));
+                            }
+                            Some(Some(SemanticFile::Sparse {
+                                disk_source, dirty, ..
+                            })) => (disk_source.clone(), *dirty),
+                            Some(Some(SemanticFile::Full(_))) => unreachable!(),
+                            None => (Some((display.clone(), path.clone())), false),
+                        };
+                        if already_dirty {
+                            return Err(ToolError::new(
+                                "tool.invalidArguments",
+                                format!(
+                                    "multiple Update File blocks targeting large file {} in one change-set are not supported; combine hunks into a single Update File block",
+                                    path.display()
+                                ),
+                            ));
+                        }
+                        let (src_display, src_path) = disk_source.ok_or_else(|| {
+                            ToolError::new(
+                                "tool.internalError",
+                                format!("semantic sparse source is missing for {}", path.display()),
+                            )
+                        })?;
+                        let resolved = rebind_for_execution(call, &src_display, &src_path)?;
+                        let plan = context_patch_stream::plan_streaming(
+                            resolved.open_file().map_err(|error| {
+                                ToolError::new("file.readFailed", error.to_string())
+                            })?,
+                            &patch,
+                            &call.cancellation,
+                        )?;
+                        require_revision_value(base, &plan.inspection.metadata.revision)?;
+                        if !plan.unanchored_required_lines.is_empty() {
+                            require_coverage(call, base, &plan.unanchored_required_lines)?;
+                        }
+                        let seen = plan.remap_seen_lines(&base.seen_lines);
+                        let mut next_metadata = plan.inspection.metadata.clone();
+                        next_metadata.total_lines = next_metadata
+                            .total_lines
+                            .saturating_add(plan.added_lines)
+                            .saturating_sub(plan.removed_lines);
+                        let changed = plan.added_lines > 0 || plan.removed_lines > 0;
+                        let next_snapshot = ContextFileSnapshot {
+                            canonical_path: path.display().to_string(),
+                            revision: next_metadata.revision.clone(),
+                            seen_lines: seen,
+                            total_lines: next_metadata.total_lines,
+                            content: SnapshotContent::Sparse,
+                            ordinal: 0,
+                            last_accessed_at_ms: 0,
+                        };
+                        virtual_files.insert(
+                            path.clone(),
+                            Some(SemanticFile::Sparse {
+                                disk_source: (!changed).then_some((src_display, src_path)),
+                                metadata: next_metadata,
+                                format: plan.inspection.format,
+                                dirty: changed,
+                            }),
+                        );
+                        local_snapshots.insert(path, next_snapshot);
+                    } else {
+                        let current = semantic_current(call, &display, &path, &virtual_files)?;
+                        let applied =
+                            apply_patch_to_snapshot(call, &path, &current, &patch, base.as_ref())?;
+                        let snapshot = semantic_snapshot(&path, &applied.updated, applied.seen);
+                        virtual_files
+                            .insert(path.clone(), Some(SemanticFile::Full(applied.updated)));
+                        local_snapshots.insert(path, snapshot);
+                    }
                 }
                 PreparedOperation::Rewrite {
                     display,
@@ -301,12 +380,51 @@ pub(super) fn validate_semantics(
                     base,
                 } => {
                     let base = require_bound_base(base)?;
-                    let current = semantic_current(call, &display, &path, &virtual_files)?;
-                    require_revision(&base, &current)?;
-                    let updated = TextFile::from_normalized(&current, &content)?;
+                    let format = if matches!(base.content, SnapshotContent::Sparse)
+                        && !matches!(virtual_files.get(&path), Some(Some(SemanticFile::Full(_))))
+                    {
+                        match virtual_files.get(&path) {
+                            Some(None) => {
+                                return Err(ToolError::new(
+                                    "tool.internalError",
+                                    format!(
+                                        "semantic change-set state marks {} as absent",
+                                        path.display()
+                                    ),
+                                ));
+                            }
+                            Some(Some(SemanticFile::Sparse {
+                                metadata, format, ..
+                            })) => {
+                                require_revision_value(&base, &metadata.revision)?;
+                                *format
+                            }
+                            Some(Some(SemanticFile::Full(_))) => unreachable!(),
+                            None => {
+                                let resolved = rebind_for_execution(call, &display, &path)?;
+                                let inspection = TextInspection::inspect_file(
+                                    resolved.open_file().map_err(|error| {
+                                        ToolError::new("file.readFailed", error.to_string())
+                                    })?,
+                                    &call.cancellation,
+                                )?;
+                                require_revision_value(&base, &inspection.metadata.revision)?;
+                                inspection.format
+                            }
+                        }
+                    } else {
+                        let current = semantic_current(call, &display, &path, &virtual_files)?;
+                        require_revision(&base, &current)?;
+                        TextFormat {
+                            bom: current.bom,
+                            final_newline: current.final_newline,
+                            line_ending: current.line_ending,
+                        }
+                    };
+                    let updated = TextFile::from_normalized_format(format, &content)?;
                     let seen = (1..=updated.lines.len()).collect::<BTreeSet<_>>();
                     let snapshot = semantic_snapshot(&path, &updated, seen);
-                    virtual_files.insert(path.clone(), Some(SemanticFile { text: updated }));
+                    virtual_files.insert(path.clone(), Some(SemanticFile::Full(updated)));
                     local_snapshots.insert(path, snapshot);
                 }
                 PreparedOperation::Delete {
@@ -315,8 +433,38 @@ pub(super) fn validate_semantics(
                     base,
                 } => {
                     let base = require_bound_base(base)?;
-                    let current = semantic_current(call, &display, &path, &virtual_files)?;
-                    require_revision(&base, &current)?;
+                    if matches!(base.content, SnapshotContent::Sparse)
+                        && !matches!(virtual_files.get(&path), Some(Some(SemanticFile::Full(_))))
+                    {
+                        match virtual_files.get(&path) {
+                            Some(None) => {
+                                return Err(ToolError::new(
+                                    "tool.internalError",
+                                    format!(
+                                        "semantic change-set state marks {} as absent",
+                                        path.display()
+                                    ),
+                                ));
+                            }
+                            Some(Some(SemanticFile::Sparse { metadata, .. })) => {
+                                require_revision_value(&base, &metadata.revision)?;
+                            }
+                            Some(Some(SemanticFile::Full(_))) => unreachable!(),
+                            None => {
+                                let resolved = rebind_for_execution(call, &display, &path)?;
+                                let metadata = TextMetadata::inspect_file(
+                                    resolved.open_file().map_err(|error| {
+                                        ToolError::new("file.readFailed", error.to_string())
+                                    })?,
+                                    &call.cancellation,
+                                )?;
+                                require_revision_value(&base, &metadata.revision)?;
+                            }
+                        }
+                    } else {
+                        let current = semantic_current(call, &display, &path, &virtual_files)?;
+                        require_revision(&base, &current)?;
+                    }
                     virtual_files.insert(path.clone(), None);
                     local_snapshots.remove(&path);
                 }
@@ -328,15 +476,56 @@ pub(super) fn validate_semantics(
                     base,
                 } => {
                     let base = require_bound_base(base)?;
-                    let current = semantic_current(call, &source_display, &source, &virtual_files)?;
-                    require_revision(&base, &current)?;
+                    let moved = if matches!(base.content, SnapshotContent::Sparse)
+                        && !matches!(
+                            virtual_files.get(&source),
+                            Some(Some(SemanticFile::Full(_)))
+                        ) {
+                        match virtual_files.get(&source) {
+                            Some(None) => {
+                                return Err(ToolError::new(
+                                    "tool.internalError",
+                                    format!(
+                                        "semantic change-set state marks {} as absent",
+                                        source.display()
+                                    ),
+                                ));
+                            }
+                            Some(Some(sparse @ SemanticFile::Sparse { metadata, .. })) => {
+                                require_revision_value(&base, &metadata.revision)?;
+                                sparse.clone()
+                            }
+                            Some(Some(SemanticFile::Full(_))) => unreachable!(),
+                            None => {
+                                let resolved =
+                                    rebind_for_execution(call, &source_display, &source)?;
+                                let inspection = TextInspection::inspect_file(
+                                    resolved.open_file().map_err(|error| {
+                                        ToolError::new("file.readFailed", error.to_string())
+                                    })?,
+                                    &call.cancellation,
+                                )?;
+                                require_revision_value(&base, &inspection.metadata.revision)?;
+                                SemanticFile::Sparse {
+                                    disk_source: Some((source_display.clone(), source.clone())),
+                                    metadata: inspection.metadata,
+                                    format: inspection.format,
+                                    dirty: false,
+                                }
+                            }
+                        }
+                    } else {
+                        let current =
+                            semantic_current(call, &source_display, &source, &virtual_files)?;
+                        require_revision(&base, &current)?;
+                        SemanticFile::Full(current)
+                    };
                     if !virtual_files.contains_key(&target) {
                         require_semantic_absent(call, &target_display, &target)?;
                     }
                     let source_snapshot = local_snapshots.get(&source).cloned().unwrap_or(base);
                     let mut target_snapshot = source_snapshot;
                     target_snapshot.canonical_path = target.display().to_string();
-                    let moved = SemanticFile { text: current };
                     virtual_files.insert(source.clone(), None);
                     virtual_files.insert(target.clone(), Some(moved));
                     local_snapshots.remove(&source);
@@ -579,7 +768,16 @@ fn semantic_current(
     virtual_files: &HashMap<PathBuf, Option<SemanticFile>>,
 ) -> Result<TextFile, ToolError> {
     match virtual_files.get(path) {
-        Some(Some(file)) => return Ok(file.text.clone()),
+        Some(Some(SemanticFile::Full(text))) => return Ok(text.clone()),
+        Some(Some(SemanticFile::Sparse { .. })) => {
+            return Err(ToolError::new(
+                "tool.internalError",
+                format!(
+                    "semantic change-set attempted full read of sparse file {}",
+                    path.display()
+                ),
+            ));
+        }
         Some(None) => {
             return Err(ToolError::new(
                 "tool.internalError",

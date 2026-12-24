@@ -282,3 +282,97 @@ fn peer_lease_ownership_matches_across_ports_and_isolates_credentials() {
     assert!(leases.revoke("cross-port", Some(&core_owner)).unwrap());
     leases.shutdown();
 }
+
+#[test]
+fn revoked_or_expired_tombstone_set_is_bounded_fifo() {
+    let leases = new_registry();
+    let total = super::MAX_REVOKED_OR_EXPIRED_TOMBSTONES + 64;
+    for i in 0..total {
+        let id = format!("bounded-lease-{i}");
+        leases.register(&id, 60_000, None, || {}).unwrap();
+        assert!(leases.revoke(&id, None).unwrap());
+    }
+    let count = leases.inner.state.lock().unwrap().revoked_or_expired.len();
+    assert_eq!(count, super::MAX_REVOKED_OR_EXPIRED_TOMBSTONES);
+    // Most recent tombstones remain blocked.
+    assert_eq!(
+        leases
+            .register(&format!("bounded-lease-{}", total - 1), 60_000, None, || {})
+            .unwrap_err()
+            .code,
+        "worker.leaseExpired"
+    );
+    // Oldest evicted tombstones no longer consume unbounded memory.
+    let reg = leases
+        .register("bounded-lease-0", 60_000, None, || {})
+        .unwrap();
+    assert!(
+        leases
+            .release_registration("bounded-lease-0", None, reg)
+            .unwrap()
+    );
+    leases.shutdown();
+}
+
+#[test]
+fn spawn_terminal_racing_with_revoke_is_rejected_and_owner_isolated() {
+    let leases = new_registry();
+    let peer_a = owner("peer-a");
+    let peer_b = owner("peer-b");
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+
+    let spawn_leases = Arc::clone(&leases);
+    let spawn_owner = peer_a.clone();
+    let handle = std::thread::spawn(move || {
+        spawn_leases.spawn_terminal("in-flight-lease", 60_000, Some(&spawn_owner), |_ttl| {
+            entered_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            Ok::<_, crate::capability::rpc::error::RpcError>(())
+        })
+    });
+
+    entered_rx.recv().unwrap();
+
+    // Another peer cannot revoke or join an in-flight spawn owned by peer_a.
+    assert_eq!(
+        leases
+            .revoke("in-flight-lease", Some(&peer_b))
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+    assert_eq!(
+        leases
+            .register("in-flight-lease", 60_000, Some(&peer_b), || {})
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+
+    // Owner revoking while spawn is in flight succeeds and tombstones the lease.
+    assert!(leases.revoke("in-flight-lease", Some(&peer_a)).unwrap());
+
+    release_tx.send(()).unwrap();
+    let spawn_err = handle.join().unwrap().unwrap_err();
+    assert_eq!(spawn_err.code, "worker.leaseExpired");
+
+    // In-flight map is cleaned up and lease remains tombstoned.
+    assert!(
+        leases
+            .inner
+            .state
+            .lock()
+            .unwrap()
+            .in_flight_spawns
+            .is_empty()
+    );
+    assert_eq!(
+        leases
+            .register("in-flight-lease", 60_000, Some(&peer_a), || {})
+            .unwrap_err()
+            .code,
+        "worker.leaseExpired"
+    );
+    leases.shutdown();
+}

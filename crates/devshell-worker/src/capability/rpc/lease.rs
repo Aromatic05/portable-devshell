@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -11,6 +11,7 @@ use crate::capability::terminal::TerminalManager;
 
 pub const DEFAULT_OPERATION_LEASE_TTL_MS: u64 = 30_000;
 const MAX_LEASE_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+const MAX_REVOKED_OR_EXPIRED_TOMBSTONES: usize = 4096;
 
 type CleanupFn = Box<dyn FnOnce() + Send>;
 
@@ -54,7 +55,7 @@ pub fn lease_owner(owner: Option<&RpcOwner>) -> Option<RpcOwner> {
     })
 }
 
-fn same_lease_owner(left: Option<&RpcOwner>, right: Option<&RpcOwner>) -> bool {
+pub(crate) fn same_lease_owner(left: Option<&RpcOwner>, right: Option<&RpcOwner>) -> bool {
     match (left, right) {
         (Some(a), Some(b)) => a.0 == b.0 && a.3 == b.3,
         (None, None) => true,
@@ -96,14 +97,34 @@ struct LeaseEntry {
     on_expire: Vec<(u64, CleanupFn)>,
 }
 
+struct InFlightSpawn {
+    owner: Option<RpcOwner>,
+    count: usize,
+    revoked: bool,
+}
+
 #[derive(Default)]
 struct LeaseState {
     next_registration_id: u64,
     active: HashMap<String, LeaseEntry>,
+    in_flight_spawns: HashMap<String, InFlightSpawn>,
     revoked_or_expired: HashSet<String>,
+    revoked_or_expired_order: VecDeque<String>,
 }
 
 impl LeaseState {
+    fn record_tombstone(&mut self, lease_id: &str) {
+        if self.revoked_or_expired.insert(lease_id.to_string()) {
+            self.revoked_or_expired_order
+                .push_back(lease_id.to_string());
+            while self.revoked_or_expired_order.len() > MAX_REVOKED_OR_EXPIRED_TOMBSTONES {
+                if let Some(oldest) = self.revoked_or_expired_order.pop_front() {
+                    self.revoked_or_expired.remove(&oldest);
+                }
+            }
+        }
+    }
+
     fn expire_lease(&mut self, lease_id: &str) -> Vec<CleanupFn> {
         let cbs = self
             .active
@@ -113,7 +134,10 @@ impl LeaseState {
                 e.on_expire.into_iter().map(|(_, cb)| cb).collect()
             })
             .unwrap_or_default();
-        self.revoked_or_expired.insert(lease_id.to_string());
+        if let Some(in_flight) = self.in_flight_spawns.get_mut(lease_id) {
+            in_flight.revoked = true;
+        }
+        self.record_tombstone(lease_id);
         cbs
     }
 
@@ -212,8 +236,13 @@ impl OperationLeaseRegistry {
                 .active
                 .get(lease_id)
                 .is_some_and(|e| !same_lease_owner(e.owner.as_ref(), owner))
+                || s.in_flight_spawns
+                    .get(lease_id)
+                    .is_some_and(|f| !same_lease_owner(f.owner.as_ref(), owner))
             {
                 return Err(permission_denied_error());
+            } else if s.in_flight_spawns.get(lease_id).is_some_and(|f| f.revoked) {
+                return Err(expired_error());
             } else {
                 return op(&mut s, now, ttl_ms);
             }
@@ -232,10 +261,47 @@ impl OperationLeaseRegistry {
         spawn: impl FnOnce(u64) -> Result<T, RpcError>,
     ) -> Result<T, RpcError> {
         let effective_ttl = self.with_live(id, ttl_ms, owner, |s, now, ttl_ms| {
+            let entry = s
+                .in_flight_spawns
+                .entry(id.to_string())
+                .or_insert_with(|| InFlightSpawn {
+                    owner: lease_owner(owner),
+                    count: 0,
+                    revoked: false,
+                });
+            entry.count += 1;
             Ok(s.active.get(id).map_or(ttl_ms, |entry| {
                 ttl_ms.max(entry.expires_at.duration_since(now).as_millis() as u64)
             }))
         })?;
+
+        struct InFlightGuard<'a> {
+            inner: &'a LeaseInner,
+            lease_id: String,
+            completed: bool,
+        }
+        impl Drop for InFlightGuard<'_> {
+            fn drop(&mut self) {
+                if self.completed {
+                    return;
+                }
+                if let Ok(mut s) = self.inner.state.lock()
+                    && let Some(entry) = s.in_flight_spawns.get_mut(&self.lease_id)
+                {
+                    entry.count = entry.count.saturating_sub(1);
+                    if entry.count == 0 {
+                        s.in_flight_spawns.remove(&self.lease_id);
+                    }
+                }
+            }
+        }
+
+        let mut in_flight_guard = InFlightGuard {
+            inner: &self.inner,
+            lease_id: id.to_string(),
+            completed: false,
+        };
+
         let result = match spawn(effective_ttl) {
             Ok(result) => result,
             Err(err) => {
@@ -245,18 +311,60 @@ impl OperationLeaseRegistry {
                 return Err(err);
             }
         };
-        match self.with_live(id, effective_ttl, owner, |s, now, effective_ttl| {
-            if let Some(entry) = s.active.get_mut(id) {
-                let deadline = now + Duration::from_millis(effective_ttl);
-                if deadline > entry.expires_at {
-                    entry.expires_at = deadline;
-                    self.inner.wake.notify_one();
+
+        let commit = {
+            let mut s = self.lock()?;
+            let in_flight_revoked = s
+                .in_flight_spawns
+                .get_mut(id)
+                .map(|entry| {
+                    let revoked = entry.revoked;
+                    entry.count = entry.count.saturating_sub(1);
+                    (revoked, entry.count == 0)
+                })
+                .map(|(revoked, remove)| {
+                    if remove {
+                        s.in_flight_spawns.remove(id);
+                    }
+                    revoked
+                })
+                .unwrap_or(false);
+            in_flight_guard.completed = true;
+
+            let now = Instant::now();
+            if in_flight_revoked || s.revoked_or_expired.contains(id) {
+                s.record_tombstone(id);
+                Err((expired_error(), Vec::new()))
+            } else if s
+                .active
+                .get(id)
+                .is_some_and(|e| e.revoked || now >= e.expires_at)
+            {
+                let cbs = s.expire_lease(id);
+                self.inner.wake.notify_one();
+                Err((expired_error(), cbs))
+            } else if s
+                .active
+                .get(id)
+                .is_some_and(|e| !same_lease_owner(e.owner.as_ref(), owner))
+            {
+                Err((permission_denied_error(), Vec::new()))
+            } else {
+                if let Some(entry) = s.active.get_mut(id) {
+                    let deadline = now + Duration::from_millis(effective_ttl);
+                    if deadline > entry.expires_at {
+                        entry.expires_at = deadline;
+                        self.inner.wake.notify_one();
+                    }
                 }
+                Ok(())
             }
-            Ok(())
-        }) {
+        };
+
+        match commit {
             Ok(()) => Ok(result),
-            Err(err) => {
+            Err((err, cbs)) => {
+                run_callbacks(cbs);
                 if err.code == "worker.leaseExpired"
                     && let Some(manager) = self.terminals.clone()
                 {
@@ -426,17 +534,30 @@ impl OperationLeaseRegistry {
             if s.active
                 .get(lease_id)
                 .is_some_and(|e| !same_lease_owner(e.owner.as_ref(), owner))
+                || s.in_flight_spawns
+                    .get(lease_id)
+                    .is_some_and(|f| !same_lease_owner(f.owner.as_ref(), owner))
             {
                 return Err(permission_denied_error());
             }
+            let in_flight_revoked = if let Some(in_flight) = s.in_flight_spawns.get_mut(lease_id) {
+                let first = !in_flight.revoked;
+                in_flight.revoked = true;
+                first
+            } else {
+                false
+            };
             if let Some(mut entry) = s.active.remove(lease_id) {
                 entry.revoked = true;
-                s.revoked_or_expired.insert(lease_id.to_string());
+                s.record_tombstone(lease_id);
                 self.inner.wake.notify_one();
                 (
                     true,
                     entry.on_expire.into_iter().map(|(_, cb)| cb).collect(),
                 )
+            } else if in_flight_revoked {
+                s.record_tombstone(lease_id);
+                (true, Vec::new())
             } else {
                 (false, Vec::new())
             }

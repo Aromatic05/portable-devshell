@@ -9,28 +9,39 @@ import { compareVersions, parseVersion } from "./version-state.mjs";
 
 const script = fileURLToPath(new URL("./version-state.mjs", import.meta.url));
 
+const fixtureCrates = [
+    "devshell-worker",
+    "devshell-worker-core",
+    "devshell-transport",
+    "devshell-tools",
+    "devshell-android-container",
+];
+
+function renderCargoLock(versionsByCrate) {
+    return `${fixtureCrates
+        .map((name) => `[[package]]\nname = "${name}"\nversion = "${versionsByCrate[name]}"`)
+        .join("\n\n")}\n`;
+}
+
 async function createRepository(version, releaseTag) {
     const root = await createTestTempDirectory("version");
-    await mkdir(join(root, "crates/devshell-worker"), { recursive: true });
-    await mkdir(join(root, "crates/devshell-android-container"), {
-        recursive: true,
-    });
+    for (const crate of fixtureCrates) {
+        await mkdir(join(root, "crates", crate), { recursive: true });
+    }
     await mkdir(join(root, "scripts"), { recursive: true });
     await writeFile(
         join(root, "package.json"),
         `${JSON.stringify({ name: "portable-devshell", version }, null, 4)}\n`,
     );
-    await writeFile(
-        join(root, "crates/devshell-worker/Cargo.toml"),
-        `[package]\nname = "devshell-worker"\nversion = "${version}"\nedition = "2024"\n`,
-    );
-    await writeFile(
-        join(root, "crates/devshell-android-container/Cargo.toml"),
-        `[package]\nname = "devshell-android-container"\nversion = "${version}"\nedition = "2024"\n`,
-    );
+    for (const crate of fixtureCrates) {
+        await writeFile(
+            join(root, "crates", crate, "Cargo.toml"),
+            `[package]\nname = "${crate}"\nversion = "${version}"\nedition = "2024"\n`,
+        );
+    }
     await writeFile(
         join(root, "Cargo.lock"),
-        `[[package]]\nname = "devshell-android-container"\nversion = "${version}"\n\n[[package]]\nname = "devshell-worker"\nversion = "${version}"\n`,
+        renderCargoLock(Object.fromEntries(fixtureCrates.map((crate) => [crate, version]))),
     );
     await writeFile(
         join(root, "scripts/install-local.test.mjs"),
@@ -70,7 +81,7 @@ test("development version must be newer than the latest release tag", async () =
     }
 });
 
-test("set keeps app, worker, and android-container versions synchronized", async () => {
+test("set keeps app and all workspace crate versions synchronized", async () => {
     const root = await createRepository("0.4.2", "v0.4.1");
     try {
         assert.equal(run(root, "set", "0.4.3").status, 0);
@@ -78,20 +89,17 @@ test("set keeps app, worker, and android-container versions synchronized", async
             JSON.parse(await readFile(join(root, "package.json"), "utf8")).version,
             "0.4.3",
         );
-        assert.match(
-            await readFile(join(root, "crates/devshell-worker/Cargo.toml"), "utf8"),
-            /version = "0\.4\.3"/u,
-        );
-        assert.match(
-            await readFile(join(root, "crates/devshell-android-container/Cargo.toml"), "utf8"),
-            /version = "0\.4\.3"/u,
-        );
         const lockText = await readFile(join(root, "Cargo.lock"), "utf8");
-        assert.match(lockText, /\[\[package\]\]\nname = "devshell-worker"\nversion = "0\.4\.3"/u);
-        assert.match(
-            lockText,
-            /\[\[package\]\]\nname = "devshell-android-container"\nversion = "0\.4\.3"/u,
-        );
+        for (const crate of fixtureCrates) {
+            assert.match(
+                await readFile(join(root, "crates", crate, "Cargo.toml"), "utf8"),
+                /version = "0\.4\.3"/u,
+            );
+            assert.match(
+                lockText,
+                new RegExp(`\\[\\[package\\]\\]\\nname = "${crate}"\\nversion = "0\\.4\\.3"`, "u"),
+            );
+        }
         assert.match(
             await readFile(join(root, "scripts/install-local.test.mjs"), "utf8"),
             /CURRENT_DEVELOPMENT_VERSION = "0\.4\.3"/u,
@@ -101,7 +109,7 @@ test("set keeps app, worker, and android-container versions synchronized", async
     }
 });
 
-test("version checks detect drift in devshell-android-container manifest or Cargo.lock", async () => {
+test("version checks detect drift in workspace crate manifests or Cargo.lock", async () => {
     const root = await createRepository("0.4.2", "v0.4.1");
     try {
         await writeFile(
@@ -120,8 +128,28 @@ test("version checks detect drift in devshell-android-container manifest or Carg
             "utf8",
         );
         await writeFile(
+            join(root, "crates/devshell-tools/Cargo.toml"),
+            `[package]\nname = "devshell-tools"\nversion = "0.4.1"\nedition = "2024"\n`,
+            "utf8",
+        );
+        const toolsDrift = run(root, "check-development");
+        assert.equal(toolsDrift.status, 1);
+        assert.match(toolsDrift.stderr, /toolsManifest=0\.4\.1/u);
+
+        await writeFile(
+            join(root, "crates/devshell-tools/Cargo.toml"),
+            `[package]\nname = "devshell-tools"\nversion = "0.4.2"\nedition = "2024"\n`,
+            "utf8",
+        );
+        await writeFile(
             join(root, "Cargo.lock"),
-            `[[package]]\nname = "devshell-android-container"\nversion = "0.4.1"\n\n[[package]]\nname = "devshell-worker"\nversion = "0.4.2"\n`,
+            renderCargoLock({
+                "devshell-worker": "0.4.2",
+                "devshell-worker-core": "0.4.2",
+                "devshell-transport": "0.4.2",
+                "devshell-tools": "0.4.2",
+                "devshell-android-container": "0.4.1",
+            }),
             "utf8",
         );
         const lockDrift = run(root, "check-development");

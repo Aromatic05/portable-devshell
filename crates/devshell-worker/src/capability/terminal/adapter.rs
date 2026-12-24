@@ -114,13 +114,25 @@ impl TerminalManager {
     pub fn direct_offer(
         &self,
         input: TerminalDirectOfferInput,
+        owner: Option<&RpcOwner>,
     ) -> Result<TerminalDirectOfferResult, RpcError> {
-        super::direct::accept_direct_offer(self, input)
+        super::direct::accept_direct_offer(self, input, owner)
     }
 
-    pub fn direct_invalidate(&self, terminal_id: &str) -> Value {
+    pub fn direct_invalidate(
+        &self,
+        terminal_id: &str,
+        owner: Option<&RpcOwner>,
+    ) -> Result<Value, RpcError> {
+        if let Some(client) = self.connect()? {
+            client.call_rpc(
+                "process.v1.terminalAuthorize",
+                json!({"id": terminal_id, "owner": lease_owner(owner)}),
+                TIMEOUT,
+            )?;
+        }
         let closed = super::direct::invalidate_direct_sessions(terminal_id);
-        json!({ "closed": closed })
+        Ok(json!({ "closed": closed }))
     }
 
     pub(crate) fn lease_rpc<T: DeserializeOwned>(
@@ -183,7 +195,11 @@ impl TerminalManager {
         Ok(descriptor)
     }
 
-    pub fn inspect(&self, input: TerminalInspectInput) -> Result<TerminalInspectResult, RpcError> {
+    pub fn inspect(
+        &self,
+        input: TerminalInspectInput,
+        owner: Option<&RpcOwner>,
+    ) -> Result<TerminalInspectResult, RpcError> {
         let client = self.require()?;
         if input.generation != 1 {
             return Err(RpcError::new(
@@ -191,6 +207,11 @@ impl TerminalManager {
                 "Terminal generation changed.",
             ));
         }
+        client.call_rpc(
+            "process.v1.terminalAuthorize",
+            json!({"id": input.terminal_id, "owner": lease_owner(owner)}),
+            TIMEOUT,
+        )?;
         let described = client.call_rpc(
             "process.v1.describe",
             json!({"id": input.terminal_id}),
@@ -202,7 +223,7 @@ impl TerminalManager {
         }
         let screen = client.call_rpc(
             "process.v1.inspect",
-            json!({"id": input.terminal_id}),
+            json!({"id": input.terminal_id, "owner": lease_owner(owner)}),
             TIMEOUT,
         )?;
         let cols = screen["cols"]
@@ -233,11 +254,15 @@ impl TerminalManager {
         })
     }
 
-    pub fn attach(&self, input: TerminalAttachInput) -> Result<TerminalAttachResult, RpcError> {
+    pub fn attach(
+        &self,
+        input: TerminalAttachInput,
+        owner: Option<&RpcOwner>,
+    ) -> Result<TerminalAttachResult, RpcError> {
         let client = self.require()?;
         let result: TerminalAttachResult = decode(client.call_rpc(
             "process.v1.terminalAttach",
-            json!({"terminal": input}),
+            json!({"terminal": input, "owner": lease_owner(owner)}),
             TIMEOUT,
         )?)?;
         if result.exit.is_none() {
@@ -247,7 +272,11 @@ impl TerminalManager {
         Ok(result)
     }
 
-    pub fn control(&self, input: TerminalControlInput) -> Result<Value, RpcError> {
+    pub fn control(
+        &self,
+        input: TerminalControlInput,
+        owner: Option<&RpcOwner>,
+    ) -> Result<Value, RpcError> {
         let client = self.require()?;
         if input.generation != 1 {
             return Err(RpcError::new(
@@ -263,26 +292,34 @@ impl TerminalManager {
             };
             return client.call_rpc(
                 method,
-                json!({"id": input.terminal_id, "controller": controller}),
+                json!({"id": input.terminal_id, "controller": controller, "owner": lease_owner(owner)}),
                 TIMEOUT,
             );
         }
-        self.bridge.take_control(&client, &input.terminal_id)
+        self.bridge.take_control(&client, &input.terminal_id, owner)
     }
 
-    pub fn write(&self, input: TerminalWriteInput) -> Result<Value, RpcError> {
+    pub fn write(
+        &self,
+        input: TerminalWriteInput,
+        owner: Option<&RpcOwner>,
+    ) -> Result<Value, RpcError> {
         self.require()?.call_rpc(
             "process.v1.terminalWrite",
-            json!({"terminal": input}),
+            json!({"terminal": input, "owner": lease_owner(owner)}),
             TIMEOUT,
         )
     }
 
-    pub fn resize(&self, input: TerminalResizeInput) -> Result<Value, RpcError> {
+    pub fn resize(
+        &self,
+        input: TerminalResizeInput,
+        owner: Option<&RpcOwner>,
+    ) -> Result<Value, RpcError> {
         validate_dimensions(input.cols, input.rows)?;
         self.require()?.call_rpc(
             "process.v1.terminalResize",
-            json!({"terminal": input}),
+            json!({"terminal": input, "owner": lease_owner(owner)}),
             TIMEOUT,
         )
     }

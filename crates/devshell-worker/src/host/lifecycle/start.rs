@@ -310,12 +310,26 @@ impl DirectSettleBudget {
 
 #[derive(Default)]
 struct RelaySettleTracker {
+    relay_pid: Option<u32>,
     relay_generation: Option<u64>,
     relay_connected_at: Option<std::time::Instant>,
     probe_observed: bool,
 }
 
 impl RelaySettleTracker {
+    fn reset(&mut self) {
+        self.relay_pid = None;
+        self.relay_generation = None;
+        self.relay_connected_at = None;
+        self.probe_observed = false;
+    }
+
+    fn sync_pid(&mut self, current_pid: u32) {
+        if self.relay_pid.is_some_and(|pid| pid != current_pid) {
+            self.reset();
+        }
+    }
+
     fn evaluate(
         &mut self,
         connection: &ReverseConnectionState,
@@ -323,6 +337,7 @@ impl RelaySettleTracker {
         now: std::time::Instant,
         budget: DirectSettleBudget,
     ) -> bool {
+        self.sync_pid(connection.pid);
         if connection.generation <= previous_generation || connection.state != "connected" {
             return false;
         }
@@ -340,6 +355,7 @@ impl RelaySettleTracker {
             self.probe_observed = true;
         }
         let connected_at = *self.relay_connected_at.get_or_insert(now);
+        self.relay_pid.get_or_insert(connection.pid);
         self.relay_generation.get_or_insert(connection.generation);
         let wait = if self.probe_observed {
             budget.probe_wait
@@ -349,16 +365,26 @@ impl RelaySettleTracker {
         now.saturating_duration_since(connected_at) >= wait
     }
 
-    fn deadline_reached(&self, now: std::time::Instant, budget: DirectSettleBudget) -> bool {
-        let Some(connected_at) = self.relay_connected_at else {
-            return false;
-        };
-        let wait = if self.probe_observed {
-            budget.probe_wait
-        } else {
-            budget.announce_wait
-        };
-        now.saturating_duration_since(connected_at) >= wait
+    fn evaluate_poll(
+        &mut self,
+        connection: Option<&ReverseConnectionState>,
+        current_pid: u32,
+        previous_generation: u64,
+        now: std::time::Instant,
+        budget: DirectSettleBudget,
+    ) -> Option<Result<(), String>> {
+        self.sync_pid(current_pid);
+        let connection = connection?;
+        if connection.state == "failed" {
+            return Some(Err(connection
+                .last_error
+                .clone()
+                .unwrap_or_else(|| "Reverse connector failed".to_string())));
+        }
+        if self.evaluate(connection, previous_generation, now, budget) {
+            return Some(Ok(()));
+        }
+        None
     }
 }
 
@@ -464,6 +490,7 @@ fn wait_for_reverse_ready(
                 return Err("Worker stopped before Reverse Ready".to_string());
             }
             let current_pid = process::read_pid(paths).unwrap_or(0);
+            settle.sync_pid(current_pid);
             let current_generation = state::generation(paths);
             let connection = state::read(paths).filter(|connection| {
                 matches_reverse_connection(
@@ -475,7 +502,7 @@ fn wait_for_reverse_ready(
                     settle.relay_generation,
                 )
             });
-            if let Some(connection) = connection {
+            if let Some(connection) = connection.as_ref() {
                 let fingerprint = (
                     connection.state.clone(),
                     connection.transport.clone(),
@@ -489,16 +516,8 @@ fn wait_for_reverse_ready(
                         .map(|probe| probe.outcome.clone()),
                 );
                 if last_reported.as_ref() != Some(&fingerprint) {
-                    eprintln!("{}", format_reverse_progress(instance, &connection));
+                    eprintln!("{}", format_reverse_progress(instance, connection));
                     last_reported = Some(fingerprint);
-                }
-                if connection.state == "failed" {
-                    return Err(connection
-                        .last_error
-                        .unwrap_or_else(|| "Reverse connector failed".to_string()));
-                }
-                if settle.evaluate(&connection, previous_generation, now, settle_budget) {
-                    return Ok(());
                 }
                 if connection.state == "upgrading" && upgrade_deadline.is_none() {
                     // Once an upgrade is observed, later reconnecting states
@@ -506,8 +525,15 @@ fn wait_for_reverse_ready(
                     // ordinary-offline wait.
                     upgrade_deadline = Some(now + std::time::Duration::from_secs(300));
                 }
-            } else if settle.deadline_reached(now, settle_budget) {
-                return Ok(());
+            }
+            if let Some(outcome) = settle.evaluate_poll(
+                connection.as_ref(),
+                current_pid,
+                previous_generation,
+                now,
+                settle_budget,
+            ) {
+                return outcome;
             }
         }
         if upgrade_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {

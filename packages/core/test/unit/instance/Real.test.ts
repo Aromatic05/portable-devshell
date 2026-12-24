@@ -1552,6 +1552,11 @@ function createWorkerInstanceHarness(): {
                     }),
                 };
             }
+            if (command === "start") {
+                commandStatus = "running";
+            } else if (command === "stop") {
+                commandStatus = "stopped";
+            }
             return {
                 exitCode: 0,
                 stderr: "",
