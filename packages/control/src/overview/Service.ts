@@ -42,20 +42,37 @@ const isAttentionSnapshot = (s: InstanceSnapshot) =>
         s.daemonState === "stopped"
     );
 
+const alert = (
+    kind: OperationalOverviewAlert["kind"],
+    severity: OperationalOverviewAlert["severity"],
+    title: string,
+    detail: string,
+    extra?: { id?: string; instance?: OperationalOverviewAlert["instance"] },
+): OperationalOverviewAlert => ({
+    detail,
+    id: extra?.id ?? (extra?.instance ? `${kind}:${extra.instance}` : kind),
+    ...(extra?.instance ? { instance: extra.instance } : {}),
+    kind,
+    severity,
+    title,
+});
+
 const collectionFailure = (
     instance: OperationalOverviewAlert["instance"],
     subject: string,
     error: unknown,
-): OperationalOverviewAlert => ({
-    detail:
+): OperationalOverviewAlert =>
+    alert(
+        "overview.partial",
+        "attention",
+        `Could not read ${subject}`,
         summarize(error instanceof Error ? error.message : String(error)) ??
-        "Unknown collection failure.",
-    id: `overview.partial:${instance ?? "control"}:${subject}`,
-    ...(instance === undefined ? {} : { instance }),
-    kind: "overview.partial",
-    severity: "attention",
-    title: `Could not read ${subject}`,
-});
+            "Unknown collection failure.",
+        {
+            id: `overview.partial:${instance ?? "control"}:${subject}`,
+            ...(instance ? { instance } : {}),
+        },
+    );
 
 export class OperationalOverviewInstanceCollector {
     constructor(readonly options: { activityLimit: number; endpoint: Endpoint }) {}
@@ -63,6 +80,12 @@ export class OperationalOverviewInstanceCollector {
     async collect(descriptor: Instance, now: Date): Promise<OperationalOverviewInstanceCollection> {
         const name = asInstanceName(descriptor.config.name);
         const alerts: OperationalOverviewAlert[] = [];
+        const addAlert = (
+            kind: OperationalOverviewAlert["kind"],
+            sev: OperationalOverviewAlert["severity"],
+            title: string,
+            detail: string,
+        ) => alerts.push(alert(kind, sev, title, detail, { instance: name }));
         const read = async <T>(subject: string, op: () => Promise<T>, fallback: T): Promise<T> => {
             try {
                 return await op();
@@ -71,13 +94,10 @@ export class OperationalOverviewInstanceCollector {
                 return fallback;
             }
         };
-        const processPort = createPortClient(this.options.endpoint, name, "process");
-        const approvalPort = createPortClient(this.options.endpoint, name, "approval");
-        const toolPort = createPortClient(this.options.endpoint, name, "tool");
-
+        const port = (p: string) => createPortClient(this.options.endpoint, name, p);
         const envelope = await read<InstanceProcessEnvelope>(
             "snapshot",
-            () => processPort.request<InstanceProcessEnvelope>("snapshot"),
+            () => port("process").request<InstanceProcessEnvelope>("snapshot"),
             {
                 lastSeq: 0,
                 snapshot: {
@@ -90,35 +110,22 @@ export class OperationalOverviewInstanceCollector {
                 },
             },
         );
-        const snapshot = envelope.snapshot;
+        const { snapshot } = envelope;
+        const snapDetail =
+            summarize(snapshot.lastErrorMessage) ??
+            `${snapshot.status}; ${snapshot.connectionState}; ${snapshot.daemonState}.`;
         if (isCriticalSnapshot(snapshot)) {
-            alerts.push({
-                detail:
-                    summarize(snapshot.lastErrorMessage) ??
-                    `${snapshot.status}; ${snapshot.connectionState}; ${snapshot.daemonState}.`,
-                id: `instance.failed:${name}`,
-                instance: name,
-                kind: "instance.failed",
-                severity: "critical",
-                title: "Instance failed",
-            });
+            addAlert("instance.failed", "critical", "Instance failed", snapDetail);
         } else if (isAttentionSnapshot(snapshot)) {
-            alerts.push({
-                detail:
-                    summarize(snapshot.lastErrorMessage) ??
-                    `${snapshot.status}; ${snapshot.connectionState}; ${snapshot.daemonState}.`,
-                id: `instance.attention:${name}`,
-                instance: name,
-                kind: "instance.attention",
-                severity: "attention",
-                title: "Instance needs attention",
-            });
+            addAlert("instance.attention", "attention", "Instance needs attention", snapDetail);
         }
 
+        const toolPort = port("tool");
+        const untilMs = now.getTime();
         const [pending, records, failure] = await Promise.all([
             read<unknown[]>(
                 "approvals",
-                () => approvalPort.request<unknown[]>("list", { pendingOnly: true }),
+                () => port("approval").request<unknown[]>("list", { pendingOnly: true }),
                 [],
             ),
             read<ToolCallRecord[]>(
@@ -136,32 +143,30 @@ export class OperationalOverviewInstanceCollector {
                 "tool failures",
                 () =>
                     toolPort.request("failureSummary", {
-                        sinceMs: now.getTime() - 24 * 60 * 60 * 1000,
-                        untilMs: now.getTime(),
+                        sinceMs: untilMs - 24 * 60 * 60 * 1000,
+                        untilMs,
                     }),
                 { count: 0 },
             ),
         ]);
 
         if (pending.length > 0) {
-            alerts.push({
-                detail: `${pending.length} approval requests waiting.`,
-                id: `approval.pending:${name}`,
-                instance: name,
-                kind: "approval.pending",
-                severity: "attention",
-                title: "Approval required",
-            });
+            addAlert(
+                "approval.pending",
+                "attention",
+                "Approval required",
+                `${pending.length} approval requests waiting.`,
+            );
         }
         if (failure.count > 0) {
-            alerts.push({
-                detail: `${failure.count} failed or timed-out call${failure.count === 1 ? "" : "s"} in 24h${failure.latest === undefined ? "." : `; latest: ${failure.latest.toolName}.`}`,
-                id: `activity.failed:${name}`,
-                instance: name,
-                kind: "activity.failed",
-                severity: "attention",
-                title: "Recent tool failures",
-            });
+            const latest = failure.latest ? `; latest: ${failure.latest.toolName}.` : ".";
+            const s = failure.count === 1 ? "" : "s";
+            addAlert(
+                "activity.failed",
+                "attention",
+                "Recent tool failures",
+                `${failure.count} failed or timed-out call${s} in 24h${latest}`,
+            );
         }
 
         const activity: OperationalOverviewActivity[] = records
@@ -172,8 +177,8 @@ export class OperationalOverviewInstanceCollector {
                 const errorSummary = summarize(r.error);
                 return {
                     callId: r.callId,
-                    ...(r.completedAt === undefined ? {} : { completedAt: r.completedAt }),
-                    ...(errorSummary === undefined ? {} : { errorSummary }),
+                    ...(r.completedAt ? { completedAt: r.completedAt } : {}),
+                    ...(errorSummary ? { errorSummary } : {}),
                     instance: r.instance,
                     source: r.source,
                     startedAt: r.startedAt,
@@ -192,7 +197,7 @@ export class OperationalOverviewInstanceCollector {
                 pendingApprovals: pending.length,
                 provider: descriptor.config.provider,
                 snapshot,
-                ...(envelope.worker === undefined ? {} : { worker: envelope.worker }),
+                ...(envelope.worker ? { worker: envelope.worker } : {}),
             },
         };
     }
@@ -225,7 +230,7 @@ export class OperationalOverviewService implements OperationalOverviewApi {
             Promise.all(
                 this.#options.instances
                     .list()
-                    .map((descriptor) => this.#options.instanceCollector.collect(descriptor, now)),
+                    .map((d) => this.#options.instanceCollector.collect(d, now)),
             ),
             this.#systemCollector.collect().catch((error: unknown) => ({
                 alerts: [collectionFailure(undefined, "controller resources", error)],
@@ -267,13 +272,13 @@ export class OperationalOverviewService implements OperationalOverviewApi {
                 ),
             },
             counts: {
-                failedCalls24h: collections.reduce((sum, c) => sum + c.failedCalls24h, 0),
+                failedCalls24h: collections.reduce((s, c) => s + c.failedCalls24h, 0),
                 instancesAttention: instances.filter((i) => isAttentionSnapshot(i.snapshot)).length,
                 instancesCritical: instances.filter((i) => isCriticalSnapshot(i.snapshot)).length,
                 instancesReady: instances.filter((i) => i.snapshot.ready).length,
                 instancesTotal: instances.length,
                 pendingApprovals:
-                    instances.reduce((sum, i) => sum + i.pendingApprovals, 0) + oauthResult.count,
+                    instances.reduce((s, i) => s + i.pendingApprovals, 0) + oauthResult.count,
             },
             generatedAt: now.toISOString(),
             health,
@@ -281,32 +286,27 @@ export class OperationalOverviewService implements OperationalOverviewApi {
         };
     }
 
-    async #collectOAuthApprovals(): Promise<{
-        alerts: OperationalOverviewAlert[];
-        count: number;
-    }> {
+    async #collectOAuthApprovals() {
         const approvals = this.#options.oauthApprovals?.();
-        if (approvals === undefined) return { alerts: [], count: 0 };
+        if (approvals === undefined) return { alerts: [] as OperationalOverviewAlert[], count: 0 };
         try {
-            const pending = (await approvals.list()).filter((a) => a.status === "pending");
-            if (pending.length === 0) return { alerts: [], count: 0 };
+            const count = (await approvals.list()).filter((a) => a.status === "pending").length;
+            const detail = `${count} OAuth approval${count === 1 ? "" : "s"} waiting.`;
             return {
-                alerts: [
-                    {
-                        detail: `${pending.length} OAuth approval${pending.length === 1 ? "" : "s"} waiting.`,
-                        id: "approval.oauthPending",
-                        kind: "approval.oauthPending",
-                        severity: "attention",
-                        title: "OAuth approval required",
-                    },
-                ],
-                count: pending.length,
+                alerts: count
+                    ? [
+                          alert(
+                              "approval.oauthPending",
+                              "attention",
+                              "OAuth approval required",
+                              detail,
+                          ),
+                      ]
+                    : [],
+                count,
             };
         } catch (error) {
-            return {
-                alerts: [collectionFailure(undefined, "OAuth approvals", error)],
-                count: 0,
-            };
+            return { alerts: [collectionFailure(undefined, "OAuth approvals", error)], count: 0 };
         }
     }
 }

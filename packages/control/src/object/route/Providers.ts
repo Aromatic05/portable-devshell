@@ -22,6 +22,7 @@ import {
 } from "@portable-devshell/extension/capability";
 import {
     applyDelegatedCreateDefaults,
+    buildDelegatedInstancePolicy,
     resolveEntryInstanceControlPermissions,
     validateDelegatedInstanceCreate,
 } from "../../instance/Public.js";
@@ -65,6 +66,7 @@ interface ControlMethodEntry {
 
 const STR: JsonValue = { type: "string" };
 const BOOL: JsonValue = { type: "boolean" };
+const OPEN_OBJECT_SCHEMA: JsonValue = { additionalProperties: true, type: "object" };
 const objSchema = (
     properties: Record<string, JsonValue>,
     required?: readonly string[],
@@ -150,34 +152,21 @@ export function createControlCodeObjectProvider(options: {
         const cfg = entryName
             ? options.config?.().instances.find((i) => i.name === entryName)
             : undefined;
+        const runtime = entryName ? options.instances.get(entryName) : undefined;
         const controlInstances = entryName
             ? resolveEntryInstanceControlPermissions({
                   configured: cfg,
-                  runtime: cfg === undefined ? options.instances.get(entryName) : undefined,
+                  runtime: cfg ? undefined : runtime,
               })
             : ([] as readonly ControlInstanceAdminOperation[]);
-        const disabledExtensions = [
-            ...(cfg?.extensions
-                ? Object.entries(cfg.extensions)
-                      .filter(([, toggle]) => toggle?.enabled === false)
-                      .map(([id]) => id)
-                : []),
-            ...(entryName
-                ? (options.instances.get(entryName)?.config.disabledExtensions ?? [])
-                : []),
-        ];
-        const oauthScopes =
-            cfg?.mcp.auth.mode === "oauth2" ? cfg.mcp.auth.oauth2.requiredScopes : undefined;
         const policy = {
-            controlInstances,
-            ...(disabledExtensions.length > 0 ? { disabledExtensions } : {}),
+            ...buildDelegatedInstancePolicy({
+                controlInstances,
+                entryConfig: cfg,
+                remoteAcl: targets.entryRemoteAcl(entryName),
+                runtimeDisabledExtensions: runtime?.config.disabledExtensions,
+            }),
             entryName,
-            ...(cfg?.mcp.auth.mode === undefined ? {} : { mcpAuthMode: cfg.mcp.auth.mode }),
-            ...(oauthScopes !== undefined && oauthScopes.length > 0
-                ? { mcpOAuthRequiredScopes: oauthScopes }
-                : {}),
-            remoteAcl: targets.entryRemoteAcl(entryName),
-            ...(cfg?.security.mode === undefined ? {} : { securityMode: cfg.security.mode }),
         };
         if (entryName === undefined) return { allowed: false, policy };
         if (!options.objectCore) return { allowed: controlInstances.includes(op), policy };
@@ -196,19 +185,22 @@ export function createControlCodeObjectProvider(options: {
         method: string,
         input: JsonValue,
     ): Promise<JsonValue | undefined> => {
+        const op = `${path}.${method}`;
         if (!options.objectCore) {
             throw remoteErr(
                 controlErrorCodes.ownerAccessDenied,
-                `${path}.${method} is unavailable without the Control object runtime.`,
-                { operation: `${path}.${method}` },
+                `${op} is unavailable without the Control object runtime.`,
+                { operation: op },
             );
         }
         const principal = buildObjectCorePrincipal(options.objectCore, ctx);
         if (!principal) {
             throw remoteErr(
                 controlErrorCodes.ownerAccessDenied,
-                `${path}.${method} requires a mounted Context.`,
-                { operation: `${path}.${method}` },
+                `${op} requires a mounted Context.`,
+                {
+                    operation: op,
+                },
             );
         }
         return await options.objectCore.dispatcher.invoke(principal, path, method, input, {
@@ -310,6 +302,74 @@ export function createControlCodeObjectProvider(options: {
         visible: (p) => p.audience === "native" || checkDelegatedAdmin(p, op).allowed,
     });
 
+    const listInstances = async (
+        input: Record<string, JsonValue>,
+        ctx: CodeMethodInvocationContext,
+    ) => {
+        const tag = typeof input.tag === "string" ? input.tag.trim() : "";
+        const configured = options.config?.().instances;
+        const raw = (
+            configured ??
+            options.instances
+                .list()
+                .map(({ config: c }) => ({ ...c, enabled: true, mcp: { enabled: c.mcpEnabled } }))
+        )
+            .filter((i) => !tag || i.tags?.includes(tag))
+            .map((i) => ({
+                active: configured ? options.instances.get(i.name) !== undefined : true,
+                ...(i.description === undefined ? {} : { description: i.description }),
+                enabled: i.enabled,
+                mcpEnabled: i.mcp.enabled,
+                name: i.name,
+                provider: i.provider,
+                ...(i.tags?.length ? { tags: [...i.tags] } : {}),
+            }));
+        if (ctx.audience !== "model") return raw as unknown as JsonValue;
+        const entry = ctx.entryInstance ?? ctx.instance;
+        const allowed = entry ? raw.filter((i) => targets.isRemoteAllowed(entry, i.name)) : raw;
+        const toRow = (
+            i: (typeof raw)[number],
+            current: boolean,
+            extra?: Record<string, JsonValue>,
+        ): JsonValue => ({
+            current,
+            ...(i.description === undefined ? {} : { description: i.description }),
+            enabled: i.enabled,
+            provider: i.provider,
+            ...(i.tags?.length ? { tags: i.tags } : {}),
+            ...extra,
+        });
+        const reg = ctx.ctxId !== undefined ? options.contexts?.registry : undefined;
+        if (!reg) {
+            return ctx.autoRemote === true
+                ? allowed.map((i) => toRow(i, i.name === entry, { name: i.name }))
+                : allowed.filter((i) => i.name === entry).map((i) => toRow(i, true));
+        }
+        const out: JsonValue[] = [];
+        for (const item of allowed) {
+            const isEntry = item.name === entry;
+            const ref = isEntry
+                ? await reg.assertInstanceAvailable(ctx.ctxId!, item.name).then(
+                      () => ({ handle: undefined as string | undefined }),
+                      () => undefined,
+                  )
+                : await reg.referenceInstance(ctx.ctxId!, item.name);
+            if (!ref) continue;
+            out.push(
+                toRow(
+                    item,
+                    isEntry,
+                    ctx.autoRemote === true
+                        ? { name: item.name }
+                        : ref.handle
+                          ? { handle: ref.handle }
+                          : undefined,
+                ),
+            );
+        }
+        return out;
+    };
+
     const namespaces: Array<{
         readonly callable?: boolean;
         readonly id: string;
@@ -323,81 +383,7 @@ export function createControlCodeObjectProvider(options: {
             methods: [
                 {
                     audiences: ["native", "model"],
-                    handler: async (input, ctx) => {
-                        const tag = typeof input.tag === "string" ? input.tag.trim() : "";
-                        const configured = options.config?.().instances;
-                        const raw = (
-                            configured ??
-                            options.instances.list().map(({ config: c }) => ({
-                                ...c,
-                                enabled: true,
-                                mcp: { enabled: c.mcpEnabled },
-                            }))
-                        )
-                            .filter((i) => !tag || i.tags?.includes(tag))
-                            .map((i) => ({
-                                active: configured
-                                    ? options.instances.get(i.name) !== undefined
-                                    : true,
-                                ...(i.description === undefined
-                                    ? {}
-                                    : { description: i.description }),
-                                enabled: i.enabled,
-                                mcpEnabled: i.mcp.enabled,
-                                name: i.name,
-                                provider: i.provider,
-                                ...(i.tags?.length ? { tags: [...i.tags] } : {}),
-                            }));
-                        if (ctx.audience !== "model") return raw as unknown as JsonValue;
-                        const entry = ctx.entryInstance ?? ctx.instance;
-                        const allowed = entry
-                            ? raw.filter((i) => targets.isRemoteAllowed(entry, i.name))
-                            : raw;
-                        const toRow = (
-                            i: (typeof raw)[number],
-                            current: boolean,
-                            extra?: Record<string, JsonValue>,
-                        ): JsonValue => ({
-                            current,
-                            ...(i.description === undefined ? {} : { description: i.description }),
-                            enabled: i.enabled,
-                            provider: i.provider,
-                            ...(i.tags?.length ? { tags: i.tags } : {}),
-                            ...extra,
-                        });
-                        const reg =
-                            ctx.ctxId !== undefined ? options.contexts?.registry : undefined;
-                        if (!reg) {
-                            return ctx.autoRemote === true
-                                ? allowed.map((i) => toRow(i, i.name === entry, { name: i.name }))
-                                : allowed
-                                      .filter((i) => i.name === entry)
-                                      .map((i) => toRow(i, true));
-                        }
-                        const out: JsonValue[] = [];
-                        for (const item of allowed) {
-                            const isEntry = item.name === entry;
-                            const ref = isEntry
-                                ? await reg.assertInstanceAvailable(ctx.ctxId!, item.name).then(
-                                      () => ({ handle: undefined as string | undefined }),
-                                      () => undefined,
-                                  )
-                                : await reg.referenceInstance(ctx.ctxId!, item.name);
-                            if (!ref) continue;
-                            out.push(
-                                toRow(
-                                    item,
-                                    isEntry,
-                                    ctx.autoRemote === true
-                                        ? { name: item.name }
-                                        : ref.handle
-                                          ? { handle: ref.handle }
-                                          : undefined,
-                                ),
-                            );
-                        }
-                        return out;
-                    },
+                    handler: listInstances,
                     inputSchema: objSchema({ tag: STR }),
                     name: "list",
                     summary: "List visible DevShell instances (optionally filtered by tag).",
@@ -467,7 +453,7 @@ export function createControlCodeObjectProvider(options: {
                         }
                         return await invokeControl(ctx, "/instances", "create", effectiveInput);
                     },
-                    inputSchema: { additionalProperties: true, type: "object" },
+                    inputSchema: OPEN_OBJECT_SCHEMA,
                     name: "create",
                     summary: "Create a new instance from a validated draft object.",
                     visible: (p) =>
@@ -479,7 +465,6 @@ export function createControlCodeObjectProvider(options: {
             ? [
                   {
                       id: "config",
-                      summary: "Control configuration inspection.",
                       methods: [
                           native(
                               "get",
@@ -488,6 +473,7 @@ export function createControlCodeObjectProvider(options: {
                               EMPTY_SCHEMA,
                           ),
                       ],
+                      summary: "Control configuration inspection.",
                   },
               ]
             : []),
@@ -513,7 +499,6 @@ export function createControlCodeObjectProvider(options: {
                   return [
                       {
                           id: "extension",
-                          summary: "Control extension lifecycle management.",
                           methods: [
                               native(
                                   "list",
@@ -553,6 +538,7 @@ export function createControlCodeObjectProvider(options: {
                                   reloaded: true,
                               }),
                           ],
+                          summary: "Control extension lifecycle management.",
                       },
                   ];
               })()
@@ -561,7 +547,6 @@ export function createControlCodeObjectProvider(options: {
             ? [
                   {
                       id: "context",
-                      summary: "Control Context observation.",
                       methods: [
                           native(
                               "list",
@@ -582,6 +567,7 @@ export function createControlCodeObjectProvider(options: {
                               objSchema({ instance: STR, status: STR }),
                           ),
                       ],
+                      summary: "Control Context observation.",
                   },
               ]
             : []),
@@ -622,7 +608,11 @@ export function createControlCodeObjectProvider(options: {
     };
 
     return {
-        describe: (p) => namespaces.flatMap((ns) => (project(ns, p) ? [project(ns, p)!] : [])),
+        describe: (p) =>
+            namespaces.flatMap((ns) => {
+                const d = project(ns, p);
+                return d ? [d] : [];
+            }),
         describeGlobal: () => namespaces.map((ns) => project(ns)!),
         invoke: async (objectId, methodName, input, ctx) => {
             const ns = namespaces.find((entry) => entry.id === objectId);
@@ -658,10 +648,8 @@ const RESERVED_TOOL_NAMESPACES = new Set(["code", "environ", "mcpapp", "workspac
 export function parseWorkerMethod(name: string) {
     const match = /^([a-z][a-zA-Z0-9]*)_([a-zA-Z][a-zA-Z0-9_]*)$/u.exec(name);
     if (!match || RESERVED_TOOL_NAMESPACES.has(match[1]!)) return undefined;
-    return { namespace: match[1]!, method: match[2]! };
+    return { method: match[2]!, namespace: match[1]! };
 }
-
-const OPEN_OBJECT_SCHEMA: JsonValue = { additionalProperties: true, type: "object" };
 
 function workerNamespaceFromDefId(defId: string): string | undefined {
     if (!defId.startsWith("worker.")) return undefined;
@@ -680,6 +668,22 @@ function summarizeToolDescription(description?: string): {
         description: desc || undefined,
         summary: firstLine.length <= 160 ? firstLine : `${firstLine.slice(0, 157)}...`,
     }) as { readonly description?: string; readonly summary: string };
+}
+
+function groupWorkerTools(entries: Iterable<{ readonly definition: ToolDefinition }>) {
+    const grouped = new Map<string, Array<{ method: string; tool: ToolDefinition }>>();
+    const seen = new Set<string>();
+    for (const { definition } of entries) {
+        const parsed = parseWorkerMethod(definition.name);
+        if (!parsed) continue;
+        const key = `${parsed.namespace}:${parsed.method}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const list = grouped.get(parsed.namespace) ?? [];
+        list.push({ method: parsed.method, tool: definition });
+        grouped.set(parsed.namespace, list);
+    }
+    return grouped;
 }
 
 function buildWorkerCapabilityDefinition(
@@ -812,20 +816,9 @@ export function syncWorkerCapabilities(options: {
         const modelVisible = new Set(
             options.toolRegistry.list(inst.name, {}).map(({ definition }) => definition.name),
         );
-        const grouped = new Map<string, Array<{ method: string; tool: ToolDefinition }>>();
-        const seenTools = new Set<string>();
-        for (const { definition } of options.toolRegistry.list(inst.name, {
-            includeDisabledMcp: true,
-        })) {
-            const parsed = parseWorkerMethod(definition.name);
-            if (!parsed) continue;
-            const key = `${parsed.namespace}:${parsed.method}`;
-            if (seenTools.has(key)) continue;
-            seenTools.add(key);
-            const list = grouped.get(parsed.namespace) ?? [];
-            list.push({ method: parsed.method, tool: definition });
-            grouped.set(parsed.namespace, list);
-        }
+        const grouped = groupWorkerTools(
+            options.toolRegistry.list(inst.name, { includeDisabledMcp: true }),
+        );
         for (const [ns, items] of grouped) {
             const def = buildWorkerCapabilityDefinition(inst.id, ns, items, modelVisible);
             const curDef = options.objectCore.registry.getDefinition(def.id);
@@ -948,8 +941,19 @@ export function buildCapabilityObjectDefinition(
     };
 }
 
-const isCapDef = (def: ObjectDefinition): boolean =>
+const isCapDef = (def: ObjectDefinition) =>
     def.kind === "capability" || (def.kind === "control" && def.extensionId !== undefined);
+
+const permittedHandleMethodsFor = (
+    handleMethods: readonly ObjectMethodDescriptor[] | undefined,
+    audience: CodeAudience,
+    isOwner: boolean,
+) =>
+    handleMethods?.filter(
+        (m) =>
+            (m.audiences ?? ["native", "model"]).includes(audience) &&
+            evaluateCapabilityMethodAccess({ enabled: true, isOwner, method: m }).allowed,
+    );
 
 export function createObjectCoreCapabilityProvider(
     objectCore: ObjectCoreRuntime,
@@ -972,32 +976,34 @@ export function createObjectCoreCapabilityProvider(
             const def = objectCore.registry.getDefinition(defId);
             if (!def || !isCapDef(def)) return;
             const publicId = overrideId ?? workerNamespaceFromDefId(def.id) ?? def.id;
-            if (seen.has(publicId)) return;
-            if (allowedExt && def.extensionId && !allowedExt.includes(def.extensionId)) return;
+            if (
+                seen.has(publicId) ||
+                (allowedExt && def.extensionId && !allowedExt.includes(def.extensionId))
+            )
+                return;
             const visible = objectCore.dispatcher.describeObject(corePrincipal, path);
             if (!visible) return;
             const enabled = !disabled;
-            const methods = visible.methods;
-            const handleMethods =
-                enabled && def.handleMethods
-                    ? def.handleMethods.filter(
-                          (m) =>
-                              (m.audiences ?? ["native", "model"]).includes(principal.audience) &&
-                              evaluateCapabilityMethodAccess({ enabled: true, isOwner, method: m })
-                                  .allowed,
-                      )
-                    : undefined;
+            const handleMethods = enabled
+                ? permittedHandleMethodsFor(def.handleMethods, principal.audience, isOwner)
+                : undefined;
             const callable = enabled ? def.callable : undefined;
-            if (methods.length > 0 || callable === true) {
+            if (visible.methods.length > 0 || callable === true) {
                 seen.add(publicId);
                 out.push(
-                    toCodeDescriptorFromObjectDef(def, methods, handleMethods, callable, publicId),
+                    toCodeDescriptorFromObjectDef(
+                        def,
+                        visible.methods,
+                        handleMethods,
+                        callable,
+                        publicId,
+                    ),
                 );
             }
         };
         if (instanceName) {
-            const instMount = view.instancesByName.get(instanceName);
-            for (const capMount of instMount?.capabilities.values() ?? []) {
+            for (const capMount of view.instancesByName.get(instanceName)?.capabilities.values() ??
+                []) {
                 collect(
                     capMount.path,
                     capMount.capability.definitionId,
@@ -1017,6 +1023,7 @@ export function createObjectCoreCapabilityProvider(
         }
         return out;
     };
+
     const resolveCapabilityTarget = (
         objectId: string,
         operation: string,
@@ -1029,9 +1036,8 @@ export function createObjectCoreCapabilityProvider(
             const cap = inst ? objectCore.registry.getCapability(inst.id, objectId) : undefined;
             if (cap) def = objectCore.registry.getDefinition(cap.definitionId);
         }
-        if (!def || !isCapDef(def)) {
+        if (!def || !isCapDef(def))
             throw new TypeError(`Unknown capability namespace: devshell.${objectId}`);
-        }
         if (
             context.audience === "model" &&
             context.allowedExtensions &&
@@ -1061,39 +1067,26 @@ export function createObjectCoreCapabilityProvider(
                 : `/instances/${targetInstance ?? ""}/${objectId}`;
         return { def, path, principal };
     };
+
     const describeGlobal = (): readonly CodeObjectDescriptor[] => {
         const byId = new Map<string, CodeObjectDescriptor>();
         if (options?.toolRegistry) {
-            const buckets = new Map<string, { desc: CodeObjectDescriptor; seen: Set<string> }>();
-            for (const { definition } of options.toolRegistry.listAll()) {
-                const parsed = parseWorkerMethod(definition.name);
-                if (!parsed) continue;
-                let bucket = buckets.get(parsed.namespace);
-                if (!bucket) {
-                    bucket = {
-                        desc: {
-                            id: parsed.namespace,
-                            methods: [],
-                            scopeLevel: "instance",
-                            summary: `Worker ${parsed.namespace} operations.`,
-                        },
-                        seen: new Set(),
-                    };
-                    buckets.set(parsed.namespace, bucket);
-                }
-                if (bucket.seen.has(parsed.method)) continue;
-                bucket.seen.add(parsed.method);
-                (bucket.desc.methods as CodeMethodDescriptor[]).push({
-                    ...summarizeToolDescription(definition.description),
-                    audiences: ["native", "model"],
-                    inputSchema: (definition.inputSchema ?? OPEN_OBJECT_SCHEMA) as JsonValue,
-                    name: parsed.method,
-                    ...(definition.outputSchema === undefined
-                        ? {}
-                        : { outputSchema: definition.outputSchema as JsonValue }),
+            for (const [ns, items] of groupWorkerTools(options.toolRegistry.listAll())) {
+                byId.set(ns, {
+                    id: ns,
+                    methods: items.map(({ method, tool }) => ({
+                        ...summarizeToolDescription(tool.description),
+                        audiences: ["native", "model"],
+                        inputSchema: (tool.inputSchema ?? OPEN_OBJECT_SCHEMA) as JsonValue,
+                        name: method,
+                        ...(tool.outputSchema === undefined
+                            ? {}
+                            : { outputSchema: tool.outputSchema as JsonValue }),
+                    })),
+                    scopeLevel: "instance",
+                    summary: `Worker ${ns} operations.`,
                 });
             }
-            for (const [id, bucket] of buckets) byId.set(id, bucket.desc);
         }
         for (const def of objectCore.registry.listDefinitions()) {
             if (!isCapDef(def) || (def.methods.length === 0 && def.callable !== true)) continue;
@@ -1111,18 +1104,15 @@ export function createObjectCoreCapabilityProvider(
                 byId.set(publicId, next);
             } else if (workerNs !== undefined) {
                 const seen = new Set(prev.methods.map((m) => m.name));
-                const merged = [...prev.methods];
-                for (const m of next.methods) {
-                    if (!seen.has(m.name)) {
-                        seen.add(m.name);
-                        merged.push(m);
-                    }
-                }
-                byId.set(publicId, { ...prev, methods: merged });
+                byId.set(publicId, {
+                    ...prev,
+                    methods: [...prev.methods, ...next.methods.filter((m) => !seen.has(m.name))],
+                });
             }
         }
         return [...byId.values()];
     };
+
     return {
         describe,
         describeGlobal,
@@ -1158,17 +1148,15 @@ export function createObjectCoreCapabilityProvider(
                 context,
             );
             const handle = objectCore.dispatcher.resolve(principal, path);
-            const isOwner = context.audience === "native" && context.localOwner === true;
-            const handleMethods = def.handleMethods;
-            const permittedHandleMethods = handleMethods?.filter(
-                (m) =>
-                    (m.audiences ?? ["native", "model"]).includes(context.audience) &&
-                    evaluateCapabilityMethodAccess({ enabled: true, isOwner, method: m }).allowed,
+            const permitted = permittedHandleMethodsFor(
+                def.handleMethods,
+                context.audience,
+                context.audience === "native" && context.localOwner === true,
             );
             if (
                 def.callable !== true ||
                 handle.disabledMaintenanceFacet ||
-                (handleMethods !== undefined && (permittedHandleMethods?.length ?? 0) === 0)
+                (def.handleMethods !== undefined && (permitted?.length ?? 0) === 0)
             ) {
                 throw remoteErr(
                     controlErrorCodes.invalidTarget,
@@ -1185,8 +1173,8 @@ export function createObjectCoreCapabilityProvider(
                 targetUuid: handle.uuid,
             });
             const opened = await open(target, context);
-            if (handleMethods === undefined) return opened;
-            const allowedNames = new Set(permittedHandleMethods!.map((m) => m.name));
+            if (def.handleMethods === undefined) return opened;
+            const allowedNames = new Set(permitted!.map((m) => m.name));
             return {
                 close: () => opened.close(),
                 invoke: async (method, input, invCtx) => {
