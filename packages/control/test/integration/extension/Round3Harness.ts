@@ -16,16 +16,9 @@ import { ExtensionHost } from "../../../src/extension/host/index.ts";
 import { ExtensionGeneration } from "../../../src/extension/registration/Generation.ts";
 import { createControlExtensionPointRegistry } from "../../../src/extension/registration/Points.ts";
 import { ExtensionRegistrationSet } from "../../../src/extension/registration/Registration.ts";
+export { deferred } from "../../support/Async.ts";
 
 export const CAPABILITY_POINT = capabilityObjects.id;
-
-export function deferred() {
-    let resolve!: () => void;
-    const promise = new Promise<void>((yes) => {
-        resolve = yes;
-    });
-    return { promise, resolve };
-}
 
 export function capabilityDescriptor(
     id: string,

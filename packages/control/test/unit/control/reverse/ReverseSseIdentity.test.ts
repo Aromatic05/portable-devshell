@@ -4,14 +4,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
 
-import { ReverseConnections, type Instance } from "@portable-devshell/core";
-import {
-    ChannelBase,
-    Endpoint,
-    Rpc,
-    asInstanceName,
-    type Channel,
-} from "@portable-devshell/shared";
+import { ReverseConnections } from "@portable-devshell/core";
+import { Endpoint, Rpc, type Channel } from "@portable-devshell/shared";
 
 import { createTestObjectRegistry } from "../../../support/ObjectRegistry.ts";
 
@@ -19,14 +13,7 @@ import { ReverseCredentials } from "../../../../src/instance/reverse/Credentials
 import type { ReverseCredentialStore } from "../../../../src/instance/reverse/credential/Store.ts";
 import type { ReverseHttpHost } from "../../../../src/server/reverse/Api.ts";
 import { ReverseIngress } from "../../../../src/server/reverse/Ingress.ts";
-
-function barrier<T = void>() {
-    let resolve!: (value: T) => void;
-    const promise = new Promise<T>((done) => {
-        resolve = done;
-    });
-    return { promise, resolve };
-}
+import { CallbackChannel, barrier, createMockReverseInstance } from "./ReverseUnitHarness.ts";
 
 class Response extends EventEmitter {
     headersSent = false;
@@ -51,55 +38,33 @@ class Response extends EventEmitter {
     }
 }
 
-class WorkerChannel extends ChannelBase {
-    constructor(readonly send: (data: Uint8Array) => Promise<void>) {
-        super();
-    }
-    receive(data: Uint8Array) {
-        this.emitData(data);
-    }
-    async write(data: Uint8Array) {
-        await this.send(data);
-    }
-    close() {
-        this.finish();
-    }
-}
-
 function fixture(t: TestContext) {
     let attached!: Channel;
     const controller = new Endpoint({
         host: "identity-control",
         connectChannel: async () => attached,
     });
-    const instance = {
-        config: { name: asInstanceName("identity-worker"), provider: "reverse" },
-        lifecycle: { acquireLease: () => ({ instance, release() {} }) },
-        provision: {
-            reverseConnection: {
-                async attach(channel: Channel, input: { signal: AbortSignal }) {
-                    attached = channel;
-                    await controller.reconnect({
-                        preserveExisting: true,
-                        signal: input.signal,
-                        verify: async (connect) => {
-                            const rpc = new Rpc(connect("identity-worker", "core"));
-                            try {
-                                assert.deepEqual(
-                                    await rpc.request("worker.ping", undefined, input.signal),
-                                    { pong: true },
-                                );
-                                await rpc.request("worker.handshake", undefined, input.signal);
-                            } finally {
-                                rpc.close();
-                            }
-                        },
-                    });
+    const { lookup: instances } = createMockReverseInstance(
+        "identity-worker",
+        async (channel, _generation, signal) => {
+            attached = channel;
+            await controller.reconnect({
+                preserveExisting: true,
+                signal,
+                verify: async (connect) => {
+                    const rpc = new Rpc(connect("identity-worker", "core"));
+                    try {
+                        assert.deepEqual(await rpc.request("worker.ping", undefined, signal), {
+                            pong: true,
+                        });
+                        await rpc.request("worker.handshake", undefined, signal);
+                    } finally {
+                        rpc.close();
+                    }
                 },
-            },
+            });
         },
-    } as unknown as Instance;
-    const instances = { get: () => instance };
+    );
     const connections = new ReverseConnections({ instances });
     // Only credential persistence and HTTP I/O are substituted. Authentication,
     // Ingress, ReverseConnections, SSE, FrameProtocol, Endpoint and RPC are real.
@@ -140,7 +105,7 @@ function fixture(t: TestContext) {
     const workers: Array<{
         endpoint: Endpoint;
         core: Rpc;
-        channel: WorkerChannel;
+        channel: CallbackChannel;
         accepted: Promise<unknown>;
         activation: Promise<void>;
     }> = [];
@@ -191,7 +156,7 @@ function fixture(t: TestContext) {
                 return { ok: true };
             },
         });
-        const channel = new WorkerChannel(async (bytes) => {
+        const channel = new CallbackChannel(async (bytes) => {
             const frame = { seq: ++sequence, frame: Buffer.from(bytes).toString("base64") };
             frames.push(frame);
             const reply = await post(token, [frame]);
@@ -206,7 +171,7 @@ function fixture(t: TestContext) {
         response.on("write", (value: string) => {
             const data = /^data: (.+)$/mu.exec(value);
             assert.ok(data);
-            channel.receive(Buffer.from(data[1]!, "base64"));
+            channel.emit(Buffer.from(data[1]!, "base64"));
         });
         response.on("close", () => channel.close());
         const activation = Promise.resolve(

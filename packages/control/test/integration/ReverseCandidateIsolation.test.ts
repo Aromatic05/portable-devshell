@@ -17,9 +17,11 @@ import { ReverseIngress } from "../../src/server/reverse/Ingress.ts";
 import type { ReverseHttpHost } from "../../src/server/reverse/Api.ts";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
 import {
-    barrier,
+    CommitBarrierStore,
+    pausedHandshake,
     ping,
     until,
+    withIsolatedHomeEnv,
     workerSession,
     type WorkerOptions,
 } from "./ReverseNetworkRound6Fixture.ts";
@@ -82,37 +84,9 @@ class Socket extends EventEmitter {
     }
 }
 
-class CommitBarrierStore extends ReverseCredentialStore {
-    blockedToken?: string;
-    readonly entered = barrier();
-    readonly release = barrier();
-    override async withAuthenticatedToken(
-        instance: string,
-        token: string,
-        operation: (replacement: boolean) => Promise<void>,
-    ) {
-        return await super.withAuthenticatedToken(instance, token, async (replacement) => {
-            await operation(replacement);
-            if (token === this.blockedToken) {
-                this.entered.resolve();
-                await this.release.promise;
-            }
-        });
-    }
-}
-
 async function fixture(t: TestContext) {
     const home = await createTestTempDirectory("reverse-candidate-isolation");
-    const environment = {
-        HOME: home,
-        USERPROFILE: home,
-        PORTABLE_DEVSHELL_HOME: `${home}/.devshell`,
-        XDG_RUNTIME_DIR: home,
-    };
-    const previous = Object.fromEntries(
-        Object.keys(environment).map((key) => [key, process.env[key]]),
-    );
-    Object.assign(process.env, environment);
+    withIsolatedHomeEnv(t, home);
     const instance = Instance.create(
         normalizeConfigInstanceDraft({ enabled: true, name: "r6-alpha", provider: "reverse" }),
     );
@@ -139,28 +113,18 @@ async function fixture(t: TestContext) {
     t.mock.method(
         WebSocketServer.prototype,
         "handleUpgrade",
-        (
-            _request: unknown,
-            socket: Socket,
-            _head: unknown,
-            callback: (socket: WebSocket) => void,
-        ) => {
-            callback(socket as unknown as WebSocket);
-        },
+        (_req: unknown, socket: Socket, _head: unknown, cb: (socket: WebSocket) => void) =>
+            cb(socket as unknown as WebSocket),
     );
     const workers: ReturnType<typeof workerSession>[] = [];
     t.after(async () => {
         store.release.resolve();
         connections.stop();
-        for (const worker of workers) worker.socket.terminate();
-        await Promise.all(workers.map((worker) => worker.closed));
-        await Promise.all(workers.map((worker) => worker.serving));
+        for (const w of workers) w.socket.terminate();
+        await Promise.all(workers.map((w) => w.closed));
+        await Promise.all(workers.map((w) => w.serving));
         ingress.stop();
         await instance.close();
-        for (const key of Object.keys(environment)) {
-            if (previous[key] === undefined) delete process.env[key];
-            else process.env[key] = previous[key];
-        }
     });
     const enroll = async () =>
         (await store.consumeDeviceCode((await store.createDeviceCode("r6-alpha")).deviceCode))
@@ -191,7 +155,8 @@ async function fixture(t: TestContext) {
             },
         };
     };
-    return { database, instance, store, enroll, connect };
+    const reopenedStore = () => new ReverseCredentialStore(createTestObjectRegistry(t, database));
+    return { database, instance, store, enroll, connect, reopenedStore };
 }
 
 const options = { timeout: 15_000 };
@@ -210,13 +175,7 @@ test(
         assert.equal(failed.acks.includes("DSR2:ready"), false);
         assert.equal(f.instance.supervision.snapshot().reverse?.generation, 1);
         assert.deepEqual(await ping(f.instance), { pong: true });
-        assert.equal(
-            await new ReverseCredentialStore(createTestObjectRegistry(t, f.database)).authenticate(
-                "r6-alpha",
-                token,
-            ),
-            true,
-        );
+        assert.equal(await f.reopenedStore().authenticate("r6-alpha", token), true);
         const retry = await f.connect(token, 2);
         await retry.ready;
         await first.closed;
@@ -235,34 +194,27 @@ for (const sameSession of [false, true]) {
             const first = await f.connect(token, 15, { session, fragment: true, duplicate: true });
             await first.ready;
             const replacement = await f.enroll();
-            const entered = barrier();
-            const release = barrier();
-            t.after(release.resolve);
+            const gate = pausedHandshake(t, true);
             const failed = await f.connect(replacement, 1, {
                 session: sameSession ? session : randomBytes(16),
                 fragment: true,
                 duplicate: true,
-                handshake: async () => {
-                    entered.resolve();
-                    await release.promise;
-                },
-                failHandshake: true,
+                ...gate.options,
             });
-            await entered.promise;
-            for (let index = 0; index < 3; index++)
-                assert.deepEqual(await ping(f.instance), { pong: true });
+            await gate.entered.promise;
+            for (let i = 0; i < 3; i++) assert.deepEqual(await ping(f.instance), { pong: true });
             await until(
                 () =>
                     first.acks.filter((ack) => ack !== "DSR2:ready").length ===
                     first.frames.length * 2,
             );
             await first.replay(0);
-            release.resolve();
+            gate.release.resolve();
             await failed.closed;
             assert.deepEqual(failed.methods, ["worker.ping", "worker.handshake"]);
             assert.equal(failed.acks.includes("DSR2:ready"), false);
             assert.deepEqual(await ping(f.instance), { pong: true });
-            const reopened = new ReverseCredentialStore(createTestObjectRegistry(t, f.database));
+            const reopened = f.reopenedStore();
             assert.equal(await reopened.authenticate("r6-alpha", token), true);
             assert.equal(await reopened.authenticate("r6-alpha", replacement), true);
             const retry = await f.connect(replacement, 1, { session });
@@ -284,37 +236,21 @@ test(
         const token = await f.enroll();
         const first = await f.connect(token, 1);
         await first.ready;
-        const entered = barrier();
-        const release = barrier();
-        const nextEntered = barrier();
-        const nextRelease = barrier();
-        t.after(() => {
-            release.resolve();
-            nextRelease.resolve();
-        });
-        const slow = await f.connect(token, 2, {
-            handshake: async () => {
-                entered.resolve();
-                await release.promise;
-            },
-        });
-        await entered.promise;
-        const next = await f.connect(token, 3, {
-            handshake: async () => {
-                nextEntered.resolve();
-                await nextRelease.promise;
-            },
-        });
+        const slowGate = pausedHandshake(t);
+        const nextGate = pausedHandshake(t);
+        const slow = await f.connect(token, 2, slowGate.options);
+        await slowGate.entered.promise;
+        const next = await f.connect(token, 3, nextGate.options);
         assert.deepEqual(next.methods, []);
         assert.deepEqual(await ping(f.instance), { pong: true });
         slow.socket.close();
         await slow.closed;
-        await nextEntered.promise;
+        await nextGate.entered.promise;
         assert.deepEqual(await ping(f.instance), { pong: true });
-        nextRelease.resolve();
+        nextGate.release.resolve();
         await next.ready;
         await first.closed;
-        release.resolve();
+        slowGate.release.resolve();
         assert.equal(slow.acks.includes("DSR2:ready"), false);
         assert.equal(f.instance.supervision.snapshot().reverse?.generation, 3);
         assert.deepEqual(await ping(f.instance), { pong: true });
@@ -329,23 +265,16 @@ test(
         const token = await f.enroll();
         const first = await f.connect(token, 3);
         await first.ready;
-        const entered = barrier();
-        const release = barrier();
-        t.after(release.resolve);
-        const candidate = await f.connect(token, 4, {
-            handshake: async () => {
-                entered.resolve();
-                await release.promise;
-            },
-        });
-        await entered.promise;
+        const gate = pausedHandshake(t);
+        const candidate = await f.connect(token, 4, gate.options);
+        await gate.entered.promise;
         candidate.inject(candidate.frames.length + 2);
         await candidate.closed;
         assert.equal(candidate.acks.includes("DSR2:ready"), false);
         await first.replay(0);
         assert.deepEqual(await ping(f.instance), { pong: true });
         assert.equal(f.instance.supervision.snapshot().reverse?.generation, 3);
-        release.resolve();
+        gate.release.resolve();
         const retry = await f.connect(token, 4, { fragment: true, duplicate: true });
         await retry.ready;
         await first.closed;
@@ -374,7 +303,7 @@ test(
         assert.deepEqual(next.methods.slice(0, 2), ["worker.ping", "worker.handshake"]);
         assert.equal(f.instance.supervision.snapshot().reverse?.generation, 1);
         assert.equal(next.acks.includes("DSR2:ready"), false);
-        const reopened = new ReverseCredentialStore(createTestObjectRegistry(t, f.database));
+        const reopened = f.reopenedStore();
         assert.equal(await reopened.authenticate("r6-alpha", token), true);
         assert.equal(await reopened.authenticate("r6-alpha", replacement), true);
         const queued = await f.connect(token, 21);
@@ -398,16 +327,9 @@ test(
         const token = await f.enroll();
         const first = await f.connect(token, 1);
         await first.ready;
-        const entered = barrier();
-        const release = barrier();
-        t.after(release.resolve);
-        const candidate = await f.connect(token, 2, {
-            handshake: async () => {
-                entered.resolve();
-                await release.promise;
-            },
-        });
-        await entered.promise;
+        const gate = pausedHandshake(t);
+        const candidate = await f.connect(token, 2, gate.options);
+        await gate.entered.promise;
         const foreign = Buffer.from(candidate.frames[0]!);
         randomBytes(16).copy(foreign, 4);
         await until(() => candidate.acks.length === candidate.frames.length);
@@ -417,7 +339,7 @@ test(
         assert.equal(candidate.acks.length, count);
         assert.equal(candidate.acks.includes("DSR2:ready"), false);
         assert.deepEqual(await ping(f.instance), { pong: true });
-        release.resolve();
+        gate.release.resolve();
         const retry = await f.connect(token, 2);
         await retry.ready;
         await first.closed;
@@ -454,27 +376,20 @@ test(
         const first = await f.connect(token, 10);
         await first.ready;
         const replacement = await f.enroll();
-        const entered = barrier();
-        const release = barrier();
-        t.after(release.resolve);
+        const gate = pausedHandshake(t);
         const started = performance.now();
-        const slow = await f.connect(replacement, 1, {
-            handshake: async () => {
-                entered.resolve();
-                await release.promise;
-            },
-        });
-        await entered.promise;
+        const slow = await f.connect(replacement, 1, gate.options);
+        await gate.entered.promise;
         assert.deepEqual(await ping(f.instance), { pong: true });
         await slow.closed;
         assert.ok(performance.now() - started >= 19_000, "exercise the actual admission timeout");
         assert.equal(slow.acks.includes("DSR2:ready"), false);
         assert.equal(f.instance.supervision.snapshot().reverse?.generation, 10);
         assert.deepEqual(await ping(f.instance), { pong: true });
-        const reopened = new ReverseCredentialStore(createTestObjectRegistry(t, f.database));
+        const reopened = f.reopenedStore();
         assert.equal(await reopened.authenticate("r6-alpha", token), true);
         assert.equal(await reopened.authenticate("r6-alpha", replacement), true);
-        release.resolve();
+        gate.release.resolve();
         const retry = await f.connect(replacement, 1);
         await retry.ready;
         await first.closed;
@@ -495,17 +410,9 @@ test(
         await until(
             () => first.acks.filter((ack) => ack !== "DSR2:ready").length === first.frames.length,
         );
-        const entered = barrier();
-        const release = barrier();
-        t.after(release.resolve);
-        const candidate = await f.connect(token, 2, {
-            handshake: async () => {
-                entered.resolve();
-                await release.promise;
-            },
-            failHandshake: true,
-        });
-        await entered.promise;
+        const gate = pausedHandshake(t, true);
+        const candidate = await f.connect(token, 2, gate.options);
+        await gate.entered.promise;
         first.dropNextAck();
         const ackCount = first.acks.length;
         assert.deepEqual(await ping(f.instance), { pong: true });
@@ -516,7 +423,7 @@ test(
             first.acks.at(-1),
             `DSR2:${first.frames[latest]!.subarray(4, 20).toString("hex")}:${latest + 1}`,
         );
-        release.resolve();
+        gate.release.resolve();
         await candidate.closed;
         assert.deepEqual(await ping(f.instance), { pong: true });
         assert.deepEqual(first.methods, [
@@ -539,23 +446,15 @@ test(
         const session = randomBytes(16);
         const first = await f.connect(token, 1, { session });
         await first.ready;
-        const entered = barrier();
-        const release = barrier();
-        t.after(release.resolve);
-        const winner = await f.connect(token, 2, {
-            session,
-            handshake: async () => {
-                entered.resolve();
-                await release.promise;
-            },
-        });
-        await entered.promise;
+        const gate = pausedHandshake(t);
+        const winner = await f.connect(token, 2, { session, ...gate.options });
+        await gate.entered.promise;
         const equal = await f.connect(token, 2, { session });
         const newest = await f.connect(token, 3, { session });
         assert.deepEqual(equal.methods, []);
         assert.deepEqual(newest.methods, []);
         assert.deepEqual(await ping(f.instance), { pong: true });
-        release.resolve();
+        gate.release.resolve();
         await winner.ready;
         await equal.closed;
         await newest.ready;

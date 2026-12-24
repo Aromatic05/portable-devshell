@@ -1,807 +1,49 @@
 import assert from "node:assert/strict";
 import { rm, writeFile } from "node:fs/promises";
-import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
 import { HttpHost } from "@portable-devshell/mcp/testing";
 import { TestMcpHost } from "../../../../../mcp/test/ContextRuntime.ts";
 import {
-    CONTROL_PROTOCOL_RANGE,
-    CONTROL_PROTOCOL_VERSION,
     CONTROL_REMOTE_RPC_PATH,
-    Endpoint,
-    Rpc,
     controlWebBasePath,
     type Channel,
-    type ControlHostDefinition,
     type JsonValue,
 } from "@portable-devshell/shared";
 import WebSocket from "ws";
 
 import { ControlTransportServer } from "../../../../src/server/transport/endpoint/Server.ts";
-import { negotiateControlProtocol } from "../../../../src/server/Protocol.ts";
 import { ControlWebSessionService } from "../../../../src/server/web/auth/Session.ts";
 import { ControlWebSocketAccessService } from "../../../../src/server/web/auth/Access.ts";
 import { ControlWebSocketListener } from "../../../../src/server/web/Socket.ts";
+import { waitUntil } from "../../../support/Async.ts";
 import { NodeWebSocketChannel } from "../../../support/WebSocket.ts";
 import { cleanupInOrder } from "../../../../../../test/TestCleanup.ts";
 import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
+import {
+    createControlServerRouteHosts,
+    createStubMcpWorker,
+    createTestRpcClient,
+    httpOrigin,
+    loginSessionCookie,
+    negotiatePeer,
+    startWebSocketServer,
+} from "./WebHarness.ts";
 
 const WEB_TOKEN = "portable-devshell-web-token-value";
+const OAUTH_CFG = { requiredScopes: ["control"], resourceName: "control" };
 
-test("web session cookie authenticates the shared control RPC over WebSocket", async (t) => {
-    const http = new HttpHost({
-        auth: { enabled: true, provider: "token", token: WEB_TOKEN },
-        listenHost: "127.0.0.1",
-        listenPort: 0,
-    });
-    const sessions = new ControlWebSessionService();
-    const provider = new ControlWebSocketListener({ http, sessions });
-    const closedConnections: string[] = [];
-    const channels = new ControlTransportServer({
-        listeners: [provider],
-        onConnectionDetached: (connectionId) => closedConnections.push(connectionId),
-        routes: {
-            hosts: createRouteHosts,
-            onChange: () => () => undefined,
-        },
-    });
-
-    await channels.start();
-    await http.start();
-    t.after(async () => {
-        await cleanupInOrder(
-            () => channels.close(),
-            () => http.stop(),
-        );
-    });
-
-    const origin = httpOrigin(http);
-    const unauthorized = await openRejected(`${origin.replace("http", "ws")}/web/rpc`, {
-        protocol: "devshell-control-rpc.v1",
-    });
-    assert.match(unauthorized, /401/iu);
-
-    const login = await fetch(`${origin}/web/session`, {
-        headers: { authorization: `Bearer ${WEB_TOKEN}` },
-        method: "POST",
-    });
-    assert.equal(login.status, 200);
-    const cookie = login.headers.get("set-cookie");
-    assert.notEqual(cookie, null);
-    const browserCredentialOnNativePath = await openRejected(
-        `${origin.replace("http", "ws")}${CONTROL_REMOTE_RPC_PATH}`,
-        {
-            cookie: cookie!.split(";", 1)[0]!,
-            protocol: "devshell-control-rpc.v1",
-        },
-    );
-    assert.match(browserCredentialOnNativePath, /404/iu);
-    const crossOrigin = await openRejected(`${origin.replace("http", "ws")}/web/rpc`, {
-        cookie: cookie!.split(";", 1)[0]!,
-        origin: "https://attacker.example",
-        protocol: "devshell-control-rpc.v1",
-    });
-    assert.match(crossOrigin, /403/iu);
-
-    const connection = createClient(
-        async () =>
-            await NodeWebSocketChannel.connect(
-                `${origin.replace("http", "ws")}/web/rpc`,
-                cookie!.split(";", 1)[0]!,
-            ),
-    );
-    t.after(() => connection.close());
-    await negotiate(connection, "web");
-
-    assert.deepEqual(await connection.request<JsonValue>("@control", "server", "ping"), {
-        pong: true,
-    });
-
-    const forgedNative = createClient(
-        async () =>
-            await NodeWebSocketChannel.connect(
-                `${origin.replace("http", "ws")}/web/rpc`,
-                cookie!.split(";", 1)[0]!,
-            ),
-    );
-    t.after(() => forgedNative.close());
-    await assert.rejects(
-        negotiate(forgedNative, "cli"),
-        (error: unknown) => (error as { code?: string }).code === "control.clientIdentityInvalid",
-    );
-    forgedNative.close();
-    await waitUntil(() => closedConnections.length === 1);
-    closedConnections.length = 0;
-
-    const session = await fetch(`${origin}/web/session`, {
-        headers: { cookie: cookie!.split(";", 1)[0]! },
-    });
-    assert.equal(session.status, 200);
-
-    const logout = await fetch(`${origin}/web/session`, {
-        headers: { cookie: cookie!.split(";", 1)[0]! },
-        method: "DELETE",
-    });
-    assert.equal(logout.status, 204);
-
-    await waitUntil(() => closedConnections.length === 1);
-    await assert.rejects(connection.request("@control", "server", "ping"), /closed|revoked/iu);
-    const rejectedAfterLogout = await openRejected(`${origin.replace("http", "ws")}/web/rpc`, {
-        cookie: cookie!.split(";", 1)[0]!,
-        protocol: "devshell-control-rpc.v1",
-    });
-    assert.match(rejectedAfterLogout, /401/iu);
-});
-
-test("Web none auth stays independent when its shared MCP listener requires OAuth2", async (t) => {
-    const storage = await createTestTempDirectory("web-mcp-oauth");
-    const host = new TestMcpHost({
-        instances: [
-            {
-                auth: {
-                    enabled: true,
-                    oauth2: { requiredScopes: ["mcp"], resourceName: "demo" },
-                    provider: "oauth2",
-                },
-                name: "demo",
-                worker: createMcpWorker(),
-            },
-        ],
-        listenHost: "127.0.0.1",
-        listenPort: 0,
-        publicBaseUrl: "https://mcp.example.test",
-        storageDir: storage,
-    });
-    const sessions = new ControlWebSessionService();
-    const channels = new ControlTransportServer({
-        listeners: [
-            new ControlWebSocketListener({
-                http: host.server as unknown as HttpHost,
-                sessions,
-            }),
-        ],
-        routes: {
-            hosts: createRouteHosts,
-            onChange: () => () => undefined,
-        },
-    });
-    await channels.start();
-    await host.start();
-    t.after(async () => {
-        await cleanupInOrder(
-            () => channels.close(),
-            () => host.stop(),
-            () => rm(storage, { force: true, recursive: true }),
-        );
-    });
-
-    const origin = httpOrigin(host.server);
-    await assert.rejects(
-        NodeWebSocketChannel.connectWithToken(
-            `${origin.replace("http", "ws")}${CONTROL_REMOTE_RPC_PATH}`,
-            "anonymous-native-is-not-enabled",
-        ),
-        /failed|rejected|Unauthorized|Unexpected server response/iu,
-    );
-    const mcp = await fetch(`${origin}/demo/mcp`, { method: "POST" });
-    assert.equal(mcp.status, 401);
-    const session = await fetch(`${origin}/web/session`, { method: "POST" });
-    assert.equal(session.status, 200);
-    const cookie = session.headers.get("set-cookie")?.split(";", 1)[0];
-    assert.notEqual(cookie, undefined);
-    const webSocket = await NodeWebSocketChannel.connect(
-        `${origin.replace("http", "ws")}/web/rpc`,
-        cookie!,
-    );
-    t.after(() => webSocket.close());
-    const connection = createClient(async () => webSocket);
-    await negotiate(connection, "web");
-    assert.deepEqual(await connection.request<JsonValue>("@control", "server", "ping"), {
-        pong: true,
-    });
-});
-
-test("web token auth exchanges the configured web bearer token for a session cookie", async (t) => {
-    const webToken = "a".repeat(48);
-    const http = new HttpHost({
-        auth: { enabled: false, provider: "none" },
-        listenHost: "127.0.0.1",
-        listenPort: 0,
-    });
-    const sessions = new ControlWebSessionService({
-        auth: { mode: "token", token: webToken },
-    });
-    const channels = new ControlTransportServer({
-        listeners: [new ControlWebSocketListener({ http, sessions })],
-        routes: {
-            hosts: createRouteHosts,
-            onChange: () => () => undefined,
-        },
-    });
-    await channels.start();
-    await http.start();
-    t.after(async () => {
-        await cleanupInOrder(
-            () => channels.close(),
-            () => http.stop(),
-        );
-    });
-
-    const origin = httpOrigin(http);
-    assert.equal((await fetch(`${origin}/web/session`, { method: "POST" })).status, 401);
-    assert.equal(
-        (
-            await fetch(`${origin}/web/session`, {
-                headers: { authorization: "Bearer wrong-token" },
-                method: "POST",
-            })
-        ).status,
-        401,
-    );
-
-    const login = await fetch(`${origin}/web/session`, {
-        headers: { authorization: `Bearer ${webToken}` },
-        method: "POST",
-    });
-    assert.equal(login.status, 200);
-    const cookie = login.headers.get("set-cookie")?.split(";", 1)[0];
-    assert.notEqual(cookie, undefined);
-    assert.match(login.headers.get("set-cookie")!, /HttpOnly/iu);
-
-    assert.equal(
-        (await fetch(`${origin}/web/session`, { headers: { cookie: cookie! } })).status,
-        200,
-    );
-    const webSocket = await NodeWebSocketChannel.connect(
-        `${origin.replace("http", "ws")}/web/rpc`,
-        cookie!,
-    );
-    t.after(() => webSocket.close());
-    const connection = createClient(async () => webSocket);
-    await negotiate(connection, "web");
-    assert.deepEqual(await connection.request<JsonValue>("@control", "server", "ping"), {
-        pong: true,
-    });
-});
-
-test("web token auth never accepts an MCP namespace bearer token", async (t) => {
-    const mcpToken = "m".repeat(48);
-    const webToken = "w".repeat(48);
-    const http = new HttpHost({
-        auth: { enabled: true, provider: "token", token: mcpToken },
-        listenHost: "127.0.0.1",
-        listenPort: 0,
-    });
-    const sessions = new ControlWebSessionService({
-        auth: { mode: "token", token: webToken },
-    });
-    const channels = new ControlTransportServer({
-        listeners: [new ControlWebSocketListener({ http, sessions })],
-        routes: {
-            hosts: createRouteHosts,
-            onChange: () => () => undefined,
-        },
-    });
-    await channels.start();
-    await http.start();
-    t.after(async () => {
-        await cleanupInOrder(
-            () => channels.close(),
-            () => http.stop(),
-        );
-    });
-
-    const origin = httpOrigin(http);
-    const withMcpToken = await fetch(`${origin}/web/session`, {
-        headers: { authorization: `Bearer ${mcpToken}` },
-        method: "POST",
-    });
-    assert.equal(withMcpToken.status, 401);
-
-    const withWebToken = await fetch(`${origin}/web/session`, {
-        headers: { authorization: `Bearer ${webToken}` },
-        method: "POST",
-    });
-    assert.equal(withWebToken.status, 200);
-});
-
-test("web routes and cookies follow the public base URL path prefix", async (t) => {
-    const basePath = controlWebBasePath("https://controller.example/devshell");
-    const assetDirectory = await createTestTempDirectory("web-prefix");
-    await writeFile(
-        join(assetDirectory, "index.html"),
-        '<script src="./assets/app.js"></script>',
-        "utf8",
-    );
-    t.after(async () => await rm(assetDirectory, { force: true, recursive: true }));
-    const http = new HttpHost({
-        auth: { enabled: false, provider: "none" },
-        listenHost: "127.0.0.1",
-        listenPort: 0,
-        publicBaseUrl: "https://controller.example/devshell",
-    });
-    const sessions = new ControlWebSessionService({ basePath });
-    const channels = new ControlTransportServer({
-        listeners: [
-            new ControlWebSocketListener({
-                assetDirectory,
-                basePath,
-                http,
-                sessions,
-            }),
-        ],
-        routes: {
-            hosts: createRouteHosts,
-            onChange: () => () => undefined,
-        },
-    });
-    await channels.start();
-    await http.start();
-    t.after(async () => {
-        await cleanupInOrder(
-            () => channels.close(),
-            () => http.stop(),
-        );
-    });
-
-    const origin = httpOrigin(http);
-    const index = await fetch(`${origin}${basePath}/`);
-    assert.equal(index.status, 200);
-    assert.equal(await index.text(), '<script src="./assets/app.js"></script>');
-    assert.equal((await fetch(`${origin}/web/session`, { method: "POST" })).status, 404);
-    const login = await fetch(`${origin}${basePath}/session`, {
-        method: "POST",
-    });
-    assert.equal(login.status, 200);
-    const setCookie = login.headers.get("set-cookie");
-    assert.notEqual(setCookie, null);
-    assert.match(setCookie!, /Path=\/devshell\/web(?:;|$)/u);
-    const cookie = setCookie!.split(";", 1)[0]!;
-
-    const rejectedLegacyPath = await openRejected(`${origin.replace("http", "ws")}/web/rpc`, {
-        cookie,
-        protocol: "devshell-control-rpc.v1",
-    });
-    assert.match(rejectedLegacyPath, /404/iu);
-
-    const connection = createClient(
-        async () =>
-            await NodeWebSocketChannel.connect(
-                `${origin.replace("http", "ws")}${basePath}/rpc`,
-                cookie,
-            ),
-    );
-    t.after(() => connection.close());
-    await negotiate(connection, "web");
-    assert.deepEqual(await connection.request<JsonValue>("@control", "server", "ping"), {
-        pong: true,
-    });
-});
-
-test("web session expiry closes its active channel", async (t) => {
-    const http = new HttpHost({
-        auth: { enabled: false, provider: "none" },
-        listenHost: "127.0.0.1",
-        listenPort: 0,
-    });
-    const channels = new ControlTransportServer({
-        listeners: [
-            new ControlWebSocketListener({
-                http,
-                sessions: new ControlWebSessionService({ sessionTtlMs: 30 }),
-            }),
-        ],
-        routes: {
-            hosts: createRouteHosts,
-            onChange: () => () => undefined,
-        },
-    });
-    await channels.start();
-    await http.start();
-    t.after(async () => {
-        await cleanupInOrder(
-            () => channels.close(),
-            () => http.stop(),
-        );
-    });
-
-    const origin = httpOrigin(http);
-    const login = await fetch(`${origin}/web/session`, { method: "POST" });
-    const cookie = login.headers.get("set-cookie")?.split(";", 1)[0];
-    assert.equal(login.status, 200);
-    assert.notEqual(cookie, undefined);
-    const channel = await NodeWebSocketChannel.connect(
-        `${origin.replace("http", "ws")}/web/rpc`,
-        cookie!,
-    );
-    t.after(() => channel.close());
-
-    await waitUntil(() => channel.closed);
-    const expiredSession = await fetch(`${origin}/web/session`, {
-        headers: { cookie: cookie! },
-    });
-    assert.equal(expiredSession.status, 200);
-    assert.deepEqual(await expiredSession.json(), {
-        auth: "none",
-        authenticated: false,
-    });
-});
-
-test("web RPC requires the canonical subprotocol", async (t) => {
-    const http = new HttpHost({
-        auth: { enabled: false, provider: "none" },
-        listenHost: "127.0.0.1",
-        listenPort: 0,
-    });
-    const channels = new ControlTransportServer({
-        listeners: [
-            new ControlWebSocketListener({
-                http,
-                sessions: new ControlWebSessionService(),
-            }),
-        ],
-        routes: {
-            hosts: createRouteHosts,
-            onChange: () => () => undefined,
-        },
-    });
-    await channels.start();
-    await http.start();
-    t.after(async () => {
-        await cleanupInOrder(
-            () => channels.close(),
-            () => http.stop(),
-        );
-    });
-
-    const origin = httpOrigin(http);
-    const login = await fetch(`${origin}/web/session`, { method: "POST" });
-    const cookie = login.headers.get("set-cookie")?.split(";", 1)[0];
-    assert.equal(login.status, 200);
-    assert.notEqual(cookie, undefined);
-
-    const rejected = await openRejected(`${origin.replace("http", "ws")}/web/rpc`, {
-        cookie,
-        origin,
-        protocol: "wrong-protocol",
-    });
-    assert.match(rejected, /426|400/iu);
-});
-
-test("web session capacity evicts the oldest browser session and closes its channel", async (t) => {
-    const http = new HttpHost({
-        auth: { enabled: false, provider: "none" },
-        listenHost: "127.0.0.1",
-        listenPort: 0,
-    });
-    const channels = new ControlTransportServer({
-        listeners: [
-            new ControlWebSocketListener({
-                http,
-                sessions: new ControlWebSessionService({
-                    maxSessions: 1,
-                    tokenFactory: (() => {
-                        let next = 0;
-                        return () => `session-${++next}`;
-                    })(),
-                }),
-            }),
-        ],
-        routes: {
-            hosts: createRouteHosts,
-            onChange: () => () => undefined,
-        },
-    });
-    await channels.start();
-    await http.start();
-    t.after(async () => {
-        await cleanupInOrder(
-            () => channels.close(),
-            () => http.stop(),
-        );
-    });
-
-    const origin = httpOrigin(http);
-    const first = await fetch(`${origin}/web/session`, { method: "POST" });
-    const firstCookie = first.headers.get("set-cookie")?.split(";", 1)[0];
-    assert.equal(first.status, 200);
-    assert.notEqual(firstCookie, undefined);
-    const firstChannel = await NodeWebSocketChannel.connect(
-        `${origin.replace("http", "ws")}/web/rpc`,
-        firstCookie!,
-    );
-    t.after(() => firstChannel.close());
-
-    const second = await fetch(`${origin}/web/session`, { method: "POST" });
-    const secondCookie = second.headers.get("set-cookie")?.split(";", 1)[0];
-    assert.equal(second.status, 200);
-    assert.notEqual(secondCookie, undefined);
-    await waitUntil(() => firstChannel.closed);
-
-    const evictedSession = await fetch(`${origin}/web/session`, {
-        headers: { cookie: firstCookie! },
-    });
-    assert.equal(evictedSession.status, 200);
-    assert.deepEqual(await evictedSession.json(), {
-        auth: "none",
-        authenticated: false,
-    });
-    assert.equal(
-        (
-            await fetch(`${origin}/web/session`, {
-                headers: { cookie: secondCookie! },
-            })
-        ).status,
-        200,
-    );
-});
-
-test("native TUI and CLI bearer clients use the shared remote Control WebSocket route", async (t) => {
-    const remoteToken = "r".repeat(48);
-    const http = new HttpHost({
-        auth: { enabled: false, provider: "none" },
-        listenHost: "127.0.0.1",
-        listenPort: 0,
-    });
-    const sessions = new ControlWebSessionService({
-        auth: { mode: "token", token: remoteToken },
-    });
-    const channels = new ControlTransportServer({
-        listeners: [
-            new ControlWebSocketListener({
-                access: new ControlWebSocketAccessService({ sessions }),
-                http,
-                sessions,
-            }),
-        ],
-        routes: {
-            hosts: createRouteHosts,
-            onChange: () => () => undefined,
-        },
-    });
-    await channels.start();
-    await http.start();
-    t.after(async () => {
-        await cleanupInOrder(
-            () => channels.close(),
-            () => http.stop(),
-        );
-    });
-
-    const origin = httpOrigin(http);
-    const url = `${origin.replace("http", "ws")}${CONTROL_REMOTE_RPC_PATH}`;
-    await assert.rejects(
-        NodeWebSocketChannel.connectWithToken(url, "wrong-token"),
-        /failed|rejected|Unauthorized|Unexpected server response/iu,
-    );
-    await assert.rejects(
-        NodeWebSocketChannel.connectWithToken(
-            `${origin.replace("http", "ws")}/web/rpc`,
-            remoteToken,
-        ),
-        /failed|rejected|Unauthorized|Unexpected server response/iu,
-    );
-
-    for (const peer of ["tui", "cli"] as const) {
-        const connection = createClient(
-            async () => await NodeWebSocketChannel.connectWithToken(url, remoteToken),
-        );
-        t.after(() => connection.close());
-        await negotiate(connection, peer);
-        assert.deepEqual(await connection.request<JsonValue>("@control", "server", "ping"), {
-            pong: true,
-        });
-    }
-    const forgedWeb = createClient(
-        async () => await NodeWebSocketChannel.connectWithToken(url, remoteToken),
-    );
-    t.after(() => forgedWeb.close());
-    await assert.rejects(
-        negotiate(forgedWeb, "web"),
-        (error: unknown) => (error as { code?: string }).code === "control.clientIdentityInvalid",
-    );
-});
-
-test("native OAuth bearer expiry closes an active Control WebSocket", async (t) => {
-    const http = new HttpHost({
-        auth: { enabled: false, provider: "none" },
-        listenHost: "127.0.0.1",
-        listenPort: 0,
-    });
-    const sessions = new ControlWebSessionService({
-        auth: {
-            mode: "oauth2",
-            oauth2: { requiredScopes: ["control"], resourceName: "control" },
-        },
-    });
-    const access = new ControlWebSocketAccessService({
-        sessions,
-        verifyBearer: async () => ({
-            clientId: "expiry-client",
-            expiresAt: Date.now() / 1_000 + 0.05,
-            grantId: "expiry-grant",
-            scopes: ["control"],
-        }),
-    });
-    const channels = new ControlTransportServer({
-        listeners: [new ControlWebSocketListener({ access, http, sessions })],
-        routes: {
-            hosts: createRouteHosts,
-            onChange: () => () => undefined,
-        },
-    });
-    await channels.start();
-    await http.start();
-    t.after(async () => {
-        await cleanupInOrder(
-            () => channels.close(),
-            () => http.stop(),
-        );
-    });
-
-    const channel = await NodeWebSocketChannel.connectWithToken(
-        `${httpOrigin(http).replace("http", "ws")}${CONTROL_REMOTE_RPC_PATH}`,
-        "expiring-oauth-token",
-    );
-    t.after(() => channel.close());
-
-    await waitUntil(() => channel.closed);
-});
-
-test("native OAuth grant revocation closes its active Control WebSocket", async (t) => {
-    const http = new HttpHost({
-        auth: { enabled: false, provider: "none" },
-        listenHost: "127.0.0.1",
-        listenPort: 0,
-    });
-    const sessions = new ControlWebSessionService({
-        auth: {
-            mode: "oauth2",
-            oauth2: { requiredScopes: ["control"], resourceName: "control" },
-        },
-    });
-    let revoke: ((input: { grantId: string }) => void) | undefined;
-    const access = new ControlWebSocketAccessService({
-        sessions,
-        onBearerRevoked: (listener) => {
-            revoke = listener;
-            return () => {
-                revoke = undefined;
-            };
-        },
-        verifyBearer: async () => ({
-            clientId: "revocation-client",
-            expiresAt: Date.now() / 1_000 + 60,
-            grantId: "revocation-grant",
-            scopes: ["control"],
-        }),
-    });
-    const channels = new ControlTransportServer({
-        listeners: [new ControlWebSocketListener({ access, http, sessions })],
-        routes: {
-            hosts: createRouteHosts,
-            onChange: () => () => undefined,
-        },
-    });
-    await channels.start();
-    await http.start();
-    t.after(async () => {
-        await cleanupInOrder(
-            () => channels.close(),
-            () => http.stop(),
-        );
-    });
-
-    const channel = await NodeWebSocketChannel.connectWithToken(
-        `${httpOrigin(http).replace("http", "ws")}${CONTROL_REMOTE_RPC_PATH}`,
-        "revocable-oauth-token",
-    );
-    t.after(() => channel.close());
-    assert.equal(channel.closed, false);
-
-    revoke?.({ grantId: "revocation-grant" });
-    await waitUntil(() => channel.closed);
-});
-
-function createRouteHosts(): readonly ControlHostDefinition[] {
-    return [
-        {
-            host: "@control",
-            ports: [
-                {
-                    name: "server",
-                    operations: [
-                        {
-                            name: "hello",
-                            handle: (request, context) =>
-                                negotiateControlProtocol(
-                                    request.payload,
-                                    context.peer,
-                                ) as unknown as JsonValue,
-                        },
-                        { name: "ping", handle: () => ({ pong: true }) },
-                    ],
-                },
-            ],
-        },
-    ];
-}
-
-interface TestClient {
-    close(): void;
-    request<T = JsonValue>(
-        host: string,
-        port: string,
-        method: string,
-        payload?: JsonValue,
-    ): Promise<T>;
-}
-
-function createClient(connectChannel: (signal?: AbortSignal) => Promise<Channel>): TestClient {
-    const endpoint = new Endpoint({ connectChannel });
-    const rpcs = new Map<string, Rpc>();
-    return {
-        close() {
-            for (const rpc of rpcs.values()) rpc.close();
-            endpoint.close();
-        },
-        async request<T = JsonValue>(
-            host: string,
-            port: string,
-            method: string,
-            payload?: JsonValue,
-        ) {
-            const key = `${host}\u0000${port}`;
-            let rpc = rpcs.get(key);
-            if (rpc === undefined) {
-                rpc = new Rpc(await endpoint.connect(host, port));
-                rpcs.set(key, rpc);
-            }
-            return (await rpc.request(method, payload)) as T;
-        },
-    };
-}
-
-async function negotiate(connection: TestClient, clientKind: "cli" | "tui" | "web"): Promise<void> {
-    await connection.request("@control", "server", "hello", {
-        clientKind,
-        protocolRange: CONTROL_PROTOCOL_RANGE,
-    });
-}
-
-function httpOrigin(server: { address: AddressInfo | string | null | undefined }): string {
-    const address = server.address;
-    if (address === null || address === undefined || typeof address === "string") {
-        throw new Error("HTTP server did not expose a TCP address.");
-    }
-    return `http://127.0.0.1:${address.port}`;
-}
-
-function createMcpWorker() {
-    return {
-        async appendMcpSessionClosed() {},
-        async appendMcpSessionOpened() {},
-        async appendMcpToolCalled() {},
-        async callTool() {
-            return { exitCode: 0, stderr: "", stdout: "" };
-        },
-        listTools() {
-            return [];
-        },
-        snapshot() {
-            return { ready: true };
-        },
-    } as never;
-}
-
-async function waitUntil(predicate: () => boolean): Promise<void> {
-    const deadline = Date.now() + 2_000;
-    while (!predicate()) {
-        if (Date.now() >= deadline) throw new Error("Timed out waiting for condition.");
-        await new Promise((resolve) => setTimeout(resolve, 10));
-    }
+async function connectAndPing(
+    t: TestContext,
+    connect: () => Promise<Channel>,
+    peer: "cli" | "tui" | "web" = "web",
+) {
+    const client = createTestRpcClient(connect);
+    t.after(() => client.close());
+    await negotiatePeer(client, peer);
+    assert.deepEqual(await client.request<JsonValue>("@control", "server", "ping"), { pong: true });
+    return client;
 }
 
 async function openRejected(
@@ -826,3 +68,335 @@ async function openRejected(
         });
     });
 }
+
+test("web session cookie authenticates the shared control RPC over WebSocket", async (t) => {
+    const closedConnections: string[] = [];
+    const { origin, wsOrigin } = await startWebSocketServer(t, {
+        http: { auth: { enabled: true, provider: "token", token: WEB_TOKEN } },
+        onConnectionDetached: (id) => closedConnections.push(id),
+    });
+
+    assert.match(
+        await openRejected(`${wsOrigin}/web/rpc`, { protocol: "devshell-control-rpc.v1" }),
+        /401/iu,
+    );
+    const { cookie } = await loginSessionCookie(`${origin}/web/session`, {
+        authorization: `Bearer ${WEB_TOKEN}`,
+    });
+    assert.match(
+        await openRejected(`${wsOrigin}${CONTROL_REMOTE_RPC_PATH}`, {
+            cookie,
+            protocol: "devshell-control-rpc.v1",
+        }),
+        /404/iu,
+    );
+    assert.match(
+        await openRejected(`${wsOrigin}/web/rpc`, {
+            cookie,
+            origin: "https://attacker.example",
+            protocol: "devshell-control-rpc.v1",
+        }),
+        /403/iu,
+    );
+
+    const connection = await connectAndPing(t, () =>
+        NodeWebSocketChannel.connect(`${wsOrigin}/web/rpc`, cookie),
+    );
+    const forgedNative = createTestRpcClient(() =>
+        NodeWebSocketChannel.connect(`${wsOrigin}/web/rpc`, cookie),
+    );
+    t.after(() => forgedNative.close());
+    await assert.rejects(
+        negotiatePeer(forgedNative, "cli"),
+        (error: unknown) => (error as { code?: string }).code === "control.clientIdentityInvalid",
+    );
+    forgedNative.close();
+    await waitUntil(() => closedConnections.length === 1);
+    closedConnections.length = 0;
+
+    assert.equal((await fetch(`${origin}/web/session`, { headers: { cookie } })).status, 200);
+    assert.equal(
+        (await fetch(`${origin}/web/session`, { headers: { cookie }, method: "DELETE" })).status,
+        204,
+    );
+    await waitUntil(() => closedConnections.length === 1);
+    await assert.rejects(connection.request("@control", "server", "ping"), /closed|revoked/iu);
+    assert.match(
+        await openRejected(`${wsOrigin}/web/rpc`, { cookie, protocol: "devshell-control-rpc.v1" }),
+        /401/iu,
+    );
+});
+
+test("Web none auth stays independent when its shared MCP listener requires OAuth2", async (t) => {
+    const storage = await createTestTempDirectory("web-mcp-oauth");
+    const host = new TestMcpHost({
+        instances: [
+            {
+                auth: {
+                    enabled: true,
+                    oauth2: { requiredScopes: ["mcp"], resourceName: "demo" },
+                    provider: "oauth2",
+                },
+                name: "demo",
+                worker: createStubMcpWorker(),
+            },
+        ],
+        listenHost: "127.0.0.1",
+        listenPort: 0,
+        publicBaseUrl: "https://mcp.example.test",
+        storageDir: storage,
+    });
+    const channels = new ControlTransportServer({
+        listeners: [
+            new ControlWebSocketListener({
+                http: host.server as unknown as HttpHost,
+                sessions: new ControlWebSessionService(),
+            }),
+        ],
+        routes: { hosts: createControlServerRouteHosts, onChange: () => () => undefined },
+    });
+    await channels.start();
+    await host.start();
+    t.after(() =>
+        cleanupInOrder(
+            () => channels.close(),
+            () => host.stop(),
+            () => rm(storage, { force: true, recursive: true }),
+        ),
+    );
+
+    const origin = httpOrigin(host.server);
+    const wsOrigin = origin.replace("http", "ws");
+    await assert.rejects(
+        NodeWebSocketChannel.connectWithToken(
+            `${wsOrigin}${CONTROL_REMOTE_RPC_PATH}`,
+            "anonymous-native-is-not-enabled",
+        ),
+        /failed|rejected|Unauthorized|Unexpected server response/iu,
+    );
+    assert.equal((await fetch(`${origin}/demo/mcp`, { method: "POST" })).status, 401);
+    const { cookie } = await loginSessionCookie(`${origin}/web/session`);
+    await connectAndPing(t, () => NodeWebSocketChannel.connect(`${wsOrigin}/web/rpc`, cookie));
+});
+
+test("web token auth exchanges the configured web bearer token for a session cookie", async (t) => {
+    const webToken = "a".repeat(48);
+    const { origin, wsOrigin } = await startWebSocketServer(t, {
+        sessions: new ControlWebSessionService({ auth: { mode: "token", token: webToken } }),
+    });
+
+    assert.equal((await fetch(`${origin}/web/session`, { method: "POST" })).status, 401);
+    assert.equal(
+        (
+            await fetch(`${origin}/web/session`, {
+                headers: { authorization: "Bearer wrong-token" },
+                method: "POST",
+            })
+        ).status,
+        401,
+    );
+
+    const { cookie, setCookie } = await loginSessionCookie(`${origin}/web/session`, {
+        authorization: `Bearer ${webToken}`,
+    });
+    assert.match(setCookie, /HttpOnly/iu);
+    assert.equal((await fetch(`${origin}/web/session`, { headers: { cookie } })).status, 200);
+    await connectAndPing(t, () => NodeWebSocketChannel.connect(`${wsOrigin}/web/rpc`, cookie));
+});
+
+test("web token auth never accepts an MCP namespace bearer token", async (t) => {
+    const mcpToken = "m".repeat(48);
+    const webToken = "w".repeat(48);
+    const { origin } = await startWebSocketServer(t, {
+        http: { auth: { enabled: true, provider: "token", token: mcpToken } },
+        sessions: new ControlWebSessionService({ auth: { mode: "token", token: webToken } }),
+    });
+
+    assert.equal(
+        (
+            await fetch(`${origin}/web/session`, {
+                headers: { authorization: `Bearer ${mcpToken}` },
+                method: "POST",
+            })
+        ).status,
+        401,
+    );
+    assert.equal(
+        (
+            await fetch(`${origin}/web/session`, {
+                headers: { authorization: `Bearer ${webToken}` },
+                method: "POST",
+            })
+        ).status,
+        200,
+    );
+});
+
+test("web routes and cookies follow the public base URL path prefix", async (t) => {
+    const basePath = controlWebBasePath("https://controller.example/devshell");
+    const assetDirectory = await createTestTempDirectory("web-prefix");
+    await writeFile(
+        join(assetDirectory, "index.html"),
+        '<script src="./assets/app.js"></script>',
+        "utf8",
+    );
+    t.after(() => rm(assetDirectory, { force: true, recursive: true }));
+    const { origin, wsOrigin } = await startWebSocketServer(t, {
+        assetDirectory,
+        basePath,
+        http: { publicBaseUrl: "https://controller.example/devshell" },
+        sessions: new ControlWebSessionService({ basePath }),
+    });
+
+    const index = await fetch(`${origin}${basePath}/`);
+    assert.deepEqual(
+        [index.status, await index.text()],
+        [200, '<script src="./assets/app.js"></script>'],
+    );
+    assert.equal((await fetch(`${origin}/web/session`, { method: "POST" })).status, 404);
+    const { cookie, setCookie } = await loginSessionCookie(`${origin}${basePath}/session`);
+    assert.match(setCookie, /Path=\/devshell\/web(?:;|$)/u);
+    assert.match(
+        await openRejected(`${wsOrigin}/web/rpc`, { cookie, protocol: "devshell-control-rpc.v1" }),
+        /404/iu,
+    );
+    await connectAndPing(t, () =>
+        NodeWebSocketChannel.connect(`${wsOrigin}${basePath}/rpc`, cookie),
+    );
+});
+
+test("web session expiry closes its active channel", async (t) => {
+    const { origin, wsOrigin } = await startWebSocketServer(t, {
+        sessions: new ControlWebSessionService({ sessionTtlMs: 30 }),
+    });
+    const { cookie } = await loginSessionCookie(`${origin}/web/session`);
+    const channel = await NodeWebSocketChannel.connect(`${wsOrigin}/web/rpc`, cookie);
+    t.after(() => channel.close());
+
+    await waitUntil(() => channel.closed);
+    const expired = await fetch(`${origin}/web/session`, { headers: { cookie } });
+    assert.equal(expired.status, 200);
+    assert.deepEqual(await expired.json(), { auth: "none", authenticated: false });
+});
+
+test("web RPC requires the canonical subprotocol", async (t) => {
+    const { origin, wsOrigin } = await startWebSocketServer(t);
+    const { cookie } = await loginSessionCookie(`${origin}/web/session`);
+    assert.match(
+        await openRejected(`${wsOrigin}/web/rpc`, { cookie, origin, protocol: "wrong-protocol" }),
+        /426|400/iu,
+    );
+});
+
+test("web session capacity evicts the oldest browser session and closes its channel", async (t) => {
+    let next = 0;
+    const { origin, wsOrigin } = await startWebSocketServer(t, {
+        sessions: new ControlWebSessionService({
+            maxSessions: 1,
+            tokenFactory: () => `session-${++next}`,
+        }),
+    });
+    const { cookie: firstCookie } = await loginSessionCookie(`${origin}/web/session`);
+    const firstChannel = await NodeWebSocketChannel.connect(`${wsOrigin}/web/rpc`, firstCookie);
+    t.after(() => firstChannel.close());
+
+    const { cookie: secondCookie } = await loginSessionCookie(`${origin}/web/session`);
+    await waitUntil(() => firstChannel.closed);
+
+    const evicted = await fetch(`${origin}/web/session`, { headers: { cookie: firstCookie } });
+    assert.equal(evicted.status, 200);
+    assert.deepEqual(await evicted.json(), { auth: "none", authenticated: false });
+    assert.equal(
+        (await fetch(`${origin}/web/session`, { headers: { cookie: secondCookie } })).status,
+        200,
+    );
+});
+
+test("native TUI and CLI bearer clients use the shared remote Control WebSocket route", async (t) => {
+    const remoteToken = "r".repeat(48);
+    const { wsOrigin } = await startWebSocketServer(t, {
+        access: (sessions) => new ControlWebSocketAccessService({ sessions }),
+        sessions: new ControlWebSessionService({ auth: { mode: "token", token: remoteToken } }),
+    });
+
+    const url = `${wsOrigin}${CONTROL_REMOTE_RPC_PATH}`;
+    await assert.rejects(
+        NodeWebSocketChannel.connectWithToken(url, "wrong-token"),
+        /failed|rejected|Unauthorized|Unexpected server response/iu,
+    );
+    await assert.rejects(
+        NodeWebSocketChannel.connectWithToken(`${wsOrigin}/web/rpc`, remoteToken),
+        /failed|rejected|Unauthorized|Unexpected server response/iu,
+    );
+
+    for (const peer of ["tui", "cli"] as const) {
+        await connectAndPing(
+            t,
+            () => NodeWebSocketChannel.connectWithToken(url, remoteToken),
+            peer,
+        );
+    }
+    const forgedWeb = createTestRpcClient(() =>
+        NodeWebSocketChannel.connectWithToken(url, remoteToken),
+    );
+    t.after(() => forgedWeb.close());
+    await assert.rejects(
+        negotiatePeer(forgedWeb, "web"),
+        (error: unknown) => (error as { code?: string }).code === "control.clientIdentityInvalid",
+    );
+});
+
+test("native OAuth bearer expiry closes an active Control WebSocket", async (t) => {
+    const { wsOrigin } = await startWebSocketServer(t, {
+        access: (sessions) =>
+            new ControlWebSocketAccessService({
+                sessions,
+                verifyBearer: async () => ({
+                    clientId: "expiry-client",
+                    expiresAt: Date.now() / 1_000 + 0.05,
+                    grantId: "expiry-grant",
+                    scopes: ["control"],
+                }),
+            }),
+        sessions: new ControlWebSessionService({ auth: { mode: "oauth2", oauth2: OAUTH_CFG } }),
+    });
+
+    const channel = await NodeWebSocketChannel.connectWithToken(
+        `${wsOrigin}${CONTROL_REMOTE_RPC_PATH}`,
+        "expiring-oauth-token",
+    );
+    t.after(() => channel.close());
+    await waitUntil(() => channel.closed);
+});
+
+test("native OAuth grant revocation closes its active Control WebSocket", async (t) => {
+    let revoke: ((input: { grantId: string }) => void) | undefined;
+    const { wsOrigin } = await startWebSocketServer(t, {
+        access: (sessions) =>
+            new ControlWebSocketAccessService({
+                onBearerRevoked: (listener) => {
+                    revoke = listener;
+                    return () => {
+                        revoke = undefined;
+                    };
+                },
+                sessions,
+                verifyBearer: async () => ({
+                    clientId: "revocation-client",
+                    expiresAt: Date.now() / 1_000 + 60,
+                    grantId: "revocation-grant",
+                    scopes: ["control"],
+                }),
+            }),
+        sessions: new ControlWebSessionService({ auth: { mode: "oauth2", oauth2: OAUTH_CFG } }),
+    });
+
+    const channel = await NodeWebSocketChannel.connectWithToken(
+        `${wsOrigin}${CONTROL_REMOTE_RPC_PATH}`,
+        "revocable-oauth-token",
+    );
+    t.after(() => channel.close());
+    assert.equal(channel.closed, false);
+    revoke?.({ grantId: "revocation-grant" });
+    await waitUntil(() => channel.closed);
+});

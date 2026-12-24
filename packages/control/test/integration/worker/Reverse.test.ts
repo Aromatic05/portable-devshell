@@ -7,22 +7,21 @@ import {
     type ChildProcessWithoutNullStreams,
 } from "node:child_process";
 import { once } from "node:events";
+import { createReadStream, readFileSync } from "node:fs";
 import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { readFileSync } from "node:fs";
-import { createReadStream } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { promisify } from "node:util";
 
 import {
     CONTROL_PROTOCOL_RANGE,
+    ControlPathHome,
     Endpoint,
     LocalChannel,
     Rpc,
     Stream,
     asInstanceName,
-    type ControlConfig,
     type ControlStreamMessage,
     type JsonValue,
     type MessageStream,
@@ -31,45 +30,121 @@ import {
 import { Control } from "../../../src/Control.ts";
 import { ControlFactory } from "../../../src/Factory.ts";
 import type { InstanceRegistry } from "../../../src/instance/Registry.ts";
-import { ControlPathHome } from "@portable-devshell/shared";
-import { ObjectRegistry } from "../../../src/object/Public.ts";
 import { ReverseCredentialStore } from "../../../src/instance/reverse/credential/Store.ts";
+import { ObjectRegistry } from "../../../src/object/Public.ts";
 import {
     encodeGlobalConfig,
     encodeInstanceConfig,
 } from "../../unit/control/config/persistence/Support.ts";
-import {
-    installUniqueWindowsTestIdentity,
-    realWorkerTestOptions,
-    resolveTestWorkerBinary,
-    readRelativeMarkerCommand,
-    terminalInputGatedPrintCommand,
-    terminalExpectedSize,
-    terminalPrintCommand,
-    terminalSizeProbeCommand,
-} from "../../../../../test/TestPlatformSupport.ts";
 import { cleanupInOrder } from "../../../../../test/TestCleanup.ts";
-import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 import {
     startLoopbackHttpProxy,
     type LoopbackHttpProxy,
 } from "../../../../../test/TestHttpSupport.ts";
+import {
+    installUniqueWindowsTestIdentity,
+    readRelativeMarkerCommand,
+    realWorkerTestOptions,
+    resolveTestWorkerBinary,
+    terminalExpectedSize,
+    terminalInputGatedPrintCommand,
+    terminalPrintCommand,
+    terminalSizeProbeCommand,
+} from "../../../../../test/TestPlatformSupport.ts";
+import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 
 const workerBinary = resolveTestWorkerBinary();
 const execFileAsync = promisify(execFile);
 
 class CapturingRuntimeFactory extends ControlFactory {
     registry?: InstanceRegistry;
-
     override async create(options: Parameters<ControlFactory["create"]>[0]) {
         this.registry = options.instances.registry;
         return await super.create(options);
     }
 }
 
+function makeWorkerEnv(home: string, runtime: string): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        HOME: home,
+        PORTABLE_DEVSHELL_HOME: join(home, ".devshell"),
+        USERPROFILE: home,
+        XDG_RUNTIME_DIR: runtime,
+    };
+    delete env.DEVSHELL_WORKER_INTERNAL_INSTANCE;
+    delete env.DEVSHELL_WORKER_INTERNAL_SECURITY_MODE;
+    delete env.DEVSHELL_WORKER_INTERNAL_WORKSPACE;
+    return env;
+}
+
+async function seedControlConfig(home: string, instanceName: string, publicBaseUrl: string) {
+    const paths = new ControlPathHome(home);
+    await mkdir(paths.controlHomeDir, { recursive: true });
+    await mkdir(paths.instancesDir, { recursive: true });
+    await writeFile(
+        paths.configFile,
+        encodeGlobalConfig({
+            control: { logLevel: "info" },
+            mcp: { enabled: true, listenHost: "127.0.0.1", listenPort: 0, publicBaseUrl },
+        }),
+        "utf8",
+    );
+    await writeFile(
+        paths.instanceConfigFile(instanceName),
+        encodeInstanceConfig({
+            enabled: true,
+            logs: { eventBufferSize: 50 },
+            mcp: { enabled: true },
+            name: instanceName,
+            provider: "reverse",
+        }),
+        "utf8",
+    );
+    return paths;
+}
+
+async function preEnrollWorker(
+    t: TestContext,
+    controlHome: string,
+    workerHomeRoot: string,
+    instanceName: string,
+    controllerUrl: string,
+    proxyUrl?: string,
+) {
+    const objectRegistry = new ObjectRegistry(
+        join(new ControlPathHome(controlHome).controlHomeDir, "control.sqlite3"),
+    );
+    t.after(() => objectRegistry.dispose());
+    const store = new ReverseCredentialStore(objectRegistry);
+    const code = await store.createDeviceCode(instanceName);
+    const credential = await store.consumeDeviceCode(code.deviceCode);
+    objectRegistry.dispose();
+    const workerHome = join(workerHomeRoot, ".devshell", instanceName);
+    for (const dir of ["state", "logs", "artifacts"])
+        await mkdir(join(workerHome, dir), { recursive: true });
+    await writeFile(
+        join(workerHome, "config.toml"),
+        [
+            "version = 1",
+            `instance = ${JSON.stringify(instanceName)}`,
+            `createdAt = ${Math.floor(Date.now() / 1000)}`,
+            "",
+            "[reverse]",
+            `controllerUrl = ${JSON.stringify(controllerUrl)}`,
+            `deviceToken = ${JSON.stringify(credential.deviceToken)}`,
+            "generation = 0",
+            ...(proxyUrl ? [`proxyUrl = ${JSON.stringify(proxyUrl)}`] : []),
+            "",
+        ].join("\n"),
+        { encoding: "utf8", mode: 0o600 },
+    );
+    return workerHome;
+}
+
 async function readServiceStream(stream: MessageStream): Promise<Buffer> {
     const chunks: Buffer[] = [];
-    while (true) {
+    for (;;) {
         const chunk = await stream.read();
         if (chunk === undefined) return Buffer.concat(chunks);
         chunks.push(Buffer.from(chunk));
@@ -82,19 +157,12 @@ test(
     async (t) => {
         const home = await createTestTempDirectory("reverse-enroll-pending");
         const runtime = await createTestTempDirectory("reverse-enroll-runtime");
-        const environment: NodeJS.ProcessEnv = {
-            ...process.env,
-            HOME: home,
-            PORTABLE_DEVSHELL_HOME: join(home, ".devshell"),
-            USERPROFILE: home,
-            XDG_RUNTIME_DIR: runtime,
-        };
-        delete environment.DEVSHELL_WORKER_INTERNAL_INSTANCE;
-        const gateway = createHttpServer((request, response) => {
-            if (request.method === "POST" && request.url === "/reverse/v1/enroll") {
-                request.resume();
-                response.writeHead(200, { "Content-Type": "application/json" });
-                response.end(
+        const environment = makeWorkerEnv(home, runtime);
+        const gateway = createHttpServer((req, res) => {
+            if (req.method === "POST" && req.url === "/reverse/v1/enroll") {
+                req.resume();
+                res.writeHead(200, { "Content-Type": "application/json" });
+                res.end(
                     JSON.stringify({
                         controllerUrl: `http://127.0.0.1:${(gateway.address() as { port: number }).port}`,
                         deviceToken: "test-device-token",
@@ -103,14 +171,14 @@ test(
                 );
                 return;
             }
-            response.writeHead(503);
-            response.end("reverse transport unavailable");
+            res.writeHead(503);
+            res.end("reverse transport unavailable");
         });
         gateway.listen(0, "127.0.0.1");
         await once(gateway, "listening");
         t.after(async () => {
             runWorkerCommand(["stop", "--instance", "reverse-pending"], environment, home, true);
-            await new Promise<void>((resolve) => gateway.close(() => resolve()));
+            await new Promise<void>((r) => gateway.close(() => r()));
             await Promise.all([
                 rm(home, { force: true, recursive: true }),
                 rm(runtime, { force: true, recursive: true }),
@@ -128,16 +196,15 @@ test(
             connected: boolean;
             retrying: boolean;
         };
-        assert.equal(result.ok, false);
-        assert.equal(result.started, true);
-        assert.equal(result.connected, false);
-        assert.equal(result.retrying, true);
+        assert.deepEqual(
+            [result.ok, result.started, result.connected, result.retrying],
+            [false, true, false, true],
+        );
         assert.match(enrolled.stderr, /Reverse is reconnecting/u);
         const status = JSON.parse(
             runWorkerCommand(["status", "--instance", "reverse-pending"], environment, home).stdout,
         ) as { running: boolean; reverse?: { state: string } };
-        assert.equal(status.running, true);
-        assert.equal(status.reverse?.state, "reconnecting");
+        assert.deepEqual([status.running, status.reverse?.state], [true, "reconnecting"]);
     },
 );
 
@@ -153,47 +220,27 @@ test(
         const artifactSourceName = "reverse-artifact-source.bin";
         const artifactTargetName = "reverse-artifact-copy.bin";
         const artifactSource = Buffer.alloc(700 * 1024);
-        for (let index = 0; index < artifactSource.length; index += 1) {
-            artifactSource[index] = index % 251;
-        }
+        for (let i = 0; i < artifactSource.length; i += 1) artifactSource[i] = i % 251;
         await writeFile(join(workspace, workspaceMarkerName), workspaceMarker, "utf8");
         await writeFile(join(workspace, artifactSourceName), artifactSource);
         const proxy = await startLoopbackHttpProxy();
         const routeProxy = await startLoopbackHttpProxy();
-        const publicBaseUrl = proxy.origin;
         const restoreWindowsIdentity = installUniqueWindowsTestIdentity("reverse-real-worker");
-        const paths = new ControlPathHome(homeDirectory);
         const factory = new CapturingRuntimeFactory({ builtinExtensionSources: [] });
-        const server = new Control({
-            homeDirectory,
-            factory,
-            xdgRuntimeDir,
-        });
+        const server = new Control({ homeDirectory, factory, xdgRuntimeDir });
         const workerRef: { value?: ChildProcessWithoutNullStreams } = {};
         let workerStdout = "";
         let workerStderr = "";
-        const environment: NodeJS.ProcessEnv = {
-            ...process.env,
-            HOME: homeDirectory,
-            USERPROFILE: homeDirectory,
-            PORTABLE_DEVSHELL_HOME: join(homeDirectory, ".devshell"),
-            XDG_RUNTIME_DIR: xdgRuntimeDir,
-        };
-        delete environment.DEVSHELL_WORKER_INTERNAL_INSTANCE;
-        delete environment.DEVSHELL_WORKER_INTERNAL_SECURITY_MODE;
-        delete environment.DEVSHELL_WORKER_INTERNAL_WORKSPACE;
+        const diag = () => `worker stdout:\n${workerStdout}\nworker stderr:\n${workerStderr}`;
+        const environment = makeWorkerEnv(homeDirectory, xdgRuntimeDir);
 
         t.after(async () => {
             await cleanupInOrder(
                 async () => {
-                    const worker = workerRef.value;
-                    if (
-                        worker !== undefined &&
-                        worker.exitCode === null &&
-                        worker.signalCode === null
-                    ) {
-                        worker.kill("SIGTERM");
-                        await waitForExit(worker);
+                    const w = workerRef.value;
+                    if (w && w.exitCode === null && w.signalCode === null) {
+                        w.kill("SIGTERM");
+                        await waitForExit(w);
                     }
                 },
                 () =>
@@ -218,142 +265,69 @@ test(
             );
         });
 
-        await mkdir(paths.controlHomeDir, { recursive: true });
-        await mkdir(paths.instancesDir, { recursive: true });
-        await writeFile(
-            paths.configFile,
-            encodeGlobalConfig({
-                control: { logLevel: "info" },
-                mcp: {
-                    enabled: true,
-                    listenHost: "127.0.0.1",
-                    listenPort: 0,
-                    publicBaseUrl,
-                },
-            }),
-            "utf8",
+        await seedControlConfig(homeDirectory, "reverse-test", proxy.origin);
+        const workerHome = await preEnrollWorker(
+            t,
+            homeDirectory,
+            homeDirectory,
+            "reverse-test",
+            proxy.origin,
+            routeProxy.origin,
         );
-        await writeFile(
-            paths.instanceConfigFile("reverse-test"),
-            encodeInstanceConfig({
-                enabled: true,
-                logs: { eventBufferSize: 50 },
-                mcp: {
-                    enabled: true,
-                },
-                name: "reverse-test",
-                provider: "reverse",
-            }),
-            "utf8",
-        );
-
-        const objectRegistry = new ObjectRegistry(
-            join(new ControlPathHome(homeDirectory).controlHomeDir, "control.sqlite3"),
-        );
-        t.after(() => objectRegistry.dispose());
-        const credentialStore = new ReverseCredentialStore(objectRegistry);
-        const code = await credentialStore.createDeviceCode("reverse-test");
-        const credential = await credentialStore.consumeDeviceCode(code.deviceCode);
-        objectRegistry.dispose();
-        const workerHome = join(homeDirectory, ".devshell", "reverse-test");
-        await mkdir(join(workerHome, "state"), { recursive: true });
-        await mkdir(join(workerHome, "logs"), { recursive: true });
-        await mkdir(join(workerHome, "artifacts"), { recursive: true });
-        await writeFile(
-            join(workerHome, "config.toml"),
-            [
-                "version = 1",
-                'instance = "reverse-test"',
-                `createdAt = ${Math.floor(Date.now() / 1000)}`,
-                "",
-                "[reverse]",
-                `controllerUrl = ${JSON.stringify(publicBaseUrl)}`,
-                `deviceToken = ${JSON.stringify(credential.deviceToken)}`,
-                "generation = 0",
-                `proxyUrl = ${JSON.stringify(routeProxy.origin)}`,
-                "",
-            ].join("\n"),
-            { encoding: "utf8", mode: 0o600 },
-        );
-
         await server.start();
         await pointProxyAtControlMcp(proxy, server.socketPath);
-        const worker = spawn(workerBinary!, [], {
+        const worker = (workerRef.value = spawn(workerBinary!, [], {
             env: {
                 ...environment,
                 DEVSHELL_WORKER_INTERNAL_INSTANCE: "reverse-test",
                 DEVSHELL_WORKER_INTERNAL_SECURITY_MODE: "disabled",
             },
             stdio: ["pipe", "pipe", "pipe"],
-        });
-        workerRef.value = worker;
+        }));
         worker.stdout.setEncoding("utf8");
         worker.stderr.setEncoding("utf8");
-        worker.stdout.on("data", (chunk: string) => {
-            workerStdout += chunk;
-        });
-        worker.stderr.on("data", (chunk: string) => {
-            workerStderr += chunk;
-        });
+        worker.stdout.on("data", (c: string) => void (workerStdout += c));
+        worker.stderr.on("data", (c: string) => void (workerStderr += c));
 
-        await waitUntil(
-            async () => {
-                const snapshot = await request(
+        const waitWssReady = (diagnostic: () => string) =>
+            waitUntil(async () => {
+                const snap = await request(
                     server.socketPath,
                     "process.snapshot",
                     asInstanceName("reverse-test"),
                 );
-                return (
-                    snapshot.snapshot.ready === true &&
-                    snapshot.snapshot.reverse?.transport === "wss"
-                );
-            },
-            () => {
-                let log = "";
-                try {
-                    log = readFileSync(join(workerHome, "logs", "worker.log"), "utf8").slice(-3500);
-                } catch {
-                    log = "(Worker log not created)";
-                }
-                return (
-                    "worker stdout:\\n" +
-                    workerStdout +
-                    "\\nworker stderr:\\n" +
-                    workerStderr +
-                    "\\nworker log:\\n" +
-                    log
-                );
-            },
-        );
+                return snap.snapshot.ready === true && snap.snapshot.reverse?.transport === "wss";
+            }, diagnostic);
+        await waitWssReady(() => {
+            let log = "(Worker log not created)";
+            try {
+                log = readFileSync(join(workerHome, "logs", "worker.log"), "utf8").slice(-3500);
+            } catch {
+                // ignore
+            }
+            return `${diag()}\nworker log:\n${log}`;
+        });
 
-        const result = await request(
+        await assertReverseMarker(
             server.socketPath,
-            "tool.call",
-            asInstanceName("reverse-test"),
-            {
-                input: {
-                    command: readRelativeMarkerCommand(workspaceMarkerName),
-                    waitMs: 30_000,
-                },
-                toolName: "bash_run",
-                workspace,
-            },
+            "reverse-test",
+            workspace,
+            workspaceMarkerName,
+            workspaceMarker,
         );
-        assert.equal(result.exitCode, 0, JSON.stringify(result));
-        assert.match(result.stdout, new RegExp(workspaceMarker, "u"));
 
         const workerInstance = factory.registry?.get("reverse-test");
         assert.ok(workerInstance);
         const workerHost = `${workerInstance.config.name}-worker`;
         const httpBody = "reverse-http-over-devshell";
-        const httpServer = createHttpServer((request, response) => {
-            assert.equal(request.url, "/reverse-probe");
-            response.writeHead(200, {
+        const httpServer = createHttpServer((req, res) => {
+            assert.equal(req.url, "/reverse-probe");
+            res.writeHead(200, {
                 Connection: "close",
                 "Content-Length": Buffer.byteLength(httpBody),
                 "Content-Type": "text/plain",
             });
-            response.end(httpBody);
+            res.end(httpBody);
         });
         httpServer.listen(0, "127.0.0.1");
         await once(httpServer, "listening");
@@ -411,22 +385,18 @@ test(
             path: "/extensions/artifact",
         });
         const transferId = transfer.transfer.transferId as string;
-        await waitUntil(
-            async () => {
-                const status = await request(server.socketPath, "object.invoke", "@control", {
-                    input: { transferId },
-                    method: "transferStatus",
-                    path: "/extensions/artifact",
-                });
-                if (status.status === "failed") {
-                    throw new Error(
-                        `reverse artifact transfer failed: ${JSON.stringify(status.failure)}`,
-                    );
-                }
-                return status.status === "completed";
-            },
-            () => `worker stdout:\n${workerStdout}\nworker stderr:\n${workerStderr}`,
-        );
+        await waitUntil(async () => {
+            const status = await request(server.socketPath, "object.invoke", "@control", {
+                input: { transferId },
+                method: "transferStatus",
+                path: "/extensions/artifact",
+            });
+            if (status.status === "failed")
+                throw new Error(
+                    `reverse artifact transfer failed: ${JSON.stringify(status.failure)}`,
+                );
+            return status.status === "completed";
+        }, diag);
         assert.deepEqual(await readFile(join(workspace, artifactTargetName)), artifactSource);
 
         const terminalClient = createClient(server.socketPath);
@@ -436,63 +406,52 @@ test(
             generation: number;
             terminalId: string;
             version: number;
-        }>(asInstanceName("reverse-test"), "terminal", "open", {
-            cols: 80,
-            rows: 24,
-            workspace,
-        });
+        }>(asInstanceName("reverse-test"), "terminal", "open", { cols: 80, rows: 24, workspace });
+        const termId = { generation: opened.generation, terminalId: opened.terminalId };
         const attached = await terminalClient.open(
             asInstanceName("reverse-test"),
             "terminal",
             "attach",
             {
                 fromSeq: 0,
-                generation: opened.generation,
-                terminalId: opened.terminalId,
+                ...termId,
             },
         );
         let outputSeq = 0;
-        let terminalStream = attached;
         let terminalVersion = opened.version;
         let terminalClientSeq = 1;
-        // The Process Host answers device-status queries in observation mode.
-        // Initial attach may restore a screen snapshot without replaying those
-        // queries. Wait for the default no-profile PowerShell prompt instead.
-        if (process.platform === "win32") {
-            await waitForTerminal(
-                attached,
-                (_event, output) => /PS [\s\S]*>/u.test(output),
-                () => `worker stdout:\n${workerStdout}\nworker stderr:\n${workerStderr}`,
+        const sendAndWait = async (
+            stream: MessageStream,
+            data: string,
+            expectedOutput: string,
+            requireAccepted = true,
+        ) => {
+            const clientSeq = terminalClientSeq++;
+            await stream.send({
+                name: "input",
+                payload: { clientSeq, data, ...termId, version: terminalVersion },
+            });
+            let accepted = !requireAccepted;
+            const res = await waitForTerminal(
+                stream,
+                (event, output) => {
+                    outputSeq = Math.max(outputSeq, terminalOutputSeq(event));
+                    if (
+                        event.name === "inputAccepted" &&
+                        (event.payload as { clientSeq?: number } | undefined)?.clientSeq ===
+                            clientSeq
+                    )
+                        accepted = true;
+                    return accepted && output.includes(expectedOutput);
+                },
+                diag,
+                10_000,
             );
-        }
-        const readyInputSeq = terminalClientSeq++;
-        await attached.send({
-            name: "input",
-            payload: {
-                clientSeq: readyInputSeq,
-                data: terminalPrintCommand("reverse-pty-ready"),
-                generation: opened.generation,
-                terminalId: opened.terminalId,
-                version: terminalVersion,
-            },
-        });
-        let inputAccepted = false;
-        const ready = await waitForTerminal(
-            attached,
-            (event, output) => {
-                if (
-                    event.name === "inputAccepted" &&
-                    (event.payload as { clientSeq?: number } | undefined)?.clientSeq ===
-                        readyInputSeq
-                ) {
-                    inputAccepted = true;
-                }
-                return inputAccepted && output.includes("reverse-pty-ready");
-            },
-            () => `worker stdout:\n${workerStdout}\nworker stderr:\n${workerStderr}`,
-            10_000,
-        );
-        outputSeq = Math.max(outputSeq, ready.lastOutputSeq);
+            outputSeq = Math.max(outputSeq, res.lastOutputSeq);
+        };
+        if (process.platform === "win32")
+            await waitForTerminal(attached, (_e, out) => /PS [\s\S]*>/u.test(out), diag);
+        await sendAndWait(attached, terminalPrintCommand("reverse-pty-ready"), "reverse-pty-ready");
 
         const resizeClientSeq = terminalClientSeq++;
         await attached.send({
@@ -500,42 +459,25 @@ test(
             payload: {
                 clientSeq: resizeClientSeq,
                 cols: 100,
-                generation: opened.generation,
                 rows: 40,
-                terminalId: opened.terminalId,
+                ...termId,
                 version: terminalVersion,
             },
         });
         const resized = await waitForTerminal(
             attached,
-            (event) =>
-                event.name === "resized" &&
-                (event.payload as { clientSeq?: number } | undefined)?.clientSeq ===
-                    resizeClientSeq,
-            () => `worker stdout:\n${workerStdout}\nworker stderr:\n${workerStderr}`,
+            (e) =>
+                e.name === "resized" &&
+                (e.payload as { clientSeq?: number } | undefined)?.clientSeq === resizeClientSeq,
+            diag,
         );
         terminalVersion = (resized.event.payload as { version: number }).version;
-        const sizedInputSeq = terminalClientSeq++;
-        await attached.send({
-            name: "input",
-            payload: {
-                clientSeq: sizedInputSeq,
-                data: terminalSizeProbeCommand(),
-                generation: opened.generation,
-                terminalId: opened.terminalId,
-                version: terminalVersion,
-            },
-        });
-        const sized = await waitForTerminal(
+        await sendAndWait(
             attached,
-            (event, output) => {
-                outputSeq = Math.max(outputSeq, terminalOutputSeq(event));
-                return output.includes(terminalExpectedSize(40, 100));
-            },
-            () => `worker stdout:\n${workerStdout}\nworker stderr:\n${workerStderr}`,
-            10_000,
+            terminalSizeProbeCommand(),
+            terminalExpectedSize(40, 100),
+            false,
         );
-        outputSeq = Math.max(outputSeq, sized.lastOutputSeq);
         await attached.close();
 
         const resumed = await terminalClient.open(
@@ -544,105 +486,49 @@ test(
             "attach",
             {
                 fromSeq: outputSeq,
-                generation: opened.generation,
-                terminalId: opened.terminalId,
+                ...termId,
             },
         );
-        terminalStream = resumed;
-        const resumedInputSeq = terminalClientSeq++;
-        await terminalStream.send({
-            name: "input",
-            payload: {
-                clientSeq: resumedInputSeq,
-                data: terminalPrintCommand("reverse-pty-resumed"),
-                generation: opened.generation,
-                terminalId: opened.terminalId,
-                version: terminalVersion,
-            },
-        });
-        const resumedOutput = await waitForTerminal(
-            terminalStream,
-            (_event, output) => output.includes("reverse-pty-resumed"),
-            () => `worker stdout:\n${workerStdout}\nworker stderr:\n${workerStderr}`,
-            10_000,
+        await sendAndWait(
+            resumed,
+            terminalPrintCommand("reverse-pty-resumed"),
+            "reverse-pty-resumed",
+            false,
         );
-        outputSeq = Math.max(outputSeq, resumedOutput.lastOutputSeq);
-        const restartInputSeq = terminalClientSeq++;
         const restartStartedMarker = "reverse-control-restart-started";
-        await terminalStream.send({
-            name: "input",
-            payload: {
-                clientSeq: restartInputSeq,
-                data: terminalInputGatedPrintCommand(
-                    restartStartedMarker,
-                    "reverse-after-control-restart",
-                ),
-                generation: opened.generation,
-                terminalId: opened.terminalId,
-                version: terminalVersion,
-            },
-        });
-        let restartInputAccepted = false;
-        const restartStarted = await waitForTerminal(
-            terminalStream,
-            (event, output) => {
-                if (
-                    event.name === "inputAccepted" &&
-                    (event.payload as { clientSeq?: number } | undefined)?.clientSeq ===
-                        restartInputSeq
-                ) {
-                    restartInputAccepted = true;
-                }
-                return restartInputAccepted && output.includes(restartStartedMarker);
-            },
-            () => `worker stdout:\n${workerStdout}\nworker stderr:\n${workerStderr}`,
-            10_000,
+        await sendAndWait(
+            resumed,
+            terminalInputGatedPrintCommand(restartStartedMarker, "reverse-after-control-restart"),
+            restartStartedMarker,
         );
-        outputSeq = Math.max(outputSeq, restartStarted.lastOutputSeq);
         await resumed.close();
         terminalClient.close();
 
-        // T1: disconnected Reverse + live daemon. `start` must wait until
-        // Control returns Ready without restarting the daemon.
-        const startEnvironment = environment;
+        // T1: disconnected Reverse + live daemon. `start` waits for Control Ready without restarting daemon.
         const beforeRestart = JSON.parse(
-            runWorkerCommand(["status", "--instance", "reverse-test"], startEnvironment, workspace)
+            runWorkerCommand(["status", "--instance", "reverse-test"], environment, workspace)
                 .stdout,
         ) as { pid: number };
         await server.stop();
         const startAttempt = spawn(workerBinary!, ["start", "--instance", "reverse-test"], {
             cwd: workspace,
-            env: startEnvironment,
+            env: environment,
         });
         t.after(() => {
             if (startAttempt.exitCode === null) startAttempt.kill("SIGTERM");
         });
-        await new Promise((resolve) => setTimeout(resolve, 350));
+        await new Promise((r) => setTimeout(r, 350));
         assert.equal(startAttempt.exitCode, null, "start returned before Control became available");
         await server.start();
         await pointProxyAtControlMcp(proxy, server.socketPath);
-        await waitUntil(
-            async () => {
-                const snapshot = await request(
-                    server.socketPath,
-                    "process.snapshot",
-                    asInstanceName("reverse-test"),
-                );
-                return (
-                    snapshot.snapshot.ready === true &&
-                    snapshot.snapshot.reverse?.transport === "wss"
-                );
-            },
-            () => `worker stdout:\n${workerStdout}\nworker stderr:\n${workerStderr}`,
-        );
-
+        await waitWssReady(diag);
         await waitUntil(
             async () => startAttempt.exitCode !== null,
-            () => "start did not finish after Control returned Ready",
+            () => "start did not finish",
         );
         assert.equal(startAttempt.exitCode, 0);
         const afterRestart = JSON.parse(
-            runWorkerCommand(["status", "--instance", "reverse-test"], startEnvironment, workspace)
+            runWorkerCommand(["status", "--instance", "reverse-test"], environment, workspace)
                 .stdout,
         ) as { pid: number };
         assert.equal(afterRestart.pid, beforeRestart.pid, "reconnect restarted the daemon");
@@ -656,68 +542,32 @@ test(
             "attach",
             {
                 fromSeq: outputSeq,
-                generation: opened.generation,
-                terminalId: opened.terminalId,
+                ...termId,
             },
         );
-        terminalStream = recovered;
-        const restartReleaseInputSeq = terminalClientSeq++;
-        await terminalStream.send({
-            name: "input",
-            payload: {
-                clientSeq: restartReleaseInputSeq,
-                data: "release\r",
-                generation: opened.generation,
-                terminalId: opened.terminalId,
-                version: terminalVersion,
-            },
-        });
-        let restartReleaseAccepted = false;
-        await waitForTerminal(
-            terminalStream,
-            (event, output) => {
-                if (
-                    event.name === "inputAccepted" &&
-                    (event.payload as { clientSeq?: number } | undefined)?.clientSeq ===
-                        restartReleaseInputSeq
-                ) {
-                    restartReleaseAccepted = true;
-                }
-                return restartReleaseAccepted && output.includes("reverse-after-control-restart");
-            },
-            () => `worker stdout:\n${workerStdout}\nworker stderr:\n${workerStderr}`,
-            10_000,
-        );
+        await sendAndWait(recovered, "release\r", "reverse-after-control-restart");
         await recovered.close();
 
         const killed = await restartedClient.request<{ state: string }>(
             asInstanceName("reverse-test"),
             "terminal",
             "kill",
-            {
-                generation: opened.generation,
-                terminalId: opened.terminalId,
-                version: terminalVersion,
-            },
+            { ...termId, version: terminalVersion },
         );
         assert.equal(killed.state, "killed");
 
         worker.kill("SIGTERM");
         await waitForExit(worker);
-        await waitUntil(
-            async () => {
-                const snapshot = await request(
-                    server.socketPath,
-                    "process.snapshot",
-                    asInstanceName("reverse-test"),
-                );
-                return (
-                    snapshot.snapshot.ready === false &&
-                    snapshot.snapshot.reverse?.availability === "offline"
-                );
-            },
-            () => `worker stdout:\n${workerStdout}\nworker stderr:\n${workerStderr}`,
-        );
+        await waitUntil(async () => {
+            const snap = await request(
+                server.socketPath,
+                "process.snapshot",
+                asInstanceName("reverse-test"),
+            );
+            return (
+                snap.snapshot.ready === false && snap.snapshot.reverse?.availability === "offline"
+            );
+        }, diag);
     },
 );
 
@@ -734,29 +584,28 @@ test(
         const home = await createTestTempDirectory("reverse-upgrade-home");
         const runtime = await createTestTempDirectory("reverse-upgrade-runtime");
         const proxy = await startLoopbackHttpProxy();
-        const paths = new ControlPathHome(home);
         const sha = createHash("sha256")
             .update(await readFile(newBinary))
             .digest("hex");
-        const release = createHttpServer((request, response) => {
-            if (request.url?.endsWith(".sha256")) {
-                response.end(`${sha}  devshell-worker-linux-x64\n`);
-            } else if (request.url?.endsWith("devshell-worker-linux-x64")) {
-                createReadStream(newBinary).pipe(response);
-            } else {
-                response.writeHead(404);
-                response.end();
+        const release = createHttpServer((req, res) => {
+            if (req.url?.endsWith(".sha256")) res.end(`${sha}  devshell-worker-linux-x64\n`);
+            else if (req.url?.endsWith("devshell-worker-linux-x64"))
+                createReadStream(newBinary).pipe(res);
+            else {
+                res.writeHead(404);
+                res.end();
             }
         });
         release.listen(0, "127.0.0.1");
         await once(release, "listening");
         const address = release.address();
         assert.ok(address !== null && typeof address !== "string");
-        const previous = {
-            base: process.env.PORTABLE_DEVSHELL_WORKER_RELEASE_BASE_URL,
-            tag: process.env.PORTABLE_DEVSHELL_WORKER_RELEASE_TAG,
-            cache: process.env.PORTABLE_DEVSHELL_WORKER_CACHE_DIR,
-        };
+        const envKeys = [
+            "PORTABLE_DEVSHELL_WORKER_RELEASE_BASE_URL",
+            "PORTABLE_DEVSHELL_WORKER_RELEASE_TAG",
+            "PORTABLE_DEVSHELL_WORKER_CACHE_DIR",
+        ] as const;
+        const previous = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
         process.env.PORTABLE_DEVSHELL_WORKER_RELEASE_BASE_URL = `http://127.0.0.1:${address.port}`;
         process.env.PORTABLE_DEVSHELL_WORKER_RELEASE_TAG = "v1.0.0-rc.2";
         process.env.PORTABLE_DEVSHELL_WORKER_CACHE_DIR = join(home, "cache");
@@ -773,10 +622,10 @@ test(
         };
         const oldWorkerRef: { current?: ChildProcessWithoutNullStreams } = {};
         t.after(async () => {
-            const oldWorker = oldWorkerRef.current;
-            if (oldWorker?.exitCode === null && oldWorker.signalCode === null) {
-                oldWorker.kill("SIGTERM");
-                await waitForExit(oldWorker);
+            const w = oldWorkerRef.current;
+            if (w?.exitCode === null && w.signalCode === null) {
+                w.kill("SIGTERM");
+                await waitForExit(w);
             }
             spawnSync(newBinary, ["stop", "--instance", "reverse-upgrade"], {
                 env: workerEnvironment,
@@ -784,71 +633,19 @@ test(
             });
             await server.stop();
             await proxy.close();
-            await new Promise<void>((resolve) => release.close(() => resolve()));
-            for (const [key, value] of [
-                ["PORTABLE_DEVSHELL_WORKER_RELEASE_BASE_URL", previous.base],
-                ["PORTABLE_DEVSHELL_WORKER_RELEASE_TAG", previous.tag],
-                ["PORTABLE_DEVSHELL_WORKER_CACHE_DIR", previous.cache],
-            ] as const) {
-                if (value === undefined) delete process.env[key];
-                else process.env[key] = value;
+            await new Promise<void>((r) => release.close(() => r()));
+            for (const k of envKeys) {
+                if (previous[k] === undefined) delete process.env[k];
+                else process.env[k] = previous[k];
             }
             await rm(home, { recursive: true, force: true });
             await rm(runtime, { recursive: true, force: true });
         });
 
-        await mkdir(paths.controlHomeDir, { recursive: true });
-        await mkdir(paths.instancesDir, { recursive: true });
-        await writeFile(
-            paths.configFile,
-            encodeGlobalConfig({
-                control: { logLevel: "info" },
-                mcp: {
-                    enabled: true,
-                    listenHost: "127.0.0.1",
-                    listenPort: 0,
-                    publicBaseUrl: proxy.origin,
-                },
-            }),
-        );
-        await writeFile(
-            paths.instanceConfigFile("reverse-upgrade"),
-            encodeInstanceConfig({
-                enabled: true,
-                name: "reverse-upgrade",
-                provider: "reverse",
-                logs: { eventBufferSize: 50 },
-                mcp: { enabled: true },
-            }),
-        );
-        const objectRegistry = new ObjectRegistry(
-            join(new ControlPathHome(home).controlHomeDir, "control.sqlite3"),
-        );
-        t.after(() => objectRegistry.dispose());
-        const credentialStore = new ReverseCredentialStore(objectRegistry);
-        const code = await credentialStore.createDeviceCode("reverse-upgrade");
-        const credential = await credentialStore.consumeDeviceCode(code.deviceCode);
-        objectRegistry.dispose();
-        const workerHome = join(home, ".devshell", "reverse-upgrade");
-        for (const child of ["state", "logs", "artifacts"])
-            await mkdir(join(workerHome, child), { recursive: true });
+        await seedControlConfig(home, "reverse-upgrade", proxy.origin);
+        await preEnrollWorker(t, home, home, "reverse-upgrade", proxy.origin);
         await mkdir(join(home, ".devshell", "bin"), { recursive: true });
         await symlink(oldBinary, join(home, ".devshell", "bin", "devshell-worker"));
-        await writeFile(
-            join(workerHome, "config.toml"),
-            [
-                "version = 1",
-                'instance = "reverse-upgrade"',
-                `createdAt = ${Math.floor(Date.now() / 1000)}`,
-                "",
-                "[reverse]",
-                `controllerUrl = ${JSON.stringify(proxy.origin)}`,
-                `deviceToken = ${JSON.stringify(credential.deviceToken)}`,
-                "generation = 0",
-                "",
-            ].join("\n"),
-            { mode: 0o600 },
-        );
         await server.start();
         await pointProxyAtControlMcp(proxy, server.socketPath);
         const oldWorker = (oldWorkerRef.current = spawn(oldBinary, [], {
@@ -862,14 +659,12 @@ test(
         oldWorker.stderr.resume();
         await waitUntil(
             async () => {
-                const snapshot = await request(
+                const snap = await request(
                     server.socketPath,
                     "process.snapshot",
                     asInstanceName("reverse-upgrade"),
                 );
-                return (
-                    snapshot.snapshot.ready === true && snapshot.worker?.version === "1.0.0-rc.2"
-                );
+                return snap.snapshot.ready === true && snap.worker?.version === "1.0.0-rc.2";
             },
             () => "old Worker did not upgrade and reconnect as v1.0.0-rc.2",
             90_000,
@@ -891,37 +686,26 @@ test(
     "real Rust reverse worker re-enrolls the same persistent instance and reuses the stored credential",
     realWorkerTestOptions(workerBinary),
     async (t) => {
-        const controlHome = await createTestTempDirectory("reverse-reenroll-control");
-        const controlRuntime = await createTestTempDirectory("reverse-reenroll-runtime");
-        const workerHome = await createTestTempDirectory("reverse-reenroll-worker-home");
-        const workerRuntime = await createTestTempDirectory("reverse-reenroll-worker-runtime");
-        const workspace = await createTestTempDirectory("reverse-reenroll-workspace");
+        const [controlHome, controlRuntime, workerHome, workerRuntime, workspace] =
+            await Promise.all([
+                createTestTempDirectory("reverse-reenroll-control"),
+                createTestTempDirectory("reverse-reenroll-runtime"),
+                createTestTempDirectory("reverse-reenroll-worker-home"),
+                createTestTempDirectory("reverse-reenroll-worker-runtime"),
+                createTestTempDirectory("reverse-reenroll-workspace"),
+            ]);
         const markerName = "reverse-reenroll-marker.txt";
         const marker = "reverse-reenroll-ok";
         await writeFile(join(workspace, markerName), marker, "utf8");
         const proxy = await startLoopbackHttpProxy();
-        const publicBaseUrl = proxy.origin;
-        const paths = new ControlPathHome(controlHome);
         const server = new Control({
             homeDirectory: controlHome,
-            factory: new ControlFactory({
-                builtinExtensionSources: [],
-            }),
+            factory: new ControlFactory({ builtinExtensionSources: [] }),
             xdgRuntimeDir: controlRuntime,
         });
-        const workerEnvironment: NodeJS.ProcessEnv = {
-            ...process.env,
-            HOME: workerHome,
-            PORTABLE_DEVSHELL_HOME: join(workerHome, ".devshell"),
-            USERPROFILE: workerHome,
-            XDG_RUNTIME_DIR: workerRuntime,
-        };
-        delete workerEnvironment.DEVSHELL_WORKER_INTERNAL_INSTANCE;
-        delete workerEnvironment.DEVSHELL_WORKER_INTERNAL_SECURITY_MODE;
-        delete workerEnvironment.DEVSHELL_WORKER_INTERNAL_WORKSPACE;
-
-        t.after(async () => {
-            await cleanupInOrder(
+        const workerEnvironment = makeWorkerEnv(workerHome, workerRuntime);
+        t.after(() =>
+            cleanupInOrder(
                 () =>
                     runWorkerCommand(
                         ["stop", "--instance", "reverse-reenroll"],
@@ -941,98 +725,57 @@ test(
                 () => rm(workerHome, { force: true, recursive: true }),
                 () => rm(workerRuntime, { force: true, recursive: true }),
                 () => rm(workspace, { force: true, recursive: true }),
-            );
-        });
+            ),
+        );
 
-        await mkdir(paths.controlHomeDir, { recursive: true });
-        await mkdir(paths.instancesDir, { recursive: true });
-        await writeFile(
-            paths.configFile,
-            encodeGlobalConfig({
-                control: { logLevel: "info" },
-                mcp: {
-                    enabled: true,
-                    listenHost: "127.0.0.1",
-                    listenPort: 0,
-                    publicBaseUrl,
-                },
-            }),
-            "utf8",
-        );
-        await writeFile(
-            paths.instanceConfigFile("reverse-reenroll"),
-            encodeInstanceConfig({
-                enabled: true,
-                logs: { eventBufferSize: 50 },
-                mcp: {
-                    enabled: true,
-                },
-                name: "reverse-reenroll",
-                provider: "reverse",
-            }),
-            "utf8",
-        );
+        const paths = await seedControlConfig(controlHome, "reverse-reenroll", proxy.origin);
         await server.start();
         await pointProxyAtControlMcp(proxy, server.socketPath);
 
         const enroll = async (replaceRunning = false) => {
-            const objectRegistry = new ObjectRegistry(
-                join(paths.controlHomeDir, "control.sqlite3"),
-            );
-            const code = await new ReverseCredentialStore(objectRegistry).createDeviceCode(
+            const objReg = new ObjectRegistry(join(paths.controlHomeDir, "control.sqlite3"));
+            const code = await new ReverseCredentialStore(objReg).createDeviceCode(
                 "reverse-reenroll",
             );
-            objectRegistry.dispose();
-            const result = await execFileAsync(
+            objReg.dispose();
+            const res = await execFileAsync(
                 workerBinary!,
                 [
                     "enroll",
                     "--controller",
-                    publicBaseUrl,
+                    proxy.origin,
                     "--device-code",
                     code.deviceCode,
                     ...(replaceRunning ? ["--replace-running"] : []),
                 ],
-                {
-                    cwd: workspace,
-                    encoding: "utf8",
-                    env: workerEnvironment,
-                    windowsHide: true,
-                },
+                { cwd: workspace, encoding: "utf8", env: workerEnvironment, windowsHide: true },
             );
-            const parsed = JSON.parse(result.stdout) as {
-                instance: string;
-                started: boolean;
-            };
-            assert.equal(parsed.instance, "reverse-reenroll");
-            assert.equal(parsed.started, true);
+            const parsed = JSON.parse(res.stdout) as { instance: string; started: boolean };
+            assert.deepEqual([parsed.instance, parsed.started], ["reverse-reenroll", true]);
         };
+        const checkMarker = () =>
+            assertReverseMarker(
+                server.socketPath,
+                "reverse-reenroll",
+                workspace,
+                markerName,
+                marker,
+            );
 
         await enroll();
-        const firstGeneration = await waitForReverseGeneration(
-            server.socketPath,
-            "reverse-reenroll",
-        );
-        await assertReverseMarker(
-            server.socketPath,
-            "reverse-reenroll",
-            workspace,
-            markerName,
-            marker,
-        );
+        const firstGen = await waitForReverseGeneration(server.socketPath, "reverse-reenroll");
+        await checkMarker();
 
         const retainedRoot = join(workerHome, ".devshell", "reverse-reenroll");
         const retainedLog = join(retainedRoot, "logs", "retained.log");
         const retainedArtifact = join(retainedRoot, "artifacts", "retained.bin");
         await writeFile(retainedLog, "saved log", "utf8");
         await writeFile(retainedArtifact, "saved artifact", "utf8");
-
         const retainedConfig = join(retainedRoot, "config.toml");
         const originalConfig = await readFile(retainedConfig, "utf8");
         const pidFile = join(retainedRoot, "state", "worker.pid");
         const originalPid = await readFile(pidFile, "utf8");
-        // Re-enrollment is destructive and must require explicit consent while
-        // the first worker is running, leaving its local runtime untouched.
+
         await assert.rejects(enroll(), (error: unknown) => {
             assert.ok(error instanceof Error);
             const failure = error as Error & { code?: number; stderr?: string };
@@ -1044,53 +787,32 @@ test(
         });
         assert.equal(await readFile(retainedConfig, "utf8"), originalConfig);
         assert.equal(await readFile(pidFile, "utf8"), originalPid);
-        await assertReverseMarker(
-            server.socketPath,
-            "reverse-reenroll",
-            workspace,
-            markerName,
-            marker,
-        );
+        await checkMarker();
 
-        // The rejected attempt consumed its device code; enroll creates a fresh
-        // one before intentionally replacing the running worker.
         await enroll(true);
         assert.equal(await readFile(retainedLog, "utf8"), "saved log");
         assert.equal(await readFile(retainedArtifact, "utf8"), "saved artifact");
-        const secondGeneration = await waitForReverseGeneration(
+        const secondGen = await waitForReverseGeneration(
             server.socketPath,
             "reverse-reenroll",
-            firstGeneration,
+            firstGen,
         );
-        await assertReverseMarker(
-            server.socketPath,
-            "reverse-reenroll",
-            workspace,
-            markerName,
-            marker,
-        );
+        await checkMarker();
 
         runWorkerCommand(["stop", "--instance", "reverse-reenroll"], workerEnvironment, workspace);
-        // The embedded Control runs in this Node event loop. `start` waits
-        // for its final Reverse Ready, so do not block that loop with spawnSync.
         const restarted = await execFileAsync(
             workerBinary!,
             ["start", "--instance", "reverse-reenroll"],
-            { cwd: workspace, encoding: "utf8", env: workerEnvironment, windowsHide: true },
+            {
+                cwd: workspace,
+                encoding: "utf8",
+                env: workerEnvironment,
+                windowsHide: true,
+            },
         );
         assert.equal((JSON.parse(restarted.stdout) as { ok: boolean }).ok, true);
-        const restartedGeneration = await waitForReverseGeneration(
-            server.socketPath,
-            "reverse-reenroll",
-            secondGeneration,
-        );
-        await assertReverseMarker(
-            server.socketPath,
-            "reverse-reenroll",
-            workspace,
-            markerName,
-            marker,
-        );
+        await waitForReverseGeneration(server.socketPath, "reverse-reenroll", secondGen);
+        await checkMarker();
     },
 );
 
@@ -1098,9 +820,7 @@ async function pointProxyAtControlMcp(proxy: LoopbackHttpProxy, socketPath: stri
     const status = (await request(socketPath, "object.invoke", "@control", {
         method: "status",
         path: "/control/auth",
-    })) as {
-        listenAddress?: string;
-    };
+    })) as { listenAddress?: string };
     assert.equal(typeof status.listenAddress, "string");
     proxy.setTarget(`http://${status.listenAddress}`);
 }
@@ -1135,13 +855,9 @@ async function waitForReverseGeneration(
     let generation = 0;
     await waitUntil(
         async () => {
-            const snapshot = await request(
-                socketPath,
-                "process.snapshot",
-                asInstanceName(instance),
-            );
-            generation = snapshot.snapshot.reverse?.generation ?? 0;
-            return snapshot.snapshot.ready === true && generation > greaterThan;
+            const snap = await request(socketPath, "process.snapshot", asInstanceName(instance));
+            generation = snap.snapshot.reverse?.generation ?? 0;
+            return snap.snapshot.ready === true && generation > greaterThan;
         },
         () => `reverse instance ${instance} did not become ready`,
     );
@@ -1156,10 +872,7 @@ async function assertReverseMarker(
     expected: string,
 ): Promise<void> {
     const result = await request(socketPath, "tool.call", asInstanceName(instance), {
-        input: {
-            command: readRelativeMarkerCommand(markerName),
-            waitMs: 30_000,
-        },
+        input: { command: readRelativeMarkerCommand(markerName), waitMs: 30_000 },
         toolName: "bash_run",
         workspace,
     });
@@ -1176,13 +889,11 @@ async function waitUntil(
     let lastError: unknown;
     while (Date.now() < deadline) {
         try {
-            if (await predicate()) {
-                return;
-            }
+            if (await predicate()) return;
         } catch (error) {
             lastError = error;
         }
-        await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
+        await new Promise((r) => setTimeout(r, 50));
     }
     throw new Error(
         `Condition was not reached.${lastError instanceof Error ? ` Last error: ${lastError.message}` : ""}\n${diagnostic()}`,
@@ -1190,17 +901,12 @@ async function waitUntil(
 }
 
 async function waitForExit(child: ChildProcessWithoutNullStreams): Promise<void> {
-    if (child.exitCode !== null || child.signalCode !== null) {
-        return;
-    }
-    await new Promise<void>((resolvePromise, rejectPromise) => {
-        const timeout = setTimeout(
-            () => rejectPromise(new Error("reverse worker did not exit")),
-            5_000,
-        );
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error("reverse worker did not exit")), 5_000);
         child.once("exit", () => {
             clearTimeout(timeout);
-            resolvePromise();
+            resolve();
         });
     });
 }
@@ -1208,12 +914,7 @@ async function waitForExit(child: ChildProcessWithoutNullStreams): Promise<void>
 interface TestClient {
     close(): void;
     open(host: string, port: string, name: string, payload?: JsonValue): Promise<MessageStream>;
-    request<T = JsonValue>(
-        host: string,
-        port: string,
-        operation: string,
-        payload?: JsonValue,
-    ): Promise<T>;
+    request<T = JsonValue>(host: string, port: string, op: string, payload?: JsonValue): Promise<T>;
 }
 
 async function request(
@@ -1241,7 +942,7 @@ function createClient(socketPath: string): TestClient {
     const rpcs = new Map<string, Rpc>();
     return {
         close() {
-            for (const protocol of protocols) protocol.close();
+            for (const p of protocols) p.close();
             endpoint.close();
         },
         async open(host, port, name, payload) {
@@ -1249,42 +950,31 @@ function createClient(socketPath: string): TestClient {
             protocols.push(protocol);
             return await protocol.open(name, payload);
         },
-        async request<T = JsonValue>(
-            host: string,
-            port: string,
-            operation: string,
-            payload?: JsonValue,
-        ) {
+        async request<T = JsonValue>(host: string, port: string, op: string, payload?: JsonValue) {
             const key = `${host}\u0000${port}`;
             let rpc = rpcs.get(key);
-            if (rpc === undefined) {
+            if (!rpc) {
                 rpc = new Rpc(await endpoint.connect(host, port));
                 rpcs.set(key, rpc);
                 protocols.push(rpc);
             }
-            return (await rpc.request(operation, payload)) as T;
+            return (await rpc.request(op, payload)) as T;
         },
     };
 }
 
-async function negotiateClient(client: TestClient, clientKind: "cli" | "tui"): Promise<void> {
-    await client.request("@control", "server", "hello", {
+const negotiateClient = (client: TestClient, clientKind: "cli" | "tui") =>
+    client.request("@control", "server", "hello", {
         clientKind,
         protocolRange: CONTROL_PROTOCOL_RANGE,
     });
-}
 
 async function waitForTerminal(
     stream: MessageStream,
     predicate: (event: ControlStreamMessage, output: string) => boolean,
     diagnostic: () => string,
     timeoutMs = 10_000,
-    observe?: (event: ControlStreamMessage) => Promise<void>,
-): Promise<{
-    event: ControlStreamMessage;
-    lastOutputSeq: number;
-    output: string;
-}> {
+): Promise<{ event: ControlStreamMessage; lastOutputSeq: number; output: string }> {
     const deadline = Date.now() + timeoutMs;
     let output = "";
     let lastOutputSeq = 0;
@@ -1293,12 +983,14 @@ async function waitForTerminal(
         const remaining = Math.max(1, deadline - Date.now());
         let event: ControlStreamMessage;
         try {
-            event = await Promise.race([
-                readStreamData(stream),
+            const next = await Promise.race([
+                stream.readMessage(),
                 new Promise<never>((_, reject) =>
                     setTimeout(() => reject(new Error("terminal event timeout")), remaining),
                 ),
             ]);
+            assert.equal(next.type, "data");
+            event = next.message as ControlStreamMessage;
         } catch (error) {
             throw new Error(
                 [
@@ -1315,7 +1007,6 @@ async function waitForTerminal(
             output += payload?.data ?? "";
             lastOutputSeq = Math.max(lastOutputSeq, payload?.seq ?? 0);
         }
-        await observe?.(event);
         if (predicate(event, output)) return { event, lastOutputSeq, output };
     }
     throw new Error(
@@ -1323,14 +1014,5 @@ async function waitForTerminal(
     );
 }
 
-async function readStreamData(stream: MessageStream): Promise<ControlStreamMessage> {
-    const next = await stream.readMessage();
-    assert.equal(next.type, "data");
-    return next.message as ControlStreamMessage;
-}
-
-function terminalOutputSeq(event: ControlStreamMessage): number {
-    return event.name === "output"
-        ? ((event.payload as { seq?: number } | undefined)?.seq ?? 0)
-        : 0;
-}
+const terminalOutputSeq = (event: ControlStreamMessage): number =>
+    event.name === "output" ? ((event.payload as { seq?: number } | undefined)?.seq ?? 0) : 0;

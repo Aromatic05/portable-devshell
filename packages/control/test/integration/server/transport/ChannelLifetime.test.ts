@@ -1,82 +1,192 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import type { ControlPortContext, ControlPortDefinition } from "@portable-devshell/shared";
-import type { ControlAcceptedChannel } from "../../../../src/server/transport/channel/Listener.ts";
-import { ChannelBase } from "../../../../../../packages/shared/src/transport/endpoint/channel/Channel.ts";
-import { Endpoint } from "../../../../../../packages/shared/src/transport/endpoint/Endpoint.ts";
-import { Rpc } from "../../../../../../packages/shared/src/transport/packet/Rpc.ts";
-import { Stream } from "../../../../../../packages/shared/src/transport/packet/Stream.ts";
-import { ControlTransportServer } from "../../../../../../packages/control/src/server/transport/endpoint/Server.ts";
-import { CONTROL_PROTOCOL_RANGE } from "../../../../../../packages/shared/src/control/server/Model.ts";
-import { routeModule } from "../../../../../../packages/shared/src/control/server/Route.ts";
-import { createToolTransport } from "../../../../../../packages/shared/src/execution/toolcall/Transport.ts";
-import { createProcessTransport } from "../../../../../../packages/shared/src/execution/process/Transport.ts";
 import {
-    receiveToolCallResult,
+    CONTROL_PROTOCOL_RANGE,
+    Endpoint,
+    Rpc,
+    Stream,
+    createProcessTransport,
+    createToolTransport,
+    routeModule,
+    type ControlPortContext,
+    type ControlPortDefinition,
+    type MessageStream,
+} from "@portable-devshell/shared";
+import {
     ToolCallCallbackServer,
+    receiveToolCallResult,
 } from "../../../../../../packages/shared/src/execution/toolcall/TargetTransport.ts";
-import { WorkerToolInvoker } from "../../../../../../packages/core/src/toolcall/worker/Invoker.ts";
 import { WorkerToolCatalog } from "../../../../../../packages/core/src/toolcall/worker/Catalog.ts";
+import { WorkerToolInvoker } from "../../../../../../packages/core/src/toolcall/worker/Invoker.ts";
+import type { ControlAcceptedChannel } from "../../../../src/server/transport/channel/Listener.ts";
+import { ControlTransportServer } from "../../../../src/server/transport/endpoint/Server.ts";
+import { deferred, drainMicrotasks as drain } from "../../../support/Async.ts";
+import { MemoryChannel, createMemoryChannelPair as pair } from "../../../support/MemoryChannel.ts";
 
-class MemoryChannel extends ChannelBase {
-    peer!: MemoryChannel;
-    async write(data: Uint8Array) {
-        assert.equal(this.closed, false);
-        assert.equal(this.peer.closed, false);
-        const copy = Uint8Array.from(data);
-        queueMicrotask(() => this.peer.emitData(copy));
-    }
-    close(error?: Error) {
-        if (this.closed) return;
-        this.finish(error);
-        this.peer.close(error);
-    }
-}
-function pair() {
-    const a = new MemoryChannel();
-    const b = new MemoryChannel();
-    a.peer = b;
-    b.peer = a;
-    return [a, b] as const;
-}
-const drain = async () => {
-    for (let i = 0; i < 4; i++) await new Promise<void>((r) => setImmediate(r));
-};
-function deferred<T = void>() {
-    let resolve!: (value: T) => void;
-    const promise = new Promise<T>((r) => {
-        resolve = r;
-    });
-    return { promise, resolve };
-}
-async function attach(server: Endpoint, host: string) {
+async function attach(server: Endpoint, host: string, t?: TestContext) {
     const [local, remote] = pair();
     const accepting = server.accept(remote);
     const endpoint = new Endpoint({ host, connectChannel: async () => local });
     const connection = await endpoint.connect(server.host, "probe");
     await accepting;
+    t?.after(() => endpoint.close());
     return { endpoint, connection, local, remote };
 }
 
-test("BUG-A1: same Host/id RPC cancellation must stay on original Channel", async (t) => {
+async function setupSharedHostRpc(t: TestContext, handlers: ConstructorParameters<typeof Rpc>[1]) {
     const server = new Endpoint({ host: "server" });
+    const rpc = new Rpc(server.bind("probe"), handlers);
+    const a = await attach(server, "shared-host", t);
+    const b = await attach(server, "shared-host", t);
+    t.after(() => {
+        rpc.close();
+        server.close();
+    });
+    return { a, b, rpc, server };
+}
+
+async function setupStreamEndpoint(
+    t: TestContext,
+    host: string,
+    portName: string,
+    onOpen: (stream: MessageStream, name: string, message?: unknown) => void | Promise<void>,
+) {
+    const server = new Endpoint({ host });
+    const streams = new Stream(server.bind(portName));
+    streams.onOpen(onOpen);
+    const client = await attach(server, "audit-client", t);
+    t.after(() => {
+        streams.close();
+        server.close();
+    });
+    return { client, server, streams };
+}
+
+function trackPortSubscriptions(endpoint: Endpoint, portName: string) {
+    const port = endpoint.bind(portName);
+    const original = port.onPacket.bind(port);
+    const active = new Set<symbol>();
+    port.onPacket = (listener) => {
+        const key = Symbol("observed real subscription");
+        active.add(key);
+        const off = original(listener);
+        return () => {
+            active.delete(key);
+            off();
+        };
+    };
+    return active;
+}
+
+async function controlFixture(t: TestContext, extraPorts: ControlPortDefinition[] = []) {
+    let accept!: (input: ControlAcceptedChannel) => void;
+    const disconnected: string[] = [];
+    const held = deferred();
+    let signal!: AbortSignal;
+    const signals: AbortSignal[] = [];
+    const server = new ControlTransportServer({
+        listeners: [{ start: async (cb) => void (accept = cb), close: async () => {} }],
+        routes: {
+            onChange: () => () => {},
+            hosts: () => [
+                {
+                    host: "@control",
+                    ports: [
+                        routeModule("server", { hello: () => ({}) }),
+                        routeModule("probe", {
+                            wait: async (_req, ctx) => {
+                                signal = ctx.signal;
+                                signals.push(signal);
+                                await held.promise;
+                                return {};
+                            },
+                        }),
+                        ...extraPorts,
+                    ],
+                },
+            ],
+        },
+        onConnectionDetached: (id) => void disconnected.push(id),
+    });
+    await server.start();
+    const connectAuthed = async (host: string) => {
+        const [local, remote] = pair();
+        accept({
+            channel: remote,
+            admission: {
+                allowedPeers: ["cli"],
+                subject: { kind: "local-owner", id: "audit-fixture" },
+            },
+        });
+        const endpoint = new Endpoint({ host, connectChannel: async () => local });
+        t.after(() => endpoint.close());
+        const hello = new Rpc(await endpoint.connect("@control", "server"));
+        await hello.request("hello", { clientKind: "cli", protocolRange: CONTROL_PROTOCOL_RANGE });
+        hello.close();
+        return { endpoint, remote };
+    };
+    const { endpoint, remote } = await connectAuthed("audit-caller");
+    const rpc = new Rpc(await endpoint.connect("@control", "probe"));
+    t.after(async () => {
+        held.resolve();
+        rpc.close();
+        await server.close();
+        await drain();
+    });
+    return {
+        server,
+        endpoint,
+        rpc,
+        remote,
+        disconnected,
+        held,
+        signals,
+        connectAuthed,
+        signal: () => signal,
+    };
+}
+
+async function extensionFixture(t: TestContext) {
+    const finish = deferred();
+    let signal!: AbortSignal;
+    let leases = 0;
+    const auditModule = routeModule("audit", {
+        async wait(_request, context: ControlPortContext) {
+            leases++;
+            signal = context.signal;
+            try {
+                await Promise.race([
+                    finish.promise,
+                    new Promise<void>((r) =>
+                        signal.addEventListener("abort", () => r(), { once: true }),
+                    ),
+                ]);
+                return {};
+            } finally {
+                leases--;
+            }
+        },
+    });
+    const f = await controlFixture(t, [auditModule]);
+    const rpc = new Rpc(await f.endpoint.connect("@control", "audit"));
+    t.after(async () => {
+        finish.resolve();
+        rpc.close();
+        await drain();
+    });
+    return { ...f, rpc, leases: () => leases, extensionSignal: () => signal };
+}
+
+test("BUG-A1: same Host/id RPC cancellation must stay on original Channel", async (t) => {
     const held = deferred();
     const signals: AbortSignal[] = [];
-    const rpc = new Rpc(server.bind("probe"), {
-        wait: async (_message, ctx) => {
+    t.after(() => held.resolve());
+    const { a, b } = await setupSharedHostRpc(t, {
+        wait: async (_msg, ctx) => {
             signals.push(ctx.signal);
             await held.promise;
             return {};
         },
-    });
-    const a = await attach(server, "shared-host");
-    const b = await attach(server, "shared-host");
-    t.after(() => {
-        held.resolve();
-        a.endpoint.close();
-        b.endpoint.close();
-        rpc.close();
-        server.close();
     });
     await a.connection.send({ protocol: "rpc", type: "request", id: "collision", method: "wait" });
     await drain();
@@ -84,38 +194,27 @@ test("BUG-A1: same Host/id RPC cancellation must stay on original Channel", asyn
     await drain();
     await a.connection.send({ protocol: "rpc", type: "cancel", id: "collision" });
     await drain();
-    const observed = signals.map((s) => s.aborted);
-    assert.deepEqual(observed, [true, false]);
+    assert.deepEqual(
+        signals.map((s) => s.aborted),
+        [true, false],
+    );
 });
 
 test("CONTROL: different RPC ids cancel A only, and replies retain Channel", async (t) => {
-    const server = new Endpoint({ host: "server" });
     const held = deferred();
     const signals: AbortSignal[] = [];
-    const rpc = new Rpc(server.bind("probe"), {
-        wait: async (message, ctx) => {
+    t.after(() => held.resolve());
+    const { a, b } = await setupSharedHostRpc(t, {
+        wait: async (msg, ctx) => {
             signals.push(ctx.signal);
             await held.promise;
-            return message;
+            return msg;
         },
     });
-    const a = await attach(server, "shared-host");
-    const b = await attach(server, "shared-host");
-    t.after(() => {
-        held.resolve();
-        a.endpoint.close();
-        b.endpoint.close();
-        rpc.close();
-        server.close();
-    });
-    const packetsA: unknown[] = [],
-        packetsB: unknown[] = [];
-    a.connection.onPacket((p) => {
-        packetsA.push(p);
-    });
-    b.connection.onPacket((p) => {
-        packetsB.push(p);
-    });
+    const packetsA: unknown[] = [];
+    const packetsB: unknown[] = [];
+    a.connection.onPacket((p) => void packetsA.push(p));
+    b.connection.onPacket((p) => void packetsB.push(p));
     await a.connection.send({
         protocol: "rpc",
         type: "request",
@@ -143,76 +242,6 @@ test("CONTROL: different RPC ids cancel A only, and replies retain Channel", asy
     assert.deepEqual(packetsA, [{ protocol: "rpc", type: "reply", id: "A", message: "A" }]);
     assert.deepEqual(packetsB, [{ protocol: "rpc", type: "reply", id: "B", message: "B" }]);
 });
-
-async function controlFixture(t: TestContext, extraPorts: ControlPortDefinition[] = []) {
-    let accept!: (input: ControlAcceptedChannel) => void;
-    const disconnected: string[] = [];
-    const held = deferred();
-    let signal!: AbortSignal;
-    const signals: AbortSignal[] = [];
-    const server = new ControlTransportServer({
-        listeners: [
-            {
-                start: async (cb) => {
-                    accept = cb;
-                },
-                close: async () => {},
-            },
-        ],
-        routes: {
-            onChange: () => () => {},
-            hosts: () => [
-                {
-                    host: "@control",
-                    ports: [
-                        routeModule("server", { hello: () => ({}) }),
-                        routeModule("probe", {
-                            wait: async (_request, context) => {
-                                signal = context.signal;
-                                signals.push(signal);
-                                await held.promise;
-                                return {};
-                            },
-                        }),
-                        ...extraPorts,
-                    ],
-                },
-            ],
-        },
-        onConnectionDetached: (id) => {
-            disconnected.push(id);
-        },
-    });
-    await server.start();
-    const [local, remote] = pair();
-    accept({
-        channel: remote,
-        admission: { allowedPeers: ["cli"], subject: { kind: "local-owner", id: "audit-fixture" } },
-    });
-    const endpoint = new Endpoint({ host: "audit-caller", connectChannel: async () => local });
-    const hello = new Rpc(await endpoint.connect("@control", "server"));
-    await hello.request("hello", { clientKind: "cli", protocolRange: CONTROL_PROTOCOL_RANGE });
-    hello.close();
-    const rpc = new Rpc(await endpoint.connect("@control", "probe"));
-    t.after(async () => {
-        held.resolve();
-        rpc.close();
-        endpoint.close();
-        await server.close();
-        await drain();
-    });
-    return {
-        server,
-        endpoint,
-        rpc,
-        remote,
-        disconnected,
-        held,
-        signals,
-        accept,
-        signal: () => signal,
-    };
-}
 
 test("BUG-A2: physical caller close must abort Control RPC context", async (t) => {
     const f = await controlFixture(t);
@@ -251,10 +280,7 @@ test("BUG-A3: successful gateway replacement must release old outgoing RPC and S
     const held = deferred();
     const rpcServer = new Rpc(server.bind("probe"), {
         ping: () => ({}),
-        wait: async () => {
-            await held.promise;
-            return "old-result";
-        },
+        wait: async () => (await held.promise, "old-result"),
     });
     const streamServer = new Stream(server.bind("stream"));
     streamServer.onOpen(() => {});
@@ -279,24 +305,16 @@ test("BUG-A3: successful gateway replacement must release old outgoing RPC and S
         streamServer.close();
         server.close();
     });
-    let rpcResult = "pending",
-        streamResult = "pending";
+    let rpcResult = "pending";
+    let streamResult = "pending";
     const result = rpc.request("wait").then(
-        () => {
-            rpcResult = "reply";
-        },
-        () => {
-            rpcResult = "rejected";
-        },
+        () => void (rpcResult = "reply"),
+        () => void (rpcResult = "rejected"),
     );
     const stream = await streams.open("wait");
     void stream.readMessage().then(
-        () => {
-            streamResult = "terminal";
-        },
-        () => {
-            streamResult = "rejected";
-        },
+        () => void (streamResult = "terminal"),
+        () => void (streamResult = "rejected"),
     );
     await drain();
     await client.reconnect({
@@ -312,7 +330,7 @@ test("BUG-A3: successful gateway replacement must release old outgoing RPC and S
     });
     held.resolve();
     await drain();
-    assert.equal(channels[0].closed, true);
+    assert.equal(channels[0]!.closed, true);
     assert.deepEqual(
         { rpcResult, streamResult },
         { rpcResult: "rejected", streamResult: "rejected" },
@@ -321,74 +339,49 @@ test("BUG-A3: successful gateway replacement must release old outgoing RPC and S
 });
 
 test("BUG-A5: published ToolTransport streaming cancellation must settle caller", async (t) => {
-    const server = new Endpoint({ host: "instance-a" });
-    const streams = new Stream(server.bind("tool"));
     let cancelled = false;
-    streams.onOpen((stream) => {
-        stream.onCancel(() => {
-            cancelled = true;
-        });
+    const { client } = await setupStreamEndpoint(t, "instance-a", "tool", (stream) => {
+        stream.onCancel(() => void (cancelled = true));
     });
-    const client = await attach(server, "audit-client");
-    t.after(() => {
-        client.endpoint.close();
-        streams.close();
-        server.close();
-    });
-    const tool = createToolTransport(client.endpoint, "instance-a");
     const controller = new AbortController();
     let outcome = "pending";
-    void tool
+    void createToolTransport(client.endpoint, "instance-a")
         .callStreaming("bash", { command: "long-running" }, "/virtual/workspace", {
             signal: controller.signal,
         })
         .then(
-            () => {
-                outcome = "resolved";
-            },
-            () => {
-                outcome = "rejected";
-            },
+            () => void (outcome = "resolved"),
+            () => void (outcome = "rejected"),
         );
     await drain();
     controller.abort(new Error("user cancelled"));
     await drain();
-    assert.equal(cancelled, true);
-    assert.equal(outcome, "rejected");
+    assert.deepEqual([cancelled, outcome], [true, "rejected"]);
 });
 
 test("CONTROL: published ToolTransport rejects remote cancel", async (t) => {
-    const server = new Endpoint({ host: "instance-a" });
-    const streams = new Stream(server.bind("tool"));
-    streams.onOpen(async (stream, _name, message) => {
-        assert.equal((message as { workspace: string }).workspace, "/virtual/workspace");
-        await stream.cancel({ message: "remote cancellation" });
-    });
-    const client = await attach(server, "audit-client");
-    t.after(() => {
-        client.endpoint.close();
-        streams.close();
-        server.close();
-    });
-    const tool = createToolTransport(client.endpoint, "instance-a");
+    const { client } = await setupStreamEndpoint(
+        t,
+        "instance-a",
+        "tool",
+        async (stream, _n, msg) => {
+            assert.equal((msg as { workspace: string }).workspace, "/virtual/workspace");
+            await stream.cancel({ message: "remote cancellation" });
+        },
+    );
     await assert.rejects(
-        tool.callStreaming("bash", {}, "/virtual/workspace"),
+        createToolTransport(client.endpoint, "instance-a").callStreaming(
+            "bash",
+            {},
+            "/virtual/workspace",
+        ),
         /remote cancellation/,
     );
 });
 
 test("BUG-A1-Control: authenticated Control sessions with reused Host/id isolate cancellation", async (t) => {
     const f = await controlFixture(t);
-    const [local, remote] = pair();
-    f.accept({
-        channel: remote,
-        admission: { allowedPeers: ["cli"], subject: { kind: "local-owner", id: "audit-fixture" } },
-    });
-    const b = new Endpoint({ host: f.endpoint.host, connectChannel: async () => local });
-    t.after(() => b.close());
-    const hello = new Rpc(await b.connect("@control", "server"));
-    await hello.request("hello", { clientKind: "cli", protocolRange: CONTROL_PROTOCOL_RANGE });
-    hello.close();
+    const { endpoint: b } = await f.connectAuthed(f.endpoint.host);
     const aConnection = await f.endpoint.connect("@control", "probe");
     const bConnection = await b.connect("@control", "probe");
     await aConnection.send({ protocol: "rpc", type: "request", id: "collision", method: "wait" });
@@ -405,31 +398,15 @@ test("BUG-A1-Control: authenticated Control sessions with reused Host/id isolate
 });
 
 test("BUG-A1-cleanup: completion of A must not erase active cancellation entry B", async (t) => {
-    const server = new Endpoint({ host: "server" });
-    const first = deferred(),
-        second = deferred();
+    const [first, second] = [deferred(), deferred()];
     const signals: AbortSignal[] = [];
-    const rpc = new Rpc(server.bind("probe"), {
-        A: async (_value, ctx) => {
-            signals.push(ctx.signal);
-            await first.promise;
-            return {};
-        },
-        B: async (_value, ctx) => {
-            signals.push(ctx.signal);
-            await second.promise;
-            return {};
-        },
-    });
-    const a = await attach(server, "shared-host"),
-        b = await attach(server, "shared-host");
     t.after(() => {
         first.resolve();
         second.resolve();
-        a.endpoint.close();
-        b.endpoint.close();
-        rpc.close();
-        server.close();
+    });
+    const { a, b } = await setupSharedHostRpc(t, {
+        A: async (_v, ctx) => (signals.push(ctx.signal), await first.promise, {}),
+        B: async (_v, ctx) => (signals.push(ctx.signal), await second.promise, {}),
     });
     await a.connection.send({ protocol: "rpc", type: "request", id: "collision", method: "A" });
     await drain();
@@ -439,27 +416,21 @@ test("BUG-A1-cleanup: completion of A must not erase active cancellation entry B
     await drain();
     await b.connection.send({ protocol: "rpc", type: "cancel", id: "collision" });
     await drain();
-    assert.equal(signals[1].aborted, true);
+    assert.equal(signals[1]!.aborted, true);
 });
 
 test("CONTROL: physical disconnect without replacement releases outgoing RPC and Stream", async (t) => {
     const server = new Endpoint({ host: "server" });
     const held = deferred();
-    const rpcServer = new Rpc(server.bind("probe"), {
-        wait: async () => {
-            await held.promise;
-            return {};
-        },
-    });
+    const rpcServer = new Rpc(server.bind("probe"), { wait: async () => (await held.promise, {}) });
     const streamServer = new Stream(server.bind("stream"));
-    const a = await attach(server, "caller");
+    const a = await attach(server, "caller", t);
     const rpc = new Rpc(a.connection);
     const streams = new Stream(await a.endpoint.connect("server", "stream"));
     t.after(() => {
         held.resolve();
         rpc.close();
         streams.close();
-        a.endpoint.close();
         rpcServer.close();
         streamServer.close();
         server.close();
@@ -473,18 +444,14 @@ test("CONTROL: physical disconnect without replacement releases outgoing RPC and
     await drain();
     a.remote.close(new Error("ordinary disconnect"));
     await drain();
-    await result;
-    await read;
+    await Promise.all([result, read]);
 });
 
 test("CONTROL: candidate validation failure keeps accepted outgoing calls usable", async (t) => {
     const server = new Endpoint({ host: "worker" });
     const held = deferred();
     const rpcServer = new Rpc(server.bind("probe"), {
-        wait: async () => {
-            await held.promise;
-            return "kept";
-        },
+        wait: async () => (await held.promise, "kept"),
     });
     const channels: MemoryChannel[] = [];
     const client = new Endpoint({
@@ -515,7 +482,7 @@ test("CONTROL: candidate validation failure keeps accepted outgoing calls usable
         }),
         /candidate invalid/,
     );
-    assert.equal(channels[0].closed, false);
+    assert.equal(channels[0]!.closed, false);
     held.resolve();
     assert.equal(await result, "kept");
 });
@@ -529,10 +496,7 @@ test("BUG-A3-Invoker: real WorkerToolInvoker must settle after successful handof
     const held = deferred();
     const core = new Rpc(worker.bind("core"), { ping: () => ({}) });
     const tools = new Rpc(worker.bind("tool"), {
-        audit_probe: async () => {
-            await held.promise;
-            return { ok: true };
-        },
+        audit_probe: async () => (await held.promise, { ok: true }),
     });
     const controller = new Endpoint({
         host: "control",
@@ -563,12 +527,8 @@ test("BUG-A3-Invoker: real WorkerToolInvoker must settle after successful handof
     });
     let outcome = "pending";
     void invoker.invoke("audit_probe", {}).then(
-        () => {
-            outcome = "resolved";
-        },
-        () => {
-            outcome = "rejected";
-        },
+        () => void (outcome = "resolved"),
+        () => void (outcome = "rejected"),
     );
     await drain();
     await controller.reconnect({
@@ -588,65 +548,36 @@ test("BUG-A3-Invoker: real WorkerToolInvoker must settle after successful handof
 });
 
 test("BUG-A5-Process: published ProcessTransport cancellation must settle snapshot", async (t) => {
-    const server = new Endpoint({ host: "instance-a" });
-    const streams = new Stream(server.bind("process"));
     let cancelled = false;
-    streams.onOpen((stream) => {
-        stream.onCancel(() => {
-            cancelled = true;
-        });
+    const { client } = await setupStreamEndpoint(t, "instance-a", "process", (stream) => {
+        stream.onCancel(() => void (cancelled = true));
     });
-    const client = await attach(server, "audit-client");
-    t.after(() => {
-        client.endpoint.close();
-        streams.close();
-        server.close();
-    });
-    const process = createProcessTransport(client.endpoint, "instance-a");
-    const handle = await process.start();
+    const handle = await createProcessTransport(client.endpoint, "instance-a").start();
     let outcome = "pending";
     void handle.snapshot.then(
-        () => {
-            outcome = "resolved";
-        },
-        () => {
-            outcome = "rejected";
-        },
+        () => void (outcome = "resolved"),
+        () => void (outcome = "rejected"),
     );
     await drain();
     handle.cancel();
     await drain();
-    assert.equal(cancelled, true);
-    assert.equal(outcome, "rejected");
+    assert.deepEqual([cancelled, outcome], [true, "rejected"]);
 });
 
 test("CONTROL: ToolCall callback abort message keeps stream until Instance terminal", async (t) => {
-    const server = new Endpoint({ host: "instance-a" });
-    const streams = new Stream(server.bind("tool"));
     let aborted = false;
-    streams.onOpen(async (stream) => {
+    const { client } = await setupStreamEndpoint(t, "instance-a", "tool", async (stream) => {
         const callbacks = new ToolCallCallbackServer(stream);
         await new Promise<void>((resolve) =>
-            callbacks.signal.addEventListener(
-                "abort",
-                () => {
-                    aborted = true;
-                    resolve();
-                },
-                { once: true },
-            ),
+            callbacks.signal.addEventListener("abort", () => ((aborted = true), resolve()), {
+                once: true,
+            }),
         );
         await stream.close({ ok: true, result: { cancelled: true } });
         callbacks.close();
     });
-    const client = await attach(server, "audit-client");
     const outgoing = new Stream(await client.endpoint.connect("instance-a", "tool"));
-    t.after(() => {
-        client.endpoint.close();
-        outgoing.close();
-        streams.close();
-        server.close();
-    });
+    t.after(() => outgoing.close());
     const stream = await outgoing.open("ingress");
     const controller = new AbortController();
     const result = receiveToolCallResult(stream, { signal: controller.signal });
@@ -660,48 +591,15 @@ test("CONTROL: ToolCall callback abort message keeps stream until Instance termi
 test("CONTROL: malformed Frame header physically closes Channel", async (t) => {
     const server = new Endpoint({ host: "server" });
     const rpc = new Rpc(server.bind("probe"));
-    const client = await attach(server, "caller");
+    const client = await attach(server, "caller", t);
     t.after(() => {
-        client.endpoint.close();
         rpc.close();
         server.close();
     });
     await client.local.write(new Uint8Array(32));
     await drain();
-    assert.equal(client.remote.closed, true);
-    assert.equal(client.local.closed, true);
+    assert.deepEqual([client.remote.closed, client.local.closed], [true, true]);
 });
-
-async function extensionFixture(t: TestContext) {
-    const finish = deferred();
-    let signal!: AbortSignal;
-    let leases = 0;
-    const auditModule = routeModule("audit", {
-        async wait(_request, context: ControlPortContext) {
-            leases++;
-            signal = context.signal;
-            try {
-                await Promise.race([
-                    finish.promise,
-                    new Promise<void>((resolve) =>
-                        signal.addEventListener("abort", () => resolve(), { once: true }),
-                    ),
-                ]);
-                return {};
-            } finally {
-                leases--;
-            }
-        },
-    });
-    const f = await controlFixture(t, [auditModule]);
-    const rpc = new Rpc(await f.endpoint.connect("@control", "audit"));
-    t.after(async () => {
-        finish.resolve();
-        rpc.close();
-        await drain();
-    });
-    return { ...f, rpc, leases: () => leases, extensionSignal: () => signal };
-}
 
 test("BUG-A2-Extension: disconnect must release signal-aware real Extension route lease", async (t) => {
     const f = await extensionFixture(t);
@@ -735,13 +633,9 @@ test("CONTROL: explicit cancel releases signal-aware real Extension route lease"
 test("CONTROL: closing obsolete peer preserves newer same-Host route", async (t) => {
     const server = new Endpoint({ host: "server" });
     const port = server.bind("probe");
-    const a = await attach(server, "shared-host"),
-        b = await attach(server, "shared-host");
-    t.after(() => {
-        a.endpoint.close();
-        b.endpoint.close();
-        server.close();
-    });
+    const a = await attach(server, "shared-host", t);
+    const b = await attach(server, "shared-host", t);
+    t.after(() => server.close());
     await a.connection.send({ protocol: "event", name: "announce-A" });
     await drain();
     await b.connection.send({ protocol: "event", name: "announce-B" });
@@ -749,38 +643,17 @@ test("CONTROL: closing obsolete peer preserves newer same-Host route", async (t)
     a.remote.close();
     await drain();
     const messages: unknown[] = [];
-    b.connection.onPacket((packet) => {
-        messages.push(packet);
-    });
+    b.connection.onPacket((p) => void messages.push(p));
     await port.connect("shared-host", "probe").send({ protocol: "event", name: "new-owner" });
     await drain();
     assert.deepEqual(messages, [{ protocol: "event", name: "new-owner" }]);
 });
 
 test("BUG-A5-resources: repeated local cancel must unsubscribe each real Port protocol", async (t) => {
-    const server = new Endpoint({ host: "instance-a" });
-    const streams = new Stream(server.bind("tool"));
-    streams.onOpen(() => {});
-    const client = await attach(server, "audit-client");
-    t.after(() => {
-        client.endpoint.close();
-        streams.close();
-        server.close();
-    });
-    const port = client.endpoint.bind("tool");
-    const original = port.onPacket.bind(port);
-    const active = new Set<symbol>();
-    port.onPacket = (listener) => {
-        const key = Symbol("observed real subscription");
-        active.add(key);
-        const off = original(listener);
-        return () => {
-            active.delete(key);
-            off();
-        };
-    };
+    const { client } = await setupStreamEndpoint(t, "instance-a", "tool", () => {});
+    const active = trackPortSubscriptions(client.endpoint, "tool");
     const tool = createToolTransport(client.endpoint, "instance-a");
-    for (let index = 0; index < 16; index++) {
+    for (let i = 0; i < 16; i++) {
         const controller = new AbortController();
         void tool
             .callStreaming("audit_probe", {}, "/virtual/workspace", { signal: controller.signal })
@@ -796,49 +669,26 @@ test("BUG-A5-resources: repeated local cancel must unsubscribe each real Port pr
 });
 
 test("CONTROL: remote terminal unsubscribes real client Port protocol", async (t) => {
-    const server = new Endpoint({ host: "instance-a" });
-    const streams = new Stream(server.bind("tool"));
-    streams.onOpen(async (stream) => {
+    const { client } = await setupStreamEndpoint(t, "instance-a", "tool", async (stream) => {
         await stream.close({ result: "complete" });
     });
-    const client = await attach(server, "audit-client");
-    t.after(() => {
-        client.endpoint.close();
-        streams.close();
-        server.close();
-    });
-    const port = client.endpoint.bind("tool");
-    const original = port.onPacket.bind(port);
-    const active = new Set<symbol>();
-    port.onPacket = (listener) => {
-        const key = Symbol("observed real subscription");
-        active.add(key);
-        const off = original(listener);
-        return () => {
-            active.delete(key);
-            off();
-        };
-    };
-    const tool = createToolTransport(client.endpoint, "instance-a");
-    assert.deepEqual(await tool.callStreaming("audit_probe", {}, "/virtual/workspace"), {
-        result: "complete",
-    });
+    const active = trackPortSubscriptions(client.endpoint, "tool");
+    assert.deepEqual(
+        await createToolTransport(client.endpoint, "instance-a").callStreaming(
+            "audit_probe",
+            {},
+            "/virtual/workspace",
+        ),
+        { result: "complete" },
+    );
     assert.equal(active.size, 0);
 });
 
 for (const terminal of ["close", "cancel"] as const) {
     test(`A5 local ${terminal} settles readers and reentrant callbacks exactly once`, async (t) => {
-        const server = new Endpoint({ host: "server" });
-        const serving = new Stream(server.bind("probe"));
-        serving.onOpen(() => {});
-        const client = await attach(server, "caller");
+        const { client } = await setupStreamEndpoint(t, "server", "probe", () => {});
         const streams = new Stream(client.connection);
-        t.after(() => {
-            streams.close();
-            serving.close();
-            client.endpoint.close();
-            server.close();
-        });
+        t.after(() => streams.close());
         const stream = await streams.open("wait");
         const read = stream.readMessage();
         const result = terminal === "cancel" ? assert.rejects(read, /local terminal/) : read;
@@ -860,19 +710,18 @@ for (const terminal of ["close", "cancel"] as const) {
             terminal === "close" ? { type: "close", message: "done" } : undefined,
         );
         let late = 0;
-        (terminal === "close" ? stream.onClose.bind(stream) : stream.onCancel.bind(stream))(() => {
-            late++;
-        });
+        (terminal === "close" ? stream.onClose.bind(stream) : stream.onCancel.bind(stream))(
+            () => void late++,
+        );
         await drain();
-        assert.equal(late, 1);
-        assert.equal(notifications, 1);
+        assert.deepEqual([late, notifications], [1, 1]);
     });
 }
 
 test("A3 retained outgoing RPC and Stream reject other Channel input and keep original traffic", async (t) => {
     const caller = new Endpoint({ host: "caller" });
     caller.bind("probe");
-    const a = await attach(caller, "shared-host");
+    const a = await attach(caller, "shared-host", t);
     await a.connection.send({ protocol: "event", name: "announce" });
     await drain();
     const peerPort = a.endpoint.bind("peer");
@@ -880,22 +729,20 @@ test("A3 retained outgoing RPC and Stream reject other Channel input and keep or
     const serverStreams = new Stream(peerPort);
     const held = deferred();
     let requestId = "";
-    serverRpc.handle("wait", async (_message, context) => {
-        requestId = context.requestId;
+    serverRpc.handle("wait", async (_msg, ctx) => {
+        requestId = ctx.requestId;
         await held.promise;
         return "original";
     });
     const cancellationSignals: AbortSignal[] = [];
-    serverRpc.handle("cancel-me", async (_message, context) => {
-        cancellationSignals.push(context.signal);
+    serverRpc.handle("cancel-me", async (_msg, ctx) => {
+        cancellationSignals.push(ctx.signal);
         await held.promise;
         return {};
     });
     const received: string[] = [];
     serverStreams.onOpen((stream) => {
-        stream.onData((message) => {
-            received.push(String(message));
-        });
+        stream.onData((m) => void received.push(String(m)));
     });
     const connection = caller.bind("outgoing").connect("shared-host", "peer");
     const rpc = new Rpc(connection);
@@ -906,33 +753,25 @@ test("A3 retained outgoing RPC and Stream reject other Channel input and keep or
         streams.close();
         serverRpc.close();
         serverStreams.close();
-        a.endpoint.close();
         caller.close();
     });
     let outcome = "pending";
-    const result = rpc.request("wait").then((value) => {
-        outcome = String(value);
-    });
+    const result = rpc.request("wait").then((v) => void (outcome = String(v)));
     const stream = await streams.open("held");
     const incomingData: unknown[] = [];
-    stream.onData((message) => {
-        incomingData.push(message);
-    });
+    stream.onData((m) => void incomingData.push(m));
     const cancellation = new AbortController();
     const cancelled = assert.rejects(
         rpc.request("cancel-me", undefined, cancellation.signal),
         /cancel original/,
     );
     await drain();
-    const b = await attach(caller, "shared-host");
+    const b = await attach(caller, "shared-host", t);
     await b.connection.send({ protocol: "event", name: "announce" });
     await drain();
-    t.after(() => b.endpoint.close());
     const replacement = await b.endpoint.connect("caller", connection.local.port);
     const packets: unknown[] = [];
-    replacement.onPacket((packet) => {
-        packets.push(packet);
-    });
+    replacement.onPacket((p) => void packets.push(p));
     await replacement.send({
         protocol: "rpc",
         type: "reply",
@@ -969,24 +808,11 @@ test("A3 retained outgoing RPC and Stream reject other Channel input and keep or
 });
 
 test("A1/A2 disconnect removes only original Channel request and preserves same-id cancellation", async (t) => {
-    const server = new Endpoint({ host: "server" });
     const held = deferred();
     const signals: AbortSignal[] = [];
-    const rpc = new Rpc(server.bind("probe"), {
-        wait: async (_message, context) => {
-            signals.push(context.signal);
-            await held.promise;
-            return {};
-        },
-    });
-    const a = await attach(server, "shared-host");
-    const b = await attach(server, "shared-host");
-    t.after(() => {
-        held.resolve();
-        a.endpoint.close();
-        b.endpoint.close();
-        rpc.close();
-        server.close();
+    t.after(() => held.resolve());
+    const { a, b } = await setupSharedHostRpc(t, {
+        wait: async (_msg, ctx) => (signals.push(ctx.signal), await held.promise, {}),
     });
     await a.connection.send({ protocol: "rpc", type: "request", id: "same", method: "wait" });
     await drain();
@@ -995,13 +821,13 @@ test("A1/A2 disconnect removes only original Channel request and preserves same-
     a.remote.close(new Error("A disconnect"));
     await drain();
     assert.deepEqual(
-        signals.map((signal) => signal.aborted),
+        signals.map((s) => s.aborted),
         [true, false],
     );
     await b.connection.send({ protocol: "rpc", type: "cancel", id: "same" });
     await drain();
     assert.deepEqual(
-        signals.map((signal) => signal.aborted),
+        signals.map((s) => s.aborted),
         [true, true],
     );
 });
