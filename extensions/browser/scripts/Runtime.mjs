@@ -10,6 +10,7 @@ export const runtimeHelperFiles = [
     "Files.mjs",
     "SsrfCore.js",
     "UrlGuard.mjs",
+    "WireCore.js",
 ];
 
 /** Temporary upstream compatibility fix for fractional CDP device dimensions.
@@ -39,8 +40,8 @@ export async function stageRuntime(root) {
             await copyFile(new URL("../dist/UrlGuard.js", import.meta.url), join(root, file));
             continue;
         }
-        if (file === "SsrfCore.js") {
-            await copyFile(new URL("../dist/SsrfCore.js", import.meta.url), join(root, file));
+        if (file === "SsrfCore.js" || file === "WireCore.js") {
+            await copyFile(new URL(`../dist/${file}`, import.meta.url), join(root, file));
             continue;
         }
         await copyFile(new URL("../runtime/" + file, import.meta.url), join(root, file));

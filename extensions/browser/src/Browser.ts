@@ -1,6 +1,13 @@
 import { join, posix } from "node:path";
-import { readFile } from "node:fs/promises";
 import type { ExtensionContext, ExtensionJsonValue } from "@portable-devshell/extension";
+import {
+    closeCachedSession,
+    ensureCachedSession,
+    ensureExtensionRuntime,
+    projectExtensionRuntime,
+    requireExtensionCapability,
+    runKeyedTransition,
+} from "@portable-devshell/shared";
 import { BrowserCredentials } from "./Credentials.js";
 import { BrowserSession } from "./Session.js";
 import { BrowserStore, type BrowserTarget } from "./Store.js";
@@ -13,10 +20,7 @@ export function identity(target: BrowserTarget): string {
 }
 
 function requireCapability<T>(capability: T | undefined, name: string): T {
-    if (capability === undefined) {
-        throw new Error(`Browser extension requires the "${name}" capability.`);
-    }
-    return capability;
+    return requireExtensionCapability(capability, "Browser", name);
 }
 
 export class BrowserRuntime {
@@ -56,48 +60,33 @@ export class BrowserRuntime {
         signal: AbortSignal,
         checkActiveSessions: boolean,
     ): Promise<ExtensionJsonValue> {
-        const assets = requireCapability(this.context.capabilities.assets, "assets");
-        const bundle = await assets.resolveBundle(generation);
-        if (!bundle) throw new Error("Browser runtime bundle is not installed.");
-        const manifest = JSON.parse(
-            await readFile(join(bundle.directory, "runtime.json"), "utf8"),
-        ) as { executable: string };
-        if (!["bin/node", "bin/node.exe"].includes(manifest.executable))
-            throw new Error("Invalid Browser runtime executable.");
-        let transferredBytes = 0;
-        try {
-            // The Worker projection commits independently of the final launch check.
-            // Reuse a committed bundle after an interrupted install.
-            await this.#probe(instance, generation, manifest.executable, signal);
-        } catch {
-            signal.throwIfAborted();
-            if (checkActiveSessions) {
-                const active = [...this.#sessions.entries()].filter(
-                    ([key]) => (JSON.parse(key) as string[])[0] === instance,
-                );
-                for (const [, pending] of active) {
-                    const session = await pending.catch(() => undefined);
-                    if (session && !session.closed)
-                        throw new Error(
-                            "Close the instance's browser sessions before repairing its runtime.",
-                        );
-                }
-            }
-            const projected = await assets.projectBundle({
-                generation: bundle.generation,
-                target: { instance, collection: "runtime", key: bundle.generation },
-                overwrite: true,
-                signal,
-            });
-            transferredBytes = projected.transferredBytes;
-            await this.#probe(instance, generation, manifest.executable, signal);
-        }
-        await this.store.setRuntime({
+        return await projectExtensionRuntime({
+            allowedExecutables: ["bin/node", "bin/node.exe"],
+            assets: this.context.capabilities.assets,
+            ...(checkActiveSessions
+                ? {
+                      beforeProject: async () => {
+                          const active = [...this.#sessions.entries()].filter(
+                              ([key]) => (JSON.parse(key) as string[])[0] === instance,
+                          );
+                          for (const [, pending] of active) {
+                              const session = await pending.catch(() => undefined);
+                              if (session && !session.closed) {
+                                  throw new Error(
+                                      "Close the instance's browser sessions before repairing its runtime.",
+                                  );
+                              }
+                          }
+                      },
+                  }
+                : {}),
+            generation,
             instance,
-            generation: bundle.generation,
-            executable: manifest.executable,
+            label: "Browser",
+            probe: (inst, gen, exe, sig) => this.#probe(inst, gen, exe, sig),
+            setRuntime: (binding) => this.store.setRuntime(binding),
+            signal,
         });
-        return { generation: bundle.generation, transferredBytes };
     }
 
     async #probe(
@@ -130,40 +119,19 @@ export class BrowserRuntime {
         }
     }
 
-    async #transition<T>(target: BrowserTarget, operation: () => Promise<T>): Promise<T> {
-        const key = identity(target);
-        const previous = this.#transitions.get(key) ?? Promise.resolve();
-        const pending = previous.catch(() => undefined).then(operation);
-        this.#transitions.set(key, pending);
-        try {
-            return await pending;
-        } finally {
-            if (this.#transitions.get(key) === pending) this.#transitions.delete(key);
-        }
+    #transition<T>(target: BrowserTarget, operation: () => Promise<T>): Promise<T> {
+        return runKeyedTransition(this.#transitions, identity(target), operation);
     }
 
     session(target: BrowserTarget, signal?: AbortSignal): Promise<BrowserSession> {
-        return this.#transition(target, () => this.#session(target, signal));
-    }
-
-    async #session(target: BrowserTarget, signal?: AbortSignal): Promise<BrowserSession> {
-        signal?.throwIfAborted();
-        const key = identity(target);
-        let pending = this.#sessions.get(key);
-        if (pending !== undefined) {
-            const existing = await pending;
-            if (!existing.closed) return existing;
-            if (this.#sessions.get(key) === pending) this.#sessions.delete(key);
-            return this.#session(target, signal);
-        }
-        pending = this.#start(target, signal);
-        this.#sessions.set(key, pending);
-        try {
-            return await pending;
-        } catch (error) {
-            if (this.#sessions.get(key) === pending) this.#sessions.delete(key);
-            throw error;
-        }
+        return this.#transition(target, () =>
+            ensureCachedSession(
+                this.#sessions,
+                identity(target),
+                () => this.#start(target, signal),
+                signal,
+            ),
+        );
     }
 
     async existing(target: BrowserTarget): Promise<BrowserSession | undefined> {
@@ -173,38 +141,19 @@ export class BrowserRuntime {
         return session.closed ? undefined : session;
     }
 
-    async #ensureRuntime(
+    #ensureRuntime(
         instance: string,
         signal?: AbortSignal,
     ): Promise<{ executable: string; generation: string }> {
-        const bound = await this.store.runtime(instance);
-        if (bound !== undefined) return bound;
-
-        const assets = this.context.capabilities.assets;
-        if (assets !== undefined) {
-            const bundles = await assets.listBundles().catch(() => []);
-            const effectiveSignal = signal ?? new AbortController().signal;
-            for (let i = bundles.length - 1; i >= 0; i -= 1) {
-                effectiveSignal.throwIfAborted();
-                const candidate = bundles[i]!;
-                try {
-                    await this.#projectRuntime(
-                        instance,
-                        candidate.generation,
-                        effectiveSignal,
-                        false,
-                    );
-                    const projected = await this.store.runtime(instance);
-                    if (projected !== undefined) return projected;
-                } catch {
-                    // Try any other cached bundle (e.g., different OS/architecture).
-                }
-            }
-        }
-
-        throw new Error(
-            'Install a Browser runtime for this instance first. Run "devshell browser runtime prepare" to download Playwright + Chromium on demand, or "devshell browser runtime install <dir-or-tar.gz>".',
-        );
+        return ensureExtensionRuntime({
+            assets: this.context.capabilities.assets,
+            getRuntime: (inst) => this.store.runtime(inst),
+            instance,
+            missingMessage:
+                'Install a Browser runtime for this instance first. Run "devshell browser runtime prepare" to download Playwright + Chromium on demand, or "devshell browser runtime install <dir-or-tar.gz>".',
+            projectRuntime: (inst, gen, sig) => this.#projectRuntime(inst, gen, sig, false),
+            ...(signal === undefined ? {} : { signal }),
+        });
     }
 
     async #helper(target: BrowserTarget, signal?: AbortSignal): Promise<BrowserSession> {
@@ -428,15 +377,8 @@ export class BrowserRuntime {
         });
     }
 
-    async #close(target: BrowserTarget): Promise<void> {
-        const key = identity(target);
-        const pending = this.#sessions.get(key);
-        if (pending === undefined) return;
-        try {
-            await (await pending).close();
-        } finally {
-            if (this.#sessions.get(key) === pending) this.#sessions.delete(key);
-        }
+    #close(target: BrowserTarget): Promise<void> {
+        return closeCachedSession(this.#sessions, identity(target));
     }
 
     async removeProfile(target: BrowserTarget): Promise<void> {
