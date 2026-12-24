@@ -557,14 +557,20 @@ mod tests {
     }
 
     fn temp_ipc_endpoint(label: &str) -> PathBuf {
-        let id = Uuid::new_v4();
+        let short_id = &Uuid::new_v4().simple().to_string()[..8];
         #[cfg(unix)]
         {
-            std::env::temp_dir().join(format!("pds-ph-{label}-{id}.sock"))
+            // Keep well below macOS's 104-byte SUN_LEN even when TMPDIR is long.
+            let base = if std::env::temp_dir().as_os_str().len() <= 64 {
+                std::env::temp_dir()
+            } else {
+                PathBuf::from("/tmp")
+            };
+            base.join(format!("pds-{label}-{short_id}.sock"))
         }
         #[cfg(windows)]
         {
-            PathBuf::from(format!("pds-ph-{label}-{id}"))
+            PathBuf::from(format!("pds-ph-{label}-{short_id}"))
         }
     }
 
