@@ -1,6 +1,13 @@
-import { readFile } from "node:fs/promises";
-import { join, posix } from "node:path";
+import { posix } from "node:path";
 import type { ExtensionContext, ExtensionJsonValue } from "@portable-devshell/extension";
+import {
+    closeCachedSession,
+    ensureCachedSession,
+    ensureExtensionRuntime,
+    projectExtensionRuntime,
+    requireExtensionCapability,
+    runKeyedTransition,
+} from "@portable-devshell/shared";
 import { ComputerSession } from "./Session.js";
 import { ComputerStore, type ComputerControlMode } from "./Store.js";
 
@@ -13,10 +20,7 @@ function isWriteOperation(op: string, args: Record<string, ExtensionJsonValue>):
 }
 
 function requireCapability<T>(capability: T | undefined, name: string): T {
-    if (capability === undefined) {
-        throw new Error(`Computer extension requires the "${name}" capability.`);
-    }
-    return capability;
+    return requireExtensionCapability(capability, "Computer", name);
 }
 
 function asRecord(value: ExtensionJsonValue | undefined): Record<string, ExtensionJsonValue> {
@@ -75,47 +79,30 @@ export class ComputerRuntime {
         signal: AbortSignal,
         checkExistingSession: boolean,
     ): Promise<ExtensionJsonValue> {
-        const assets = requireCapability(this.context.capabilities.assets, "assets");
-        const bundle = await assets.resolveBundle(generation);
-        if (!bundle) throw new Error("Computer runtime bundle is not installed.");
-        const manifest = JSON.parse(
-            await readFile(join(bundle.directory, "runtime.json"), "utf8"),
-        ) as { executable: string };
-        if (
-            !["bin/devshell-computer-helper", "bin/devshell-computer-helper.exe"].includes(
-                manifest.executable,
-            )
-        ) {
-            throw new Error("Invalid Computer runtime executable.");
-        }
-        let transferredBytes = 0;
-        try {
-            await this.#probe(instance, generation, manifest.executable, signal);
-        } catch {
-            signal.throwIfAborted();
-            if (checkExistingSession) {
-                const existing = await this.existing(instance);
-                if (existing !== undefined) {
-                    throw new Error(
-                        "Close the instance's computer session before repairing its runtime.",
-                    );
-                }
-            }
-            const projected = await assets.projectBundle({
-                generation: bundle.generation,
-                overwrite: true,
-                signal,
-                target: { collection: "runtime", instance, key: bundle.generation },
-            });
-            transferredBytes = projected.transferredBytes;
-            await this.#probe(instance, generation, manifest.executable, signal);
-        }
-        await this.store.setRuntime({
-            executable: manifest.executable,
-            generation: bundle.generation,
+        return await projectExtensionRuntime({
+            allowedExecutables: [
+                "bin/devshell-computer-helper",
+                "bin/devshell-computer-helper.exe",
+            ],
+            assets: this.context.capabilities.assets,
+            ...(checkExistingSession
+                ? {
+                      beforeProject: async () => {
+                          if ((await this.existing(instance)) !== undefined) {
+                              throw new Error(
+                                  "Close the instance's computer session before repairing its runtime.",
+                              );
+                          }
+                      },
+                  }
+                : {}),
+            generation,
             instance,
+            label: "Computer",
+            probe: (inst, gen, exe, sig) => this.#probe(inst, gen, exe, sig),
+            setRuntime: (binding) => this.store.setRuntime(binding),
+            signal,
         });
-        return { generation: bundle.generation, transferredBytes };
     }
 
     async #probe(
@@ -144,53 +131,23 @@ export class ComputerRuntime {
         }
     }
 
-    async #transition<T>(instance: string, operation: () => Promise<T>): Promise<T> {
-        const previous = this.#transitions.get(instance) ?? Promise.resolve();
-        const pending = previous.catch(() => undefined).then(operation);
-        this.#transitions.set(instance, pending);
-        try {
-            return await pending;
-        } finally {
-            if (this.#transitions.get(instance) === pending) {
-                this.#transitions.delete(instance);
-            }
-        }
+    #transition<T>(instance: string, operation: () => Promise<T>): Promise<T> {
+        return runKeyedTransition(this.#transitions, instance, operation);
     }
 
-    async #serializeWrite<T>(instance: string, operation: () => Promise<T>): Promise<T> {
-        const previous = this.#writeQueues.get(instance) ?? Promise.resolve();
-        const pending = previous.catch(() => undefined).then(operation);
-        this.#writeQueues.set(instance, pending);
-        try {
-            return await pending;
-        } finally {
-            if (this.#writeQueues.get(instance) === pending) {
-                this.#writeQueues.delete(instance);
-            }
-        }
+    #serializeWrite<T>(instance: string, operation: () => Promise<T>): Promise<T> {
+        return runKeyedTransition(this.#writeQueues, instance, operation);
     }
 
     session(instance: string, signal?: AbortSignal): Promise<ComputerSession> {
-        return this.#transition(instance, () => this.#session(instance, signal));
-    }
-
-    async #session(instance: string, signal?: AbortSignal): Promise<ComputerSession> {
-        signal?.throwIfAborted();
-        let pending = this.#sessions.get(instance);
-        if (pending !== undefined) {
-            const existing = await pending;
-            if (!existing.closed) return existing;
-            if (this.#sessions.get(instance) === pending) this.#sessions.delete(instance);
-            return this.#session(instance, signal);
-        }
-        pending = this.#start(instance, signal);
-        this.#sessions.set(instance, pending);
-        try {
-            return await pending;
-        } catch (error) {
-            if (this.#sessions.get(instance) === pending) this.#sessions.delete(instance);
-            throw error;
-        }
+        return this.#transition(instance, () =>
+            ensureCachedSession(
+                this.#sessions,
+                instance,
+                () => this.#start(instance, signal),
+                signal,
+            ),
+        );
     }
 
     async existing(instance: string): Promise<ComputerSession | undefined> {
@@ -200,36 +157,18 @@ export class ComputerRuntime {
         return session && !session.closed ? session : undefined;
     }
 
-    async #ensureRuntime(
+    #ensureRuntime(
         instance: string,
         signal?: AbortSignal,
     ): Promise<{ executable: string; generation: string }> {
-        const bound = await this.store.runtime(instance);
-        if (bound !== undefined) return bound;
-
-        const assets = this.context.capabilities.assets;
-        if (assets !== undefined) {
-            const bundles = await assets.listBundles().catch(() => []);
-            const effectiveSignal = signal ?? new AbortController().signal;
-            for (let i = bundles.length - 1; i >= 0; i -= 1) {
-                effectiveSignal.throwIfAborted();
-                const candidate = bundles[i]!;
-                try {
-                    await this.#projectRuntime(
-                        instance,
-                        candidate.generation,
-                        effectiveSignal,
-                        false,
-                    );
-                    const projected = await this.store.runtime(instance);
-                    if (projected !== undefined) return projected;
-                } catch {
-                    // Try any other cached bundle (e.g., different OS/architecture).
-                }
-            }
-        }
-
-        throw new Error("Install a Computer runtime for this instance first.");
+        return ensureExtensionRuntime({
+            assets: this.context.capabilities.assets,
+            getRuntime: (inst) => this.store.runtime(inst),
+            instance,
+            missingMessage: "Install a Computer runtime for this instance first.",
+            projectRuntime: (inst, gen, sig) => this.#projectRuntime(inst, gen, sig, false),
+            ...(signal === undefined ? {} : { signal }),
+        });
     }
 
     async #start(instance: string, signal?: AbortSignal): Promise<ComputerSession> {
@@ -533,17 +472,8 @@ export class ComputerRuntime {
         );
     }
 
-    async #close(instance: string): Promise<void> {
-        const pending = this.#sessions.get(instance);
-        if (pending === undefined) return;
-        try {
-            const session = await pending.catch(() => undefined);
-            await session?.close();
-        } finally {
-            if (this.#sessions.get(instance) === pending) {
-                this.#sessions.delete(instance);
-            }
-        }
+    #close(instance: string): Promise<void> {
+        return closeCachedSession(this.#sessions, instance, true);
     }
 
     async retire(instance?: string): Promise<void> {

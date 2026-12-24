@@ -826,3 +826,30 @@ export {
     type BuiltinSkillManifestEntry,
     type ParsedSkillFrontmatter,
 } from "./skill/Catalog.js";
+export {
+    BinaryWireDecoder,
+    WireKind,
+    decodeWireMessage,
+    encodeWireMessage,
+    encodeWireRecord,
+    type WireRecord,
+} from "./extension/Wire.js";
+export {
+    WorkerWireSession,
+    type WorkerWireCastConfig,
+    type WorkerWireProcess,
+    type WorkerWireReply,
+    type WorkerWireRequestOptions,
+    type WorkerWireSessionConfig,
+} from "./extension/WorkerSession.js";
+export {
+    closeCachedSession,
+    ensureCachedSession,
+    ensureExtensionRuntime,
+    projectExtensionRuntime,
+    requireExtensionCapability,
+    runKeyedTransition,
+    type ExtensionAssetBundleRef,
+    type ExtensionAssetsCapabilityLike,
+    type ExtensionRuntimeBinding,
+} from "./extension/WorkerRuntime.js";
