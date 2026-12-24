@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
@@ -40,6 +41,7 @@ export interface PiWebServerOptions {
 export class PiWebServer {
     readonly #basePath: string;
     readonly #closed: Promise<ExtensionProcessExit>;
+    readonly #gatewayToken: string;
     readonly #proc: ExtensionManagedProcess;
     readonly #stopGraceMs: number;
     #exited: boolean;
@@ -49,6 +51,7 @@ export class PiWebServer {
     private constructor(options: {
         basePath: string;
         closed: Promise<ExtensionProcessExit>;
+        gatewayToken: string;
         initialExit: ExtensionProcessExit | undefined;
         proc: ExtensionManagedProcess;
         stopGraceMs: number;
@@ -56,6 +59,7 @@ export class PiWebServer {
     }) {
         this.#basePath = options.basePath;
         this.#closed = options.closed;
+        this.#gatewayToken = options.gatewayToken;
         this.#proc = options.proc;
         this.#stopGraceMs = options.stopGraceMs;
         this.#exited = options.initialExit !== undefined;
@@ -121,6 +125,7 @@ export class PiWebServer {
         }
 
         const port = await allocateLoopbackPort();
+        const gatewayToken = randomBytes(32).toString("hex");
         const hostModuleRoot = options.hostModuleRoot ?? resolveAgentHostModuleRoot();
         const providerModuleRoot = resolveProviderModuleRoot(
             options.providerModuleRoot,
@@ -141,6 +146,7 @@ export class PiWebServer {
             HOSTNAME: "127.0.0.1",
             PORT: String(port),
             PI_WEB_BASE_PATH: basePath,
+            PI_WEB_GATEWAY_TOKEN: gatewayToken,
             PI_WEB_TRUST_PROXY: "1",
             PI_WEB_NO_OPEN: "1",
             PI_WEB_SKIP_VERSION_CHECK: "1",
@@ -208,7 +214,7 @@ export class PiWebServer {
         );
 
         const upstream = new URL(
-            `http://127.0.0.1:${port}${basePath === "/" ? "/" : `${basePath}/`}`,
+            `http://devshell:${gatewayToken}@127.0.0.1:${port}${basePath === "/" ? "/" : `${basePath}/`}`,
         );
         const probeUrl = new URL(
             `http://127.0.0.1:${port}${basePath === "/" ? "" : basePath}/api/home`,
@@ -220,6 +226,7 @@ export class PiWebServer {
         try {
             await waitForReady({
                 closed,
+                gatewayToken,
                 getExit: () => exit,
                 probeUrl,
                 readStderr: () => stderrTail,
@@ -234,6 +241,7 @@ export class PiWebServer {
         return new PiWebServer({
             basePath,
             closed,
+            gatewayToken,
             initialExit: exit,
             proc,
             stopGraceMs,
@@ -243,6 +251,10 @@ export class PiWebServer {
 
     get basePath(): string {
         return this.#basePath;
+    }
+
+    get gatewayToken(): string {
+        return this.#gatewayToken;
     }
 
     isAlive(): boolean {
@@ -334,6 +346,7 @@ async function allocateLoopbackPort(): Promise<number> {
 
 async function waitForReady(options: {
     closed: Promise<ExtensionProcessExit>;
+    gatewayToken: string;
     getExit: () => ExtensionProcessExit | undefined;
     probeUrl: URL;
     readStderr: () => string;
@@ -350,6 +363,7 @@ async function waitForReady(options: {
         try {
             const remaining = Math.max(1, deadline - Date.now());
             const response = await fetch(options.probeUrl, {
+                headers: { "x-devshell-gateway-token": options.gatewayToken },
                 signal: AbortSignal.timeout(Math.min(2_000, remaining)),
             });
             if (response.ok) return;

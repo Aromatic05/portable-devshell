@@ -5,6 +5,7 @@ import { allowFileRoot, getAllowedFileRoots, isExistingFilePathAllowed, isFilePa
 import { projectIdentityKey } from "@/lib/project-identity";
 import { errorMessage } from "@/lib/errors";
 import { cwdMissingBody } from "@/lib/missing-cwd";
+import { hasJsonContentType } from "@/lib/request-security";
 
 /** Same gate as /api/files: only session cwds / project roots / explicitly
  *  allowed dirs may be inspected or mutated through this endpoint. */
@@ -103,6 +104,9 @@ export async function GET(req: Request) {
 //   409 { code: "branch_in_use", branch, worktreePath } when another worktree has the branch,
 //   code "branch_worktree_missing" when that worktree's folder is gone (git worktree prune clears it)
 export async function POST(req: Request) {
+  if (!hasJsonContentType(req)) {
+    return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
+  }
   try {
     const body = await req.json() as { cwd?: string; branch?: string };
     if (!body.cwd || typeof body.cwd !== "string") {
@@ -140,6 +144,9 @@ export async function POST(req: Request) {
 
 // DELETE /api/worktrees  body: { cwd, path, force? }
 export async function DELETE(req: Request) {
+  if (!hasJsonContentType(req)) {
+    return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
+  }
   try {
     const body = await req.json() as { cwd?: string; path?: string; force?: boolean };
     if (!body.cwd || typeof body.cwd !== "string") {

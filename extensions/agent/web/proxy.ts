@@ -7,6 +7,7 @@ import {
 import {
   isApiRequestAllowed,
   isApiRequestHostAllowed,
+  isValidGatewayTokenRequest,
 } from "@/lib/request-security";
 import { pageFramingHeaders } from "@/lib/frame-ancestors";
 import {
@@ -60,6 +61,20 @@ export function proxy(request: NextRequest) {
 
 function routeRequest(request: NextRequest): NextResponse {
   const isApiRequest = isApiPath(request.nextUrl.pathname);
+
+  if (!isValidGatewayTokenRequest(request)) {
+    if (isApiRequest) {
+      return NextResponse.json(
+        { error: "Unauthorized" },
+        { status: 401, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    return new NextResponse("Unauthorized", {
+      status: 401,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+
   const isTrustedRequest = isApiRequest
     ? isApiRequestAllowed(request)
     : isApiRequestHostAllowed(request);
@@ -123,4 +138,4 @@ function routeRequest(request: NextRequest): NextResponse {
   return NextResponse.next();
 }
 
-export const config = { matcher: ["/", "/login", "/api/:path*"] };
+export const config = { matcher: ["/", "/:path*"] };

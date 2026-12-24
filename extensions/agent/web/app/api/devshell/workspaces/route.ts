@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { hasJsonContentType } from "@/lib/request-security";
 import {
   ensureDevshellWorkspaceAnchor,
   listDevshellInstances,
@@ -18,6 +19,9 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  if (!hasJsonContentType(request)) {
+    return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
+  }
   try {
     const body = (await request.json()) as {
       instance?: unknown;

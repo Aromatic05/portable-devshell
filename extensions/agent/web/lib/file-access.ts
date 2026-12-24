@@ -1,4 +1,5 @@
 import { getAdditionalAllowedRoots, normalizeSlashes } from "./allowed-roots";
+import { getDevshellWorkspacesRoot } from "./devshell/workspaces";
 import { isExistingPathWithinRoots, isPathWithinRoots } from "./path-security";
 import { listAllSessions } from "./session-reader";
 export { allowFileRoot, normalizeSlashes } from "./allowed-roots";
@@ -29,6 +30,15 @@ export async function getAllowedFileRoots(): Promise<Set<string>> {
   }
 
   for (const root of getAdditionalAllowedRoots()) roots.add(root);
+
+  const workspacesRoot = getDevshellWorkspacesRoot();
+  if (workspacesRoot) roots.add(normalizeSlashes(workspacesRoot));
+
+  const configuredRoots = process.env.PI_WEB_ALLOWED_ROOTS?.split(",") ?? [];
+  for (const raw of configuredRoots) {
+    const trimmed = raw.trim();
+    if (trimmed) roots.add(normalizeSlashes(trimmed));
+  }
 
   globalThis.__piAllowedRootsCache = { roots, expiresAt: now + ALLOWED_ROOTS_TTL_MS };
   return roots;
