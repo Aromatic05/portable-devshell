@@ -207,6 +207,9 @@ importers:
       '@mozilla/readability':
         specifier: 0.6.0
         version: 0.6.0
+      '@portable-devshell/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
       linkedom:
         specifier: 0.18.15
         version: 0.18.15
