@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::io::Cursor;
 use std::mem::size_of;
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
@@ -61,9 +60,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_RESTORE,
 };
 
+use crate::backend::common::{
+    bounds_center_i32, build_observe_element_json, build_observe_snapshot_json,
+    build_window_record_json, clamp_capture_region, downscale_cast_rgba_to_jpeg,
+    drag_interpolation_points, encode_rgba_png, extract_act_args, extract_button_arg,
+    extract_click_button_and_count, extract_combo_arg, extract_drag_args, extract_observe_limits,
+    extract_scroll_args, extract_type_args, extract_viewer_key_candidates,
+    extract_viewer_mouse_pos, is_interactive_role, resolve_click_target, scroll_notches,
+    split_type_segments, strip_dom_key_prefix, TypeSegment,
+};
 use crate::backend::{
-    as_obj, coord_i32, extract_region, extract_window_id, filter_windows, parse_ref_index,
-    DesktopBackend, RawScreenshot,
+    as_obj, extract_region, extract_window_id, filter_windows, parse_ref_index, DesktopBackend,
+    RawScreenshot,
 };
 
 const CF_UNICODETEXT_FMT: u32 = 13;
@@ -563,43 +571,14 @@ fn observe_uia_native(
             || !automation_id.is_empty()
             || has_value
             || !actions.is_empty()
-            || matches!(
-                role.as_str(),
-                "button"
-                    | "text_field"
-                    | "check_box"
-                    | "radio_button"
-                    | "combo_box"
-                    | "menu_item"
-                    | "link"
-                    | "slider"
-                    | "tab"
-                    | "window"
-            );
+            || is_interactive_role(&role);
 
         if interesting {
             let idx = next_index;
             next_index += 1;
-            let bounds_json = bounds.map(|(x, y, w, h)| {
-                json!({
-                    "x": x.round() as i64,
-                    "y": y.round() as i64,
-                    "width": w.round() as i64,
-                    "height": h.round() as i64,
-                })
-            });
-            let mut obj = json!({
-                "index": idx,
-                "ref": format!("e{idx}"),
-                "role": role,
-                "name": name,
-                "value": value,
-                "bounds": bounds_json,
-                "enabled": enabled,
-                "focused": focused,
-                "actions": actions,
-                "depth": depth,
-            });
+            let mut obj = build_observe_element_json(
+                idx, &role, &name, value, bounds, enabled, focused, &actions, depth,
+            );
             if !automation_id.is_empty() {
                 if let Some(m) = obj.as_object_mut() {
                     m.insert(
@@ -633,16 +612,13 @@ fn observe_uia_native(
         }
     }
 
-    let snapshot = json!({
-        "backend": "windows-uia",
-        "window": {
-            "id": (target_hwnd.0 as isize).to_string(),
-            "app": app,
-            "title": win_title,
-        },
-        "elementCount": json_nodes.len(),
-        "elements": json_nodes,
-    });
+    let snapshot = build_observe_snapshot_json(
+        "windows-uia",
+        Some((target_hwnd.0 as isize).to_string()),
+        app,
+        win_title,
+        json_nodes,
+    );
     Ok((snapshot, cached))
 }
 
@@ -814,13 +790,9 @@ fn send_drag_native(sx: i32, sy: i32, ex: i32, ey: i32, button: &str) -> Result<
         0,
         down_f | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
     )])?;
-    let steps = 12;
-    for i in 1..=steps {
-        let t = i as f64 / steps as f64;
-        let cx = (sx as f64 + (ex - sx) as f64 * t).round() as i32;
-        let cy = (sy as f64 + (ey - sy) as f64 * t).round() as i32;
+    for (cx, cy) in drag_interpolation_points(sx as f64, sy as f64, ex as f64, ey as f64, 12) {
         std::thread::sleep(Duration::from_millis(10));
-        send_mouse_move(cx, cy)?;
+        send_mouse_move(cx.round() as i32, cy.round() as i32)?;
     }
     std::thread::sleep(Duration::from_millis(10));
     send_inputs(&[mouse_input(
@@ -837,24 +809,24 @@ fn send_scroll_native(x: Option<i32>, y: Option<i32>, dx: f64, dy: f64) -> Resul
         send_mouse_move(px, py)?;
     }
     let mut inputs = Vec::new();
-    if dy.abs() > 0.0 {
-        // Win32 WHEEL_DELTA = 120; positive scrolls UP, negative scrolls DOWN.
-        let notches = ((dy.abs() / 120.0).ceil() as i32).clamp(1, 20);
-        let delta = if dy > 0.0 {
-            -120 * notches
-        } else {
-            120 * notches
-        };
-        inputs.push(mouse_input(0, 0, delta as u32, MOUSEEVENTF_WHEEL));
+    // Win32 WHEEL_DELTA = 120; positive scrolls UP, negative scrolls DOWN.
+    let v_notches = scroll_notches(dy, 120.0, true);
+    if v_notches != 0 {
+        inputs.push(mouse_input(
+            0,
+            0,
+            (120 * v_notches) as u32,
+            MOUSEEVENTF_WHEEL,
+        ));
     }
-    if dx.abs() > 0.0 {
-        let notches = ((dx.abs() / 120.0).ceil() as i32).clamp(1, 20);
-        let delta = if dx > 0.0 {
-            120 * notches
-        } else {
-            -120 * notches
-        };
-        inputs.push(mouse_input(0, 0, delta as u32, MOUSEEVENTF_HWHEEL));
+    let h_notches = scroll_notches(dx, 120.0, false);
+    if h_notches != 0 {
+        inputs.push(mouse_input(
+            0,
+            0,
+            (120 * h_notches) as u32,
+            MOUSEEVENTF_HWHEEL,
+        ));
     }
     send_inputs(&inputs)
 }
@@ -882,52 +854,43 @@ fn vk_input(vk: u16, is_up: bool) -> INPUT {
 }
 
 fn send_unicode_text_native(text: &str) -> Result<(), String> {
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\r' => {
-                if chars.peek() == Some(&'\n') {
-                    chars.next();
-                }
-                send_inputs(&[vk_input(0x0D, false), vk_input(0x0D, true)])?;
-            }
-            '\n' => {
-                send_inputs(&[vk_input(0x0D, false), vk_input(0x0D, true)])?;
-            }
-            '\t' => {
-                send_inputs(&[vk_input(0x09, false), vk_input(0x09, true)])?;
-            }
-            other => {
-                let mut buf = [0u16; 2];
-                let units = other.encode_utf16(&mut buf);
-                let mut inputs = Vec::with_capacity(units.len() * 2);
-                for &u in units.iter() {
-                    inputs.push(INPUT {
-                        r#type: INPUT_KEYBOARD,
-                        Anonymous: INPUT_0 {
-                            ki: KEYBDINPUT {
-                                wVk: VIRTUAL_KEY(0),
-                                wScan: u,
-                                dwFlags: KEYEVENTF_UNICODE,
-                                time: 0,
-                                dwExtraInfo: 0,
+    for seg in split_type_segments(text) {
+        match seg {
+            TypeSegment::Return => send_inputs(&[vk_input(0x0D, false), vk_input(0x0D, true)])?,
+            TypeSegment::Tab => send_inputs(&[vk_input(0x09, false), vk_input(0x09, true)])?,
+            TypeSegment::Text(slice) => {
+                for ch in slice.chars() {
+                    let mut buf = [0u16; 2];
+                    let units = ch.encode_utf16(&mut buf);
+                    let mut inputs = Vec::with_capacity(units.len() * 2);
+                    for &u in units.iter() {
+                        inputs.push(INPUT {
+                            r#type: INPUT_KEYBOARD,
+                            Anonymous: INPUT_0 {
+                                ki: KEYBDINPUT {
+                                    wVk: VIRTUAL_KEY(0),
+                                    wScan: u,
+                                    dwFlags: KEYEVENTF_UNICODE,
+                                    time: 0,
+                                    dwExtraInfo: 0,
+                                },
                             },
-                        },
-                    });
-                    inputs.push(INPUT {
-                        r#type: INPUT_KEYBOARD,
-                        Anonymous: INPUT_0 {
-                            ki: KEYBDINPUT {
-                                wVk: VIRTUAL_KEY(0),
-                                wScan: u,
-                                dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
-                                time: 0,
-                                dwExtraInfo: 0,
+                        });
+                        inputs.push(INPUT {
+                            r#type: INPUT_KEYBOARD,
+                            Anonymous: INPUT_0 {
+                                ki: KEYBDINPUT {
+                                    wVk: VIRTUAL_KEY(0),
+                                    wScan: u,
+                                    dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                                    time: 0,
+                                    dwExtraInfo: 0,
+                                },
                             },
-                        },
-                    });
+                        });
+                    }
+                    send_inputs(&inputs)?;
                 }
-                send_inputs(&inputs)?;
             }
         }
     }
@@ -935,17 +898,7 @@ fn send_unicode_text_native(text: &str) -> Result<(), String> {
 }
 
 pub(crate) fn map_windows_vk(name: &str) -> Option<u16> {
-    let key = name.trim();
-    if let Some(ch) = key.strip_prefix("Key") {
-        if ch.len() == 1 {
-            return map_windows_vk(ch);
-        }
-    }
-    if let Some(d) = key.strip_prefix("Digit") {
-        if d.len() == 1 {
-            return map_windows_vk(d);
-        }
-    }
+    let key = strip_dom_key_prefix(name);
     if key.len() == 1 {
         let b = key.as_bytes()[0].to_ascii_uppercase();
         if b.is_ascii_uppercase() || b.is_ascii_digit() {
@@ -1364,21 +1317,17 @@ impl DesktopBackend for WindowsDesktopBackend {
         let windows: Vec<Value> = records
             .into_iter()
             .map(|w| {
-                json!({
-                    "id": w.hwnd.to_string(),
-                    "window_id": w.hwnd.to_string(),
-                    "app_id": w.app,
-                    "app": w.app,
-                    "title": w.title,
-                    "pid": w.pid,
-                    "focused": w.focused,
-                    "bounds": {
-                        "x": w.x,
-                        "y": w.y,
-                        "width": w.width,
-                        "height": w.height,
-                    }
-                })
+                build_window_record_json(
+                    w.hwnd.to_string(),
+                    w.app,
+                    w.title,
+                    w.pid as i64,
+                    w.focused,
+                    w.x as i64,
+                    w.y as i64,
+                    w.width as i64,
+                    w.height as i64,
+                )
             })
             .collect();
         Ok(filter_windows(json!({ "windows": windows }), obj))
@@ -1406,16 +1355,7 @@ impl DesktopBackend for WindowsDesktopBackend {
 
     async fn observe(&self, obj: &Map<String, Value>) -> Result<Value, String> {
         let wid_filter = extract_window_id(obj);
-        let max_depth = obj
-            .get("maxDepth")
-            .and_then(Value::as_u64)
-            .unwrap_or(10)
-            .min(32) as usize;
-        let max_nodes = obj
-            .get("maxNodes")
-            .and_then(Value::as_u64)
-            .unwrap_or(200)
-            .min(1000) as usize;
+        let (max_depth, max_nodes) = extract_observe_limits(obj);
 
         let (snapshot, cached) = tokio::task::spawn_blocking(move || {
             observe_uia_native(wid_filter.as_deref(), max_depth, max_nodes)
@@ -1430,16 +1370,8 @@ impl DesktopBackend for WindowsDesktopBackend {
     }
 
     async fn act(&self, obj: &Map<String, Value>) -> Result<Value, String> {
-        let raw_ref = obj
-            .get("ref")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "act requires ref".to_string())?;
-        let action = obj
-            .get("action")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "act requires action".to_string())?
-            .to_string();
-        let value = obj.get("value").and_then(Value::as_str).map(String::from);
+        let (raw_ref, action, value) = extract_act_args(obj)?;
+        let action = action.to_string();
 
         let entry = self
             .resolve_cached_element(raw_ref)
@@ -1527,30 +1459,11 @@ impl DesktopBackend for WindowsDesktopBackend {
     }
 
     async fn click(&self, obj: &Map<String, Value>) -> Result<Value, String> {
-        let button = obj
-            .get("button")
-            .and_then(Value::as_str)
-            .unwrap_or("left")
-            .to_string();
-        let count = obj.get("count").and_then(Value::as_u64).unwrap_or(1);
-        let (x, y) = if let Some(raw_ref) = obj.get("ref").and_then(Value::as_str) {
-            let entry = self.resolve_cached_element(raw_ref).ok_or_else(|| {
-                format!("element ref '{raw_ref}' not found; call observe() first")
-            })?;
-            let (ex, ey, ew, eh) = entry
-                .bounds
-                .ok_or_else(|| format!("element ref '{raw_ref}' has no bounds"))?;
-            (
-                (ex + ew / 2.0).round() as i32,
-                (ey + eh / 2.0).round() as i32,
-            )
-        } else {
-            let x = coord_i32(obj.get("x"))
-                .ok_or_else(|| "click requires ref or x/y coordinates".to_string())?;
-            let y = coord_i32(obj.get("y"))
-                .ok_or_else(|| "click requires ref or x/y coordinates".to_string())?;
-            (x, y)
-        };
+        let (button, count) = extract_click_button_and_count(obj);
+        let (fx, fy) = resolve_click_target(obj, |raw_ref| {
+            self.resolve_cached_element(raw_ref).map(|e| e.bounds)
+        })?;
+        let (x, y) = (fx.round() as i32, fy.round() as i32);
 
         tokio::task::spawn_blocking(move || send_click_native(x, y, &button, count))
             .await
@@ -1559,24 +1472,7 @@ impl DesktopBackend for WindowsDesktopBackend {
     }
 
     async fn drag(&self, obj: &Map<String, Value>) -> Result<Value, String> {
-        let from = obj
-            .get("from")
-            .and_then(Value::as_object)
-            .ok_or_else(|| "drag requires from".to_string())?;
-        let to = obj
-            .get("to")
-            .and_then(Value::as_object)
-            .ok_or_else(|| "drag requires to".to_string())?;
-        let sx = coord_i32(from.get("x")).unwrap_or(0);
-        let sy = coord_i32(from.get("y")).unwrap_or(0);
-        let ex = coord_i32(to.get("x")).unwrap_or(0);
-        let ey = coord_i32(to.get("y")).unwrap_or(0);
-        let button = obj
-            .get("button")
-            .and_then(Value::as_str)
-            .unwrap_or("left")
-            .to_string();
-
+        let (sx, sy, ex, ey, button) = extract_drag_args(obj)?;
         tokio::task::spawn_blocking(move || send_drag_native(sx, sy, ex, ey, &button))
             .await
             .map_err(|e| format!("drag task failed: {e}"))??;
@@ -1584,10 +1480,7 @@ impl DesktopBackend for WindowsDesktopBackend {
     }
 
     async fn scroll(&self, obj: &Map<String, Value>) -> Result<Value, String> {
-        let dy = obj.get("dy").and_then(Value::as_f64).unwrap_or(0.0);
-        let dx = obj.get("dx").and_then(Value::as_f64).unwrap_or(0.0);
-        let x = coord_i32(obj.get("x"));
-        let y = coord_i32(obj.get("y"));
+        let (x, y, dx, dy) = extract_scroll_args(obj);
         tokio::task::spawn_blocking(move || send_scroll_native(x, y, dx, dy))
             .await
             .map_err(|e| format!("scroll task failed: {e}"))??;
@@ -1595,18 +1488,12 @@ impl DesktopBackend for WindowsDesktopBackend {
     }
 
     async fn type_text(&self, obj: &Map<String, Value>) -> Result<Value, String> {
-        let text = obj
-            .get("text")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "type requires text".to_string())?
-            .to_string();
-        let submit = obj.get("submit").and_then(Value::as_bool) == Some(true);
+        let (text, submit) = extract_type_args(obj)?;
 
         if let Some(raw_ref) = obj.get("ref").and_then(Value::as_str) {
             if let Some(entry) = self.resolve_cached_element(raw_ref) {
-                if let Some((x, y, w, h)) = entry.bounds {
-                    let cx = (x + w / 2.0).round() as i32;
-                    let cy = (y + h / 2.0).round() as i32;
+                if let Some(bounds) = entry.bounds {
+                    let (cx, cy) = bounds_center_i32(bounds);
                     let _ =
                         tokio::task::spawn_blocking(move || send_click_native(cx, cy, "left", 1))
                             .await;
@@ -1629,11 +1516,7 @@ impl DesktopBackend for WindowsDesktopBackend {
     }
 
     async fn press_key(&self, obj: &Map<String, Value>) -> Result<Value, String> {
-        let combo = obj
-            .get("combo")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "key requires combo".to_string())?
-            .to_string();
+        let combo = extract_combo_arg(obj, "key requires combo")?;
         let combo_copy = combo.clone();
         tokio::task::spawn_blocking(move || send_key_combo_native(&combo_copy))
             .await
@@ -1670,21 +1553,7 @@ impl DesktopBackend for WindowsDesktopBackend {
             };
 
             let (x, y, w, h) = if let Some(reg) = region {
-                let rx = base_x + reg.x.round() as i32;
-                let ry = base_y + reg.y.round() as i32;
-                let rx2 = (rx + reg.width.round() as i32).min(base_x + base_w);
-                let ry2 = (ry + reg.height.round() as i32).min(base_y + base_h);
-                let cx = rx.max(base_x);
-                let cy = ry.max(base_y);
-                let cw = rx2 - cx;
-                let ch = ry2 - cy;
-                if cw <= 0 || ch <= 0 {
-                    return Err(format!(
-                        "screenshot region ({}, {}, {}x{}) is outside target bounds ({base_w}x{base_h})",
-                        reg.x, reg.y, reg.width, reg.height
-                    ));
-                }
-                (cx, cy, cw, ch)
+                clamp_capture_region(base_x, base_y, base_w, base_h, reg)?
             } else {
                 (base_x, base_y, base_w, base_h)
             };
@@ -1692,12 +1561,9 @@ impl DesktopBackend for WindowsDesktopBackend {
             let rgba = capture_region_rgba(x, y, w, h)?;
             let width = rgba.width();
             let height = rgba.height();
-            let mut png_bytes = Cursor::new(Vec::new());
-            image::DynamicImage::ImageRgba8(rgba)
-                .write_to(&mut png_bytes, image::ImageFormat::Png)
-                .map_err(|e| format!("failed to encode PNG: {e}"))?;
+            let bytes = encode_rgba_png(rgba)?;
             Ok(RawScreenshot {
-                bytes: png_bytes.into_inner(),
+                bytes,
                 width,
                 height,
                 mime_type: "image/png".to_string(),
@@ -1722,32 +1588,9 @@ impl DesktopBackend for WindowsDesktopBackend {
                 .or_else(|| displays.first())?;
             let rgba =
                 capture_region_rgba(primary.x, primary.y, primary.width, primary.height).ok()?;
-            let phys_w = rgba.width();
-            let phys_h = rgba.height();
-            let max_edge = phys_w.max(phys_h);
-            let dyn_img = image::DynamicImage::ImageRgba8(rgba);
-            let final_img = if max_edge > 1280 {
-                let ratio = 1280.0 / (max_edge as f64);
-                let nw = ((phys_w as f64) * ratio).round().max(1.0) as u32;
-                let nh = ((phys_h as f64) * ratio).round().max(1.0) as u32;
-                dyn_img.resize_exact(nw, nh, image::imageops::FilterType::Triangle)
-            } else {
-                dyn_img
-            };
-            let out_w = final_img.width();
-            let out_h = final_img.height();
-            let rgb = final_img.to_rgb8();
-            let mut out = Cursor::new(Vec::new());
-            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 55);
-            enc.encode_image(&rgb).ok()?;
             // SendInput uses physical screen pixels under PerMonitorV2, so FrameView logical
             // dimensions should match physical pixel dimensions -> scale = out_w / phys_w.
-            let eff_scale = if phys_w > 0 {
-                (out_w as f32) / (phys_w as f32)
-            } else {
-                1.0
-            };
-            Some((out_w, out_h, eff_scale, out.into_inner()))
+            downscale_cast_rgba_to_jpeg(rgba, 1280, 55)
         })
         .await
         .ok()
@@ -1789,8 +1632,7 @@ impl DesktopBackend for WindowsDesktopBackend {
             .ok_or_else(|| "input requires type".to_string())?;
         match kind {
             "move" => {
-                let x = coord_i32(obj.get("x")).unwrap_or(0);
-                let y = coord_i32(obj.get("y")).unwrap_or(0);
+                let (x, y) = extract_viewer_mouse_pos(obj);
                 if let Ok(mut guard) = self.viewer_input.lock() {
                     guard.last_pos = (x, y);
                 }
@@ -1800,13 +1642,8 @@ impl DesktopBackend for WindowsDesktopBackend {
                 Ok(json!({ "ok": true }))
             }
             "down" => {
-                let x = coord_i32(obj.get("x")).unwrap_or(0);
-                let y = coord_i32(obj.get("y")).unwrap_or(0);
-                let button = obj
-                    .get("button")
-                    .and_then(Value::as_str)
-                    .unwrap_or("left")
-                    .to_string();
+                let (x, y) = extract_viewer_mouse_pos(obj);
+                let button = extract_button_arg(obj);
                 if let Ok(mut guard) = self.viewer_input.lock() {
                     guard.last_pos = (x, y);
                     guard.held_buttons.insert(button.clone());
@@ -1826,13 +1663,8 @@ impl DesktopBackend for WindowsDesktopBackend {
                 Ok(json!({ "ok": true }))
             }
             "up" => {
-                let x = coord_i32(obj.get("x")).unwrap_or(0);
-                let y = coord_i32(obj.get("y")).unwrap_or(0);
-                let button = obj
-                    .get("button")
-                    .and_then(Value::as_str)
-                    .unwrap_or("left")
-                    .to_string();
+                let (x, y) = extract_viewer_mouse_pos(obj);
+                let button = extract_button_arg(obj);
                 if let Ok(mut guard) = self.viewer_input.lock() {
                     guard.last_pos = (x, y);
                     guard.held_buttons.remove(&button);
@@ -1852,27 +1684,16 @@ impl DesktopBackend for WindowsDesktopBackend {
                 Ok(json!({ "ok": true }))
             }
             "wheel" => {
-                let x = coord_i32(obj.get("x"));
-                let y = coord_i32(obj.get("y"));
-                let dx = obj.get("dx").and_then(Value::as_f64).unwrap_or(0.0);
-                let dy = obj.get("dy").and_then(Value::as_f64).unwrap_or(0.0);
+                let (x, y, dx, dy) = extract_scroll_args(obj);
                 tokio::task::spawn_blocking(move || send_scroll_native(x, y, dx, dy))
                     .await
                     .map_err(|e| format!("viewer wheel failed: {e}"))??;
                 Ok(json!({ "ok": true }))
             }
             "keyDown" | "keyUp" => {
-                let key_name = obj
-                    .get("code")
-                    .and_then(Value::as_str)
-                    .or_else(|| obj.get("key").and_then(Value::as_str))
-                    .ok_or_else(|| format!("{kind} requires code or key"))?;
+                let (key_name, fallback_key) = extract_viewer_key_candidates(obj, kind)?;
                 let vk = map_windows_vk(key_name)
-                    .or_else(|| {
-                        obj.get("key")
-                            .and_then(Value::as_str)
-                            .and_then(map_windows_vk)
-                    })
+                    .or_else(|| fallback_key.and_then(map_windows_vk))
                     .ok_or_else(|| format!("unsupported Windows viewer key: {key_name}"))?;
                 let is_up = kind == "keyUp";
                 if let Ok(mut guard) = self.viewer_input.lock() {
@@ -1888,11 +1709,7 @@ impl DesktopBackend for WindowsDesktopBackend {
                 Ok(json!({ "ok": true }))
             }
             "combo" => {
-                let combo = obj
-                    .get("combo")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "combo input requires combo".to_string())?
-                    .to_string();
+                let combo = extract_combo_arg(obj, "combo input requires combo")?;
                 tokio::task::spawn_blocking(move || send_key_combo_native(&combo))
                     .await
                     .map_err(|e| format!("viewer combo failed: {e}"))??;

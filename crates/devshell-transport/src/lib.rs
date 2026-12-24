@@ -13,7 +13,6 @@ pub mod frame;
 pub mod packet;
 pub mod reverse;
 pub mod webrtc_bridge;
-pub(crate) mod webrtc_crypto;
 pub mod wire;
 
 pub fn run(instance: &str) -> Result<String, String> {

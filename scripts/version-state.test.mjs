@@ -12,6 +12,7 @@ const script = fileURLToPath(new URL("./version-state.mjs", import.meta.url));
 const fixtureCrates = [
     "devshell-worker",
     "devshell-worker-core",
+    "devshell-webrtc",
     "devshell-transport",
     "devshell-tools",
     "devshell-android-container",
@@ -146,6 +147,7 @@ test("version checks detect drift in workspace crate manifests or Cargo.lock", a
             renderCargoLock({
                 "devshell-worker": "0.4.2",
                 "devshell-worker-core": "0.4.2",
+                "devshell-webrtc": "0.4.2",
                 "devshell-transport": "0.4.2",
                 "devshell-tools": "0.4.2",
                 "devshell-android-container": "0.4.1",

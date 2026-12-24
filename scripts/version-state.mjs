@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -92,6 +93,12 @@ const workspaceCrates = [
         packageName: "devshell-worker-core",
     },
     {
+        manifestKey: "webrtcManifest",
+        lockKey: "webrtcLock",
+        manifestPath: "crates/devshell-webrtc/Cargo.toml",
+        packageName: "devshell-webrtc",
+    },
+    {
         manifestKey: "transportManifest",
         lockKey: "transportLock",
         manifestPath: "crates/devshell-transport/Cargo.toml",
@@ -121,6 +128,11 @@ export async function readProjectVersions(root = defaultRepoRoot) {
         const manifest = await readFile(resolve(root, crate.manifestPath), "utf8");
         versions[crate.manifestKey] = readCargoPackageVersion(manifest, crate.manifestPath);
         versions[crate.lockKey] = readCargoLockVersion(cargoLock, crate.packageName);
+    }
+    const computerLockPath = resolve(root, "extensions/computer/runtime/Cargo.lock");
+    if (existsSync(computerLockPath)) {
+        const computerLock = await readFile(computerLockPath, "utf8");
+        versions.computerRuntimeWebrtcLock = readCargoLockVersion(computerLock, "devshell-webrtc");
     }
     return versions;
 }
@@ -153,6 +165,15 @@ export async function setProjectVersion(version, root = defaultRepoRoot) {
         updatedCargoLock = replaceCargoLockVersion(updatedCargoLock, crate.packageName, version);
     }
     await writeFile(cargoLockPath, updatedCargoLock, "utf8");
+    const computerLockPath = resolve(root, "extensions/computer/runtime/Cargo.lock");
+    if (existsSync(computerLockPath)) {
+        const computerLock = await readFile(computerLockPath, "utf8");
+        await writeFile(
+            computerLockPath,
+            replaceCargoLockVersion(computerLock, "devshell-webrtc", version),
+            "utf8",
+        );
+    }
     await writeFile(
         installLocalTestPath,
         replaceCurrentDevelopmentVersion(installLocalTest, version),

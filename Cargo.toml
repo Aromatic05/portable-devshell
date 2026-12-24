@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/devshell-worker-core",
+    "crates/devshell-webrtc",
     "crates/devshell-transport",
     "crates/devshell-tools",
     "crates/devshell-worker",

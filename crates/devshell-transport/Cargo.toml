@@ -6,12 +6,11 @@ edition = "2024"
 [dependencies]
 base64 = "0.23"
 blake3 = { version = "1.8.3", features = ["pure"] }
+devshell-webrtc = { path = "../devshell-webrtc" }
 devshell-worker-core = { path = "../devshell-worker-core" }
-dimpl = { version = "0.9", default-features = false, features = ["rust-crypto"] }
 getrandom = "0.4"
 hpke = { version = "=0.14.0", default-features = false, features = ["alloc", "getrandom", "x25519", "aes"] }
 prost = "0.14.4"
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1"
@@ -32,9 +31,6 @@ nix = { version = "0.30.1", features = ["fs", "mman", "process", "signal", "term
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
-    "Win32_NetworkManagement_IpHelper",
-    "Win32_NetworkManagement_Ndis",
-    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Pipes",

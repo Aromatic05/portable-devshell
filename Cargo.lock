@@ -802,8 +802,8 @@ version = "1.4.1"
 dependencies = [
  "base64",
  "blake3",
+ "devshell-webrtc",
  "devshell-worker-core",
- "dimpl",
  "getrandom 0.4.3",
  "hpke",
  "libc",
@@ -811,7 +811,6 @@ dependencies = [
  "prost",
  "prost-build",
  "protoc-bin-vendored",
- "rcgen",
  "ring",
  "rustls",
  "rustls-pki-types",
@@ -824,6 +823,19 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "devshell-webrtc"
+version = "1.5.0"
+dependencies = [
+ "dimpl",
+ "getrandom 0.4.3",
+ "libc",
+ "rcgen",
+ "ring",
+ "str0m",
  "windows-sys 0.61.2",
 ]
 
