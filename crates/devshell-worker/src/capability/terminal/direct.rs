@@ -17,6 +17,8 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::capability::rpc::error::RpcError;
+use crate::capability::rpc::lease::lease_owner;
+use crate::capability::rpc::request::RpcOwner;
 use crate::transport::webrtc_bridge::{self, DirectChannelSender};
 
 use super::adapter::TerminalManager;
@@ -28,11 +30,18 @@ use session::serve_direct_channel;
 pub fn accept_direct_offer(
     manager: &TerminalManager,
     input: TerminalDirectOfferInput,
+    owner: Option<&RpcOwner>,
 ) -> Result<TerminalDirectOfferResult, RpcError> {
     if input.sdp.trim().is_empty() {
         return Err(RpcError::new("target.invalid", "SDP offer is required."));
     }
     let client = manager.require_client()?;
+    let normalized_owner = lease_owner(owner);
+    client.call_rpc(
+        "process.v1.terminalAuthorize",
+        json!({ "id": input.terminal_id, "owner": normalized_owner }),
+        Duration::from_secs(5),
+    )?;
     let described = client.call_rpc(
         "process.v1.describe",
         json!({ "id": input.terminal_id }),
@@ -68,6 +77,7 @@ pub fn accept_direct_offer(
         allow_takeover: input.takeover,
         instance: instance_name,
         seq_offset: input.seq_offset,
+        owner: normalized_owner,
     };
 
     std::thread::spawn(move || {
@@ -78,13 +88,13 @@ pub fn accept_direct_offer(
 }
 
 #[derive(Clone)]
-
 pub(super) struct AuthorizedDirectScope {
     pub(super) terminal_id: String,
     pub(super) generation: u64,
     pub(super) allow_takeover: bool,
     pub(super) instance: String,
     pub(super) seq_offset: i64,
+    pub(super) owner: Option<RpcOwner>,
 }
 
 impl AuthorizedDirectScope {

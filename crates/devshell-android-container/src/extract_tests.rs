@@ -157,3 +157,113 @@ fn valid_archive_keeps_old_rootfs_until_arch_bootstrap_succeeds() {
     assert!(!dest.join("marker").exists());
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn rootless_hardlink_rejects_intermediate_symlink_escape_for_destination_and_source() {
+    let root = temp_test_dir("hardlink-symlink-escape");
+    let outside = root.join("outside");
+    let staging_dst = root.join("staging-dst");
+    let staging_src = root.join("staging-src");
+    fs::create_dir_all(&outside).unwrap();
+    fs::create_dir_all(&staging_dst).unwrap();
+    fs::create_dir_all(&staging_src).unwrap();
+    let victim = outside.join("victim.txt");
+    fs::write(&victim, "original-outside-secret").unwrap();
+
+    // Case 1: Symlink escapes staging, then hardlink tries to overwrite/delete outside victim.
+    let mut dst_escape_tar = Vec::new();
+    {
+        let mut builder = Builder::new(&mut dst_escape_tar);
+        let payload = b"attacker-data";
+        let mut file_hdr = Header::new_gnu();
+        file_hdr.set_entry_type(EntryType::Regular);
+        file_hdr.set_size(payload.len() as u64);
+        file_hdr.set_mode(0o644);
+        builder
+            .append_data(&mut file_hdr, "seed.txt", Cursor::new(&payload[..]))
+            .unwrap();
+
+        let mut sym_hdr = Header::new_gnu();
+        sym_hdr.set_entry_type(EntryType::Symlink);
+        sym_hdr.set_size(0);
+        sym_hdr.set_mode(0o777);
+        builder.append_link(&mut sym_hdr, "esc", &outside).unwrap();
+
+        let mut link_hdr = Header::new_gnu();
+        link_hdr.set_entry_type(EntryType::Link);
+        link_hdr.set_size(0);
+        builder
+            .append_link(&mut link_hdr, "esc/victim.txt", "seed.txt")
+            .unwrap();
+        builder.finish().unwrap();
+    }
+
+    let err = unpack_tar(Cursor::new(dst_escape_tar), &staging_dst).unwrap_err();
+    assert!(
+        err.contains("refusing unsafe hardlink destination"),
+        "expected destination symlink rejection, got: {err}"
+    );
+    assert_eq!(
+        fs::read_to_string(&victim).unwrap(),
+        "original-outside-secret",
+        "outside file must not be overwritten or deleted"
+    );
+
+    // Case 2: Symlink escapes staging, then hardlink tries to copy outside secret into staging.
+    let mut src_escape_tar = Vec::new();
+    {
+        let mut builder = Builder::new(&mut src_escape_tar);
+        let mut sym_hdr = Header::new_gnu();
+        sym_hdr.set_entry_type(EntryType::Symlink);
+        sym_hdr.set_size(0);
+        sym_hdr.set_mode(0o777);
+        builder.append_link(&mut sym_hdr, "esc", &outside).unwrap();
+
+        let mut link_hdr = Header::new_gnu();
+        link_hdr.set_entry_type(EntryType::Link);
+        link_hdr.set_size(0);
+        builder
+            .append_link(&mut link_hdr, "stolen.txt", "esc/victim.txt")
+            .unwrap();
+        builder.finish().unwrap();
+    }
+
+    let err = unpack_tar(Cursor::new(src_escape_tar), &staging_src).unwrap_err();
+    assert!(
+        err.contains("refusing unsafe hardlink source"),
+        "expected source symlink rejection, got: {err}"
+    );
+    assert!(!staging_src.join("stolen.txt").exists());
+
+    // Case 3: Legitimate hardlinks inside staging still materialize cleanly.
+    let staging_ok = root.join("staging-ok");
+    fs::create_dir_all(&staging_ok).unwrap();
+    let mut valid_tar = Vec::new();
+    {
+        let mut builder = Builder::new(&mut valid_tar);
+        let payload = b"legit-payload";
+        let mut file_hdr = Header::new_gnu();
+        file_hdr.set_entry_type(EntryType::Regular);
+        file_hdr.set_size(payload.len() as u64);
+        file_hdr.set_mode(0o755);
+        builder
+            .append_data(&mut file_hdr, "usr/bin/a", Cursor::new(&payload[..]))
+            .unwrap();
+
+        let mut link_hdr = Header::new_gnu();
+        link_hdr.set_entry_type(EntryType::Link);
+        link_hdr.set_size(0);
+        builder
+            .append_link(&mut link_hdr, "usr/bin/b", "usr/bin/a")
+            .unwrap();
+        builder.finish().unwrap();
+    }
+    unpack_tar(Cursor::new(valid_tar), &staging_ok).unwrap();
+    assert_eq!(
+        fs::read_to_string(staging_ok.join("usr/bin/b")).unwrap(),
+        "legit-payload"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -115,6 +115,8 @@ pub(super) struct RevokeLease {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Target {
     pub id: String,
+    #[serde(default)]
+    pub owner: Option<RpcOwner>,
 }
 
 #[derive(Deserialize)]
@@ -205,6 +207,8 @@ pub(super) struct SubscribeInput {
     #[serde(default)]
     pub remote: bool,
     pub from_seq: Option<u64>,
+    #[serde(default)]
+    pub owner: Option<RpcOwner>,
 }
 
 #[derive(Deserialize)]
@@ -212,6 +216,8 @@ pub(super) struct SubscribeInput {
 pub(super) struct ReleaseInput {
     pub id: String,
     pub controller: String,
+    #[serde(default)]
+    pub owner: Option<RpcOwner>,
 }
 
 #[derive(Deserialize)]

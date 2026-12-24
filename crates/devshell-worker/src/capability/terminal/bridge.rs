@@ -6,6 +6,7 @@ use std::io::Read;
 use std::sync::{Arc, Mutex};
 
 use crate::capability::process::client::ProcessHostClient;
+use crate::capability::rpc::request::RpcOwner;
 use crate::capability::rpc::{codec, error::RpcError, notification::WorkerNotificationQueue};
 
 use super::model::TerminalDescriptor;
@@ -96,11 +97,12 @@ impl TerminalBridge {
         &self,
         client: &ProcessHostClient,
         terminal_id: &str,
+        owner: Option<&RpcOwner>,
     ) -> Result<serde_json::Value, RpcError> {
         // The lifetime of this connection is the input lease. A Worker
         // crash or explicit release returns ownership to the model.
         let mut channel = client
-            .subscribe_remote_control(terminal_id)
+            .subscribe_remote_control(terminal_id, owner)
             .map_err(bridge_error)?;
         let first = codec::read_response(&mut channel)
             .map_err(bridge_error)?

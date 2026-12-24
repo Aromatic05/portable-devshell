@@ -290,12 +290,15 @@ impl TerminalMessageSession {
             let _ = stream.shutdown_both();
         }
         if let Some(ctrl) = self.active_controller.stop_and_take() {
-            let _ = self.manager.control(TerminalControlInput {
-                terminal_id: self.scope.terminal_id.clone(),
-                generation: self.scope.generation,
-                controller: Some(ctrl),
-                renew: false,
-            });
+            let _ = self.manager.control(
+                TerminalControlInput {
+                    terminal_id: self.scope.terminal_id.clone(),
+                    generation: self.scope.generation,
+                    controller: Some(ctrl),
+                    renew: false,
+                },
+                self.scope.owner.as_ref(),
+            );
         }
     }
 }
@@ -402,6 +405,7 @@ fn resolve_authorized_attach_scope(
             allow_takeover: session_pty && auth_allow_takeover,
             instance: instance.to_string(),
             seq_offset: auth_seq_offset,
+            owner: None,
         });
     }
     Ok(AuthorizedDirectScope {
@@ -410,6 +414,7 @@ fn resolve_authorized_attach_scope(
         allow_takeover: session_pty && req_takeover != Some(false),
         instance: instance.to_string(),
         seq_offset: client_seq_offset,
+        owner: None,
     })
 }
 
@@ -472,12 +477,15 @@ impl TerminalStreamFactory {
         let want_restore = req_from_seq > 0;
         let attached = self
             .manager
-            .attach(TerminalAttachInput {
-                terminal_id: scope.terminal_id.clone(),
-                generation: scope.generation,
-                from_seq: worker_from_seq,
-                restore: want_restore,
-            })
+            .attach(
+                TerminalAttachInput {
+                    terminal_id: scope.terminal_id.clone(),
+                    generation: scope.generation,
+                    from_seq: worker_from_seq,
+                    restore: want_restore,
+                },
+                scope.owner.as_ref(),
+            )
             .map_err(EndpointError::from)?;
 
         let out = Arc::new(DirectStreamOut::envelope(sender));
@@ -581,12 +589,15 @@ impl TerminalStreamFactory {
                 closer_stop.store(true, Ordering::Release);
                 closer_flow.close();
                 if let Some(ctrl) = closer_lease.stop_and_take() {
-                    let _ = closer_manager.control(TerminalControlInput {
-                        terminal_id: closer_scope.terminal_id.clone(),
-                        generation: closer_scope.generation,
-                        controller: Some(ctrl),
-                        renew: false,
-                    });
+                    let _ = closer_manager.control(
+                        TerminalControlInput {
+                            terminal_id: closer_scope.terminal_id.clone(),
+                            generation: closer_scope.generation,
+                            controller: Some(ctrl),
+                            renew: false,
+                        },
+                        closer_scope.owner.as_ref(),
+                    );
                 }
                 closer_out.send_cancel(
                     "terminal.invalidated",
@@ -756,12 +767,15 @@ pub(super) fn serve_direct_channel(
                             // snapshot so cross-link cutover starts on a guaranteed UTF-8
                             // character boundary and resyncs terminal state.
                             let want_restore = req_from_seq > 0;
-                            let attached = match manager.attach(TerminalAttachInput {
-                                terminal_id: scope.terminal_id.clone(),
-                                generation: scope.generation,
-                                from_seq: worker_from_seq,
-                                restore: want_restore,
-                            }) {
+                            let attached = match manager.attach(
+                                TerminalAttachInput {
+                                    terminal_id: scope.terminal_id.clone(),
+                                    generation: scope.generation,
+                                    from_seq: worker_from_seq,
+                                    restore: want_restore,
+                                },
+                                scope.owner.as_ref(),
+                            ) {
                                 Ok(res) => res,
                                 Err(err) => {
                                     out.send_cancel(&err.code, err.message, &stop);
@@ -926,12 +940,15 @@ pub(super) fn serve_direct_channel(
         let _ = stream.shutdown_both();
     }
     if let Some(ctrl) = active_controller.stop_and_take() {
-        let _ = manager.control(TerminalControlInput {
-            terminal_id: scope.terminal_id.clone(),
-            generation: scope.generation,
-            controller: Some(ctrl),
-            renew: false,
-        });
+        let _ = manager.control(
+            TerminalControlInput {
+                terminal_id: scope.terminal_id.clone(),
+                generation: scope.generation,
+                controller: Some(ctrl),
+                renew: false,
+            },
+            scope.owner.as_ref(),
+        );
     }
     handle.close();
 }
@@ -976,12 +993,15 @@ fn renew_control_lease_loop(
         };
         last_renew = Instant::now();
         if manager
-            .control(TerminalControlInput {
-                terminal_id: scope.terminal_id.clone(),
-                generation: scope.generation,
-                controller: Some(ctrl),
-                renew: true,
-            })
+            .control(
+                TerminalControlInput {
+                    terminal_id: scope.terminal_id.clone(),
+                    generation: scope.generation,
+                    controller: Some(ctrl),
+                    renew: true,
+                },
+                scope.owner.as_ref(),
+            )
             .is_err()
         {
             let lost_current = {
@@ -1047,7 +1067,7 @@ fn handle_client_stream_command(
                 },
                 data: BASE64.encode(data.as_bytes()),
             };
-            match manager.write(write_input) {
+            match manager.write(write_input, scope.owner.as_ref()) {
                 Ok(val) => {
                     let next_version = val["version"].as_u64().unwrap_or(version);
                     let _ = out.send_data(
@@ -1090,7 +1110,7 @@ fn handle_client_stream_command(
                 cols,
                 rows,
             };
-            match manager.resize(resize_input) {
+            match manager.resize(resize_input, scope.owner.as_ref()) {
                 Ok(val) => {
                     let next_version = val["version"].as_u64().unwrap_or(version);
                     let _ = out.send_data(
@@ -1120,12 +1140,15 @@ fn handle_client_stream_command(
                 return;
             }
             if takeover && !scope.allow_takeover {
-                if let Ok(attached) = manager.attach(TerminalAttachInput {
-                    terminal_id: scope.terminal_id.clone(),
-                    generation: scope.generation,
-                    from_seq: 0,
-                    restore: false,
-                }) {
+                if let Ok(attached) = manager.attach(
+                    TerminalAttachInput {
+                        terminal_id: scope.terminal_id.clone(),
+                        generation: scope.generation,
+                        from_seq: 0,
+                        restore: false,
+                    },
+                    scope.owner.as_ref(),
+                ) {
                     let _ = out.send_data(
                         json!({
                             "name": "controlChanged",
@@ -1147,12 +1170,15 @@ fn handle_client_stream_command(
                     if stop.load(Ordering::Acquire) {
                         return;
                     }
-                    match manager.control(TerminalControlInput {
-                        terminal_id: scope.terminal_id.clone(),
-                        generation: scope.generation,
-                        controller: None,
-                        renew: false,
-                    }) {
+                    match manager.control(
+                        TerminalControlInput {
+                            terminal_id: scope.terminal_id.clone(),
+                            generation: scope.generation,
+                            controller: None,
+                            renew: false,
+                        },
+                        scope.owner.as_ref(),
+                    ) {
                         Ok(val) => break Ok(val),
                         Err(err)
                             if !stop.load(Ordering::Acquire)
@@ -1165,19 +1191,25 @@ fn handle_client_stream_command(
                     }
                 }
             } else if let Some(ctrl) = active_controller.take() {
-                manager.control(TerminalControlInput {
-                    terminal_id: scope.terminal_id.clone(),
-                    generation: scope.generation,
-                    controller: Some(ctrl),
-                    renew: false,
-                })
+                manager.control(
+                    TerminalControlInput {
+                        terminal_id: scope.terminal_id.clone(),
+                        generation: scope.generation,
+                        controller: Some(ctrl),
+                        renew: false,
+                    },
+                    scope.owner.as_ref(),
+                )
             } else {
-                if let Ok(attached) = manager.attach(TerminalAttachInput {
-                    terminal_id: scope.terminal_id.clone(),
-                    generation: scope.generation,
-                    from_seq: 0,
-                    restore: false,
-                }) {
+                if let Ok(attached) = manager.attach(
+                    TerminalAttachInput {
+                        terminal_id: scope.terminal_id.clone(),
+                        generation: scope.generation,
+                        from_seq: 0,
+                        restore: false,
+                    },
+                    scope.owner.as_ref(),
+                ) {
                     let _ = out.send_data(
                         json!({
                             "name": "controlChanged",
@@ -1215,12 +1247,15 @@ fn handle_client_stream_command(
                                 }
                             }
                             Err(()) => {
-                                let _ = manager.control(TerminalControlInput {
-                                    terminal_id: scope.terminal_id.clone(),
-                                    generation: scope.generation,
-                                    controller: Some(ctrl.to_string()),
-                                    renew: false,
-                                });
+                                let _ = manager.control(
+                                    TerminalControlInput {
+                                        terminal_id: scope.terminal_id.clone(),
+                                        generation: scope.generation,
+                                        controller: Some(ctrl.to_string()),
+                                        renew: false,
+                                    },
+                                    scope.owner.as_ref(),
+                                );
                                 return;
                             }
                         }
@@ -1251,12 +1286,15 @@ fn handle_client_stream_command(
                     }
                 }
                 Err(err) => {
-                    if let Ok(attached) = manager.attach(TerminalAttachInput {
-                        terminal_id: scope.terminal_id.clone(),
-                        generation: scope.generation,
-                        from_seq: 0,
-                        restore: false,
-                    }) {
+                    if let Ok(attached) = manager.attach(
+                        TerminalAttachInput {
+                            terminal_id: scope.terminal_id.clone(),
+                            generation: scope.generation,
+                            from_seq: 0,
+                            restore: false,
+                        },
+                        scope.owner.as_ref(),
+                    ) {
                         let _ = out.send_data(
                             json!({
                                 "name": "controlChanged",

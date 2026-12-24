@@ -80,28 +80,47 @@ impl Host {
                 Ok(json!({ "accepted": true }))
             }
             "process.v1.terminalAttach" => {
-                let input = parse::<TerminalRequest<TerminalAttachInput>>(request)?.terminal;
-                serialize(self.require(&input.terminal_id)?.terminal_attach(input)?)
+                let TerminalRequest { terminal, owner } =
+                    parse::<TerminalRequest<TerminalAttachInput>>(request)?;
+                lookup_owned_binding(&self.terminal_leases, &terminal.terminal_id, owner.as_ref())?;
+                serialize(
+                    self.require(&terminal.terminal_id)?
+                        .terminal_attach(terminal)?,
+                )
             }
             "process.v1.terminalWrite" => {
-                let input = parse::<TerminalRequest<TerminalWriteInput>>(request)?.terminal;
+                let TerminalRequest { terminal, owner } =
+                    parse::<TerminalRequest<TerminalWriteInput>>(request)?;
+                lookup_owned_binding(
+                    &self.terminal_leases,
+                    &terminal.identity.terminal_id,
+                    owner.as_ref(),
+                )?;
                 let data = STANDARD
-                    .decode(&input.data)
+                    .decode(&terminal.data)
                     .map_err(|error| invalid(error.to_string()))?;
                 if data.len() > MAX_INPUT_BYTES {
                     return Err(invalid("input exceeds the input limit"));
                 }
-                self.require(&input.identity.terminal_id)?
-                    .terminal_write(input.identity, &data)
+                self.require(&terminal.identity.terminal_id)?
+                    .terminal_write(terminal.identity, &data)
             }
             "process.v1.terminalResize" => {
-                let input = parse::<TerminalRequest<TerminalResizeInput>>(request)?.terminal;
-                validate_dimensions(input.cols, input.rows)?;
-                self.require(&input.identity.terminal_id)?.terminal_resize(
-                    input.identity,
-                    input.cols,
-                    input.rows,
-                )
+                let TerminalRequest { terminal, owner } =
+                    parse::<TerminalRequest<TerminalResizeInput>>(request)?;
+                lookup_owned_binding(
+                    &self.terminal_leases,
+                    &terminal.identity.terminal_id,
+                    owner.as_ref(),
+                )?;
+                validate_dimensions(terminal.cols, terminal.rows)?;
+                self.require(&terminal.identity.terminal_id)?
+                    .terminal_resize(terminal.identity, terminal.cols, terminal.rows)
+            }
+            "process.v1.terminalAuthorize" => {
+                let input: Target = parse(request)?;
+                lookup_owned_binding(&self.terminal_leases, &input.id, input.owner.as_ref())?;
+                Ok(json!({ "authorized": true }))
             }
             "process.v1.terminalKill" => {
                 let TerminalRequest { terminal, owner } =
@@ -139,6 +158,7 @@ impl Host {
             }
             "process.v1.inspect" => {
                 let input: Target = parse(request)?;
+                lookup_owned_binding(&self.terminal_leases, &input.id, input.owner.as_ref())?;
                 serialize(self.require(&input.id)?.inspect()?)
             }
             "process.v1.resize" => {
@@ -153,11 +173,13 @@ impl Host {
             }
             "process.v1.renewControl" => {
                 let input: ReleaseInput = parse(request)?;
+                lookup_owned_binding(&self.terminal_leases, &input.id, input.owner.as_ref())?;
                 self.require(&input.id)?.renew_control(&input.controller)?;
                 Ok(json!({"renewed": true}))
             }
             "process.v1.releaseControl" => {
                 let input: ReleaseInput = parse(request)?;
+                lookup_owned_binding(&self.terminal_leases, &input.id, input.owner.as_ref())?;
                 let process = self.require(&input.id)?;
                 process.release_control(&input.controller);
                 Ok(json!({
@@ -252,6 +274,13 @@ impl Host {
             }
             if request.method == "process.v1.subscribe" {
                 let result = parse::<SubscribeInput>(&request).and_then(|input| {
+                    if input.remote {
+                        lookup_owned_binding(
+                            &self.terminal_leases,
+                            &input.id,
+                            input.owner.as_ref(),
+                        )?;
+                    }
                     self.require(&input.id)
                         .map(|process| (process, input.takeover, input.from_seq, input.remote))
                 });

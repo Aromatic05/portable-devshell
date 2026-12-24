@@ -25,6 +25,7 @@ fn seq_offset_maps_control_and_worker_namespaces_consistently() {
         allow_takeover: true,
         instance: "alpha".into(),
         seq_offset: 5,
+        owner: None,
     };
     assert_eq!(scope.to_client_seq(10), 15);
     assert_eq!(scope.to_worker_seq(15), 10);
