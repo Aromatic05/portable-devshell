@@ -17,6 +17,7 @@ import {
 import type { ObjectDispatcher, ObjectMethodHandler } from "../../../../object/Api.js";
 import type { SecretServiceApi } from "../../../../secret/Api.js";
 import { dispatchSecretStoreRequest } from "../../../../secret/Public.js";
+import { runWithInstanceManageScope } from "../../../../instance/Public.js";
 import type { ExtensionHost } from "../../../host/index.js";
 import { hasCapabilityHostInterface, type CapabilityHostInterfaceGrants } from "./index.js";
 
@@ -224,10 +225,25 @@ export async function acquireAndInvokeCapability(
                               },
                           )) as ExtensionJsonValue,
                   });
-        return await (registration.binding as CodeObjectBinding).invoke(
-            method,
-            options.input,
-            invocationContext,
+        const manageScope = {
+            ...(invocationContext.ctxId === undefined ? {} : { ctxId: invocationContext.ctxId }),
+            ...(invocationContext.entryInstance === undefined
+                ? {}
+                : { entryInstance: invocationContext.entryInstance }),
+            ...(invocationContext.instance === undefined
+                ? {}
+                : { instance: invocationContext.instance }),
+            localOwner:
+                invocationContext.audience === "native" && invocationContext.localOwner === true,
+        };
+        return await runWithInstanceManageScope(
+            manageScope,
+            async () =>
+                await (registration.binding as CodeObjectBinding).invoke(
+                    method,
+                    options.input,
+                    invocationContext,
+                ),
         );
     } finally {
         lease.release();
@@ -359,10 +375,67 @@ export function syncCapabilityObjectHandlers(options: {
         };
         cleanups.push(dispatcher.registerHandler(objectId, handler));
         if (decl.callable === true && dispatcher.registerHandleOpener) {
+            const checkHandleMethodAccess = (
+                audience: "model" | "native",
+                localOwner: boolean,
+                methodName?: string,
+            ): void => {
+                if (!decl.handleMethods) return;
+                const isOwner = audience === "native" && localOwner === true;
+                if (methodName === undefined) {
+                    const anyAllowed = decl.handleMethods.some(
+                        (m) =>
+                            (m.audiences ?? ["native", "model"]).includes(audience) &&
+                            evaluateCapabilityMethodAccess({ enabled: true, isOwner, method: m })
+                                .allowed,
+                    );
+                    if (!anyAllowed) {
+                        throw createRemoteError({
+                            code: controlErrorCodes.ownerAccessDenied,
+                            details: { objectId },
+                            message: `Handle "${objectId}()" is not available for audience "${audience}".`,
+                            retryable: false,
+                        });
+                    }
+                    return;
+                }
+                const hm = decl.handleMethods.find((m) => m.name === methodName);
+                if (!hm) {
+                    throw createRemoteError({
+                        code: controlErrorCodes.invalidTarget,
+                        details: { method: methodName, objectId },
+                        message: `Unknown handle method "${objectId}().${methodName}".`,
+                        retryable: false,
+                    });
+                }
+                const audienceAllowed = (hm.audiences ?? ["native", "model"]).includes(audience);
+                const decision = evaluateCapabilityMethodAccess({
+                    enabled: true,
+                    isOwner,
+                    method: hm,
+                });
+                if (!audienceAllowed || !decision.allowed) {
+                    throw createRemoteError({
+                        code: controlErrorCodes.ownerAccessDenied,
+                        details: { method: methodName, objectId },
+                        message: `Method "${objectId}().${methodName}" is not available for audience "${audience}".`,
+                        retryable: false,
+                    });
+                }
+            };
+            const toManageScope = (c: CodeObjectInvocationContext, fallbackInstance?: string) => ({
+                ...(c.ctxId === undefined ? {} : { ctxId: c.ctxId }),
+                ...(c.entryInstance === undefined ? {} : { entryInstance: c.entryInstance }),
+                ...((c.instance ?? fallbackInstance) === undefined
+                    ? {}
+                    : { instance: c.instance ?? fallbackInstance }),
+                localOwner: c.audience === "native" && c.localOwner === true,
+            });
             cleanups.push(
                 dispatcher.registerHandleOpener(objectId, async (target, ctx) => {
                     const { instance } = ctx;
                     checkAccess(ctx.audience, ctx.localOwner, instance);
+                    checkHandleMethodAccess(ctx.audience, ctx.localOwner);
                     const { lease, registration } = await services.extensions.acquireRegistration(
                         capabilityObjects.id,
                         objectId,
@@ -371,13 +444,16 @@ export function syncCapabilityObjectHandlers(options: {
                     try {
                         ctx.signal.throwIfAborted();
                         checkAccess(ctx.audience, ctx.localOwner, instance);
+                        checkHandleMethodAccess(ctx.audience, ctx.localOwner);
                         if (!binding.openHandle)
                             throw new TypeError(
                                 `Code object ${objectId} does not support handles.`,
                             );
-                        const id = await binding.openHandle(
-                            target as ExtensionJsonValue,
-                            withResolvedInstanceId(ctx, services.resolveInstanceId),
+                        const id = await runWithInstanceManageScope(toManageScope(ctx), () =>
+                            binding.openHandle!(
+                                target as ExtensionJsonValue,
+                                withResolvedInstanceId(ctx, services.resolveInstanceId),
+                            ),
                         );
                         return {
                             invoke: async (method, input, context) => {
@@ -386,19 +462,28 @@ export function syncCapabilityObjectHandlers(options: {
                                     context.localOwner,
                                     context.instance ?? instance,
                                 );
+                                checkHandleMethodAccess(
+                                    context.audience,
+                                    context.localOwner,
+                                    method,
+                                );
                                 if (!binding.invokeHandle)
                                     throw new TypeError(
                                         `Code object ${objectId} does not support handle methods.`,
                                     );
-                                return (await binding.invokeHandle(
-                                    id,
-                                    method,
-                                    input as ExtensionJsonValue,
-                                    withResolvedInstanceId(
-                                        context,
-                                        services.resolveInstanceId,
-                                        instance,
-                                    ),
+                                return (await runWithInstanceManageScope(
+                                    toManageScope(context, instance),
+                                    () =>
+                                        binding.invokeHandle!(
+                                            id,
+                                            method,
+                                            input as ExtensionJsonValue,
+                                            withResolvedInstanceId(
+                                                context,
+                                                services.resolveInstanceId,
+                                                instance,
+                                            ),
+                                        ),
                                 )) as JsonValue | undefined;
                             },
                             close: async () => {

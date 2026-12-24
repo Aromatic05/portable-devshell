@@ -1,4 +1,10 @@
-import type { ContextRecord, ContextTransport, Endpoint } from "@portable-devshell/shared";
+import {
+    Protocol,
+    type ContextRecord,
+    type ContextTransport,
+    type Endpoint,
+} from "@portable-devshell/shared";
+import type { AddressInfo } from "node:net";
 import { createMcpContextSelector } from "../protocol/Public.js";
 import type { McpEndpointCallContext } from "../protocol/Api.js";
 import { McpAppActionStore } from "./ActionStore.js";
@@ -229,6 +235,7 @@ export class McpAppRuntime {
     /** Issues an Instance-bound capability for an authenticated MCP bootstrap result. */
     async bootstrap(options: {
         context: Pick<ContextTransport, "resolve">;
+        fallbackBaseUrl?: string;
         instance: string;
         publicBaseUrl?: string;
         request: McpEndpointCallContext;
@@ -246,7 +253,10 @@ export class McpAppRuntime {
             return undefined;
         const token = await this.leases.issue(options.instance, record.ctxId);
         this.presence.open(options.instance, record.ctxId);
-        const base = options.publicBaseUrl;
+        const base =
+            options.publicBaseUrl ??
+            options.fallbackBaseUrl ??
+            this.#resolveAttachedLoopbackBaseUrl();
         const liveBaseUrl =
             base === undefined
                 ? undefined
@@ -259,6 +269,15 @@ export class McpAppRuntime {
             token,
             ...(liveBaseUrl === undefined ? {} : { liveBaseUrl }),
         };
+    }
+
+    #resolveAttachedLoopbackBaseUrl(): string | undefined {
+        for (const host of this.#routes.keys()) {
+            const addr = (host as { address?: AddressInfo | string | null }).address;
+            const resolved = formatLoopbackAddressBaseUrl(addr);
+            if (resolved !== undefined) return resolved;
+        }
+        return undefined;
     }
 
     async revokeContext(ctxId: string): Promise<void> {
@@ -274,4 +293,18 @@ export class McpAppRuntime {
         await this.leases.revokeInstance(instance);
         await this.actions.revokeInstance(instance);
     }
+}
+
+function formatLoopbackAddressBaseUrl(address?: AddressInfo | string | null): string | undefined {
+    if (
+        address === undefined ||
+        address === null ||
+        typeof address !== "object" ||
+        address.port <= 0 ||
+        !Protocol.isLoopbackHost(address.address)
+    ) {
+        return undefined;
+    }
+    const host = address.address.includes(":") ? `[${address.address}]` : address.address;
+    return `http://${host}:${address.port}`;
 }

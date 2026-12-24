@@ -1,9 +1,29 @@
 import { homedir } from "node:os";
-import { lstat, open, readdir, readFile, realpath } from "node:fs/promises";
+import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import {
+    builtinSkillManifestFile,
+    listSkillRelativeFiles,
+    managedSkillsRoot,
+    MAX_SKILL_READ_BYTES,
+    parseSkillFrontmatter,
+    readBuiltinSkillManifest,
+    SKILL_NAME_RE,
+    validateSkillName,
+    validateSkillRelatedPath,
+    type BuiltinSkillManifestEntry,
+    type ParsedSkillFrontmatter,
+} from "@portable-devshell/shared";
 
+export {
+    parseSkillFrontmatter,
+    SKILL_NAME_RE,
+    validateSkillName,
+    validateSkillRelatedPath as validateRelatedPath,
+    type ParsedSkillFrontmatter,
+};
 export const MAX_SKILLS = 256;
-export const MAX_ENTRY_BYTES = 512 * 1024;
+export const MAX_ENTRY_BYTES = MAX_SKILL_READ_BYTES;
 const MAX_LIST_PREVIEW_BYTES = 64 * 1024;
 const MAX_RELATED_FILES = 1_000;
 const MAX_RELATED_SCAN_ENTRIES = 5_000;
@@ -15,11 +35,7 @@ interface SkillSource {
     source: SkillSourceName;
 }
 
-export interface BuiltinSkillPolicyEntry {
-    readonly extensionId: string;
-    readonly hash?: string;
-    readonly requiresRemoteAcl?: boolean;
-}
+export type BuiltinSkillPolicyEntry = BuiltinSkillManifestEntry;
 
 export interface SkillAccessPolicy {
     readonly allowedExtensions?: readonly string[];
@@ -64,53 +80,14 @@ export interface ReadSkillFileResult {
     sourcePath: string;
 }
 
-export interface ParsedSkillFrontmatter {
-    description: string;
-    disableModelInvocation: boolean;
-    metadata: Record<string, string>;
-    name?: string;
-}
-
-export function managedSkillsDirectory(home = homedir()): string {
-    return join(resolve(home), ".devshell", "skills");
-}
-
-export function builtinSkillManifestPath(home = homedir()): string {
-    return join(resolve(home), ".devshell", "control", "skills", "builtin-manifest.json");
-}
+export const managedSkillsDirectory = managedSkillsRoot;
+export const builtinSkillManifestPath = builtinSkillManifestFile;
 
 export async function readBuiltinSkillPolicy(
     home = homedir(),
 ): Promise<ReadonlyMap<string, BuiltinSkillPolicyEntry>> {
-    try {
-        const raw = await readFile(builtinSkillManifestPath(home), "utf8");
-        const parsed = JSON.parse(raw) as unknown;
-        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-            return new Map();
-        }
-        const entries = (parsed as { entries?: unknown }).entries;
-        if (typeof entries !== "object" || entries === null || Array.isArray(entries)) {
-            return new Map();
-        }
-        const result = new Map<string, BuiltinSkillPolicyEntry>();
-        for (const [skillName, value] of Object.entries(entries as Record<string, unknown>)) {
-            if (typeof value !== "object" || value === null || Array.isArray(value)) {
-                continue;
-            }
-            const record = value as Record<string, unknown>;
-            if (typeof record.extensionId !== "string" || record.extensionId.length === 0) {
-                continue;
-            }
-            result.set(skillName, {
-                extensionId: record.extensionId,
-                ...(typeof record.hash === "string" ? { hash: record.hash } : {}),
-                ...(record.requiresRemoteAcl === true ? { requiresRemoteAcl: true } : {}),
-            });
-        }
-        return result;
-    } catch {
-        return new Map();
-    }
+    const manifest = await readBuiltinSkillManifest(builtinSkillManifestFile(home));
+    return new Map(Object.entries(manifest.entries));
 }
 
 export function isSkillAllowedByPolicy(
@@ -141,10 +118,7 @@ export function isSkillAllowedByPolicy(
     const requiresRemote =
         builtin?.requiresRemoteAcl === true ||
         frontmatter.metadata["devshell-requires"] === "remote";
-    if (requiresRemote && policy.remoteAccess === false) {
-        return false;
-    }
-    return true;
+    return !(requiresRemote && policy.remoteAccess === false);
 }
 
 export async function listSkills(options: SkillCatalogOptions = {}): Promise<SkillListResult> {
@@ -210,7 +184,7 @@ export async function searchSkills(
     options: SkillCatalogOptions = {},
 ): Promise<SkillListResult> {
     const normalized = query.trim().toLowerCase();
-    if (normalized.length === 0) throw skillUsageError("skill search requires a non-empty query");
+    if (normalized.length === 0) throw new TypeError("skill search requires a non-empty query");
     const result = await listSkills(options);
     return {
         ...result,
@@ -227,47 +201,22 @@ export async function loadSkill(
     options: SkillCatalogOptions = {},
 ): Promise<LoadedSkill> {
     validateSkillName(name);
-    const builtinPolicy =
-        options.policy === undefined
-            ? new Map<string, BuiltinSkillPolicyEntry>()
-            : await readBuiltinSkillPolicy(options.home);
-    const errors: string[] = [];
-    for (const source of skillSources(options)) {
-        const root = join(source.path, name);
-        if (!(await isDirectory(root))) continue;
-        try {
-            const entry = await readTextWithinRoot(root, "SKILL.md", MAX_ENTRY_BYTES, false);
-            const parsed = parseSkillFrontmatter(entry.content);
-            if (
-                !isSkillAllowedByPolicy(
-                    name,
-                    source.source,
-                    parsed,
-                    options.policy,
-                    builtinPolicy,
-                    false,
-                )
-            ) {
-                throw new Error(`Skill '${name}' is not available in this session.`);
-            }
-            return {
-                bytes: entry.bytes,
-                content: entry.content,
-                description: parsed.description,
-                ...(parsed.disableModelInvocation ? { disableModelInvocation: true } : {}),
-                name,
-                relatedFiles: await relatedFiles(root),
-                source: source.source,
-                sourcePath: source.path,
-            };
-        } catch (error) {
-            errors.push(`${source.source}: ${errorMessage(error)}`);
-        }
-    }
-    if (errors.length > 0) throw new Error(`Could not load Skill '${name}': ${errors.join("; ")}`);
-    throw new Error(
-        `Unknown Skill '${name}'. Run devshell skill list to discover installed Skills.`,
-    );
+    const selected = await selectSkillSource(name, options);
+    return {
+        bytes: selected.entry.bytes,
+        content: selected.entry.content,
+        description: selected.parsed.description,
+        ...(selected.parsed.disableModelInvocation ? { disableModelInvocation: true } : {}),
+        name,
+        relatedFiles: await listSkillRelativeFiles(selected.root, {
+            excludeSkillMd: true,
+            ignoreSymlinks: false,
+            maxFiles: MAX_RELATED_FILES,
+            maxScanEntries: MAX_RELATED_SCAN_ENTRIES,
+        }),
+        source: selected.source.source,
+        sourcePath: selected.source.path,
+    };
 }
 
 export async function readSkillFile(
@@ -276,7 +225,7 @@ export async function readSkillFile(
     options: SkillCatalogOptions = {},
 ): Promise<ReadSkillFileResult> {
     validateSkillName(name);
-    const relativePath = validateRelatedPath(path);
+    const relativePath = validateSkillRelatedPath(path);
     if (relativePath === "SKILL.md") throw new Error("Use skill load to read SKILL.md");
     const selected = await selectSkillSource(name, options);
     const file = await readTextWithinRoot(selected.root, relativePath, MAX_ENTRY_BYTES, false);
@@ -288,33 +237,6 @@ export async function readSkillFile(
         source: selected.source.source,
         sourcePath: selected.source.path,
     };
-}
-
-function skillSources(options: SkillCatalogOptions): SkillSource[] {
-    const home = resolve(options.home ?? homedir());
-    const workspace = resolve(options.workspace ?? process.cwd());
-    const configHome = resolve(
-        options.configHome ?? process.env.XDG_CONFIG_HOME ?? join(home, ".config"),
-    );
-    const candidates: SkillSource[] = [
-        ...(options.project === false
-            ? []
-            : [
-                  {
-                      path: join(workspace, ".agents", "skills"),
-                      source: "project" as const,
-                  },
-              ]),
-        { path: managedSkillsDirectory(home), source: "managed" },
-        { path: join(configHome, "agents", "skills"), source: "global" },
-    ];
-    const seen = new Set<string>();
-    return candidates.filter((source) => {
-        const key = resolve(source.path);
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-    });
 }
 
 export async function resolveSkillSource(
@@ -335,10 +257,41 @@ export async function resolveSkillSource(
     };
 }
 
+export function skillDescription(markdown: string): string {
+    return parseSkillFrontmatter(markdown).description;
+}
+
+function skillSources(options: SkillCatalogOptions): SkillSource[] {
+    const home = resolve(options.home ?? homedir());
+    const workspace = resolve(options.workspace ?? process.cwd());
+    const configHome = resolve(
+        options.configHome ?? process.env.XDG_CONFIG_HOME ?? join(home, ".config"),
+    );
+    const candidates: SkillSource[] = [
+        ...(options.project === false
+            ? []
+            : [{ path: join(workspace, ".agents", "skills"), source: "project" as const }]),
+        { path: managedSkillsRoot(home), source: "managed" },
+        { path: join(configHome, "agents", "skills"), source: "global" },
+    ];
+    const seen = new Set<string>();
+    return candidates.filter((source) => {
+        const key = resolve(source.path);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
+}
+
 async function selectSkillSource(
     name: string,
     options: SkillCatalogOptions,
-): Promise<{ root: string; source: SkillSource }> {
+): Promise<{
+    entry: { bytes: number; content: string };
+    parsed: ParsedSkillFrontmatter;
+    root: string;
+    source: SkillSource;
+}> {
     const builtinPolicy =
         options.policy === undefined
             ? new Map<string, BuiltinSkillPolicyEntry>()
@@ -362,7 +315,7 @@ async function selectSkillSource(
             ) {
                 throw new Error(`Skill '${name}' is not available in this session.`);
             }
-            return { root, source };
+            return { entry, parsed, root, source };
         } catch (error) {
             errors.push(`${source.source}: ${errorMessage(error)}`);
         }
@@ -390,30 +343,6 @@ async function skillDirectoryNames(
         .filter((entry) => entry.isDirectory())
         .map((entry) => entry.name)
         .sort();
-}
-
-async function relatedFiles(root: string): Promise<string[]> {
-    const files: string[] = [];
-    let scanned = 0;
-    async function walk(directory: string): Promise<void> {
-        if (files.length >= MAX_RELATED_FILES || scanned >= MAX_RELATED_SCAN_ENTRIES) return;
-        const entries = await readdir(directory, { withFileTypes: true });
-        for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-            if (files.length >= MAX_RELATED_FILES || scanned >= MAX_RELATED_SCAN_ENTRIES) return;
-            scanned += 1;
-            if (entry.name === ".git") continue;
-            const path = join(directory, entry.name);
-            if (entry.isDirectory()) {
-                await walk(path);
-                continue;
-            }
-            if (!entry.isFile()) continue;
-            const displayed = normalizePath(relative(root, path));
-            if (displayed !== "SKILL.md") files.push(displayed);
-        }
-    }
-    await walk(root);
-    return files.sort();
 }
 
 async function readText(
@@ -470,148 +399,8 @@ async function isDirectory(path: string): Promise<boolean> {
     }
 }
 
-export function parseSkillFrontmatter(markdown: string): ParsedSkillFrontmatter {
-    const lines = markdown.replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n");
-    let index = 0;
-    while (index < lines.length && lines[index]!.trim().length === 0) index += 1;
-
-    let frontmatterDescription: string | undefined;
-    let name: string | undefined;
-    let disableModelInvocation = false;
-    const metadata: Record<string, string> = {};
-
-    if (lines[index]?.trim() === "---") {
-        let inMetadata = false;
-        for (index += 1; index < lines.length && lines[index]!.trim() !== "---"; index += 1) {
-            const rawLine = lines[index]!;
-            const trimmed = rawLine.trim();
-            if (trimmed.length === 0 || trimmed.startsWith("#")) continue;
-
-            const isIndented = /^\s+/u.test(rawLine);
-            if (inMetadata && isIndented) {
-                const metaMatch = /^([A-Za-z0-9._-]+)\s*:\s*(.*)$/u.exec(trimmed);
-                if (metaMatch !== null) {
-                    metadata[metaMatch[1]!] = stripQuotes(metaMatch[2]!.trim());
-                }
-                continue;
-            }
-            inMetadata = false;
-
-            if (/^metadata\s*:\s*$/iu.test(trimmed)) {
-                inMetadata = true;
-                continue;
-            }
-            const descMatch = /^description\s*:\s*(.+)$/iu.exec(trimmed);
-            if (descMatch !== null) {
-                frontmatterDescription = normalizeDescription(stripQuotes(descMatch[1]!));
-                continue;
-            }
-            const nameMatch = /^name\s*:\s*(.+)$/iu.exec(trimmed);
-            if (nameMatch !== null) {
-                const parsedName = stripQuotes(nameMatch[1]!).trim();
-                if (parsedName.length > 0) name = parsedName;
-                continue;
-            }
-            const disableMatch = /^disable-model-invocation\s*:\s*(.+)$/iu.exec(trimmed);
-            if (disableMatch !== null) {
-                disableModelInvocation =
-                    stripQuotes(disableMatch[1]!).trim().toLowerCase() === "true";
-                continue;
-            }
-        }
-        index += 1;
-    }
-
-    if (frontmatterDescription !== undefined && frontmatterDescription.length > 0) {
-        return {
-            description: frontmatterDescription,
-            disableModelInvocation,
-            metadata,
-            ...(name === undefined ? {} : { name }),
-        };
-    }
-
-    let heading: string | undefined;
-    let fenced = false;
-    for (; index < lines.length; index += 1) {
-        const line = lines[index]!.trim();
-        if (line.startsWith("```") || line.startsWith("~~~")) {
-            fenced = !fenced;
-            continue;
-        }
-        if (fenced || line.length === 0) continue;
-        if (line.startsWith("#")) {
-            heading ??= line.replace(/^#+\s*/u, "").trim();
-            continue;
-        }
-        return {
-            description: normalizeDescription(firstSentence(line)),
-            disableModelInvocation,
-            metadata,
-            ...(name === undefined ? {} : { name }),
-        };
-    }
-    return {
-        description: normalizeDescription(heading ?? "Agent skill"),
-        disableModelInvocation,
-        metadata,
-        ...(name === undefined ? {} : { name }),
-    };
-}
-
-export function skillDescription(markdown: string): string {
-    return parseSkillFrontmatter(markdown).description;
-}
-
-function firstSentence(value: string): string {
-    return /^(.+?[.!?])(?:\s|$)/u.exec(value)?.[1] ?? value;
-}
-
-function normalizeDescription(value: string): string {
-    const normalized = value.replace(/\s+/gu, " ").trim();
-    return normalized.length <= 500 ? normalized : `${normalized.slice(0, 499).trimEnd()}…`;
-}
-
-function stripQuotes(value: string): string {
-    if (
-        value.length >= 2 &&
-        ((value.startsWith('"') && value.endsWith('"')) ||
-            (value.startsWith("'") && value.endsWith("'")))
-    ) {
-        return value.slice(1, -1);
-    }
-    return value;
-}
-
-export function validateSkillName(name: string): void {
-    if (
-        name.length === 0 ||
-        name !== name.trim() ||
-        name === "." ||
-        name === ".." ||
-        /[\\/]/u.test(name)
-    ) {
-        throw skillUsageError("Skill name must be one non-empty directory name");
-    }
-}
-
-export function validateRelatedPath(path: string): string {
-    if (path.length === 0 || path.includes("\\") || isAbsolute(path)) {
-        throw skillUsageError("Skill file path must be a relative POSIX path");
-    }
-    const parts = path.split("/");
-    if (parts.some((part) => part.length === 0 || part === "." || part === "..")) {
-        throw skillUsageError("Skill file path must stay inside the Skill directory");
-    }
-    return parts.join("/");
-}
-
 function sortedSkills(skills: SkillMetadata[]): SkillMetadata[] {
     return [...skills].sort((a, b) => a.name.localeCompare(b.name));
-}
-
-function normalizePath(path: string): string {
-    return path.replaceAll("\\", "/");
 }
 
 function isEnoent(error: unknown): boolean {
@@ -622,8 +411,4 @@ function isEnoent(error: unknown): boolean {
 
 function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
-}
-
-function skillUsageError(message: string): TypeError {
-    return new TypeError(message);
 }

@@ -17,9 +17,12 @@
     "dependencies": {
         "@portable-devshell/extension": "workspace:*"
     },
+    "devDependencies": {
+        "@portable-devshell/shared": "workspace:*"
+    },
     "scripts": {
         "sync:skill": "node ./scripts/sync-admin-skill.mjs",
-        "build": "node ./scripts/sync-admin-skill.mjs && node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -b && node ../../scripts/write-extension-manifest.mjs src/builtin/devshell-extension.json dist/builtin/devshell-extension.json --copy src/builtin/skills dist/builtin/skills dist/builtin/SkillCapability.js:skillCapabilityDescriptor",
+        "build": "node ./scripts/sync-admin-skill.mjs && node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -b && node ./scripts/inline-shared-skill.mjs && node ../../scripts/write-extension-manifest.mjs src/builtin/devshell-extension.json dist/builtin/devshell-extension.json --copy src/builtin/skills dist/builtin/skills dist/builtin/SkillCapability.js:skillCapabilityDescriptor",
         "typecheck": "tsc --noEmit -p ../../tsconfig.typecheck.json",
         "test": "node ../../test/RunPackageTests.mjs --loader ./test/RegisterWorkspacePackages.mjs --concurrency 1 \"test/unit/*.test.ts\""
     }

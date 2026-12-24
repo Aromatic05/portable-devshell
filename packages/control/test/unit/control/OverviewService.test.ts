@@ -14,7 +14,7 @@ import {
     type ToolCallRecord,
 } from "@portable-devshell/shared";
 import { Instance } from "@portable-devshell/core";
-import { OperationalOverviewInstanceCollector } from "../../../src/overview/collector/Instance.ts";
+import { OperationalOverviewInstanceCollector } from "../../../src/overview/Public.ts";
 import { createTestInstance } from "../../support/InstanceRuntime.ts";
 
 import { createOperationalOverviewRuntime } from "../../../src/overview/index.ts";

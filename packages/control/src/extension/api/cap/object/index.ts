@@ -11,22 +11,21 @@ import type {
 import {
     controlErrorCodes,
     createRemoteError,
-    statelessMcpContextId,
     toRemoteErrorBody,
     type JsonValue,
 } from "@portable-devshell/shared";
 import {
     ObjectError,
+    buildInvocationPrincipal,
     parseObjectPath,
-    statelessContextIdForInstance,
 } from "../../../../object/Public.js";
 import type {
-    Actor,
     ObjectDefinition,
     ObjectDispatcher,
     ObjectRegistry,
     Principal,
 } from "../../../../object/Api.js";
+import { currentInstanceManageScope } from "../../../../instance/Public.js";
 import type { ExtensionCatalogGeneration } from "../../../discovery/Catalog.js";
 import { extensionDependencyUnavailable, extensionInvalid } from "../../../Errors.js";
 
@@ -64,36 +63,39 @@ export class ExtensionObjectCapabilityControl implements ExtensionObjectCapabili
     async has(path: string, method?: string): Promise<boolean> {
         this.#assertAllowed();
         const dispatcher = this.#dispatcher();
-        const target = this.#resolveAuthorizedTarget(path);
-        if (dispatcher === undefined || target === undefined || !target.ok) return false;
-        const probePrincipal: Principal = Object.freeze({
-            actor: Object.freeze({
-                extensionId: this.#callerExtensionId,
-                kind: "extension" as const,
-                parentActor: Object.freeze({
-                    kind: "system" as const,
-                    subjectId: "extension-object-probe",
-                }),
-            }),
-            audience: "human" as const,
-            effectiveSpace: Object.freeze({ kind: "root" as const }),
-        });
-        if (method !== undefined) {
-            return dispatcher.explain(probePrincipal, target.canonicalPath, method).allowed;
-        }
-        try {
-            return !dispatcher.resolve(probePrincipal, target.canonicalPath)
-                .disabledMaintenanceFacet;
-        } catch {
+        const registry = this.#registry();
+        const scope = currentInstanceManageScope();
+        const target = this.#resolveAuthorizedTarget(path, scope);
+        if (
+            dispatcher === undefined ||
+            registry === undefined ||
+            target === undefined ||
+            !target.ok
+        )
             return false;
+        if (scope !== undefined) {
+            const probePrincipal = this.#buildPrincipal(registry, scope);
+            if (method !== undefined) {
+                return dispatcher.explain(probePrincipal, target.canonicalPath, method).allowed;
+            }
+            try {
+                return !dispatcher.resolve(probePrincipal, target.canonicalPath)
+                    .disabledMaintenanceFacet;
+            } catch {
+                return false;
+            }
         }
+        if (target.inactive) return false;
+        if (method === undefined) return true;
+        const m = target.def.methods.find((entry) => entry.name === method);
+        return m !== undefined && m.visibility !== "owner";
     }
 
     async invoke(input: ExtensionObjectInvokeInput): Promise<ExtensionJsonValue | undefined> {
         this.#assertAllowed();
         const dispatcher = this.#dispatcher();
         const registry = this.#registry();
-        const target = this.#resolveAuthorizedTarget(input.path);
+        const target = this.#resolveAuthorizedTarget(input.path, input.context);
         if (target === undefined) {
             throw extensionInvalid(
                 this.#callerExtensionId,
@@ -155,11 +157,15 @@ export class ExtensionObjectCapabilityControl implements ExtensionObjectCapabili
         }
     }
 
-    #resolveAuthorizedTarget(rawPath: string):
+    #resolveAuthorizedTarget(
+        rawPath: string,
+        context?: Pick<ExtensionObjectCallContext, "entryInstance" | "instance">,
+    ):
         | {
               readonly canonicalPath: string;
               readonly def: ObjectDefinition;
               readonly extensionId: string;
+              readonly inactive: boolean;
               readonly ok: true;
           }
         | { readonly ok: false; readonly targetId: string }
@@ -174,12 +180,29 @@ export class ExtensionObjectCapabilityControl implements ExtensionObjectCapabili
         }
         let canonicalPath = trimmed;
         let def: ObjectDefinition | undefined;
+        let inactive = false;
         if (parsed.kind === "instance" && parsed.capabilityId !== undefined) {
-            const inst = registry.getInstanceByName(parsed.instanceKey);
+            const targetInstanceName =
+                parsed.instanceKey === "current"
+                    ? (context?.instance ?? context?.entryInstance)
+                    : parsed.instanceKey;
+            const inst =
+                targetInstanceName === undefined
+                    ? undefined
+                    : registry.getInstanceByName(targetInstanceName);
             const cap =
                 inst === undefined
                     ? undefined
                     : registry.getCapability(inst.id, parsed.capabilityId);
+            if (parsed.instanceKey === "current" && inst !== undefined) {
+                canonicalPath = `/instances/${inst.name}/${parsed.capabilityId}`;
+            }
+            inactive =
+                inst === undefined ||
+                !inst.enabled ||
+                inst.status !== "active" ||
+                cap === undefined ||
+                cap.status !== "active";
             def = cap === undefined ? undefined : registry.getDefinition(cap.definitionId);
         } else if (parsed.kind === "control") {
             canonicalPath = parsed.objectId;
@@ -191,6 +214,7 @@ export class ExtensionObjectCapabilityControl implements ExtensionObjectCapabili
                     ctrl = registry.getControlObject(canonicalPath);
                 }
             }
+            inactive = ctrl === undefined || ctrl.status !== "active";
             def = ctrl === undefined ? undefined : registry.getDefinition(ctrl.definitionId);
         }
         const extensionId = def?.extensionId;
@@ -216,6 +240,7 @@ export class ExtensionObjectCapabilityControl implements ExtensionObjectCapabili
             canonicalPath,
             def,
             extensionId,
+            inactive,
             ok: true,
         };
     }
@@ -224,76 +249,17 @@ export class ExtensionObjectCapabilityControl implements ExtensionObjectCapabili
         registry: ObjectRegistry,
         context: ExtensionObjectCallContext | undefined,
     ): Principal {
-        const requestId = context?.requestId;
-        if (context?.localOwner === true) {
-            const parentActor: Actor = Object.freeze({
-                channel: "local-socket" as const,
-                kind: "owner" as const,
-                subjectId: `extension:${this.#callerExtensionId}`,
-            });
-            return Object.freeze({
-                actor: Object.freeze({
-                    extensionId: this.#callerExtensionId,
-                    kind: "extension" as const,
-                    parentActor,
-                }),
-                audience: "human" as const,
-                effectiveSpace: Object.freeze({ kind: "root" as const }),
-                ...(requestId === undefined ? {} : { requestId }),
-            });
-        }
-        const rawCtxId = context?.ctxId;
-        const isStateless =
-            rawCtxId === undefined ||
-            rawCtxId === statelessMcpContextId ||
-            rawCtxId.startsWith("stateless-");
-        let entryName: string | undefined;
-        let entryRecord: ReturnType<ObjectRegistry["getInstanceByName"]>;
-        if (!isStateless) {
-            if (context?.entryInstance !== undefined) {
-                entryName = context.entryInstance;
-                entryRecord = registry.getInstanceByName(entryName);
-            } else {
-                const ctxRecord = registry.getContext(rawCtxId);
-                if (ctxRecord !== undefined) {
-                    entryRecord = registry.getInstanceById(ctxRecord.entryInstanceId);
-                    entryName = entryRecord?.name;
-                }
-            }
-        } else {
-            entryName = context?.entryInstance ?? context?.instance;
-            entryRecord =
-                entryName === undefined ? undefined : registry.getInstanceByName(entryName);
-        }
-        const entryInstanceId = entryRecord?.id ?? "";
-        const entryInstanceName = entryRecord?.name ?? entryName ?? "";
-        const ctxId = isStateless
-            ? entryRecord === undefined
-                ? `stateless-${entryInstanceId}`
-                : statelessContextIdForInstance(entryRecord.id)
-            : rawCtxId;
-        const parentActor: Actor = Object.freeze({
-            entryInstanceId,
-            entryInstanceName,
-            kind: "mcp-client" as const,
-            subjectId: isStateless ? `extension:${this.#callerExtensionId}` : ctxId,
-        });
-        return Object.freeze({
-            actor: Object.freeze({
-                extensionId: this.#callerExtensionId,
-                kind: "extension" as const,
-                parentActor,
-            }),
-            audience: "model" as const,
-            effectiveSpace: Object.freeze({
-                ctxId,
-                entryInstanceId,
-                entryInstanceName,
-                kind: "context" as const,
-                ...(isStateless ? { stateless: true as const } : {}),
-            }),
-            ...(requestId === undefined ? {} : { requestId }),
-        });
+        return buildInvocationPrincipal(registry, {
+            ...(context?.ctxId === undefined ? {} : { ctxId: context.ctxId }),
+            ...(context?.entryInstance === undefined
+                ? {}
+                : { entryInstance: context.entryInstance }),
+            extensionId: this.#callerExtensionId,
+            ...(context?.instance === undefined ? {} : { instance: context.instance }),
+            localOwner: context?.localOwner === true,
+            requireRegisteredContext: false,
+            ...(context?.requestId === undefined ? {} : { requestId: context.requestId }),
+        })!;
     }
 
     #assertAllowed(): void {

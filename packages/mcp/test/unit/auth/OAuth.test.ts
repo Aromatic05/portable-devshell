@@ -987,6 +987,140 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
             });
             assert.equal(page.status, 429);
             assert.equal(page.headers.get("retry-after"), "60");
+            assert.equal(page.headers.get("x-frame-options"), "DENY");
+            assert.equal(page.headers.get("content-security-policy"), "frame-ancestors 'none'");
+            assert.equal(page.headers.get("cache-control"), "no-store");
+        } finally {
+            await new Promise<void>((resolve, reject) =>
+                server.close((error) => (error === undefined ? resolve() : reject(error))),
+            );
+            await rm(storageDir, { force: true, recursive: true });
+        }
+    });
+
+    test("McpOAuthInteraction sets anti-clickjacking headers and locks out token mode after 5 failed attempts", async () => {
+        const storageDir = await createTestTempDirectory("mcp-oauth-token-lockout");
+        const approvals = new McpOAuthApprovalService(storageDir);
+        const clientId = "https://client.example.test/lockout-client.json";
+        const redirectUri = "https://client.example.test/callback";
+        const runtime = new McpOAuthProviderRuntime({
+            approvals,
+            config,
+            fetch: async () =>
+                jsonDocumentResponse({
+                    client_id: clientId,
+                    client_name: "Lockout Client",
+                    redirect_uris: [redirectUri],
+                }),
+            publicBaseUrl: "https://mcp.example.test/",
+            storageDir,
+        });
+        runtime.registerResource(new URL("https://mcp.example.test/demo/mcp"), config);
+        await runtime.warmup();
+        const interaction = new McpOAuthInteraction({
+            accountId: "aromatic",
+            approval: { mode: "token", token: "correct-approval-token" },
+            approvals,
+            basePath: "",
+            provider: () => runtime.provider,
+        });
+        const app = express();
+        interaction.install(app);
+        app.use((request, response, next) => {
+            const pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+            if (runtime.shouldHandleProviderPath(pathname)) {
+                runtime.provider.callback()(request, response);
+                return;
+            }
+            next();
+        });
+        const server = createServer(app);
+        await new Promise<void>((resolve, reject) => {
+            server.once("error", reject);
+            server.listen(0, "127.0.0.1", resolve);
+        });
+        const address = server.address();
+        if (address === null || typeof address === "string") {
+            throw new Error("OAuth lockout test server did not expose a TCP address.");
+        }
+        const origin = `http://127.0.0.1:${address.port}`;
+
+        try {
+            const authorize = new URL(`${origin}/authorize`);
+            for (const [name, value] of Object.entries({
+                client_id: clientId,
+                code_challenge: "C".repeat(43),
+                code_challenge_method: "S256",
+                redirect_uri: redirectUri,
+                resource: "https://mcp.example.test/demo/mcp",
+                response_type: "code",
+                scope: "openid",
+                state: "lockout-state",
+            })) {
+                authorize.searchParams.set(name, value);
+            }
+            const authResponse = await fetch(authorize, { redirect: "manual" });
+            assert.equal(authResponse.status, 303);
+            const interactionUrl = new URL(authResponse.headers.get("location") ?? "", origin);
+            const interactionCookie = readResponseCookieHeader(authResponse.headers);
+
+            const getPage = await fetch(interactionUrl, {
+                headers: { cookie: interactionCookie },
+                redirect: "manual",
+            });
+            assert.equal(getPage.status, 200);
+            assert.equal(getPage.headers.get("x-frame-options"), "DENY");
+            assert.equal(getPage.headers.get("content-security-policy"), "frame-ancestors 'none'");
+            assert.equal(getPage.headers.get("cache-control"), "no-store");
+
+            for (let attempt = 1; attempt <= 4; attempt += 1) {
+                const wrong = await fetch(interactionUrl, {
+                    body: new URLSearchParams({ approvalToken: `wrong-${attempt}` }),
+                    headers: { cookie: interactionCookie },
+                    method: "POST",
+                    redirect: "manual",
+                });
+                assert.equal(wrong.status, 403);
+                assert.equal(wrong.headers.get("x-frame-options"), "DENY");
+                assert.equal(wrong.headers.get("cache-control"), "no-store");
+            }
+
+            // 5th failed attempt denies approval & finishes interaction with access_denied
+            const lockedOut = await fetch(interactionUrl, {
+                body: new URLSearchParams({ approvalToken: "wrong-5" }),
+                headers: { cookie: interactionCookie },
+                method: "POST",
+                redirect: "manual",
+            });
+            assert.equal(lockedOut.status, 303);
+            assert.equal(lockedOut.headers.get("x-frame-options"), "DENY");
+            assert.equal(lockedOut.headers.get("cache-control"), "no-store");
+
+            // Even submitting the correct token before following the 303 cannot approve the denied request
+            const replayAttempt = await fetch(interactionUrl, {
+                body: new URLSearchParams({ approvalToken: "correct-approval-token" }),
+                headers: { cookie: interactionCookie },
+                method: "POST",
+                redirect: "manual",
+            });
+            assert.equal(replayAttempt.status, 303);
+            const resumeUrl = new URL(lockedOut.headers.get("location") ?? "", origin);
+            const resumed = await fetch(resumeUrl, {
+                headers: { cookie: interactionCookie },
+                redirect: "manual",
+            });
+            assert.equal(resumed.status, 303);
+            assert.match(resumed.headers.get("location") ?? "", /error=access_denied/u);
+
+            // After resuming, the interaction is consumed and returns 400
+            const afterLockout = await fetch(interactionUrl, {
+                body: new URLSearchParams({ approvalToken: "correct-approval-token" }),
+                headers: { cookie: interactionCookie },
+                method: "POST",
+                redirect: "manual",
+            });
+            assert.equal(afterLockout.status, 400);
+            assert.equal(afterLockout.headers.get("x-frame-options"), "DENY");
         } finally {
             await new Promise<void>((resolve, reject) =>
                 server.close((error) => (error === undefined ? resolve() : reject(error))),

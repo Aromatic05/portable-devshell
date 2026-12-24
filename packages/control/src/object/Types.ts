@@ -1,5 +1,6 @@
 import {
     resolveOwnerControlChannel,
+    statelessMcpContextId,
     type ControlPeerSubject,
     type ControlPortContext,
     type DevObjectStatus,
@@ -232,6 +233,129 @@ export function ownerPrincipalFromControlSubject(
         actor: Object.freeze({ channel, kind: "owner" as const, subjectId: subject.id }),
         audience,
         effectiveSpace: Object.freeze({ kind: "root" as const }),
+    });
+}
+
+export interface PrincipalRegistryLookup {
+    ensureStatelessContext?(instanceId: string): ContextObjectRecord;
+    getContext(ctxId: string): ContextObjectRecord | undefined;
+    getInstanceById(id: string): InstanceObjectRecord | undefined;
+    getInstanceByName(name: string): InstanceObjectRecord | undefined;
+}
+
+export function buildInvocationPrincipal(
+    registry: PrincipalRegistryLookup,
+    input: {
+        readonly audience?: "human" | "model" | "native";
+        readonly ctxId?: string;
+        readonly ensureStateless?: boolean;
+        readonly entryInstance?: string;
+        readonly extensionId?: string;
+        readonly instance?: string;
+        readonly localOwner?: boolean;
+        readonly requireRegisteredContext?: boolean;
+        readonly requestId?: string;
+        readonly stateless?: boolean;
+        readonly subjectId?: string;
+    },
+): Principal | undefined {
+    const requestId = input.requestId;
+    const isOwner = input.localOwner === true && input.audience !== "model";
+    if (isOwner) {
+        const ownerActor: Actor = Object.freeze({
+            channel: "local-socket" as const,
+            kind: "owner" as const,
+            subjectId:
+                input.subjectId ??
+                (input.extensionId ? `extension:${input.extensionId}` : (requestId ?? "owner")),
+        });
+        const actor: Actor =
+            input.extensionId === undefined
+                ? ownerActor
+                : Object.freeze({
+                      extensionId: input.extensionId,
+                      kind: "extension" as const,
+                      parentActor: ownerActor,
+                  });
+        return freezeCompact<Principal>({
+            actor,
+            audience: "human",
+            effectiveSpace: Object.freeze({ kind: "root" as const }),
+            requestId,
+        });
+    }
+    const rawCtxId = input.ctxId;
+    const isStateless =
+        input.stateless === true ||
+        rawCtxId === undefined ||
+        rawCtxId === statelessMcpContextId ||
+        rawCtxId.startsWith("stateless-");
+    let entryName: string | undefined;
+    let entry: InstanceObjectRecord | undefined;
+    let ctxRecord: ContextObjectRecord | undefined;
+    if (!isStateless && rawCtxId !== undefined) {
+        ctxRecord = registry.getContext(rawCtxId);
+        if (input.entryInstance !== undefined) {
+            entryName = input.entryInstance;
+            entry = registry.getInstanceByName(entryName);
+        } else if (ctxRecord !== undefined) {
+            entry = registry.getInstanceById(ctxRecord.entryInstanceId);
+            entryName = entry?.name;
+        }
+    } else {
+        entryName = input.entryInstance ?? input.instance;
+        entry = entryName ? registry.getInstanceByName(entryName) : undefined;
+    }
+    if (entry === undefined && input.requireRegisteredContext !== false) {
+        return undefined;
+    }
+    if (isStateless && entry !== undefined && input.ensureStateless === true) {
+        ctxRecord = registry.ensureStatelessContext?.(entry.id);
+    }
+    if (input.requireRegisteredContext === true && ctxRecord === undefined) {
+        return undefined;
+    }
+    const entryInstanceId = entry?.id ?? "";
+    const entryInstanceName = entry?.name ?? entryName ?? "";
+    const effectiveStateless = ctxRecord?.stateless === true || isStateless;
+    const ctxId =
+        ctxRecord?.ctxId ??
+        (effectiveStateless
+            ? entry !== undefined
+                ? `stateless-${entry.id.trim().toLowerCase()}`
+                : `stateless-${entryInstanceId}`
+            : rawCtxId!);
+    const baseActor: Actor = Object.freeze({
+        entryInstanceId,
+        entryInstanceName,
+        kind: "mcp-client" as const,
+        subjectId:
+            input.subjectId ??
+            (input.extensionId
+                ? effectiveStateless
+                    ? `extension:${input.extensionId}`
+                    : ctxId
+                : `code:${ctxId}`),
+    });
+    const actor: Actor =
+        input.extensionId === undefined
+            ? baseActor
+            : Object.freeze({
+                  extensionId: input.extensionId,
+                  kind: "extension" as const,
+                  parentActor: baseActor,
+              });
+    return freezeCompact<Principal>({
+        actor,
+        audience: input.audience === "model" || input.extensionId !== undefined ? "model" : "human",
+        effectiveSpace: Object.freeze({
+            ctxId,
+            entryInstanceId,
+            entryInstanceName,
+            kind: "context" as const,
+            ...(effectiveStateless ? { stateless: true as const } : {}),
+        }),
+        requestId,
     });
 }
 

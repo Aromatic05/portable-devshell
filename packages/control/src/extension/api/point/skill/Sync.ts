@@ -1,4 +1,12 @@
-import { Errors, Fs } from "@portable-devshell/shared";
+import {
+    builtinSkillManifestFile,
+    Errors,
+    Fs,
+    managedSkillsRoot,
+    readBuiltinSkillManifest,
+    type BuiltinSkillManifest,
+    type BuiltinSkillManifestEntry,
+} from "@portable-devshell/shared";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -8,24 +16,13 @@ import { entries, type SkillEntryDeclaration } from "@portable-devshell/extensio
 
 import type { ExtensionRuntime } from "../../../Api.js";
 
-export interface BuiltinSkillManifestEntry {
-    readonly extensionId: string;
-    readonly hash: string;
-    readonly requiresRemoteAcl: boolean;
-}
-
-export interface BuiltinSkillManifest {
-    readonly entries: Record<string, BuiltinSkillManifestEntry>;
-    readonly version: 1;
-}
-
-export function managedSkillsRoot(homeDirectory = homedir()): string {
-    return join(resolve(homeDirectory), ".devshell", "skills");
-}
-
-export function builtinSkillManifestFile(homeDirectory = homedir()): string {
-    return join(resolve(homeDirectory), ".devshell", "control", "skills", "builtin-manifest.json");
-}
+export {
+    builtinSkillManifestFile,
+    managedSkillsRoot,
+    readBuiltinSkillManifest,
+    type BuiltinSkillManifest,
+    type BuiltinSkillManifestEntry,
+};
 
 /**
  * Synchronizes Extension-declared `skill.entries` into `~/.devshell/skills/<id>/`
@@ -256,27 +253,6 @@ export async function hashSkillDirectory(
         hash.update(content);
     }
     return `sha256-${hash.digest("hex")}`;
-}
-
-export async function readBuiltinSkillManifest(path: string): Promise<BuiltinSkillManifest> {
-    try {
-        const raw = await readFile(path, "utf8");
-        const parsed = JSON.parse(raw) as Partial<BuiltinSkillManifest>;
-        if (
-            parsed?.version === 1 &&
-            typeof parsed.entries === "object" &&
-            parsed.entries !== null &&
-            !Array.isArray(parsed.entries)
-        ) {
-            return {
-                entries: { ...parsed.entries },
-                version: 1,
-            };
-        }
-    } catch {
-        // Missing or unreadable manifest starts fresh.
-    }
-    return { entries: {}, version: 1 };
 }
 
 function normalizePosix(path: string): string {

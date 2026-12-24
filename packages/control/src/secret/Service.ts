@@ -30,6 +30,7 @@ interface SecretServiceOptions {
     readonly declaredSlots?: ExtensionSecretSlotReader;
     readonly endpoint: Endpoint;
     readonly instances: InstanceRegistry;
+    readonly isInstanceMasked?: (ctxId: string, instance: string) => boolean;
     readonly persistent?: PersistentSecretStoreApi;
     readonly store: ContextSecretStoreApi;
 }
@@ -117,7 +118,7 @@ export class SecretService implements SecretServiceApi {
         input: SecretSetFromFileInput,
         signal?: AbortSignal,
     ): Promise<ContextSecretSummary> {
-        this.#assertTargetAllowed(input.instance, input.entryInstance);
+        this.#assertTargetAllowed(input.instance, input.entryInstance, input.ctxId);
         const port = createPortClient(
             this.#options.endpoint,
             asInstanceName(input.instance),
@@ -167,7 +168,7 @@ export class SecretService implements SecretServiceApi {
     }
 
     async putToFile(input: SecretPutToFileInput, signal?: AbortSignal): Promise<SecretPutResult> {
-        this.#assertTargetAllowed(input.instance, input.entryInstance);
+        this.#assertTargetAllowed(input.instance, input.entryInstance, input.ctxId);
         const resolved = this.#options.store.readBytes(input.ctxId, input.key, input.instance);
         if (resolved === undefined) {
             throw createRemoteError({
@@ -238,13 +239,24 @@ export class SecretService implements SecretServiceApi {
         }
     }
 
-    #assertTargetAllowed(targetInstance: string, entryInstance?: string): void {
+    #assertTargetAllowed(targetInstance: string, entryInstance?: string, ctxId?: string): void {
         const target = this.#options.instances.get(targetInstance);
         if (target === undefined) {
             throw createRemoteError({
                 code: controlErrorCodes.instanceNotFound,
                 details: { instance: targetInstance },
                 message: `Instance ${targetInstance} was not found or is disabled.`,
+                retryable: false,
+            });
+        }
+        if (
+            ctxId !== undefined &&
+            this.#options.isInstanceMasked?.(ctxId, targetInstance) === true
+        ) {
+            throw createRemoteError({
+                code: controlErrorCodes.instanceNotFound,
+                details: { instance: targetInstance },
+                message: `Instance ${targetInstance} is masked in context ${ctxId}.`,
                 retryable: false,
             });
         }

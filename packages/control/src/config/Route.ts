@@ -178,8 +178,16 @@ export function createConfigSectionControlObjects(
                                     ),
                                 );
                                 const view = service.getConfigView();
+                                const network =
+                                    Input.isRecord(view) && Input.isRecord(view.network)
+                                        ? view.network
+                                        : null;
+                                const restartControlRequired =
+                                    Input.isRecord(view) && view.restartControlRequired === true;
                                 return (
-                                    Input.isRecord(view) ? (view.network ?? null) : null
+                                    network === null
+                                        ? { restartControlRequired }
+                                        : { ...network, restartControlRequired }
                                 ) as JsonValue;
                             }),
                         }

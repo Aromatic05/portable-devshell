@@ -13,6 +13,10 @@ const workspacePackages = new Map([
         "@portable-devshell/extension/code",
         new URL("../../../packages/extension/src/domain/code.ts", import.meta.url).href,
     ],
+    [
+        "@portable-devshell/shared",
+        new URL("../../../packages/shared/src/index.ts", import.meta.url).href,
+    ],
 ]);
 
 registerHooks({

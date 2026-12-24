@@ -207,7 +207,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
           return createInstanceHandle({ ...target, workspace: targetString(nextWs, "workspace") });
         };
       }
-      if (prop === "ready") return () => host.ready({ instance: target.handle || target.instance, workspace: target.workspace });
+      if (prop === "ready") return () => host.ready(serialize({ instance: target.handle || target.instance, workspace: target.workspace }));
       if (isRoot && prop === "help") {
         return (t, opts) => host.help(t, typeof opts === "object" && opts !== null && typeof opts.filter === "string" ? opts.filter : undefined);
       }
@@ -274,13 +274,90 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
     }
   }
 
+  const MAX_LOG_CHARS = 16384;
+  const MAX_ERR_CHARS = 8192;
+  const formatSafe = (value, maxChars, maxDepth, seen = new _Set(), depth = 0) => {
+    const kind = typeof value;
+    if (value === null) return "null";
+    if (kind === "string") return depth === 0 ? value.slice(0, maxChars) : stringify(value.slice(0, maxChars));
+    if (kind === "number" || kind === "boolean" || kind === "undefined" || kind === "bigint") return _String(value);
+    if (kind === "symbol") return _String(value);
+    if (kind === "function") return "[Function]";
+    if (seen.has(value)) return "[Circular]";
+    if (depth >= maxDepth) return _IsArray(value) ? "[Array]" : "[Object]";
+    seen.add(value);
+    try {
+      let out = _IsArray(value) ? "[" : "{";
+      const limit = 32;
+      if (_IsArray(value)) {
+        const len = Math.min(value.length, limit);
+        for (let i = 0; i < len; i++) {
+          if (i > 0) out += ", ";
+          const desc = _getOwnDesc(value, i);
+          out += desc && "value" in desc ? formatSafe(desc.value, maxChars - out.length, maxDepth, seen, depth + 1) : "[Getter]";
+          if (out.length >= maxChars) return out.slice(0, maxChars) + "...";
+        }
+        if (value.length > limit) out += ", ... " + (value.length - limit) + " more";
+        return out + "]";
+      }
+      const own = keys(value);
+      const len = Math.min(own.length, limit);
+      for (let i = 0; i < len; i++) {
+        if (i > 0) out += ", ";
+        const k = own[i];
+        const desc = _getOwnDesc(value, k);
+        const rendered = desc && "value" in desc ? formatSafe(desc.value, maxChars - out.length, maxDepth, seen, depth + 1) : "[Getter]";
+        out += k + ": " + rendered;
+        if (out.length >= maxChars) return out.slice(0, maxChars) + "...";
+      }
+      if (own.length > limit) out += ", ... " + (own.length - limit) + " more";
+      return out + "}";
+    } finally {
+      seen.delete(value);
+    }
+  };
+
+  const formatError = (err) => {
+    if (typeof err === "object" && err !== null) {
+      const nDesc = _getOwnDesc(err, "name");
+      const mDesc = _getOwnDesc(err, "message");
+      const sDesc = _getOwnDesc(err, "stack");
+      const proto = prototypeOf(err);
+      const pNameDesc = proto && typeof proto === "object" ? _getOwnDesc(proto, "name") : undefined;
+      const name = nDesc && typeof nDesc.value === "string"
+        ? nDesc.value.slice(0, 128)
+        : pNameDesc && typeof pNameDesc.value === "string"
+          ? pNameDesc.value.slice(0, 128)
+          : "Error";
+      const message = mDesc && typeof mDesc.value === "string"
+        ? mDesc.value.slice(0, MAX_ERR_CHARS)
+        : formatSafe(err, MAX_ERR_CHARS, 4);
+      const stack = sDesc && typeof sDesc.value === "string" && sDesc.value.trim().length > 0
+        ? "\\n" + sDesc.value.trim().slice(0, MAX_ERR_CHARS)
+        : "";
+      return (name + ": " + message + stack).slice(0, MAX_ERR_CHARS);
+    }
+    return formatSafe(err, MAX_ERR_CHARS, 4);
+  };
+
   const devshell = makeScopeProxy("DevShellRoot", rootTarget, rootNamespaces, true);
-  const log = (level) => (...args) => host.log(level, args);
+  let logsOpen = true;
+  const log = (level) => (...args) => {
+    if (!logsOpen) return;
+    let out = "";
+    for (let i = 0; i < args.length; i++) {
+      if (i > 0) out += " ";
+      const rem = MAX_LOG_CHARS - out.length;
+      if (rem <= 0) { out += "..."; break; }
+      out += formatSafe(args[i], rem, 6);
+    }
+    if (host.log(level, out) === false) logsOpen = false;
+  };
   const consoleObj = _ObjectFreeze({ log: log("log"), info: log("info"), warn: log("warn"), error: log("error") });
   for (const [k, value] of [["devshell", devshell], ["console", consoleObj], ["sleep", (ms) => host.sleep(_Number(ms))]]) {
     Object.defineProperty(globalThis, k, { value, writable: false, enumerable: true, configurable: false });
   }
-  return serialize;
+  return { formatError, serialize };
 })();
 `;
 }

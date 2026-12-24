@@ -10,25 +10,27 @@ import {
     type ToolCallRecord,
 } from "@portable-devshell/shared";
 import type { StreamNode } from "../object/Api.js";
-import { attachStreamNode } from "../object/Public.js";
+import { attachStreamNode, createMemoryStreamNode } from "../object/Public.js";
 import type { ToolCallControlObjectsOptions } from "./Api.js";
 
 const DEFAULT_TRACE_LIMIT = 200;
+const MAX_FAILURE_ERROR_KEYS = 32;
+const SAFE_ERROR_CODE_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/u;
 
 export class ToolCallTraceHub {
     readonly #limit: number;
-    readonly #listeners = new Set<(trace: ToolCallExecutionTrace) => void>();
     readonly #ring: ToolCallExecutionTrace[] = [];
     readonly #byId = new Map<string, ToolCallExecutionTrace>();
-    readonly #stream?: StreamNode;
+    readonly #stream: StreamNode;
 
     constructor(options: { readonly limit?: number; readonly stream?: StreamNode } = {}) {
         const limit = options.limit ?? DEFAULT_TRACE_LIMIT;
         this.#limit = Number.isSafeInteger(limit) && limit > 0 ? limit : DEFAULT_TRACE_LIMIT;
-        this.#stream = options.stream;
+        this.#stream =
+            options.stream ?? createMemoryStreamNode("/control/toolcalls/events", this.#limit);
     }
 
-    get stream(): StreamNode | undefined {
+    get stream(): StreamNode {
         return this.#stream;
     }
 
@@ -46,7 +48,7 @@ export class ToolCallTraceHub {
                 this.#byId.delete(evicted.callId);
             }
         }
-        this.#stream?.append(
+        this.#stream.append(
             trace.status === "rejected"
                 ? "toolcall.rejected"
                 : trace.status === "failed"
@@ -55,13 +57,6 @@ export class ToolCallTraceHub {
             trace.status === "completed" ? "info" : "warn",
             trace as unknown as JsonValue,
         );
-        for (const listener of [...this.#listeners]) {
-            try {
-                listener(trace);
-            } catch {
-                /* isolate listener failures */
-            }
-        }
     }
 
     recent(
@@ -88,79 +83,81 @@ export class ToolCallTraceHub {
     getTrace(callId: string): ToolCallExecutionTrace | undefined {
         return this.#byId.get(callId);
     }
-
-    onTrace(listener: (trace: ToolCallExecutionTrace) => void): () => void {
-        this.#listeners.add(listener);
-        return () => {
-            this.#listeners.delete(listener);
-        };
-    }
 }
 
-function attachLiveTraceSubscription(
+function normalizeFailureKey(raw: string | undefined, fallback: string): string {
+    const trimmed = raw?.trim() ?? "";
+    if (trimmed.length === 0) return fallback;
+    if (SAFE_ERROR_CODE_RE.test(trimmed)) return trimmed;
+    const prefix = /^([A-Za-z0-9][A-Za-z0-9._-]{0,47})\s*:/u.exec(trimmed)?.[1];
+    return prefix ?? "error.other";
+}
+
+function toSafeNumberRecord(map: Record<string, number>): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const [key, value] of Object.entries(map)) {
+        Object.defineProperty(out, key, {
+            configurable: true,
+            enumerable: true,
+            value,
+            writable: true,
+        });
+    }
+    return out;
+}
+
+function parseSubscribeFromSeq(input: JsonValue | undefined, label: string): number | undefined {
+    const rec = input === undefined || input === null ? {} : Input.record(input, label);
+    if (rec.fromSeq === undefined) return undefined;
+    if (typeof rec.fromSeq !== "number" || !Number.isSafeInteger(rec.fromSeq) || rec.fromSeq < 1) {
+        throw Errors.invalidTarget(`${label} fromSeq must be an integer >= 1.`);
+    }
+    return rec.fromSeq;
+}
+
+function attachTraceSubscription(
     stream: MessageStream,
     hub: ToolCallTraceHub,
-    instanceFilter: string | undefined,
-    signal?: AbortSignal,
+    options: {
+        readonly fromSeq?: number;
+        readonly instance?: string;
+        readonly signal?: AbortSignal;
+    },
 ): Promise<void> {
-    return new Promise<void>((resolve) => {
-        let closed = false;
-        const close = () => {
-            if (closed) return;
-            closed = true;
-            offTrace();
-            offCancel();
-            offClose();
-            signal?.removeEventListener("abort", close);
-            void stream.close().catch(() => undefined);
-            resolve();
-        };
-        const offCancel = stream.onCancel(close);
-        const offClose = stream.onClose(close);
-        const offTrace = hub.onTrace((trace) => {
-            if (closed) return;
-            if (instanceFilter !== undefined && trace.instance !== instanceFilter) return;
-            void stream
-                .send({
-                    kind: "event",
-                    name: "trace",
-                    payload: trace as unknown as JsonValue,
-                })
-                .catch(close);
-        });
-        signal?.addEventListener("abort", close, { once: true });
-        if (signal?.aborted) {
-            close();
-            return;
-        }
-        const initial = hub.recent({
-            ...(instanceFilter === undefined ? {} : { instance: instanceFilter }),
-            limit: 50,
-        });
-        void stream
-            .send({
-                kind: "event",
-                name: "seed",
-                payload: { traces: initial } as unknown as JsonValue,
-            })
-            .catch(close);
+    return attachStreamNode(stream, hub.stream, {
+        ...(options.instance === undefined
+            ? {}
+            : {
+                  filter: (entry) =>
+                      Input.isRecord(entry.data) && entry.data.instance === options.instance,
+              }),
+        ...(options.fromSeq === undefined ? {} : { fromSeq: Math.max(1, options.fromSeq) }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
 }
 
 function summarizeFailures(records: readonly ToolCallRecord[]): JsonValue {
-    const byTool: Record<string, number> = {};
-    const byErrorCode: Record<string, number> = {};
+    const byTool = Object.create(null) as Record<string, number>;
+    const byErrorCode = Object.create(null) as Record<string, number>;
+    let distinctErrorKeys = 0;
     let failed = 0;
     for (const record of records) {
         if (record.status === "completed" || record.status === "running") continue;
         failed += 1;
         byTool[record.toolName] = (byTool[record.toolName] ?? 0) + 1;
-        const code = record.error ?? record.status;
+        let code = normalizeFailureKey(record.error, record.status);
+        if (byErrorCode[code] === undefined) {
+            if (distinctErrorKeys >= MAX_FAILURE_ERROR_KEYS) {
+                code = "error.other";
+            } else {
+                distinctErrorKeys += 1;
+            }
+        }
         byErrorCode[code] = (byErrorCode[code] ?? 0) + 1;
     }
     return {
-        byErrorCode,
-        byTool,
+        byErrorCode: toSafeNumberRecord(byErrorCode),
+        byTool: toSafeNumberRecord(byTool),
         failed,
         total: records.length,
     };
@@ -278,7 +275,7 @@ export function createToolCallControlObjects(
                     }
                     throw Errors.invalidTarget(`Unsupported instance.toolcalls method: ${method}`);
                 },
-                streamHandler: (handle, stream, _input, context) => {
+                streamHandler: (handle, stream, input, context) => {
                     const match = /^\/instances\/([^/]+)\/toolcalls$/u.exec(handle.path);
                     const instance = match?.[1];
                     if (instance === undefined) {
@@ -286,26 +283,21 @@ export function createToolCallControlObjects(
                             `Invalid instance toolcalls path: ${handle.path}`,
                         );
                     }
-                    return attachLiveTraceSubscription(stream, hub, instance, context.signal);
+                    const fromSeq = parseSubscribeFromSeq(input, "instance.toolcalls.subscribe");
+                    return attachTraceSubscription(stream, hub, {
+                        ...(fromSeq === undefined ? {} : { fromSeq }),
+                        instance,
+                        signal: context.signal,
+                    });
                 },
             },
         ],
         subscribe: (stream, request, context) => {
-            if (hub.stream !== undefined) {
-                const payload =
-                    request.payload === undefined || request.payload === null
-                        ? {}
-                        : Input.record(request.payload, "toolcalls.subscribe");
-                const fromSeq =
-                    typeof payload.fromSeq === "number" && Number.isSafeInteger(payload.fromSeq)
-                        ? payload.fromSeq
-                        : undefined;
-                return attachStreamNode(stream, hub.stream, {
-                    ...(fromSeq === undefined ? {} : { fromSeq }),
-                    signal: context.signal,
-                });
-            }
-            return attachLiveTraceSubscription(stream, hub, undefined, context.signal);
+            const fromSeq = parseSubscribeFromSeq(request.payload, "toolcalls.subscribe");
+            return attachTraceSubscription(stream, hub, {
+                ...(fromSeq === undefined ? {} : { fromSeq }),
+                signal: context.signal,
+            });
         },
     });
 }

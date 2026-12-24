@@ -512,6 +512,7 @@ export const ConfigBatchUpdateRequestSchema = z.strictObject({
     control: ConfigControlPatchSchema.optional(),
     instance: ConfigUpdateInstanceRequestSchema.optional(),
     mcp: ConfigMcpPatchSchema.optional(),
+    network: ConfigGlobalNetworkDraftSchema.optional(),
     web: ConfigWebPatchSchema.optional(),
 });
 export const ConfigInstanceTargetRequestSchema = z.strictObject({ instanceName: trimmedString });

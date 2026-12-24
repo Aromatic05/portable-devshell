@@ -329,6 +329,7 @@ function watchRoot(
 
 interface AttachStreamNodeOptions {
     readonly authorize?: () => boolean;
+    readonly filter?: (entry: StreamEvent) => boolean;
     readonly formatEvent?: (entry: StreamEvent) => {
         readonly payload: JsonValue;
         readonly seq?: number;
@@ -414,20 +415,24 @@ export async function attachStreamNode(
                     });
                     continue;
                 }
+                const filteredEvents = options.filter
+                    ? page.events.filter(options.filter)
+                    : page.events;
+                const filteredPage = options.filter ? { ...page, events: filteredEvents } : page;
                 if (seeded && options.perEventAfterSeed) {
-                    for (const entry of page.events) {
+                    for (const entry of filteredEvents) {
                         if (closed) return;
                         await sendEvent(entry, true);
-                        cursor = entry.seq + 1;
                     }
-                    if (page.events.length === 0 && page.headSeq >= (cursor ?? 1)) {
-                        cursor = page.headSeq + 1;
-                    }
+                    const nextCursor = page.events.at(-1)?.seq ?? page.headSeq;
+                    if (nextCursor >= (cursor ?? 1)) cursor = nextCursor + 1;
                     pending ||= (cursor ?? 1) <= source.headSeq;
                     continue;
                 }
                 const isSingleLiveEvent =
-                    seeded && page.events.length === 1 && page.events[0]!.seq === page.headSeq;
+                    seeded &&
+                    filteredEvents.length === 1 &&
+                    filteredEvents[0]!.seq === page.headSeq;
                 const hadSeed = seeded;
                 cursor =
                     (!hadSeed && requested === undefined
@@ -435,15 +440,15 @@ export async function attachStreamNode(
                         : (page.events.at(-1)?.seq ?? page.headSeq)) + 1;
                 seeded = true;
                 pending = cursor <= page.headSeq;
-                if (hadSeed && page.events.length === 0) continue;
+                if (hadSeed && filteredEvents.length === 0) continue;
                 if (isSingleLiveEvent) {
-                    await sendEvent(page.events[0]!, false);
+                    await sendEvent(filteredEvents[0]!, false);
                 } else {
                     await stream.send({
                         name: "seed",
                         payload: options.formatSeed
-                            ? options.formatSeed(page)
-                            : (page as unknown as JsonValue),
+                            ? options.formatSeed(filteredPage)
+                            : (filteredPage as unknown as JsonValue),
                     });
                 }
             }

@@ -198,7 +198,14 @@ export class McpHost {
         if (mountOAuth) this.#oauthUninstall = this.#oauth!.attach(this.#httpServer);
         const mountApp = this.#appRoute !== undefined && !this.#appRoute.has(instance.name);
         const path = instance.path ?? `/${instance.name}/mcp`;
-        const mcpAppExtension = createMcpAppMcpExtension(this.#config.publicBaseUrl, {
+        const effectiveAppBaseUrl =
+            this.#config.publicBaseUrl ??
+            resolveLoopbackBaseUrl(
+                this.#config.listenHost,
+                this.#config.listenPort,
+                this.#httpServer.address,
+            );
+        const mcpAppExtension = createMcpAppMcpExtension(effectiveAppBaseUrl, {
             inlineToolCalls: instance.inlineToolCalls === true,
         });
         try {
@@ -262,13 +269,25 @@ export class McpHost {
                                 ...(this.#runtimeState.app.view === undefined
                                     ? {}
                                     : { view: this.#runtimeState.app.view }),
-                                bootstrap: (_result, request) =>
-                                    this.#runtimeState.app.bootstrap({
+                                bootstrap: (_result, request) => {
+                                    const fallbackBaseUrl =
+                                        this.#config.publicBaseUrl === undefined
+                                            ? resolveLoopbackBaseUrl(
+                                                  this.#config.listenHost,
+                                                  this.#config.listenPort,
+                                                  this.#httpServer.address,
+                                              )
+                                            : undefined;
+                                    return this.#runtimeState.app.bootstrap({
                                         context: this.#contexts,
+                                        ...(fallbackBaseUrl === undefined
+                                            ? {}
+                                            : { fallbackBaseUrl }),
                                         instance: instance.name,
                                         publicBaseUrl: this.#config.publicBaseUrl,
                                         request,
-                                    }),
+                                    });
+                                },
                             }),
                     },
                     [path, `${path}/openai-session`],
@@ -389,6 +408,34 @@ function oauthConfig(instances: readonly McpHostInstanceConfig[]) {
         requiredScopes: [...new Set(oauth.flatMap((entry) => entry.requiredScopes))],
         resourceName: first!.resourceName,
     };
+}
+
+function resolveLoopbackBaseUrl(
+    listenHost: string,
+    listenPort: number,
+    address?: import("node:net").AddressInfo | string | null,
+): string | undefined {
+    if (
+        address !== undefined &&
+        address !== null &&
+        typeof address === "object" &&
+        address.port > 0 &&
+        Protocol.isLoopbackHost(address.address)
+    ) {
+        const host = address.address.includes(":") ? `[${address.address}]` : address.address;
+        return `http://${host}:${address.port}`;
+    }
+    if (listenPort > 0 && Protocol.isLoopbackHost(listenHost)) {
+        const normalized = listenHost.toLowerCase();
+        const host =
+            normalized === "localhost"
+                ? "127.0.0.1"
+                : listenHost.includes(":") && !listenHost.startsWith("[")
+                  ? `[${listenHost}]`
+                  : listenHost;
+        return `http://${host}:${listenPort}`;
+    }
+    return undefined;
 }
 
 function defaultOAuthConfig() {

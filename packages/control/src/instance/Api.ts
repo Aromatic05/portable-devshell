@@ -11,6 +11,11 @@ import type {
 
 import type { ObjectRegistry } from "../object/Api.js";
 export type { ReverseCredentials } from "./reverse/Credentials.js";
+export type {
+    DelegatedInstancePolicy,
+    InstanceManageOperation,
+    InstanceManageScope,
+} from "./Access.js";
 
 export interface InstanceMcpRuntimePort {
     registerInstance(instance: string, auth: ControlMcpAuthConfig): void;

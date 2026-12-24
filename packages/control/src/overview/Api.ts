@@ -1,8 +1,20 @@
 import type { Instance } from "@portable-devshell/core";
-import type { OAuthApprovalRequest, OperationalOverview } from "@portable-devshell/shared";
+import type {
+    OAuthApprovalRequest,
+    OperationalOverview,
+    OperationalOverviewActivity,
+    OperationalOverviewAlert,
+    OperationalOverviewInstance,
+} from "@portable-devshell/shared";
 
-import type { OperationalOverviewInstanceCollection } from "./collector/Instance.js";
-import type { OperationalOverviewSystemCollection } from "./collector/System.js";
+import type { OperationalOverviewSystemCollection } from "./System.js";
+
+export interface OperationalOverviewInstanceCollection {
+    activity: OperationalOverviewActivity[];
+    alerts: OperationalOverviewAlert[];
+    failedCalls24h: number;
+    instance: OperationalOverviewInstance;
+}
 
 export interface OperationalOverviewApi {
     read(): Promise<OperationalOverview>;

@@ -80,6 +80,7 @@ export interface GoalSnapshot {
     continuationRetryAfter?: string;
     continuationUncertain: boolean;
     createdAt: string;
+    ctxId?: string;
     goalId: string;
     lastAgentActivityAt: string;
     lastExecutionAt?: string;

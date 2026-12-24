@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import {
     createMcpOAuthOidcDatabase,
     McpServer,
@@ -54,14 +55,17 @@ export class McpControlModule {
     #host?: McpHost;
     readonly #options: McpControlModuleOptions;
     readonly #factory: McpRuntimeFactory;
-    readonly #oauthDb: McpOAuthOidcDatabase;
+    readonly #oauthDbs: readonly McpOAuthOidcDatabase[];
     readonly #runtimeState: McpServer;
     #unsubscribeContexts?: () => void;
 
     constructor(options: McpControlModuleOptions) {
         this.#options = options;
         this.#factory = options.factory ?? new McpRuntimeFactory();
-        this.#oauthDb = createMcpOAuthOidcDatabase(options.controlPaths.oauthDir);
+        this.#oauthDbs = [
+            createMcpOAuthOidcDatabase(options.controlPaths.oauthDir),
+            createMcpOAuthOidcDatabase(join(options.controlPaths.oauthDir, "web")),
+        ];
         this.#runtimeState = new McpServer({
             context: options.context,
             endpoint: options.endpoint,
@@ -119,15 +123,30 @@ export class McpControlModule {
     }
 
     async listOAuthClients(): Promise<readonly McpOAuthClientSummary[]> {
-        return await this.#oauthDb.listClients();
+        const lists = await Promise.all(this.#oauthDbs.map((db) => db.listClients()));
+        const byId = new Map<string, McpOAuthClientSummary>();
+        for (const entries of lists) {
+            for (const entry of entries) {
+                if (!byId.has(entry.clientId)) byId.set(entry.clientId, entry);
+            }
+        }
+        return [...byId.values()].sort((a, b) => a.clientId.localeCompare(b.clientId));
     }
 
     async listOAuthGrants(): Promise<readonly McpOAuthGrantSummary[]> {
-        return await this.#oauthDb.listGrants();
+        const lists = await Promise.all(this.#oauthDbs.map((db) => db.listGrants()));
+        const byId = new Map<string, McpOAuthGrantSummary>();
+        for (const entries of lists) {
+            for (const entry of entries) {
+                if (!byId.has(entry.grantId)) byId.set(entry.grantId, entry);
+            }
+        }
+        return [...byId.values()].sort((a, b) => a.grantId.localeCompare(b.grantId));
     }
 
     async revokeOAuthGrant(grantId: string): Promise<boolean> {
-        return await this.#oauthDb.revokeGrant(grantId);
+        const results = await Promise.all(this.#oauthDbs.map((db) => db.revokeGrant(grantId)));
+        return results.some(Boolean);
     }
 
     async replaceMcpHost(
