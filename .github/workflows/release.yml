@@ -113,7 +113,7 @@ jobs:
 
             - name: 安装 cargo-zigbuild
               if: runner.os == 'Linux'
-              run: cargo install --locked cargo-zigbuild --version 0.23.0
+              run: cargo install --locked cargo-zigbuild --version 0.25.1
 
             - name: 安装依赖并构建目标应用
               run: |

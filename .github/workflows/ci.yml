@@ -157,7 +157,7 @@ jobs:
                   echo "$zig_root" >> "$GITHUB_PATH"
             - name: 安装 cargo-zigbuild
               if: runner.os == 'Linux'
-              run: cargo install --locked cargo-zigbuild --version 0.23.0
+              run: cargo install --locked cargo-zigbuild --version 0.25.1
             - run: node ./scripts/version-state.mjs check-development && node ./scripts/check-compat-expiry.mjs
             - run: pnpm install --frozen-lockfile
             - name: 安装 Web 验收 Chromium
