@@ -3,17 +3,47 @@ import {
     useEffect,
     useRef,
     useState,
+    type CSSProperties,
     type DependencyList,
+    type KeyboardEvent,
     type ReactNode,
 } from "react";
-import { Errors, type JsonValue } from "@portable-devshell/shared";
+import { Errors, Input, type JsonValue } from "@portable-devshell/shared";
 
 import { copyToClipboard } from "../../../../app/Clipboard.js";
+
+export function asRecord(v: unknown): Record<string, JsonValue> | undefined {
+    return Input.isRecord(v) ? (v as Record<string, JsonValue>) : undefined;
+}
+
+export function asRecords(v: unknown): Record<string, JsonValue>[] {
+    return Array.isArray(v)
+        ? v.filter((item): item is Record<string, JsonValue> => Input.isRecord(item))
+        : [];
+}
+
+export function asStrings(v: unknown): string[] {
+    return Array.isArray(v) ? v.filter((item): item is string => typeof item === "string") : [];
+}
+
+export function extractRecords(
+    raw: JsonValue | undefined,
+    key: string,
+): Record<string, JsonValue>[] {
+    return asRecords(Input.isRecord(raw) ? raw[key] : raw);
+}
 
 export function str(v: unknown, fallback = "—"): string {
     if (typeof v === "string" && v.length > 0) return v;
     if (typeof v === "number" || typeof v === "boolean") return String(v);
     return fallback;
+}
+
+export function nonEmptyStr(...values: unknown[]): string | undefined {
+    for (const v of values) {
+        if (typeof v === "string" && v.trim().length > 0) return v.trim();
+    }
+    return undefined;
 }
 
 export function formatMb(bytes: unknown): string {
@@ -486,4 +516,353 @@ export function useAsyncAction() {
     );
 
     return { busyKey, error, notice, run, setError, setNotice };
+}
+
+export function Banner(p: {
+    children: ReactNode;
+    className?: string;
+    role?: "alert" | "status";
+    tone: "allow" | "deny" | "warn";
+}) {
+    return (
+        <div
+            className={`explorer-banner ${p.tone}${p.className ? ` ${p.className}` : ""}`}
+            role={p.role ?? (p.tone === "deny" ? "alert" : "status")}
+        >
+            {p.children}
+        </div>
+    );
+}
+
+export function ActionBanners({ error, notice }: { error?: string; notice?: string }) {
+    return (
+        <>
+            {error ? <Banner tone="deny">{error}</Banner> : null}
+            {notice ? <Banner tone="allow">{notice}</Banner> : null}
+        </>
+    );
+}
+
+export function ExplorerSection(p: {
+    actions?: ReactNode;
+    children: ReactNode;
+    className?: string;
+    flat?: boolean;
+    title?: ReactNode;
+}) {
+    const base = p.flat ? "explorer-flat-section" : "explorer-section";
+    return (
+        <section className={`${base}${p.className ? ` ${p.className}` : ""}`}>
+            {p.title !== undefined ? (
+                p.flat && !p.actions ? (
+                    <h3 className="explorer-section-heading">{p.title}</h3>
+                ) : (
+                    <div className="explorer-section-head">
+                        <h3>{p.title}</h3>
+                        {p.actions}
+                    </div>
+                )
+            ) : null}
+            {p.children}
+        </section>
+    );
+}
+
+export function TableShell(p: {
+    children: ReactNode;
+    className?: string;
+    columns: readonly ReactNode[];
+    empty?: ReactNode;
+    isEmpty?: boolean;
+}) {
+    if (p.isEmpty && p.empty !== undefined) {
+        return typeof p.empty === "string" ? (
+            <p className="explorer-empty-hint">{p.empty}</p>
+        ) : (
+            <>{p.empty}</>
+        );
+    }
+    return (
+        <table className={p.className ?? "explorer-table"}>
+            <thead>
+                <tr>
+                    {p.columns.map((col, idx) => (
+                        <th key={idx}>{col}</th>
+                    ))}
+                </tr>
+            </thead>
+            <tbody>{p.children}</tbody>
+        </table>
+    );
+}
+
+export function DataTable<T>(p: {
+    className?: string;
+    columns: readonly ReactNode[];
+    empty?: ReactNode;
+    items: readonly T[];
+    keyOf(item: T, index: number): string | number;
+    onRowClick?(item: T, index: number): void;
+    renderRow(item: T, index: number): ReactNode;
+    rowClassName?: string | ((item: T, index: number) => string | undefined);
+}) {
+    return (
+        <TableShell
+            className={p.className}
+            columns={p.columns}
+            empty={p.empty}
+            isEmpty={p.items.length === 0}
+        >
+            {p.items.map((item, idx) => (
+                <tr
+                    className={
+                        typeof p.rowClassName === "function"
+                            ? p.rowClassName(item, idx)
+                            : p.rowClassName
+                    }
+                    key={p.keyOf(item, idx)}
+                    onClick={p.onRowClick ? () => p.onRowClick?.(item, idx) : undefined}
+                >
+                    {p.renderRow(item, idx)}
+                </tr>
+            ))}
+        </TableShell>
+    );
+}
+
+const BTN_VARIANT_CLASS = {
+    btn: "explorer-btn",
+    exec: "explorer-exec-btn",
+    link: "explorer-link-btn",
+    pill: "explorer-cap-pill",
+    tonal: "explorer-tonal-btn",
+    "tonal-sm": "explorer-tonal-btn sm",
+} as const;
+
+export function ActionBtn(p: {
+    active?: boolean;
+    ariaLabel?: string;
+    busy?: boolean;
+    busyLabel?: string;
+    children?: ReactNode;
+    className?: string;
+    danger?: boolean;
+    disabled?: boolean;
+    label?: string;
+    onClick(): void;
+    primary?: boolean;
+    title?: string;
+    variant?: keyof typeof BTN_VARIANT_CLASS;
+}) {
+    const cls = [
+        BTN_VARIANT_CLASS[p.variant ?? "tonal-sm"],
+        p.primary ? "primary" : "",
+        p.danger ? "danger" : "",
+        p.active ? "active" : "",
+        p.className ?? "",
+    ]
+        .filter(Boolean)
+        .join(" ");
+    return (
+        <button
+            aria-label={p.ariaLabel}
+            className={cls}
+            disabled={p.disabled || p.busy}
+            onClick={p.onClick}
+            title={p.title}
+            type="button"
+        >
+            {p.busy ? (p.busyLabel ?? `${p.label ?? ""}…`) : (p.children ?? p.label)}
+        </button>
+    );
+}
+
+export function CompactInput(p: {
+    ariaLabel?: string;
+    className?: string;
+    disabled?: boolean;
+    label?: ReactNode;
+    list?: string;
+    onChange(value: string): void;
+    onEnter?(): void;
+    placeholder?: string;
+    style?: CSSProperties;
+    type?: "number" | "password" | "search" | "text" | "url";
+    value: string;
+    wide?: boolean;
+}) {
+    const input = (
+        <input
+            aria-label={p.ariaLabel}
+            className={`explorer-compact-input${p.className ? ` ${p.className}` : ""}`}
+            disabled={p.disabled}
+            list={p.list}
+            onChange={(e) => p.onChange(e.target.value)}
+            onKeyDown={
+                p.onEnter
+                    ? (e: KeyboardEvent<HTMLInputElement>) => {
+                          if (e.key === "Enter") {
+                              e.preventDefault();
+                              p.onEnter?.();
+                          }
+                      }
+                    : undefined
+            }
+            placeholder={p.placeholder}
+            style={p.style}
+            type={p.type ?? "text"}
+            value={p.value}
+        />
+    );
+    return p.label === undefined ? (
+        input
+    ) : (
+        <label className={`explorer-config-field${p.wide ? " wide" : ""}`}>
+            <span>{p.label}</span>
+            {input}
+        </label>
+    );
+}
+
+export function CellStack(p: { mono?: boolean; primary: ReactNode; secondary?: ReactNode }) {
+    return (
+        <div className="explorer-cell-stack">
+            <span className={p.mono ? "explorer-mono" : undefined}>{p.primary}</span>
+            {p.secondary ? <span className="explorer-muted">{p.secondary}</span> : null}
+        </div>
+    );
+}
+
+export function ConfirmAction(p: {
+    action: ReturnType<typeof useAsyncAction>;
+    actionKey: string;
+    armedContent?: ReactNode;
+    busyLabel?: string;
+    className?: string;
+    confirmLabel?: string;
+    disabled?: boolean;
+    label: string;
+    notice?: string;
+    task(): Promise<unknown>;
+}) {
+    return (
+        <InlineConfirmButton
+            armedContent={p.armedContent}
+            busyLabel={p.busyLabel}
+            className={p.className}
+            confirmLabel={p.confirmLabel ?? `Confirm ${p.label}`}
+            disabled={p.action.busyKey !== undefined || p.disabled}
+            isBusy={p.action.busyKey === p.actionKey}
+            label={p.label}
+            onConfirm={() => void p.action.run(p.actionKey, p.task, p.notice)}
+        />
+    );
+}
+
+export function ContextSecretsEditor(p: {
+    action: ReturnType<typeof useAsyncAction>;
+    ctxId: string;
+    disabled?: boolean;
+    emptyMessage: string;
+    invoke(path: string, method: string, input?: JsonValue): Promise<JsonValue>;
+    onReload(): Promise<void>;
+    path: string;
+    secrets: readonly Record<string, JsonValue>[];
+    submitLabel: string;
+}) {
+    const [key, setKey] = useState("");
+    const [val, setVal] = useState("");
+    const [ttl, setTtl] = useState("");
+    const busy = p.action.busyKey !== undefined || p.disabled;
+    return (
+        <>
+            <div className="explorer-inline-form">
+                <CompactInput
+                    ariaLabel="Context secret key"
+                    onChange={setKey}
+                    placeholder="KEY"
+                    value={key}
+                />
+                <CompactInput
+                    ariaLabel="Context secret value"
+                    onChange={setVal}
+                    placeholder="Secret value"
+                    type="password"
+                    value={val}
+                />
+                <CompactInput
+                    ariaLabel="Context secret TTL"
+                    onChange={setTtl}
+                    placeholder="TTL sec"
+                    style={{ maxWidth: "100px" }}
+                    type="number"
+                    value={ttl}
+                />
+                <ActionBtn
+                    disabled={!key.trim() || !val || busy}
+                    label={p.submitLabel}
+                    onClick={() =>
+                        void p.action.run(
+                            `ctx-sec-set:${p.ctxId}`,
+                            async () => {
+                                const parsed = Number(ttl);
+                                await p.invoke(p.path, "set", {
+                                    bytesBase64: encodeUtf8Base64(val),
+                                    ctxId: p.ctxId,
+                                    key: key.trim(),
+                                    ...(ttl.trim() && Number.isFinite(parsed) && parsed > 0
+                                        ? { ttlSec: Math.floor(parsed) }
+                                        : {}),
+                                });
+                                setKey("");
+                                setVal("");
+                                setTtl("");
+                                await p.onReload();
+                            },
+                            `Stored context secret ${key.trim()}.`,
+                        )
+                    }
+                />
+            </div>
+            <DataTable
+                columns={["Key", "Source", "Expires", "Action"]}
+                empty={p.emptyMessage}
+                items={p.secrets}
+                keyOf={(sec) => str(sec.key, "")}
+                renderRow={(sec) => {
+                    const k = str(sec.key, "");
+                    const expVal =
+                        typeof sec.expiresAt === "string" ? sec.expiresAt : sec.expiresAtMs;
+                    return (
+                        <>
+                            <td className="explorer-mono">{k}</td>
+                            <td className="explorer-muted">{str(sec.source)}</td>
+                            <td className="explorer-muted">
+                                {typeof expVal === "string" || typeof expVal === "number"
+                                    ? formatLocalTime(expVal).short
+                                    : "—"}
+                            </td>
+                            <td>
+                                <ConfirmAction
+                                    action={p.action}
+                                    actionKey={`ctxdel:${k}`}
+                                    busyLabel="Deleting…"
+                                    disabled={p.disabled}
+                                    label="Delete"
+                                    notice={`Deleted context secret ${k}.`}
+                                    task={async () => {
+                                        await p.invoke(p.path, "delete", {
+                                            ctxId: p.ctxId,
+                                            key: k,
+                                        });
+                                        await p.onReload();
+                                    }}
+                                />
+                            </td>
+                        </>
+                    );
+                }}
+            />
+        </>
+    );
 }
