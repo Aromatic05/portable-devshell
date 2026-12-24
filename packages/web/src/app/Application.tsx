@@ -454,7 +454,6 @@ function ApplicationBody({
                     <ExplorerPage
                         disabled={interactionDisabled}
                         navigate={navigate}
-                        instanceView={route.page === "instances" ? route.view : undefined}
                         route={explorerRoute}
                         store={store}
                     />

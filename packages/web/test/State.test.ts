@@ -535,7 +535,7 @@ describe("WebStore", () => {
         expect(createCode).toHaveBeenCalledWith("reverse-web", expect.any(AbortSignal));
         expect(result).toEqual({
             enrollment:
-                "devshell-worker enroll --controller https://controller.example.test --device-code device-code\nCode expires: 2026-09-16T12:00:00.000Z\nIf pairing fails, open this instance's Connections page to create a new code. Do not recreate the instance.",
+                "devshell-worker enroll --controller https://controller.example.test --device-code device-code\nCode expires: 2026-09-16T12:00:00.000Z\nIf pairing fails, open Network → Reverse Invites to create a new code. Do not recreate the instance.",
             succeeded: true,
         });
         store.close();

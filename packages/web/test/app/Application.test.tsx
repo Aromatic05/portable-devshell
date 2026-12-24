@@ -567,8 +567,8 @@ describe("authenticated application shell", () => {
         });
         expect(within(instanceSections).getByRole("tab", { name: "Config" })).toBeInTheDocument();
         expect(
-            within(instanceSections).getByRole("tab", { name: "Connections" }),
-        ).toBeInTheDocument();
+            within(instanceSections).queryByRole("tab", { name: "Connections" }),
+        ).not.toBeInTheDocument();
 
         window.location.hash = "#/extensions";
         fireEvent(window, new HashChangeEvent("hashchange"));
@@ -891,7 +891,6 @@ describe("hash routing", () => {
         const routes: WebRoute[] = [
             { page: "instances", instance: "dev/main" },
             { page: "instances", instance: "dev/main", view: "config" },
-            { page: "instances", instance: "dev/main", view: "connections" },
             { page: "messages", view: "contexts" },
             {
                 page: "messages",
@@ -967,7 +966,6 @@ describe("hash routing", () => {
         expect(readHashRoute("#/instances/dev%2Fmain?view=connections")).toEqual({
             page: "instances",
             instance: "dev/main",
-            view: "connections",
         });
     });
 
