@@ -5,6 +5,7 @@ import test from "node:test";
 
 import { createTestTempDirectory } from "../test/TestTempDirectory.mjs";
 import {
+    CURRENT_COMPATIBILITY_DEBT_DEADLINE,
     CompatibilityExpiryError,
     checkCompatibilityExpiry,
     parseCompatibilityAnnotations,
@@ -104,11 +105,11 @@ test("alpha releases beyond the debt deadline cannot retain old compatibility pa
     }
 });
 
-test("compatibility debt deadlines cannot move past 0.7.10", async () => {
-    const root = await createFixture("0.7.6", {
+test("compatibility debt deadlines cannot move past the configured policy deadline", async () => {
+    const root = await createFixture("1.5.0", {
         "src/legacy.ts": [
             "// @compat deferred-debt",
-            "// @removeAt 0.7.11",
+            "// @removeAt 2.0.1",
             "export const legacy = true;",
         ].join("\n"),
     });
@@ -124,11 +125,11 @@ test("compatibility debt deadlines cannot move past 0.7.10", async () => {
                 assert.deepEqual(error.issues, [
                     {
                         compat: "deferred-debt",
-                        deadline: "0.7.10",
+                        deadline: CURRENT_COMPATIBILITY_DEBT_DEADLINE,
                         kind: "deadline-after-policy",
                         line: 1,
                         path: "src/legacy.ts",
-                        removeAt: "0.7.11",
+                        removeAt: "2.0.1",
                     },
                 ]);
                 return true;

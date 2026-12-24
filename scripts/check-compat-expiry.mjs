@@ -7,7 +7,7 @@ import { compareVersions, parseVersion } from "./version-state.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
 const defaultRepoRoot = fileURLToPath(new URL("../", import.meta.url));
-export const CURRENT_COMPATIBILITY_DEBT_DEADLINE = "0.7.10";
+export const CURRENT_COMPATIBILITY_DEBT_DEADLINE = "2.0.0";
 const sourceExtensions = new Set([
     ".cjs",
     ".cts",

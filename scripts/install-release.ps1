@@ -575,6 +575,71 @@ function Restore-WorkerAliases([string[]]$Targets, [string]$DevshellHome, [strin
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $BackupDirectory
 }
 
+function Assert-SafePersistentRoot([string]$Path, [string]$HomeDirectory, [string]$Label) {
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        throw "Unsafe $Label."
+    }
+    $normalized = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+    $root = [IO.Path]::GetPathRoot($normalized).TrimEnd('\', '/')
+    $normalizedHome = if (-not [string]::IsNullOrWhiteSpace($HomeDirectory)) {
+        [IO.Path]::GetFullPath($HomeDirectory).TrimEnd('\', '/')
+    } else {
+        ""
+    }
+    if ([string]::IsNullOrWhiteSpace($normalized) -or $normalized.Equals($root, [StringComparison]::OrdinalIgnoreCase) -or (-not [string]::IsNullOrWhiteSpace($normalizedHome) -and $normalized.Equals($normalizedHome, [StringComparison]::OrdinalIgnoreCase))) {
+        throw "Unsafe $Label."
+    }
+}
+
+function Backup-PersistentState([string]$DevshellHome, [string]$ExtensionDataDirectory, [string]$BackupDirectory, [string]$HomeDirectory) {
+    Assert-SafePersistentRoot $DevshellHome $HomeDirectory "persistent state root"
+    Assert-SafePersistentRoot $ExtensionDataDirectory $HomeDirectory "Extension data directory"
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath $BackupDirectory
+    New-Item -ItemType Directory -Force -Path $BackupDirectory | Out-Null
+    try {
+        if (Test-Path -LiteralPath $DevshellHome -PathType Container) {
+            Copy-Item -Recurse -Force -LiteralPath $DevshellHome -Destination (Join-Path $BackupDirectory "devshell")
+            Set-Content -NoNewline -Encoding ASCII -LiteralPath (Join-Path $BackupDirectory "had-devshell") -Value ""
+        }
+        if (Test-Path -LiteralPath $ExtensionDataDirectory -PathType Container) {
+            Copy-Item -Recurse -Force -LiteralPath $ExtensionDataDirectory -Destination (Join-Path $BackupDirectory "extension-data")
+            Set-Content -NoNewline -Encoding ASCII -LiteralPath (Join-Path $BackupDirectory "had-extension-data") -Value ""
+        }
+    } catch {
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath $BackupDirectory
+        throw
+    }
+}
+
+function Remove-DirectoryFailClosed([string]$Path, [string]$Label) {
+    if (Test-Path -LiteralPath $Path) {
+        Remove-Item -Recurse -Force -ErrorAction Stop -LiteralPath $Path
+    }
+    if (Test-Path -LiteralPath $Path) {
+        throw "Failed to remove $Label at $Path before restoring snapshot."
+    }
+}
+
+function Restore-PersistentState([string]$DevshellHome, [string]$ExtensionDataDirectory, [string]$BackupDirectory, [bool]$BackupReady, [string]$HomeDirectory) {
+    if (-not $BackupReady) {
+        throw "No complete persistent state snapshot; cannot restore."
+    }
+    Assert-SafePersistentRoot $DevshellHome $HomeDirectory "persistent state root"
+    Assert-SafePersistentRoot $ExtensionDataDirectory $HomeDirectory "Extension data directory"
+    Remove-DirectoryFailClosed $DevshellHome "persistent state root"
+    if (Test-Path -LiteralPath (Join-Path $BackupDirectory "had-devshell") -PathType Leaf) {
+        Copy-Item -Recurse -Force -LiteralPath (Join-Path $BackupDirectory "devshell") -Destination $DevshellHome
+    }
+    Remove-DirectoryFailClosed $ExtensionDataDirectory "Extension data directory"
+    if (Test-Path -LiteralPath (Join-Path $BackupDirectory "had-extension-data") -PathType Leaf) {
+        $extensionParent = Split-Path -Parent $ExtensionDataDirectory
+        if (-not [string]::IsNullOrWhiteSpace($extensionParent)) {
+            New-Item -ItemType Directory -Force -Path $extensionParent | Out-Null
+        }
+        Copy-Item -Recurse -Force -LiteralPath (Join-Path $BackupDirectory "extension-data") -Destination $ExtensionDataDirectory
+    }
+}
+
 function Backup-WorkerAliases([string[]]$Targets, [string]$DevshellHome, [string]$BackupDirectory) {
     $workerBinDirectory = Join-Path $DevshellHome "bin"
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $BackupDirectory
@@ -684,12 +749,14 @@ try {
     $currentDirectory = Join-Path $installRoot "current"
     $currentBackupDirectory = Join-Path $installRoot ".current-backup-$PID"
     $preparedCurrentDirectory = Join-Path $installRoot ".prepared-current-$version-$PID"
-    $workerBackupDirectory = Join-Path $devshellHome ".install-worker-backup-$PID"
+    $workerBackupDirectory = Join-Path $installRoot ".worker-activation-backup-$PID"
+    $persistentBackupDirectory = Join-Path $installRoot ".persistent-backup-$version-$PID"
+    $extensionDataDirectory = Join-Path $localAppData "portable-devshell\extension-data"
     $commandPath = Join-Path $binDirectory "devshell.cmd"
     $previousVersionPresent = Test-Path -LiteralPath $versionDirectory
     $previousCurrentPresent = Test-Path -LiteralPath $currentDirectory
     New-Item -ItemType Directory -Force -Path $installRoot, $versionsDirectory, $binDirectory, $devshellHome | Out-Null
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stagingDirectory, $backupDirectory, $currentBackupDirectory, $workerBackupDirectory, $preparedCurrentDirectory
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stagingDirectory, $backupDirectory, $currentBackupDirectory, $workerBackupDirectory, $persistentBackupDirectory, $preparedCurrentDirectory
     Copy-Item -Recurse -Force -LiteralPath $appDirectory -Destination $stagingDirectory
     $cliRelativePath = Get-ApplicationCliRelativePath $stagingDirectory
     $stagingCli = Join-Path $stagingDirectory $cliRelativePath
@@ -709,7 +776,7 @@ try {
         $migrationRequired = [bool]$preflight.migration.required
         Write-InstallDetail "Compatibility preflight 通过：检查 Extension generation $($preflight.extensions.checkedGenerations) 个"
         if ($migrationRequired) { Write-InstallDetail "候选版本需要 persistent migration" }
-        if (-not [bool]$preflight.rollback.feasible) { Write-InstallDetail "Compatibility preflight：提交 persistent migration 后不可自动降级" }
+        if (-not [bool]$preflight.rollback.feasible) { Write-InstallDetail "Compatibility preflight：升级前需要创建状态快照以支持回滚" }
     }
 
     # All application and Worker bytes are copied while the old Control is still serving.
@@ -756,11 +823,19 @@ try {
     Backup-WorkerAliases $targets $devshellHome $workerBackupDirectory
     $runtimeWasStopped = [bool]$runtimeState.ControlRunning
     $candidateControlRestoreAttempted = $false
-    $migrationStarted = $false
-    $migrationCommitted = $false
+    $persistentBackupReady = $false
+    $persistentStateMutated = $false
+    $rollbackBlocked = $false
     $activated = $false
     try {
         Stop-InstalledControl $currentCli $devshellHome
+        if (-not [string]::IsNullOrWhiteSpace($currentCli) -or $migrationRequired) {
+            # New Extension generations can update their Host Databases on startup
+            # even when the Control/Audit schema is already current.
+            Write-InstallDetail "生成旧持久状态快照，用于候选扩展迁移或启动失败后的完整回滚"
+            Backup-PersistentState $devshellHome $extensionDataDirectory $persistentBackupDirectory $homeDirectory
+            $persistentBackupReady = $true
+        }
         foreach ($target in $targets) {
             Write-InstallDetail "激活 $target Worker"
             Activate-Worker $target $devshellHome
@@ -786,72 +861,85 @@ try {
         Assert-CliStarts $commandPath "安装结果验证失败" $true
         if ($migrationRequired) {
             Write-InstallDetail "执行候选版本 persistent migration"
-            # Separate durable domains may commit before the child fails or is killed.
-            $migrationStarted = $true
-            try {
-                & node $cliPath migrate | Out-Null
-                if ($LASTEXITCODE -ne 0) { throw "migration 子进程退出码：$LASTEXITCODE" }
-            } catch {
-                throw "候选版本 migration 未成功完成，持久状态可能已部分迁移；禁止自动降级。候选程序、命令和 Worker 保持激活，Control 未自动启动。恢复材料保留在 $installRoot 和 $workerBackupDirectory。请使用候选命令 $commandPath migrate 完成迁移，确认成功后再恢复 Control 和实例；不要启动旧版本。 $($_.Exception.Message)"
+            # Separate durable domains may commit before the child fails or is killed;
+            # arm snapshot restoration before launching the migration child.
+            $persistentStateMutated = $true
+            & node $cliPath migrate | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "候选版本 migration 失败，正在恢复原安装。migration 子进程退出码：$LASTEXITCODE"
             }
-            $migrationCommitted = $true
-            Write-InstallDetail "Persistent migration 已提交；后续失败将禁止自动降级"
+            Write-InstallDetail "Persistent migration 已完成；旧数据快照保留至 Control/Instance 验收结束"
+        }
+        if ($persistentBackupReady) {
+            # The candidate may now mutate Extension state without an explicit
+            # central schema migration. Treat those writes as requiring data rollback.
+            $persistentStateMutated = $true
         }
         $candidateControlRestoreAttempted = [bool]$runtimeState.ControlRunning
-        try {
-            Restore-InstalledControl $cliPath $runtimeState
-        } catch {
-            if ($migrationCommitted) {
-                try { Stop-InstalledControl $cliPath $devshellHome } catch {}
-                throw "候选 Control 无法恢复真实运行态；persistent migration 已提交，禁止自动降级。恢复材料已保留在 $installRoot。 $($_.Exception.Message)"
-            }
-            throw
-        }
+        Restore-InstalledControl $cliPath $runtimeState
+        Write-InstallDetail "已安装命令可以正常启动"
+        Restore-InstalledInstances $cliPath $runtimeState
         $activated = $true
+        $runtimeWasStopped = $false
     } finally {
-        if (-not $activated -and -not $migrationStarted) {
-            if ($candidateControlRestoreAttempted) {
+        if (-not $activated) {
+            if ($persistentStateMutated -and -not $persistentBackupReady) {
+                $rollbackBlocked = $true
+                throw "候选版本可能已访问持久状态且没有一致快照；禁止自动降级。恢复材料已保留在 $installRoot。"
+            }
+            if (-not $rollbackBlocked -and $candidateControlRestoreAttempted) {
                 try {
                     Stop-InstalledControl $cliPath $devshellHome
                 } catch {
-                    throw "候选 Control 无法安全停止；为避免让运行进程与磁盘 generation 不一致，拒绝自动回滚。 $($_.Exception.Message)"
+                    $rollbackBlocked = $true
+                    if (Test-Path -LiteralPath $persistentBackupDirectory) {
+                        Write-Warning "持久状态快照已保留：$persistentBackupDirectory"
+                    }
+                    throw "候选 Control 无法安全停止；为避免让运行进程与磁盘 generation 不一致，拒绝自动回滚。持久状态快照已保留：$persistentBackupDirectory。 $($_.Exception.Message)"
                 }
             }
-            try {
-                if (Test-Path -LiteralPath $currentBackupDirectory) {
-                    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $currentDirectory
-                    Move-Item -Force $currentBackupDirectory $currentDirectory
-                } elseif (-not $previousCurrentPresent) {
-                    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $currentDirectory
+            if (-not $rollbackBlocked) {
+                try {
+                    if (Test-Path -LiteralPath $currentBackupDirectory) {
+                        Remove-DirectoryFailClosed $currentDirectory "current application directory"
+                        Move-Item -Force $currentBackupDirectory $currentDirectory
+                    } elseif (-not $previousCurrentPresent) {
+                        Remove-DirectoryFailClosed $currentDirectory "current application directory"
+                    }
+                    if (Test-Path -LiteralPath $backupDirectory) {
+                        Remove-DirectoryFailClosed $versionDirectory "version application directory"
+                        Move-Item -Force $backupDirectory $versionDirectory
+                    } elseif (-not $previousVersionPresent) {
+                        Remove-DirectoryFailClosed $versionDirectory "version application directory"
+                    }
+                    if (-not $previousCommandPresent) {
+                        Remove-Item -Force -ErrorAction SilentlyContinue $commandPath
+                    } else {
+                        [IO.File]::WriteAllBytes($commandPath, $previousCommandBytes)
+                    }
+                    if ($persistentStateMutated) {
+                        Restore-PersistentState $devshellHome $extensionDataDirectory $persistentBackupDirectory $persistentBackupReady $homeDirectory
+                        Write-InstallDetail "持久化数据、数据库 Schema 已恢复为旧版本"
+                    }
+                    Restore-WorkerAliases $targets $devshellHome $workerBackupDirectory
+                } catch {
+                    $rollbackBlocked = $true
+                    if (Test-Path -LiteralPath $persistentBackupDirectory) {
+                        Write-Warning "持久状态快照已保留：$persistentBackupDirectory"
+                    }
+                    throw "安装或持久状态回滚未完整完成；快照已保留在 $persistentBackupDirectory。 $($_.Exception.Message)"
                 }
-                if (Test-Path -LiteralPath $backupDirectory) {
-                    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $versionDirectory
-                    Move-Item -Force $backupDirectory $versionDirectory
-                } elseif (-not $previousVersionPresent) {
-                    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $versionDirectory
-                }
-                if (-not $previousCommandPresent) {
-                    Remove-Item -Force -ErrorAction SilentlyContinue $commandPath
-                } else {
-                    [IO.File]::WriteAllBytes($commandPath, $previousCommandBytes)
-                }
-            } finally {
-                Restore-WorkerAliases $targets $devshellHome $workerBackupDirectory
             }
-            if ($runtimeWasStopped) {
+            if (-not $rollbackBlocked -and $runtimeWasStopped) {
                 Restore-InstalledRuntimeState $currentCli $runtimeState
                 $runtimeWasStopped = $false
             }
         }
+        if (-not $rollbackBlocked) {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath $persistentBackupDirectory
+        }
     }
-    Write-InstallDetail "已安装命令可以正常启动"
-    $runtimeWasStopped = $false
-    try {
-        Restore-InstalledInstances $cliPath $runtimeState
-    } catch {
-        throw "新 Control 已恢复，但一个或多个安装前运行的实例无法恢复；候选实例可能已访问持久状态，禁止自动降级。恢复材料已保留在 $installRoot。 $($_.Exception.Message)"
-    }
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $backupDirectory, $currentBackupDirectory, $workerBackupDirectory
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $backupDirectory, $currentBackupDirectory, $workerBackupDirectory, $persistentBackupDirectory
     if ($runtimeState.ControlRunning) {
         Write-InstallDetail "已恢复 Control 和 $($runtimeState.Instances.Count) 个安装前运行的实例"
     }
