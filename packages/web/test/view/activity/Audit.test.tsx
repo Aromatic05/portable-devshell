@@ -12,7 +12,6 @@ import { deferred } from "../../support/BetaMatrixHarness.js";
 import { ContextBatchDisableDialog } from "../../../src/view/page/activity/audit/Context.js";
 import { Audit } from "../../../src/view/page/activity/audit/Page.js";
 import { WebTestDomains, withWebDomains } from "../../support/DomainHarness.js";
-
 import {
     emptyToolCallFilters,
     filterToolCalls,
@@ -21,6 +20,8 @@ import {
     selectToolCalls,
     toolCallResult,
 } from "../../../src/view/page/activity/audit/tool/Model.js";
+
+type AuditRoute = Extract<WebRoute, { page: "audit" }>;
 
 const recentContextAccess = new Date(Date.now() - 5 * 60 * 1_000).toISOString();
 
@@ -54,57 +55,72 @@ const betaCall = {
     workspace: "/projects/beta",
 };
 
-const allRoute: Extract<WebRoute, { page: "audit" }> = {
+const allRoute: AuditRoute = { page: "audit", view: "timeline", scope: { kind: "all" } };
+const contextRoute = (instance: string, ctxId: string): AuditRoute => ({
     page: "audit",
     view: "timeline",
-    scope: { kind: "all" },
-};
-const alphaContextRoute: Extract<WebRoute, { page: "audit" }> = {
-    page: "audit",
-    view: "timeline",
-    scope: { kind: "context", instance: "alpha", ctxId: "ctx-alpha" },
-};
+    scope: { kind: "context", instance, ctxId },
+});
+const alphaContextRoute = contextRoute("alpha", "ctx-alpha");
 
-function baseContexts() {
-    return [
-        {
-            createdAt: "2026-07-01T00:00:00Z",
-            ctxId: "ctx-alpha",
-            environments: [{ instance: "alpha", workspace: "/workspace/alpha" }],
-            expiresAt: "2026-12-01T00:00:00Z",
-            lastAccessedAt: recentContextAccess,
-            principal: "client-alpha",
-            status: "active" as const,
-        },
-        {
-            createdAt: "2026-07-31T08:00:00Z",
-            ctxId: "ctx-beta",
-            environments: [],
-            expiresAt: "2026-12-01T00:00:00Z",
-            lastAccessedAt: recentContextAccess,
-            principal: "client-beta",
-            status: "active" as const,
-        },
-    ];
-}
+const baseContexts = () => [
+    {
+        createdAt: "2026-07-01T00:00:00Z",
+        ctxId: "ctx-alpha",
+        environments: [{ instance: "alpha", workspace: "/workspace/alpha" }],
+        expiresAt: "2026-12-01T00:00:00Z",
+        lastAccessedAt: recentContextAccess,
+        principal: "client-alpha",
+        status: "active" as const,
+    },
+    {
+        createdAt: "2026-07-31T08:00:00Z",
+        ctxId: "ctx-beta",
+        environments: [],
+        expiresAt: "2026-12-01T00:00:00Z",
+        lastAccessedAt: recentContextAccess,
+        principal: "client-beta",
+        status: "active" as const,
+    },
+];
 
-function readySnapshot(name: string) {
-    return {
-        connectionState: "connected",
-        daemonState: "running",
-        lastSeq: 1,
-        name: asInstanceName(name),
-        ready: true,
-        status: "ready",
-    };
-}
+const patchContext = (ctxId: string, patch: Record<string, unknown>) =>
+    baseContexts().map((c) => (c.ctxId === ctxId ? { ...c, ...patch } : c));
 
-function baseInstances() {
-    return [
-        { mcpEnabled: true, name: "alpha", snapshot: readySnapshot("alpha") },
-        { mcpEnabled: true, name: "beta", snapshot: readySnapshot("beta") },
-    ];
-}
+const readySnapshot = (name: string) => ({
+    connectionState: "connected",
+    daemonState: "running",
+    lastSeq: 1,
+    name: asInstanceName(name),
+    ready: true,
+    status: "ready",
+});
+
+const baseInstances = () => [
+    { mcpEnabled: true, name: "alpha", snapshot: readySnapshot("alpha") },
+    { mcpEnabled: true, name: "beta", snapshot: readySnapshot("beta") },
+];
+
+const makeApproval = (overrides: Record<string, unknown> = {}) => ({
+    approvalId: "approval-alpha",
+    callId: "call-alpha",
+    createdAt: "2026-07-31T08:59:59Z",
+    expiresAt: "2026-07-31T09:10:00Z",
+    inputSummary: '{"command":"false"}',
+    instance: asInstanceName("alpha"),
+    reason: "needs review",
+    riskLevel: "high",
+    source: "mcp",
+    status: "pending",
+    toolName: "bash_run",
+    workspace: "/projects/alpha",
+    ...overrides,
+});
+
+const btn = (name: string | RegExp) => screen.getByRole("button", { name });
+const strong = (name: string) => screen.getByText(name, { selector: "strong" });
+const queryStrong = (name: string) => screen.queryByText(name, { selector: "strong" });
+const feedItems = (container: HTMLElement) => container.querySelectorAll(".activity-feed > li");
 
 interface RenderAuditOptions {
     approvals?: Record<string, readonly unknown[]>;
@@ -116,7 +132,7 @@ interface RenderAuditOptions {
     logs?: Record<string, readonly unknown[]>;
     navigate?: ReturnType<typeof vi.fn<(route: WebRoute) => void>>;
     operations?: Record<string, "pending">;
-    route?: Extract<WebRoute, { page: "audit" }>;
+    route?: AuditRoute;
     toolCalls?: Record<string, readonly unknown[]>;
 }
 
@@ -136,12 +152,17 @@ function renderAudit({
     const domains = new WebTestDomains();
     domains.setContexts(contexts ?? baseContexts());
     domains.setInstances(instances ?? baseInstances());
-    const callSets = toolCalls ?? { alpha: [alphaCall], beta: [betaCall] };
-    for (const [instance, calls] of Object.entries(callSets)) domains.setToolCalls(instance, calls);
-    for (const [instance, requests] of Object.entries(approvals ?? {}))
+    for (const [instance, calls] of Object.entries(
+        toolCalls ?? { alpha: [alphaCall], beta: [betaCall] },
+    )) {
+        domains.setToolCalls(instance, calls);
+    }
+    for (const [instance, requests] of Object.entries(approvals ?? {})) {
         domains.setApprovals(instance, requests);
-    for (const [instance, entries] of Object.entries(logs ?? {}))
+    }
+    for (const [instance, entries] of Object.entries(logs ?? {})) {
         domains.setRuntime(instance, { logs: entries });
+    }
     configureDomains?.(domains);
     const store = new WebStore(domains.domains);
     if (operations !== undefined || error !== undefined) {
@@ -151,13 +172,18 @@ function renderAudit({
         });
     }
     configure?.(store, domains);
+    const view = render(
+        withWebDomains(domains, <Audit navigate={navigate} route={route} store={store} />),
+    );
     return {
         domains,
         navigate,
         store,
-        ...render(
-            withWebDomains(domains, <Audit navigate={navigate} route={route} store={store} />),
-        ),
+        ...view,
+        go: (next: AuditRoute) =>
+            view.rerender(
+                withWebDomains(domains, <Audit navigate={navigate} route={next} store={store} />),
+            ),
     };
 }
 
@@ -177,15 +203,13 @@ describe("Audit", () => {
             ]);
         renderAudit({
             route: { page: "audit", view: "call", instance: "alpha", callId: "archived-call" },
-            configureDomains: (domains) => {
-                Object.assign(domains.toolCalls, { readDetail: read });
-            },
+            configureDomains: (domains) => Object.assign(domains.toolCalls, { readDetail: read }),
         });
         await screen.findByText(/Original archived output/u);
-        fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+        fireEvent.click(btn("Refresh"));
         await screen.findByText(/Updated archived output/u);
         expect(read).toHaveBeenCalledTimes(2);
-        fireEvent.click(screen.getByRole("button", { name: "Refresh all" }));
+        fireEvent.click(btn("Refresh all"));
         await screen.findByText(/Refreshed all archived output/u);
         expect(read).toHaveBeenCalledTimes(3);
         expect(read).toHaveBeenLastCalledWith("alpha", "archived-call");
@@ -202,32 +226,17 @@ describe("Audit", () => {
                 },
             });
             const load = vi.spyOn(view.domains.toolCalls, "loadContext");
-            fireEvent.click(screen.getByRole("button", { name: "Refresh all" }));
-            const b: Extract<WebRoute, { page: "audit" }> = {
-                page: "audit",
-                view: "timeline",
-                scope: { kind: "context", instance: "beta", ctxId: "ctx-beta" },
-            };
-            view.rerender(
-                withWebDomains(
-                    view.domains,
-                    <Audit route={b} store={view.store} navigate={view.navigate} />,
-                ),
-            );
-            const destination = returnToA ? alphaContextRoute : b;
-            view.rerender(
-                withWebDomains(
-                    view.domains,
-                    <Audit route={destination} store={view.store} navigate={view.navigate} />,
-                ),
-            );
+            fireEvent.click(btn("Refresh all"));
+            const b = contextRoute("beta", "ctx-beta");
+            view.go(b);
+            view.go(returnToA ? alphaContextRoute : b);
             const loadsBeforeCompletion = load.mock.calls.length;
             await act(async () => request.resolve());
             expect(load).toHaveBeenCalledTimes(loadsBeforeCompletion);
             expect(view.domains.toolCalls.state.context?.instance).toBe(
                 returnToA ? "alpha" : "beta",
             );
-            expect(screen.getByRole("button", { name: "Refresh all" })).toBeEnabled();
+            expect(btn("Refresh all")).toBeEnabled();
         },
     );
 
@@ -240,7 +249,7 @@ describe("Audit", () => {
             },
         });
         const load = vi.spyOn(view.domains.toolCalls, "loadContext");
-        fireEvent.click(screen.getByRole("button", { name: "Refresh all" }));
+        fireEvent.click(btn("Refresh all"));
         view.unmount();
         await act(async () => request.resolve());
         expect(load).not.toHaveBeenCalled();
@@ -256,15 +265,8 @@ describe("Audit", () => {
         const opener = document.createElement("button");
         document.body.append(opener);
         opener.focus();
-        const view = render(
-            <ContextBatchDisableDialog
-                busy={false}
-                contexts={contexts}
-                now={now}
-                onClose={close}
-                onDisable={vi.fn(async () => true)}
-            />,
-        );
+        const props = { contexts, now, onClose: close, onDisable: vi.fn(async () => true) };
+        const view = render(<ContextBatchDisableDialog busy={false} {...props} />);
         const dialog = screen.getByRole("dialog");
         const first = within(dialog).getByRole("button", { name: "Close" });
         expect(first).toHaveFocus();
@@ -279,15 +281,7 @@ describe("Audit", () => {
         expect(dialog).toHaveFocus();
         fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
         expect(within(dialog).getByRole("button", { name: "Disable 1 Context" })).toHaveFocus();
-        view.rerender(
-            <ContextBatchDisableDialog
-                busy
-                contexts={contexts}
-                now={now}
-                onClose={close}
-                onDisable={vi.fn(async () => true)}
-            />,
-        );
+        view.rerender(<ContextBatchDisableDialog busy {...props} />);
         expect(dialog).toHaveFocus();
         fireEvent.keyDown(dialog, { key: "Tab" });
         expect(dialog).toHaveFocus();
@@ -333,9 +327,9 @@ describe("Audit", () => {
             },
         });
         expect(screen.queryByText(/extension comment/u)).not.toBeInTheDocument();
-        expect(screen.queryByText("file_read", { selector: "strong" })).not.toBeInTheDocument();
+        expect(queryStrong("file_read")).not.toBeInTheDocument();
         expect(screen.getByText("cli · no Context")).toBeInTheDocument();
-        fireEvent.click(screen.getByText("bash_run", { selector: "strong" }).closest("summary")!);
+        fireEvent.click(strong("bash_run").closest("summary")!);
         expect(container.querySelector(".activity-detail")).toHaveTextContent("ContextNot bound");
         expect(container.querySelector(".activity-detail")).toHaveTextContent("Sourcecli");
     });
@@ -347,12 +341,7 @@ describe("Audit", () => {
             ctxId: statelessMcpContextId,
             workspace: undefined,
         };
-        const { container } = renderAudit({
-            toolCalls: {
-                alpha: [statelessCall],
-                beta: [],
-            },
-        });
+        const { container } = renderAudit({ toolCalls: { alpha: [statelessCall], beta: [] } });
         const scopeSelect = screen.getByLabelText("Scope");
         expect(
             within(scopeSelect).getByRole("option", { name: "Stateless · alpha" }),
@@ -364,15 +353,11 @@ describe("Audit", () => {
             within(scopeSelect).queryByRole("option", { name: /57a7e1e5/u }),
         ).not.toBeInTheDocument();
         expect(screen.getByText("stateless")).toBeInTheDocument();
-        fireEvent.click(screen.getByText("bash_run", { selector: "strong" }).closest("summary")!);
+        fireEvent.click(strong("bash_run").closest("summary")!);
         expect(container.querySelector(".activity-detail")).toHaveTextContent("ContextStateless");
 
         const { unmount } = renderAudit({
-            route: {
-                page: "audit",
-                scope: { kind: "context", instance: "alpha", ctxId: statelessMcpContextId },
-                view: "timeline",
-            },
+            route: contextRoute("alpha", statelessMcpContextId),
             toolCalls: { alpha: [statelessCall], beta: [] },
         });
         expect(screen.getAllByText("Stateless · alpha").length).toBeGreaterThan(0);
@@ -384,33 +369,17 @@ describe("Audit", () => {
     it("keeps pending approval actions on the matching Tool Call card", async () => {
         const decideTool = vi.fn(async () => true);
         renderAudit({
-            approvals: {
-                alpha: [
-                    {
-                        approvalId: "approval-alpha",
-                        callId: "call-alpha",
-                        createdAt: "2026-07-31T08:59:59Z",
-                        expiresAt: "2026-07-31T09:10:00Z",
-                        inputSummary: '{"command":"false"}',
-                        instance: asInstanceName("alpha"),
-                        reason: "needs review",
-                        riskLevel: "high",
-                        source: "mcp",
-                        status: "pending",
-                        toolName: "bash_run",
-                        workspace: "/projects/alpha",
-                    },
-                ],
-            },
+            approvals: { alpha: [makeApproval()] },
             configure: (store) => {
                 vi.spyOn(store, "decideTool").mockImplementation(decideTool);
             },
         });
-
-        fireEvent.click(screen.getByRole("button", { name: "Approve" }));
-        const dialog = screen.getByRole("dialog", { name: "Confirm approve" });
-        fireEvent.click(within(dialog).getByRole("button", { name: "Approve" }));
-
+        fireEvent.click(btn("Approve"));
+        fireEvent.click(
+            within(screen.getByRole("dialog", { name: "Confirm approve" })).getByRole("button", {
+                name: "Approve",
+            }),
+        );
         await waitFor(() =>
             expect(decideTool).toHaveBeenCalledWith("alpha", "approval-alpha", "approve"),
         );
@@ -418,7 +387,6 @@ describe("Audit", () => {
 
     it("uses route Scope as navigation state and defaults Audit to all retained Contexts", () => {
         const { navigate } = renderAudit();
-
         const scope = screen.getByLabelText("Scope");
         expect(
             within(scope).getByRole("option", { name: /ctx-alpha.*active/u }),
@@ -426,28 +394,20 @@ describe("Audit", () => {
         expect(scope.querySelector('optgroup[label="Workspace · alpha"]')).not.toBeNull();
         expect(scope.querySelector('optgroup[label="Workspace · beta"]')).not.toBeNull();
         expect(scope.querySelector('optgroup[label="Instances"]')).not.toBeNull();
-        expect(screen.getByRole("button", { name: "Filters" })).toBeInTheDocument();
+        expect(btn("Filters")).toBeInTheDocument();
         expect(screen.queryByRole("group", { name: "Active filters" })).not.toBeInTheDocument();
-        fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+        fireEvent.click(btn("Filters"));
         expect(screen.getByLabelText("Context status")).toHaveValue("all");
-        fireEvent.change(scope, {
-            target: { value: "#/audit/context/alpha/ctx-alpha" },
-        });
-        expect(navigate).toHaveBeenCalledWith({
-            page: "audit",
-            view: "timeline",
-            scope: { kind: "context", instance: "alpha", ctxId: "ctx-alpha" },
-        });
+        fireEvent.change(scope, { target: { value: "#/audit/context/alpha/ctx-alpha" } });
+        expect(navigate).toHaveBeenCalledWith(alphaContextRoute);
     });
 
     it("searches grouped Audit scopes without dropping the current selection", () => {
         renderAudit();
-
         const scope = screen.getByLabelText("Scope");
         fireEvent.change(screen.getByRole("searchbox", { name: "Search scopes" }), {
             target: { value: "beta" },
         });
-
         expect(within(scope).getByRole("option", { name: "All instances" })).toBeInTheDocument();
         expect(within(scope).getByRole("option", { name: /ctx-beta/u })).toBeInTheDocument();
         expect(within(scope).queryByRole("option", { name: /ctx-alpha/u })).not.toBeInTheDocument();
@@ -455,43 +415,33 @@ describe("Audit", () => {
 
     it("clears an explicitly selected active Context window like any other filter", () => {
         renderAudit();
-        fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+        fireEvent.click(btn("Filters"));
         fireEvent.change(screen.getByLabelText("Context status"), { target: { value: "active" } });
-
         fireEvent.click(
             within(screen.getByRole("group", { name: "Active filters" })).getByRole("button", {
                 name: "Context: Active · last 30 min ×",
             }),
         );
-
-        expect(screen.getByRole("button", { name: "Filters" })).toBeInTheDocument();
+        expect(btn("Filters")).toBeInTheDocument();
         expect(screen.queryByRole("group", { name: "Active filters" })).not.toBeInTheDocument();
         expect(screen.getByLabelText("Context status")).toHaveValue("all");
     });
 
     it("filters stale active Contexts and their tool calls outside the 30 minute window", () => {
-        const staleContexts = baseContexts().map((context) =>
-            context.ctxId === "ctx-alpha"
-                ? {
-                      ...context,
-                      lastAccessedAt: new Date(Date.now() - 31 * 60 * 1_000).toISOString(),
-                  }
-                : context,
-        );
-        const view = renderAudit({ contexts: staleContexts });
-        fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-        fireEvent.change(screen.getByLabelText("Context status"), { target: { value: "active" } });
-
-        expect(screen.queryByRole("option", { name: /ctx-alpha/u })).not.toBeInTheDocument();
-        expect(view.container.querySelectorAll(".activity-feed > li")).toHaveLength(1);
-        expect(screen.queryByText("bash_run", { selector: "strong" })).not.toBeInTheDocument();
-
-        fireEvent.change(screen.getByLabelText("Context status"), {
-            target: { value: "all" },
+        const view = renderAudit({
+            contexts: patchContext("ctx-alpha", {
+                lastAccessedAt: new Date(Date.now() - 31 * 60 * 1_000).toISOString(),
+            }),
         });
+        fireEvent.click(btn("Filters"));
+        fireEvent.change(screen.getByLabelText("Context status"), { target: { value: "active" } });
+        expect(screen.queryByRole("option", { name: /ctx-alpha/u })).not.toBeInTheDocument();
+        expect(feedItems(view.container)).toHaveLength(1);
+        expect(queryStrong("bash_run")).not.toBeInTheDocument();
 
+        fireEvent.change(screen.getByLabelText("Context status"), { target: { value: "all" } });
         expect(screen.getByRole("option", { name: /ctx-alpha/u })).toBeInTheDocument();
-        expect(view.container.querySelectorAll(".activity-feed > li")).toHaveLength(2);
+        expect(feedItems(view.container)).toHaveLength(2);
     });
 
     it("ages a selected active Context window while the Audit page stays open", async () => {
@@ -499,22 +449,15 @@ describe("Audit", () => {
         try {
             vi.setSystemTime(new Date("2026-09-22T10:00:00.000Z"));
             const almostStale = new Date(Date.now() - 29 * 60 * 1_000 - 50_000).toISOString();
-            const timedContexts = baseContexts().map((context) =>
-                context.ctxId === "ctx-alpha"
-                    ? { ...context, lastAccessedAt: almostStale }
-                    : context,
-            );
-            renderAudit({ contexts: timedContexts });
-            fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+            renderAudit({ contexts: patchContext("ctx-alpha", { lastAccessedAt: almostStale }) });
+            fireEvent.click(btn("Filters"));
             fireEvent.change(screen.getByLabelText("Context status"), {
                 target: { value: "active" },
             });
             expect(screen.getByRole("option", { name: /ctx-alpha.*active/u })).toBeInTheDocument();
-
             await act(async () => {
                 await vi.advanceTimersByTimeAsync(20_000);
             });
-
             expect(
                 screen.queryByRole("option", { name: /ctx-alpha.*active/u }),
             ).not.toBeInTheDocument();
@@ -525,25 +468,20 @@ describe("Audit", () => {
 
     it("separates Search, quick result filters, and collapsed advanced filters", () => {
         const view = renderAudit();
-
         expect(screen.queryByLabelText("Workspace")).not.toBeInTheDocument();
-        fireEvent.change(screen.getByLabelText("Search audit"), {
-            target: { value: "file_read" },
-        });
-        expect(view.container.querySelectorAll(".activity-feed > li")).toHaveLength(1);
+        fireEvent.change(screen.getByLabelText("Search audit"), { target: { value: "file_read" } });
+        expect(feedItems(view.container)).toHaveLength(1);
 
-        fireEvent.change(screen.getByLabelText("Search audit"), {
-            target: { value: "" },
-        });
+        fireEvent.change(screen.getByLabelText("Search audit"), { target: { value: "" } });
         fireEvent.click(
             within(screen.getByRole("group", { name: "Result" })).getByRole("button", {
                 name: "Failures",
             }),
         );
-        expect(view.container.querySelectorAll(".activity-feed > li")).toHaveLength(1);
-        expect(screen.getByText("bash_run", { selector: "strong" })).toBeInTheDocument();
+        expect(feedItems(view.container)).toHaveLength(1);
+        expect(strong("bash_run")).toBeInTheDocument();
 
-        fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+        fireEvent.click(btn("Filters"));
         fireEvent.change(screen.getByLabelText("Workspace"), {
             target: { value: "projects/alpha" },
         });
@@ -553,70 +491,50 @@ describe("Audit", () => {
     });
 
     it("restores direct Context ID filtering without changing Audit scope or hiding stale Contexts", () => {
-        const staleContexts = baseContexts().map((context) =>
-            context.ctxId === "ctx-beta"
-                ? {
-                      ...context,
-                      lastAccessedAt: "2026-07-31T09:00:00Z",
-                      status: "expired" as const,
-                  }
-                : context,
-        );
         const { navigate, container } = renderAudit({
-            contexts: staleContexts,
+            contexts: patchContext("ctx-beta", {
+                lastAccessedAt: "2026-07-31T09:00:00Z",
+                status: "expired" as const,
+            }),
         });
-
-        expect(screen.getByText("file_read", { selector: "strong" })).toBeInTheDocument();
-
-        fireEvent.change(screen.getByLabelText("Context ID"), {
-            target: { value: "ctx-beta" },
-        });
-
-        expect(container.querySelectorAll(".activity-feed > li")).toHaveLength(1);
-        expect(screen.getByText("file_read", { selector: "strong" })).toBeInTheDocument();
-        expect(screen.queryByText("bash_run", { selector: "strong" })).not.toBeInTheDocument();
+        expect(strong("file_read")).toBeInTheDocument();
+        fireEvent.change(screen.getByLabelText("Context ID"), { target: { value: "ctx-beta" } });
+        expect(feedItems(container)).toHaveLength(1);
+        expect(strong("file_read")).toBeInTheDocument();
+        expect(queryStrong("bash_run")).not.toBeInTheDocument();
         expect(navigate).not.toHaveBeenCalled();
     });
 
     it("treats Context ID as an exact identifier rather than a substring search", () => {
         const { container } = renderAudit();
-
-        fireEvent.change(screen.getByLabelText("Context ID"), {
-            target: { value: "ctx-" },
-        });
-
-        expect(container.querySelectorAll(".activity-feed > li")).toHaveLength(0);
-        fireEvent.change(screen.getByLabelText("Context ID"), {
-            target: { value: "ctx-alpha" },
-        });
-        expect(container.querySelectorAll(".activity-feed > li")).toHaveLength(1);
-        expect(screen.getByText("bash_run", { selector: "strong" })).toBeInTheDocument();
+        fireEvent.change(screen.getByLabelText("Context ID"), { target: { value: "ctx-" } });
+        expect(feedItems(container)).toHaveLength(0);
+        fireEvent.change(screen.getByLabelText("Context ID"), { target: { value: "ctx-alpha" } });
+        expect(feedItems(container)).toHaveLength(1);
+        expect(strong("bash_run")).toBeInTheDocument();
     });
 
     it("scopes tool calls without exposing a Comment composer in Audit", () => {
         const view = renderAudit({ route: alphaContextRoute });
-
         expect(screen.getByRole("heading", { name: "Context controls" })).toBeInTheDocument();
         expect(screen.queryByLabelText("Comment")).not.toBeInTheDocument();
         expect(screen.queryByRole("button", { name: "Queue Comment" })).not.toBeInTheDocument();
-        expect(view.container.querySelectorAll(".activity-feed > li")).toHaveLength(1);
-        expect(screen.queryByText("file_read", { selector: "strong" })).not.toBeInTheDocument();
+        expect(feedItems(view.container)).toHaveLength(1);
+        expect(queryStrong("file_read")).not.toBeInTheDocument();
     });
 
     it("retains Context lifecycle controls with pending renewal and disable confirmation", async () => {
         const disableContext = vi.fn(async () => true);
-        const renewContext = vi.fn(async () => true);
         renderAudit({
             operations: { "context-renew:ctx-alpha": "pending" },
             route: alphaContextRoute,
             configure: (store) => {
                 vi.spyOn(store, "disableContext").mockImplementation(disableContext);
-                vi.spyOn(store, "renewContext").mockImplementation(renewContext);
+                vi.spyOn(store, "renewContext").mockResolvedValue(true);
             },
         });
-
-        expect(screen.getByRole("button", { name: "Renewing…" })).toBeDisabled();
-        fireEvent.click(screen.getByRole("button", { name: "Disable Context" }));
+        expect(btn("Renewing…")).toBeDisabled();
+        fireEvent.click(btn("Disable Context"));
         const dialog = screen.getByRole("dialog", { name: "Confirm disable" });
         expect(within(dialog).getByText(/\/workspace\/alpha/u)).toBeInTheDocument();
         fireEvent.click(within(dialog).getByRole("button", { name: "Disable" }));
@@ -632,17 +550,13 @@ describe("Audit", () => {
                 vi.spyOn(store, "renewContext").mockResolvedValue(true);
             },
         });
-
-        fireEvent.click(screen.getByRole("button", { name: "Disable Context" }));
+        fireEvent.click(btn("Disable Context"));
         fireEvent.click(
             within(screen.getByRole("dialog", { name: "Confirm disable" })).getByRole("button", {
                 name: "Disable",
             }),
         );
-
-        const dialog = await screen.findByRole("dialog", {
-            name: "Confirm disable",
-        });
+        const dialog = await screen.findByRole("dialog", { name: "Confirm disable" });
         expect(within(dialog).getByRole("alert")).toHaveTextContent("Context disable failed.");
     });
 
@@ -655,73 +569,76 @@ describe("Audit", () => {
                 vi.spyOn(store, "refreshToolCall").mockResolvedValue(undefined);
             },
         });
-
-        fireEvent.click(screen.getByText("file_read", { selector: "strong" }).closest("summary")!);
-
+        fireEvent.click(strong("file_read").closest("summary")!);
         expect(await screen.findByRole("alert")).toHaveTextContent("Tool Call detail unavailable.");
     });
 
-    it("renders persisted artifact_viewImage content from its Audit imageRef", async () => {
-        const png =
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-        const blake3 = "b".repeat(64);
-        const readArtifactImage = vi.fn(async () => ({
-            blake3,
-            bytes: 68,
-            content: png,
-            encoding: "base64" as const,
-            imageRef: `${blake3}.png`,
-            mediaType: "image/png" as const,
-        }));
-        renderAudit({
-            configureDomains: (domains) => {
-                domains.artifactTransport.readImage = readArtifactImage;
-            },
-            route: alphaContextRoute,
-            toolCalls: {
-                alpha: [
-                    {
-                        callId: "call-image",
-                        completedAt: "2026-07-31T09:20:01Z",
-                        ctxId: "ctx-alpha",
-                        input: { path: "./preview.png" },
-                        inputSummary: '{"path":"./preview.png"}',
-                        instance: asInstanceName("alpha"),
-                        output: {
-                            blake3,
-                            bytes: 68,
-                            imageRef: `${blake3}.png`,
-                            mediaType: "image/png",
-                            name: "preview.png",
-                            source: {
-                                instance: "alpha",
-                                path: "./preview.png",
-                                type: "file",
-                                workspace: "/projects/alpha",
-                            },
-                        },
-                        source: "mcp",
-                        startedAt: "2026-07-31T09:20:00Z",
-                        status: "completed",
-                        toolName: "artifact_viewImage",
+    it.each([
+        {
+            name: "renders persisted artifact_viewImage content from its Audit imageRef",
+            png: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+            toolName: "artifact_viewImage",
+            imgName: "preview.png",
+            call: (blake3: string) => ({
+                ...alphaCall,
+                callId: "call-image",
+                completedAt: "2026-07-31T09:20:01Z",
+                input: { path: "./preview.png" },
+                inputSummary: '{"path":"./preview.png"}',
+                output: {
+                    blake3,
+                    bytes: 68,
+                    imageRef: `${blake3}.png`,
+                    mediaType: "image/png",
+                    name: "preview.png",
+                    source: {
+                        instance: "alpha",
+                        path: "./preview.png",
+                        type: "file",
                         workspace: "/projects/alpha",
                     },
-                ],
-            },
-        });
-
-        fireEvent.click(
-            screen.getByText("artifact_viewImage", { selector: "strong" }).closest("summary")!,
-        );
-
-        const image = await screen.findByRole("img", { name: "preview.png" });
-        expect(readArtifactImage).toHaveBeenCalledWith(`${blake3}.png`);
-        expect(image).toHaveAttribute("src", `data:image/png;base64,${png}`);
-    });
-
-    it("renders persisted file_read image previews from Audit files[].images[].imageRef", async () => {
-        const png =
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+                },
+                startedAt: "2026-07-31T09:20:00Z",
+                status: "completed" as const,
+                toolName: "artifact_viewImage",
+            }),
+        },
+        {
+            name: "renders persisted file_read image previews from Audit files[].images[].imageRef",
+            png: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=",
+            toolName: "file_read",
+            imgName: "./chart.png",
+            call: (blake3: string) => ({
+                ...alphaCall,
+                callId: "call-file-read-image",
+                completedAt: "2026-07-31T09:20:01Z",
+                input: { files: [{ path: "./chart.png" }] },
+                inputSummary: "./chart.png",
+                output: {
+                    files: [
+                        {
+                            images: [
+                                {
+                                    blake3,
+                                    bytes: 68,
+                                    height: 1,
+                                    imageRef: `${blake3}.png`,
+                                    mediaType: "image/png",
+                                    width: 1,
+                                },
+                            ],
+                            mediaType: "image/png",
+                            path: "./chart.png",
+                            view: "image",
+                        },
+                    ],
+                },
+                startedAt: "2026-07-31T09:20:00Z",
+                status: "completed" as const,
+                toolName: "file_read",
+            }),
+        },
+    ])("$name", async ({ png, toolName, imgName, call }) => {
         const blake3 = "b".repeat(64);
         const readArtifactImage = vi.fn(async (imageRef: string) => ({
             blake3,
@@ -731,72 +648,28 @@ describe("Audit", () => {
             imageRef,
             mediaType: "image/png" as const,
         }));
-
         renderAudit({
             configureDomains: (domains) => {
                 domains.artifactTransport.readImage = readArtifactImage;
             },
             route: alphaContextRoute,
-            toolCalls: {
-                alpha: [
-                    {
-                        callId: "call-file-read-image",
-                        completedAt: "2026-07-31T09:20:01Z",
-                        ctxId: "ctx-alpha",
-                        input: { files: [{ path: "./chart.png" }] },
-                        inputSummary: "./chart.png",
-                        instance: asInstanceName("alpha"),
-                        output: {
-                            files: [
-                                {
-                                    images: [
-                                        {
-                                            blake3,
-                                            bytes: 68,
-                                            height: 1,
-                                            imageRef: `${blake3}.png`,
-                                            mediaType: "image/png",
-                                            width: 1,
-                                        },
-                                    ],
-                                    mediaType: "image/png",
-                                    path: "./chart.png",
-                                    view: "image",
-                                },
-                            ],
-                        },
-                        source: "mcp",
-                        startedAt: "2026-07-31T09:20:00Z",
-                        status: "completed",
-                        toolName: "file_read",
-                        workspace: "/projects/alpha",
-                    },
-                ],
-            },
+            toolCalls: { alpha: [call(blake3)] },
         });
-
-        fireEvent.click(screen.getByText("file_read", { selector: "strong" }).closest("summary")!);
-
-        const image = await screen.findByRole("img", { name: "./chart.png" });
+        fireEvent.click(strong(toolName).closest("summary")!);
+        const image = await screen.findByRole("img", { name: imgName });
         expect(readArtifactImage).toHaveBeenCalledWith(`${blake3}.png`);
         expect(image).toHaveAttribute("src", `data:image/png;base64,${png}`);
     });
 
     it("keeps batch Context management separate from Audit scope", async () => {
         const disableContexts = vi.fn(async () => true);
-        const contexts = baseContexts().map((context) => ({
-            ...context,
-            ...(context.ctxId === "ctx-alpha"
+        const contexts = baseContexts().map((c) => ({
+            ...c,
+            ...(c.ctxId === "ctx-alpha"
                 ? {
                       environments: [
-                          {
-                              instance: "alpha",
-                              workspace: "/workspace/alpha",
-                          },
-                          {
-                              instance: "beta",
-                              workspace: "/workspace/beta",
-                          },
+                          { instance: "alpha", workspace: "/workspace/alpha" },
+                          { instance: "beta", workspace: "/workspace/beta" },
                       ],
                   }
                 : {}),
@@ -808,11 +681,8 @@ describe("Audit", () => {
                 vi.spyOn(store, "disableContexts").mockImplementation(disableContexts);
             },
         });
-        fireEvent.click(screen.getByRole("button", { name: "Disable inactive Contexts…" }));
-
-        const dialog = screen.getByRole("dialog", {
-            name: "Disable inactive Contexts",
-        });
+        fireEvent.click(btn("Disable inactive Contexts…"));
+        const dialog = screen.getByRole("dialog", { name: "Disable inactive Contexts" });
         expect(within(dialog).getByText("ctx-alpha")).toBeInTheDocument();
         expect(within(dialog).getByRole("row", { name: /ctx-alpha/u })).toHaveTextContent(
             "alpha, beta",
@@ -850,12 +720,11 @@ describe("Audit", () => {
                 callId: "call-alpha",
             },
         });
-
         expect(screen.getByText("Confirm the failing command")).toBeInTheDocument();
         expect(
             screen.getByText("The previous run returned a non-zero exit code."),
         ).toBeInTheDocument();
-        expect(screen.queryByText("file_read", { selector: "strong" })).not.toBeInTheDocument();
+        expect(queryStrong("file_read")).not.toBeInTheDocument();
     });
 
     it("refreshes the Audit surface without resetting query state", async () => {
@@ -865,12 +734,9 @@ describe("Audit", () => {
                 vi.spyOn(store, "refreshAudit").mockImplementation(refreshAudit);
             },
         });
-        fireEvent.change(screen.getByLabelText("Search audit"), {
-            target: { value: "bash_run" },
-        });
+        fireEvent.change(screen.getByLabelText("Search audit"), { target: { value: "bash_run" } });
         refreshAudit.mockClear();
-        fireEvent.click(screen.getByRole("button", { name: "Refresh all" }));
-
+        fireEvent.click(btn("Refresh all"));
         await waitFor(() => expect(refreshAudit).toHaveBeenCalledOnce());
         expect(screen.getByLabelText("Search audit")).toHaveValue("bash_run");
     });
@@ -889,24 +755,23 @@ describe("Audit", () => {
                 beta: [],
             },
         });
-
         expect(screen.queryByText(new RegExp(token))).not.toBeInTheDocument();
-        fireEvent.click(screen.getByText("bash_run", { selector: "strong" }));
+        fireEvent.click(strong("bash_run"));
         expect(screen.getByText(new RegExp(token))).toBeInTheDocument();
     });
 
     it("loads a Context's own pages even when the instance preview contains only one matching call", async () => {
-        const retained = Array.from({ length: 23 }, (_, index) => ({
+        const retained = Array.from({ length: 23 }, (_, i) => ({
             ...alphaCall,
-            callId: `context-call-${index}`,
-            startedAt: new Date(Date.UTC(2026, 9, 26, 9, 0, index)).toISOString(),
+            callId: `context-call-${i}`,
+            startedAt: new Date(Date.UTC(2026, 9, 26, 9, 0, i)).toISOString(),
         }));
         const scopedReads = vi.fn(async () => undefined);
         const olderReads = vi.fn(async () => 3);
         const view = renderAudit({
             route: alphaContextRoute,
             toolCalls: { alpha: [alphaCall], beta: [betaCall] },
-            configureDomains: (domains) => {
+            configureDomains: (domains) =>
                 Object.assign(domains.toolCalls, {
                     loadContext: async (instance: string, ctxId: string) => {
                         await scopedReads(instance, ctxId);
@@ -935,8 +800,7 @@ describe("Audit", () => {
                         });
                         return 3;
                     },
-                });
-            },
+                }),
         });
         await waitFor(() => expect(scopedReads).toHaveBeenCalledWith("alpha", "ctx-alpha"));
         await waitFor(() =>
@@ -945,7 +809,7 @@ describe("Audit", () => {
             ).toBeInTheDocument(),
         );
         expect(view.domains.toolCalls.state.instances.alpha.calls).toHaveLength(1);
-        fireEvent.click(screen.getByRole("button", { name: "Load older Tool Calls" }));
+        fireEvent.click(btn("Load older Tool Calls"));
         await waitFor(() => expect(olderReads).toHaveBeenCalledWith("alpha", "ctx-alpha"));
         await waitFor(() =>
             expect(
@@ -968,24 +832,15 @@ describe("Audit", () => {
             },
             approvals: {
                 alpha: [
-                    {
+                    makeApproval({
                         approvalId: "approval-archived",
                         callId: oldCall.callId,
-                        createdAt: "2026-07-31T08:59:59Z",
-                        expiresAt: "2026-07-31T09:10:00Z",
                         ctxId: "ctx-alpha",
                         inputSummary: "{}",
-                        instance: asInstanceName("alpha"),
-                        reason: "needs review",
-                        riskLevel: "high",
-                        source: "mcp",
-                        status: "pending",
-                        toolName: "bash_run",
-                        workspace: "/projects/alpha",
-                    },
+                    }),
                 ],
             },
-            configureDomains: (domains) => {
+            configureDomains: (domains) =>
                 Object.assign(domains.toolCalls, {
                     loadContext: async (instance: string, ctxId: string) => {
                         domains.toolCalls.patch({
@@ -998,8 +853,7 @@ describe("Audit", () => {
                             },
                         });
                     },
-                });
-            },
+                }),
         });
         await waitFor(() =>
             expect(
@@ -1007,18 +861,15 @@ describe("Audit", () => {
             ).toBeInTheDocument(),
         );
         expect(screen.queryByRole("region", { name: "Pending approvals" })).not.toBeInTheDocument();
-        expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
+        expect(btn("Approve")).toBeInTheDocument();
     });
 
     it("does not show an old Context's page failure after navigating to another Context", async () => {
-        let rejectOld!: (error: Error) => void;
-        const oldRequest = new Promise<number>((_resolve, reject) => {
-            rejectOld = reject;
-        });
+        const oldRequest = deferred<number>();
         const view = renderAudit({
             route: alphaContextRoute,
             toolCalls: { alpha: [alphaCall], beta: [] },
-            configureDomains: (domains) => {
+            configureDomains: (domains) =>
                 Object.assign(domains.toolCalls, {
                     loadContext: async (instance: string, ctxId: string) => {
                         domains.toolCalls.patch({
@@ -1032,55 +883,30 @@ describe("Audit", () => {
                             },
                         });
                     },
-                    loadOlderContext: async () => await oldRequest,
-                });
-            },
+                    loadOlderContext: () => oldRequest.promise,
+                }),
         });
-        await waitFor(() =>
-            expect(screen.getByRole("button", { name: "Load older Tool Calls" })).toBeEnabled(),
-        );
-        fireEvent.click(screen.getByRole("button", { name: "Load older Tool Calls" }));
-
-        view.rerender(
-            withWebDomains(
-                view.domains,
-                <Audit
-                    navigate={view.navigate}
-                    route={{
-                        page: "audit",
-                        view: "timeline",
-                        scope: {
-                            kind: "context",
-                            instance: "alpha",
-                            ctxId: "ctx-beta",
-                        },
-                    }}
-                    store={view.store}
-                />,
-            ),
-        );
+        await waitFor(() => expect(btn("Load older Tool Calls")).toBeEnabled());
+        fireEvent.click(btn("Load older Tool Calls"));
+        view.go(contextRoute("alpha", "ctx-beta"));
         await waitFor(() => expect(view.domains.toolCalls.state.context?.ctxId).toBe("ctx-beta"));
-        await waitFor(() =>
-            expect(screen.getByRole("button", { name: "Load older Tool Calls" })).toBeEnabled(),
-        );
-        await act(async () => {
-            rejectOld(new Error("failure from previous Context"));
-        });
+        await waitFor(() => expect(btn("Load older Tool Calls")).toBeEnabled());
+        await act(async () => oldRequest.reject(new Error("failure from previous Context")));
         expect(screen.queryByText(/failure from previous Context/u)).not.toBeInTheDocument();
-        expect(screen.getByRole("button", { name: "Load older Tool Calls" })).toBeEnabled();
+        expect(btn("Load older Tool Calls")).toBeEnabled();
     });
 
     it("loads older Tool Calls from the source and pages through newly loaded history", async () => {
-        const newest = Array.from({ length: 20 }, (_, index) => ({
+        const newest = Array.from({ length: 20 }, (_, i) => ({
             ...alphaCall,
-            callId: `latest-${index}`,
-            startedAt: new Date(Date.UTC(2026, 7, 31, 9, 0, index)).toISOString(),
+            callId: `latest-${i}`,
+            startedAt: new Date(Date.UTC(2026, 7, 31, 9, 0, i)).toISOString(),
         }));
-        const older = Array.from({ length: 20 }, (_, index) => ({
+        const older = Array.from({ length: 20 }, (_, i) => ({
             ...alphaCall,
-            callId: `older-${index}`,
+            callId: `older-${i}`,
             toolName: "archived_tool",
-            startedAt: new Date(Date.UTC(2026, 6, 31, 9, 0, index)).toISOString(),
+            startedAt: new Date(Date.UTC(2026, 6, 31, 9, 0, i)).toISOString(),
         }));
         const loadOlder = vi.fn(async () => 20);
         const view = renderAudit({
@@ -1113,10 +939,10 @@ describe("Audit", () => {
                 });
             },
         });
-        fireEvent.click(screen.getByRole("button", { name: "Load older Tool Calls" }));
+        fireEvent.click(btn("Load older Tool Calls"));
         await waitFor(() => expect(loadOlder).toHaveBeenCalledOnce());
         await waitFor(() => expect(screen.getByText("Page 1 of 2")).toBeInTheDocument());
-        fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+        fireEvent.click(btn("Next page"));
         expect(view.container.querySelector(".activity-feed")?.textContent).toContain(
             "archived_tool",
         );
@@ -1126,47 +952,24 @@ describe("Audit", () => {
     });
 
     it("paginates matching calls", () => {
-        const view = renderAudit({
-            toolCalls: {
-                alpha: Array.from({ length: 150 }, (_, index) => ({
-                    ...alphaCall,
-                    callId: `call-${index}`,
-                    startedAt: `2026-07-31T09:${String(index % 60).padStart(2, "0")}:00Z`,
-                })),
-                beta: [],
-            },
-        });
-
-        expect(view.container.querySelectorAll(".activity-feed > li")).toHaveLength(20);
-        const pagination = screen.getByRole("navigation", {
-            name: "Tool calls pagination",
-        });
+        const view = renderAudit({ toolCalls: { alpha: manyCalls(alphaCall), beta: [] } });
+        expect(feedItems(view.container)).toHaveLength(20);
+        const pagination = screen.getByRole("navigation", { name: "Tool calls pagination" });
         expect(pagination).toHaveTextContent("Page 1 of 8");
         fireEvent.click(within(pagination).getByRole("button", { name: "Next page" }));
-        expect(view.container.querySelectorAll(".activity-feed > li")).toHaveLength(20);
+        expect(feedItems(view.container)).toHaveLength(20);
         expect(pagination).toHaveTextContent("Page 2 of 8");
     });
 
     it("keeps one Context addressable on every attached instance", () => {
-        const contexts = baseContexts().map((context) =>
-            context.ctxId === "ctx-alpha"
-                ? {
-                      ...context,
-                      environments: [
-                          {
-                              instance: "alpha",
-                              workspace: "/workspace/alpha",
-                          },
-                          {
-                              instance: "beta",
-                              workspace: "/workspace/remote",
-                          },
-                      ],
-                  }
-                : context,
-        );
-        renderAudit({ contexts });
-
+        renderAudit({
+            contexts: patchContext("ctx-alpha", {
+                environments: [
+                    { instance: "alpha", workspace: "/workspace/alpha" },
+                    { instance: "beta", workspace: "/workspace/remote" },
+                ],
+            }),
+        });
         const scope = screen.getByLabelText("Scope");
         expect(
             within(scope).getByRole("option", { name: /ctx-alpha · alpha/u }),
@@ -1177,39 +980,16 @@ describe("Audit", () => {
     });
 
     it("uses the selected instance environment for Context controls", () => {
-        const contexts = baseContexts().map((context) =>
-            context.ctxId === "ctx-alpha"
-                ? {
-                      ...context,
-                      environments: [
-                          {
-                              instance: "alpha",
-                              workspace: "/workspace/alpha",
-                          },
-                          {
-                              instance: "beta",
-                              workspace: "/workspace/beta",
-                          },
-                      ],
-                  }
-                : context,
-        );
         renderAudit({
-            contexts,
-            route: {
-                page: "audit",
-                view: "timeline",
-                scope: {
-                    kind: "context",
-                    instance: "beta",
-                    ctxId: "ctx-alpha",
-                },
-            },
+            contexts: patchContext("ctx-alpha", {
+                environments: [
+                    { instance: "alpha", workspace: "/workspace/alpha" },
+                    { instance: "beta", workspace: "/workspace/beta" },
+                ],
+            }),
+            route: contextRoute("beta", "ctx-alpha"),
         });
-
-        const controls = screen.getByRole("region", {
-            name: "Context controls",
-        });
+        const controls = screen.getByRole("region", { name: "Context controls" });
         expect(controls).toHaveTextContent("/workspace/beta");
         expect(controls).not.toHaveTextContent("/workspace/alpha");
     });
@@ -1217,29 +997,20 @@ describe("Audit", () => {
 
 const calls: ToolCallRecord[] = [
     {
+        ...betaCall,
         callId: "call-old",
         completedAt: "2026-07-31T08:30:01Z",
         ctxId: "ctx-alpha",
-        inputSummary: '{"path":"README.md"}',
         instance: asInstanceName("alpha"),
-        source: "mcp",
         startedAt: "2026-07-31T08:30:00Z",
-        status: "completed",
-        toolName: "file_read",
         workspace: "/projects/docs",
     },
     {
+        ...alphaCall,
         callId: "call-failed",
         completedAt: "2026-07-31T09:30:01Z",
-        ctxId: "ctx-alpha",
         error: "command failed",
-        inputSummary: '{"command":"false"}',
-        instance: asInstanceName("alpha"),
-        source: "mcp",
         startedAt: "2026-07-31T09:30:00Z",
-        status: "failed",
-        toolName: "bash_run",
-        workspace: "/projects/alpha",
     },
     {
         callId: "call-queued",
@@ -1252,6 +1023,13 @@ const calls: ToolCallRecord[] = [
         workspace: "/projects/beta",
     },
 ];
+
+const manyCalls = (base: ToolCallRecord = calls[0]!) =>
+    Array.from({ length: 150 }, (_, i) => ({
+        ...base,
+        callId: `call-${i}`,
+        startedAt: `2026-07-31T09:${String(i % 60).padStart(2, "0")}:00Z`,
+    }));
 
 describe("tool call audit query", () => {
     it("applies text, workspace, result, tool, and time filters together", () => {
@@ -1272,27 +1050,19 @@ describe("tool call audit query", () => {
     });
 
     it("filters tool calls directly by Context ID", () => {
-        expect(
-            filterToolCalls(calls, {
-                ...emptyToolCallFilters,
-                ctxId: "ctx-alpha",
-            }),
-        ).toEqual([calls[1], calls[0]]);
-        expect(
-            filterToolCalls(calls, {
-                ...emptyToolCallFilters,
-                ctxId: "ctx-missing",
-            }),
-        ).toEqual([]);
+        expect(filterToolCalls(calls, { ...emptyToolCallFilters, ctxId: "ctx-alpha" })).toEqual([
+            calls[1],
+            calls[0],
+        ]);
+        expect(filterToolCalls(calls, { ...emptyToolCallFilters, ctxId: "ctx-missing" })).toEqual(
+            [],
+        );
     });
 
     it("formats complete structured input and restores output from linked logs", () => {
-        expect(
-            formatToolValue({
-                command: "printf ok",
-                options: { timeoutMs: 1000 },
-            }),
-        ).toBe("\n  command: printf ok\n  options:\n    timeoutMs: 1000");
+        expect(formatToolValue({ command: "printf ok", options: { timeoutMs: 1000 } })).toBe(
+            "\n  command: printf ok\n  options:\n    timeoutMs: 1000",
+        );
         expect(
             resolveToolCallOutput(calls[0]!, [
                 {
@@ -1323,25 +1093,18 @@ describe("bounded Tool Call presentation", () => {
             output: { stdout: "unique-output-token" },
         };
         expect(
-            filterToolCalls([call], {
-                ...emptyToolCallFilters,
-                query: "unique-input-token",
-            }),
+            filterToolCalls([call], { ...emptyToolCallFilters, query: "unique-input-token" }),
         ).toEqual([call]);
         expect(
-            filterToolCalls([call], {
-                ...emptyToolCallFilters,
-                query: "unique-output-token",
-            }),
+            filterToolCalls([call], { ...emptyToolCallFilters, query: "unique-output-token" }),
         ).toEqual([call]);
     });
 
     it("bounds deeply nested and oversized values", () => {
         let nested: unknown = "leaf";
-        for (let index = 0; index < 15_000; index += 1) nested = { nested };
+        for (let i = 0; i < 15_000; i += 1) nested = { nested };
         const deep = formatToolValue(nested as never);
         const large = formatToolValue("x".repeat(2_000_000));
-
         expect(deep).toContain("truncated");
         expect(large.length).toBeLessThanOrEqual(210_000);
         expect(large).toContain("truncated");
@@ -1356,34 +1119,19 @@ it("uses a global traversal budget for wide nested values", () => {
             return Reflect.get(target, property, receiver);
         },
     });
-    const root = new Array(1_000).fill(inner);
-
-    const formatted = formatToolValue(root as never);
-
+    const formatted = formatToolValue(new Array(1_000).fill(inner) as never);
     expect(formatted).toContain("truncated");
     expect(reads).toBeLessThan(2_000);
 });
 
 it("reports the full match count separately from the display limit", () => {
-    const many = Array.from({ length: 150 }, (_, index) => ({
-        ...calls[0]!,
-        callId: `call-${index}`,
-        startedAt: `2026-07-31T09:${String(index % 60).padStart(2, "0")}:00Z`,
-    }));
-    const { items, total } = selectToolCalls(many, emptyToolCallFilters);
-
+    const { items, total } = selectToolCalls(manyCalls(), emptyToolCallFilters);
     expect(items).toHaveLength(100);
     expect(total).toBe(150);
 });
 
 it("returns the requested page of matching calls", () => {
-    const many = Array.from({ length: 150 }, (_, index) => ({
-        ...calls[0]!,
-        callId: `call-${index}`,
-        startedAt: `2026-07-31T09:${String(index % 60).padStart(2, "0")}:00Z`,
-    }));
-    const { items, total } = selectToolCalls(many, emptyToolCallFilters, Date.now(), 100);
-
+    const { items, total } = selectToolCalls(manyCalls(), emptyToolCallFilters, Date.now(), 100);
     expect(items).toHaveLength(50);
     expect(total).toBe(150);
 });

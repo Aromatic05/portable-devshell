@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deferred, round6Tui } from "../support/Round6Harness.ts";
+import { deferred, round6Tui } from "../support/TuiTestHarness.ts";
 
 test("round6 TUI: Instance start remains bound to the dispatched instance after focus switches", async () => {
     const entered = deferred<void>();

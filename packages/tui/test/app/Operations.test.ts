@@ -11,7 +11,7 @@ import { TuiAppStore, TuiRuntimeOperations } from "../../src/testing.ts";
 import { type TuiDomainSession } from "../../src/app/control/Client.ts";
 import { type TuiRuntimeOperationClients } from "../../src/app/Operations.ts";
 import { toTuiInstanceEditorRecord } from "../../src/state/editor/Config.ts";
-import { round6Tui } from "../support/Round6Harness.ts";
+import { round6Tui } from "../support/TuiTestHarness.ts";
 import { selectMainScreenModel } from "../../src/view/projection/View.ts";
 
 {

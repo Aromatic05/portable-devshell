@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement, type ReactElement } from "react";
-import { PassThrough } from "node:stream";
-import type { WriteStream } from "node:tty";
-import { stripVTControlCharacters } from "node:util";
-import { render } from "ink";
 import { TuiKeyDispatcher } from "../../src/interaction/Input.ts";
 import { buildTuiHitRegions } from "../../src/view/projection/HitRegion.ts";
 import { TuiScreenRouter } from "../../src/view/shell/Router.tsx";
@@ -13,26 +9,9 @@ import { TuiComponentSharedTerminals } from "../../src/terminal/SharedView.tsx";
 import { TuiSharedTerminalList } from "../../src/terminal/SharedList.ts";
 import { renderExpandableBoxLines } from "../../src/layout/Box.ts";
 import { currentTuiRoute, reconcileTuiRouteResources } from "../../src/state/route/State.ts";
-import { round6Tui } from "../support/Round6Harness.ts";
+import { renderInk, round6Tui } from "../support/TuiTestHarness.ts";
 
-async function ink(element: ReactElement, columns = 80) {
-    const output = new PassThrough();
-    Object.assign(output, { columns });
-    let text = "";
-    output.on("data", (chunk) => {
-        text += chunk.toString();
-    });
-    const view = render(element, {
-        stdout: output as unknown as WriteStream,
-        debug: true,
-        patchConsole: false,
-        exitOnCtrlC: false,
-    });
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    view.cleanup();
-    output.destroy();
-    return stripVTControlCharacters(text);
-}
+const ink = (element: ReactElement, columns = 80) => renderInk(element, columns);
 async function press(h: ReturnType<typeof round6Tui>, input: string, key = {}) {
     await h.dispatcher.dispatchMany(
         new TuiKeyDispatcher().dispatch(h.store.getState().interaction.focusScope, { input, key }),

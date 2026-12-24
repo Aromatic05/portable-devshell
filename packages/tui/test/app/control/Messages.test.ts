@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
-import { type ReadStream, type WriteStream } from "node:tty";
 import test from "node:test";
+import { createTestTerminal, emptySubscription, waitUntil } from "../../support/TuiTestHarness.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 import { createTestIpcPath } from "../../../../../test/TestPlatformSupport.ts";
 import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
@@ -12,7 +11,6 @@ import {
     CONTROL_PROTOCOL_VERSION,
     type ControlHostDefinition,
     type JsonValue,
-    type MessageStream,
     type ToolCallRecord,
 } from "@portable-devshell/shared";
 import { CommentService } from "../../../../../extensions/comment/src/comment/CommentService.ts";
@@ -456,7 +454,7 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
         routeCalls: { contextQueue: number };
         runtime: TuiRuntime;
         start(): Promise<void>;
-        terminal: ReturnType<typeof createTerminal>;
+        terminal: ReturnType<typeof createTestTerminal>;
     }
 
     async function createHarness(toolCalls: readonly ToolCallRecord[] = []): Promise<Harness> {
@@ -514,7 +512,7 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
         });
         await server.start();
         const domains = createTuiDomainSession({ socketPath });
-        const terminal = createTerminal();
+        const terminal = createTestTerminal();
         const runtime = new TuiRuntime(
             { stdin: terminal.stdin, stdout: terminal.stdout },
             { domains, inkDebug: true },
@@ -613,12 +611,6 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                 listenPort: 0,
                 publicBaseUrl: "http://127.0.0.1",
             },
-        };
-        const emptySubscription = async (stream: MessageStream) => {
-            await stream.send({
-                name: "seed",
-                payload: { events: [] },
-            });
         };
         return [
             {
@@ -852,62 +844,5 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                 ...candidate.expandedLines.map((line) => line.text),
             ])
             .join("\n");
-    }
-
-    function createTerminal(): {
-        output: string;
-        rawModes: boolean[];
-        stdin: ReadStream;
-        stdout: WriteStream;
-        write(value: string): void;
-    } {
-        class Input extends PassThrough {
-            readonly isTTY = true;
-            readonly rawModes: boolean[] = [];
-            ref(): this {
-                return this;
-            }
-            setRawMode(enabled: boolean): this {
-                this.rawModes.push(enabled);
-                return this;
-            }
-            unref(): this {
-                return this;
-            }
-        }
-        class Output extends PassThrough {
-            readonly columns = 120;
-            readonly isTTY = true;
-            readonly rows = 40;
-        }
-        const input = new Input();
-        const output = new Output();
-        let captured = "";
-        output.on("data", (chunk) => {
-            captured += chunk.toString();
-        });
-        return {
-            get output() {
-                return captured;
-            },
-            rawModes: input.rawModes,
-            stdin: input as unknown as ReadStream,
-            stdout: output as unknown as WriteStream,
-            write(value: string) {
-                input.write(value);
-            },
-        };
-    }
-
-    async function waitUntil(
-        predicate: () => boolean | Promise<boolean>,
-        timeoutMs = 10_000,
-    ): Promise<void> {
-        const deadline = Date.now() + timeoutMs;
-        while (Date.now() < deadline) {
-            if (await predicate()) return;
-            await new Promise<void>((resolve) => setImmediate(resolve));
-        }
-        throw new Error("Timed out waiting for TUI state.");
     }
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { round6Tui, deferred } from "../support/Round6Harness.ts";
+import { round6Tui, deferred } from "../support/TuiTestHarness.ts";
 import { TuiKeyDispatcher } from "../../src/interaction/Input.ts";
 import { readContextMessageDraft } from "../../src/state/editor/MessageDraft.ts";
 

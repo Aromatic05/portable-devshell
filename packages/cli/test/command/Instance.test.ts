@@ -29,6 +29,12 @@ import {
     workerPathEnvironmentName,
 } from "../../../../test/TestPlatformSupport.js";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.js";
+import {
+    createBuffer,
+    isJsonRecord as isRecord,
+    readySnapshot as makeReadySnapshot,
+    stoppedSnapshot,
+} from "../support/CliTestSupport.js";
 
 const workerBinaryPath = resolveTestWorkerBinary();
 
@@ -669,49 +675,7 @@ function createInstanceHarness(): { attach: (socket: Socket) => void } {
     };
 }
 
-function isRecord(value: JsonValue | undefined): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function stoppedSnapshot() {
-    return {
-        connectionState: "disconnected",
-        daemonState: "stopped",
-        lastSeq: 1,
-        name: "demo-local",
-        ready: false,
-        status: "stopped",
-    };
-}
-
-function readySnapshot() {
-    return {
-        connectionState: "connected",
-        daemonState: "running",
-        lastSeq: 2,
-        name: "demo-local",
-        ready: true,
-        status: "ready",
-    };
-}
-
-function createBuffer(): {
-    flush: () => string;
-    write: (chunk: string) => void;
-} {
-    const chunks: string[] = [];
-
-    return {
-        flush() {
-            const value = chunks.join("");
-            chunks.length = 0;
-            return value;
-        },
-        write(chunk: string) {
-            chunks.push(chunk);
-        },
-    };
-}
+const readySnapshot = () => makeReadySnapshot("demo-local", 2);
 
 function createRealConfig(): string {
     return [

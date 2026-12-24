@@ -3,7 +3,7 @@ import test from "node:test";
 import { TuiRouteDataLoader, TuiRouteLifecycleController } from "../../../src/app/control/Route.ts";
 import { TuiDomainHarness } from "../../support/DomainHarness.ts";
 import { TuiAppStore } from "../../../src/state/store/App.ts";
-import { deferred } from "../../support/Round6Harness.ts";
+import { deferred } from "../../support/TuiTestHarness.ts";
 
 for (const page of ["messages", "audit"] as const) {
     test(`C05 ${page}: late A1 cleanup cannot release the newly entered A2 Context`, async () => {

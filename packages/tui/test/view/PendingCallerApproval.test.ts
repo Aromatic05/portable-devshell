@@ -9,7 +9,7 @@ import test from "node:test";
 import { round4Target, barrier } from "../../../core/test/unit/tool/Round4Harness.ts";
 import { registerApprovalToolCallReview } from "../../../core/src/approval/execution/ToolCallReview.ts";
 import { TuiKeyDispatcher } from "../../src/interaction/Input.ts";
-import { round6Tui } from "../support/Round6Harness.ts";
+import { round6Tui } from "../support/TuiTestHarness.ts";
 
 for (const decision of ["approve", "deny"] as const) {
     test(`caller Review full input is readable before ${decision} without ToolCall Audit`, async (t) => {

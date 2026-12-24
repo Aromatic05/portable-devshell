@@ -1,15 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-    buildFocusGraphForState,
-    selectMainScreenModel,
-    topTuiOverlay,
-    TuiAppStore,
-    TuiCommandDispatcher,
-    TuiFocusManager,
-} from "../../src/testing.ts";
+import { selectMainScreenModel, topTuiOverlay, TuiAppStore } from "../../src/testing.ts";
 import { TuiTestDomains } from "../support/DomainHarness.js";
+import { createTuiDispatcher, createTuiFocusManager } from "../support/TuiTestHarness.ts";
 
 test("TUI extensions page shows installed and official catalog items and routes lifecycle actions", async () => {
     const domains = new TuiTestDomains();
@@ -53,41 +47,12 @@ test("TUI extensions page shows installed and official catalog items and routes 
     const webBox = model.boxes.find((box) => box.id === "ext-manage:web")!;
     assert.match(webBox.collapsedLines[0]!.text, /optional.*ready \(lazy\)/u);
 
-    const focusManager = new TuiFocusManager(store, {
-        boxIdForLine: (lineId) =>
-            selectMainScreenModel(store.getState(), domains.reader).boxes.find((box) =>
-                box.expandedLines.some((line) => line.id === lineId),
-            )?.id,
-        currentPage: () => store.getState().ui.selectedPage,
-        expandedKeyFor: (boxId) =>
-            selectMainScreenModel(store.getState(), domains.reader).boxes.find(
-                (box) => box.id === boxId,
-            )?.expandedKey,
-        graphFor: (page, mode) =>
-            buildFocusGraphForState(
-                {
-                    ...store.getState(),
-                    interaction: {
-                        ...store.getState().interaction,
-                        focusScope: mode,
-                    },
-                    ui: {
-                        ...store.getState().ui,
-                        selectedPage: page,
-                    },
-                },
-                domains.reader,
-            ),
-        mode: () => store.getState().interaction.focusScope,
-    });
+    const focusManager = createTuiFocusManager(store, domains);
 
     const actions: Array<{ action: string; extensionId: string }> = [];
-    const dispatcher = new TuiCommandDispatcher({
-        focusManager,
+    const dispatcher = createTuiDispatcher(store, domains, focusManager, {
         mainBoxInnerColumns: () => 80,
         mainContentColumns: () => 84,
-        mainViewportRows: () => 24,
-        onApprovalDecision: async () => undefined,
         onExtensionManage: async (action, extensionId) => {
             actions.push({ action, extensionId });
             if (action === "install" && extensionId === "web") {
@@ -95,15 +60,7 @@ test("TUI extensions page shows installed and official catalog items and routes 
             }
             return undefined;
         },
-        onInstanceAction: async () => undefined,
-        onOpenTerminal: async () => undefined,
-        onPageReload: async () => undefined,
-        onQuit: async () => undefined,
-        onRedraw: () => undefined,
         onTerminalKill: async () => undefined,
-        onToolCall: async () => true,
-        projection: domains.projection,
-        store,
     });
 
     // Enable disabled extension directly.

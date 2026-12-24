@@ -14,6 +14,7 @@ import {
 } from "../../../../test/TestPlatformSupport.js";
 import { CliMain } from "../../src/app/Main.js";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.js";
+import { createBuffer } from "../support/CliTestSupport.js";
 
 test("module CLI clients perform control rpc over unix socket", async (t) => {
     const runtimeRoot = await createTestTempDirectory("cli-control");
@@ -183,21 +184,3 @@ test("CliMain reports control not running without auto-starting it", async () =>
         await rm(runtimeRoot, { force: true, recursive: true });
     }
 });
-
-function createBuffer(): {
-    flush: () => string;
-    write: (chunk: string) => void;
-} {
-    const chunks: string[] = [];
-
-    return {
-        flush() {
-            const value = chunks.join("");
-            chunks.length = 0;
-            return value;
-        },
-        write(chunk: string) {
-            chunks.push(chunk);
-        },
-    };
-}
