@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ConfigBatchUpdateRequest } from "@portable-devshell/shared";
-import { round6Tui } from "../support/Round6Harness.ts";
+import { round6Tui } from "../support/TuiTestHarness.ts";
 import { TuiKeyDispatcher } from "../../src/interaction/Input.ts";
 import {
     createDefaultControlConfig,

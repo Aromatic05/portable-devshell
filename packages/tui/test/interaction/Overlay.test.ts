@@ -4,7 +4,7 @@ import { TuiKeyDispatcher, type TuiKeyPress } from "../../src/interaction/Input.
 import { TuiCommandDispatcherOverlay } from "../../src/interaction/command/Overlay.ts";
 import { TuiCommandDispatcherFocus } from "../../src/interaction/command/navigation/Focus.ts";
 import type { TuiUiIntent } from "../../src/state/Interaction.ts";
-import { deferred, round4Tui } from "../support/Round4Harness.ts";
+import { deferred, round4Tui } from "../support/TuiTestHarness.ts";
 
 type Harness = ReturnType<typeof round4Tui>;
 

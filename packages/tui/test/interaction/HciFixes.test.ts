@@ -2,15 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-    buildFocusGraphForState,
     selectMainScreenModel,
     topTuiOverlay,
     TuiAppStore,
-    TuiCommandDispatcher,
-    TuiFocusManager,
+    type TuiCommandDispatcher,
 } from "../../src/testing.ts";
 import { TuiRuntimeControlOperations } from "../../src/app/operation/Control.ts";
 import { TuiTestDomains } from "../support/DomainHarness.js";
+import { createTuiDispatcher, createTuiFocusManager } from "../support/TuiTestHarness.ts";
 
 const findBox = (store: TuiAppStore, domains: TuiTestDomains, id?: string) => {
     const boxes = selectMainScreenModel(store.getState(), domains.reader).boxes;
@@ -37,38 +36,7 @@ function createDispatcher(
     store: TuiAppStore,
     overrides: Partial<ConstructorParameters<typeof TuiCommandDispatcher>[0]> = {},
 ) {
-    const boxes = () => selectMainScreenModel(store.getState(), domains.reader).boxes;
-    const focusManager = new TuiFocusManager(store, {
-        boxIdForLine: (lineId) =>
-            boxes().find((b) => b.expandedLines.some((l) => l.id === lineId))?.id,
-        currentPage: () => store.getState().ui.selectedPage,
-        expandedKeyFor: (boxId) => boxes().find((b) => b.id === boxId)?.expandedKey,
-        graphFor: (page, mode) =>
-            buildFocusGraphForState(
-                {
-                    ...store.getState(),
-                    interaction: { ...store.getState().interaction, focusScope: mode },
-                    ui: { ...store.getState().ui, selectedPage: page },
-                },
-                domains.reader,
-            ),
-        mode: () => store.getState().interaction.focusScope,
-    });
-    const noop = async () => undefined;
-    return new TuiCommandDispatcher({
-        focusManager,
-        mainViewportRows: () => 24,
-        onApprovalDecision: noop,
-        onInstanceAction: noop,
-        onOpenTerminal: noop,
-        onPageReload: noop,
-        onQuit: noop,
-        onRedraw: () => undefined,
-        onToolCall: async () => true,
-        projection: domains.projection,
-        store,
-        ...overrides,
-    });
+    return createTuiDispatcher(store, domains, createTuiFocusManager(store, domains), overrides);
 }
 
 test("[Instance] Auth fields use instance. prefix and route edits to config:<instance> without mutating [Global] MCP", async () => {

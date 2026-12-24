@@ -3,10 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { Audit } from "../../src/view/page/activity/audit/Page.js";
-import { WebStore } from "../../src/state/Store.js";
-import { withWebDomains } from "../support/DomainHarness.js";
-import { deferred, setupAudit } from "../support/BetaMatrixHarness.js";
+import {
+    auditElement,
+    deferred,
+    renderAuditRoute,
+    setupAudit,
+} from "../support/BetaMatrixHarness.js";
 import {
     round4Calls,
     round4Domains,
@@ -18,6 +20,17 @@ const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
     for (const dispose of cleanup.splice(0).reverse()) await dispose();
 });
+
+async function openPeer(prefix: string) {
+    const directory = await mkdtemp(join(tmpdir(), prefix));
+    cleanup.push(() => rm(directory, { recursive: true, force: true }));
+    const database = join(directory, "activity.sqlite");
+    const peer = await startRound4Peer(database);
+    cleanup.push(() => peer.close());
+    const domains = round4Domains(peer);
+    cleanup.push(() => domains.close());
+    return { database, domains, peer };
+}
 
 it("round4: SQLite-backed audit survives peer restart and paginates the same durable call identities", async () => {
     const directory = await mkdtemp(join(tmpdir(), "round4-web-"));
@@ -31,17 +44,7 @@ it("round4: SQLite-backed audit survives peer restart and paginates the same dur
     const domains = round4Domains(peer);
     cleanup.push(() => domains.close());
     await domains.toolCalls.load("alpha");
-    const store = new WebStore(domains.harness.domains);
-    render(
-        withWebDomains(
-            domains.harness,
-            <Audit
-                store={store}
-                navigate={() => undefined}
-                route={{ page: "audit", view: "timeline", scope: { kind: "all" } }}
-            />,
-        ),
-    );
+    renderAuditRoute(domains.harness);
     expect(screen.getByText("Showing 1-20 of 45 loaded matching tool calls.")).toBeInTheDocument();
     expect(screen.getByText("operation_044")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Next page" }));
@@ -55,28 +58,18 @@ it("round4: SQLite-backed audit survives peer restart and paginates the same dur
 });
 
 it("round4: real stream reloads authoritative audit output without losing the pending operation status", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "round4-stream-"));
-    cleanup.push(() => rm(directory, { recursive: true, force: true }));
-    const peer = await startRound4Peer(join(directory, "activity.sqlite"));
-    cleanup.push(() => peer.close());
-    const domains = round4Domains(peer);
-    cleanup.push(() => domains.close());
+    const { domains, peer } = await openPeer("round4-stream-");
     const calls = round4Calls(1);
     calls[0] = { ...calls[0]!, status: "running", output: undefined };
     await peer.put("alpha", "calls", calls);
     await domains.toolCalls.load("alpha");
     await waitFor(async () => expect((await peer.subscribers())["alpha:tool"]).toBe(1));
-    const store = new WebStore(domains.harness.domains);
-    render(
-        withWebDomains(
-            domains.harness,
-            <Audit
-                store={store}
-                navigate={() => undefined}
-                route={{ page: "audit", view: "call", instance: "alpha", callId: "call-000" }}
-            />,
-        ),
-    );
+    renderAuditRoute(domains.harness, {
+        page: "audit",
+        view: "call",
+        instance: "alpha",
+        callId: "call-000",
+    });
     expect(
         within(screen.getByText("operation_000").closest("summary")!).getByText("running"),
     ).toBeInTheDocument();
@@ -94,21 +87,13 @@ it("round4: real stream reloads authoritative audit output without losing the pe
         );
     });
     expect(await screen.findByText(/durable-final-output/u)).toBeInTheDocument();
-    expect(
-        within(screen.getByText("operation_000").closest("summary")!).getByText("completed"),
-    ).toBeInTheDocument();
-    expect(
-        within(screen.getByText("operation_000").closest("summary")!).queryByText("running"),
-    ).not.toBeInTheDocument();
+    const summary = screen.getByText("operation_000").closest("summary")!;
+    expect(within(summary).getByText("completed")).toBeInTheDocument();
+    expect(within(summary).queryByText("running")).not.toBeInTheDocument();
 });
 
 it("round4: Goal stream refreshes authoritative revisions over framed transport", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "round4-goal-"));
-    cleanup.push(() => rm(directory, { recursive: true, force: true }));
-    const peer = await startRound4Peer(join(directory, "activity.sqlite"));
-    cleanup.push(() => peer.close());
-    const domains = round4Domains(peer);
-    cleanup.push(() => domains.close());
+    const { domains, peer } = await openPeer("round4-goal-");
     await peer.put("alpha", "goals", { goals: [round4Goal(7)], lastSeq: 0 });
     await domains.goals.load("alpha");
     expect(domains.goals.state.instances.alpha?.goals[0]?.objective).toBe(
@@ -179,13 +164,10 @@ it("round4: detached approval completion cannot disable or clear a replacement i
     const decide = vi.spyOn(domains.approval("alpha"), "decide").mockReturnValue(pending.promise);
     const betaDecision = vi.spyOn(domains.approval("beta"), "decide");
     const view = (instance: string) =>
-        withWebDomains(
+        auditElement(
             domains,
-            <Audit
-                store={store}
-                navigate={() => undefined}
-                route={{ page: "audit", view: "timeline", scope: { kind: "instance", instance } }}
-            />,
+            { page: "audit", view: "timeline", scope: { kind: "instance", instance } },
+            store,
         );
     const mounted = render(view("alpha"));
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));

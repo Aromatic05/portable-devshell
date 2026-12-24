@@ -46,24 +46,42 @@ import {
 import { createTestIpcPath } from "../../../../../test/TestPlatformSupport.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
+import {
+    deferred,
+    emptyMessagePreferences,
+    emptySubscription,
+    makeContextRecord,
+    waitUntil,
+} from "../../support/TuiTestHarness.ts";
 
 {
-    test("TuiControlSession refreshes a visible overview after relevant instance events", async (t) => {
-        const runtimeDir = await createTestTempDirectory("tui-overview-refresh");
-        const socketPath = createTestIpcPath("tui-overview", runtimeDir);
-        const worker = new FakeWorker("alpha");
-        const server = createServer(socketPath, worker, () => 7);
+    async function startSessionFixture(
+        t: test.TestContext,
+        prefix: string,
+        options: {
+            workerSnapshot?: Partial<InstanceSnapshot>;
+            serverOptions?: Parameters<typeof createServer>[3];
+            startSession?: boolean;
+        } = {},
+    ) {
+        const runtimeDir = await createTestTempDirectory(prefix);
+        const socketPath = createTestIpcPath(prefix, runtimeDir);
+        const worker = new FakeWorker("alpha", options.workerSnapshot);
+        const server = createServer(socketPath, worker, () => 7, options.serverOptions);
         const domains = createTuiDomainSession({ socketPath });
         const session = new TuiControlSession({ domains });
-
         await server.start();
         t.after(async () => {
             await session.stop();
             await server.stop();
             await rm(runtimeDir, { force: true, recursive: true });
         });
+        if (options.startSession !== false) await session.start();
+        return { domains, runtimeDir, server, session, socketPath, worker };
+    }
 
-        await session.start();
+    test("TuiControlSession refreshes a visible overview after relevant instance events", async (t) => {
+        const { session, worker } = await startSessionFixture(t, "tui-overview-refresh");
         await waitFor(() => session.store.getState().connection.status === "connected");
         session.store.setSelectedPage("overview");
 
@@ -96,123 +114,57 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
     });
 
     test("TuiControlSession does not load details for a stopped instance during startup", async (t) => {
-        const runtimeDir = await createTestTempDirectory("tui-stopped-instance-startup");
-        const socketPath = createTestIpcPath("tui-stopped-instance", runtimeDir);
-        const worker = new FakeWorker("alpha", {
-            connectionState: "disconnected",
-            daemonState: "stopped",
-            ready: false,
-            status: "stopped",
+        const { session, worker } = await startSessionFixture(t, "tui-stopped-instance-startup", {
+            workerSnapshot: {
+                connectionState: "disconnected",
+                daemonState: "stopped",
+                ready: false,
+                status: "stopped",
+            },
         });
-        const server = createServer(socketPath, worker, () => 7);
-        const domains = createTuiDomainSession({ socketPath });
-        const session = new TuiControlSession({ domains });
-
-        await server.start();
-        t.after(async () => {
-            await session.stop();
-            await server.stop();
-            await rm(runtimeDir, { force: true, recursive: true });
-        });
-
-        await session.start();
-
         assert.equal(session.store.getState().connection.status, "connected");
         assert.deepEqual(worker.logReadQueries, []);
     });
 
     test("TuiControlSession loads exact Message report history", async (t) => {
-        const runtimeDir = await createTestTempDirectory("tui-report-history");
-        const socketPath = createTestIpcPath("tui-report-history", runtimeDir);
-        const worker = new FakeWorker("alpha");
-        const server = createServer(socketPath, worker, () => 7, {
-            messageHistoryEntries: () => [
-                {
-                    callId: "report-call",
-                    createdAt: new Date(20).toISOString(),
-                    ctxId: "ctx-alpha",
-                    id: "report-call",
-                    kind: "report",
-                    text: "report text that must stay exact",
-                },
-            ],
+        const report = {
+            callId: "report-call",
+            createdAt: new Date(20).toISOString(),
+            ctxId: "ctx-alpha",
+            id: "report-call",
+            kind: "report" as const,
+            text: "report text that must stay exact",
+        };
+        const { session } = await startSessionFixture(t, "tui-report-history", {
+            serverOptions: { messageHistoryEntries: () => [report] },
         });
-        const domains = createTuiDomainSession({ socketPath });
-        const session = new TuiControlSession({ domains });
-
-        await server.start();
-        t.after(async () => {
-            await session.stop();
-            await server.stop();
-            await rm(runtimeDir, { force: true, recursive: true });
-        });
-
-        await session.start();
         await refreshTuiAudit(session.domains, "alpha");
-
-        assert.deepEqual(session.domains.messages.state.instances.alpha?.entries, [
-            {
-                callId: "report-call",
-                createdAt: new Date(20).toISOString(),
-                ctxId: "ctx-alpha",
-                id: "report-call",
-                kind: "report",
-                text: "report text that must stay exact",
-            },
-        ]);
+        assert.deepEqual(session.domains.messages.state.instances.alpha?.entries, [report]);
     });
 
     test("TuiControlSession refreshAudit refreshes Context registry authority", async (t) => {
-        const runtimeDir = await createTestTempDirectory("tui-audit-context-refresh");
-        const socketPath = createTestIpcPath("tui-audit-context-refresh", runtimeDir);
-        const worker = new FakeWorker("alpha");
         let status: ContextRecord["status"] = "active";
-        const server = createServer(socketPath, worker, () => 7, {
-            contextRecords: () => [contextRecord(status)],
+        const { server, session } = await startSessionFixture(t, "tui-audit-context-refresh", {
+            serverOptions: { contextRecords: () => [contextRecord(status)] },
         });
-        const domains = createTuiDomainSession({ socketPath });
-        const session = new TuiControlSession({ domains });
-
-        await server.start();
-        t.after(async () => {
-            await session.stop();
-            await server.stop();
-            await rm(runtimeDir, { force: true, recursive: true });
-        });
-
-        await session.start();
         await waitFor(() => session.domains.context.state.contexts[0]?.status === "active");
         status = "disabled";
         const readsBefore = server.contextReads();
-
         await refreshTuiAudit(session.domains, "alpha");
-
         assert.equal(server.contextReads() > readsBefore, true);
         assert.equal(session.domains.context.state.contexts[0]?.status, "disabled");
     });
 
     test("TuiControlSession becomes connected before slow instance hydration completes", async (t) => {
-        const runtimeDir = await createTestTempDirectory("tui-fast-control-connect");
-        const socketPath = createTestIpcPath("tui-fast-control-connect", runtimeDir);
-        const worker = new FakeWorker("alpha");
         const hydrationGate = deferred<void>();
         const hydrationStarted = deferred<void>();
-        const server = createServer(socketPath, worker, () => 7, {
-            onGoalsRead: () => hydrationStarted.resolve(),
-            goalsReadGate: hydrationGate.promise,
+        t.after(() => hydrationGate.resolve());
+        const { session, worker } = await startSessionFixture(t, "tui-fast-control-connect", {
+            serverOptions: {
+                onGoalsRead: () => hydrationStarted.resolve(),
+                goalsReadGate: hydrationGate.promise,
+            },
         });
-        const domains = createTuiDomainSession({ socketPath });
-        const session = new TuiControlSession({ domains });
-
-        await server.start();
-        t.after(async () => {
-            hydrationGate.resolve();
-            await session.stop();
-            await server.stop();
-            await rm(runtimeDir, { force: true, recursive: true });
-        });
-
-        await session.start();
         const hydration = refreshTuiInstance(session.domains, "alpha");
         await hydrationStarted.promise;
         let hydrated = false;
@@ -235,90 +187,49 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
     });
 
     test("TuiControlSession refreshes worker home metadata after RPC reconnect", async (t) => {
-        const runtimeDir = await createTestTempDirectory("tui-worker-home-reconnect");
-        const socketPath = createTestIpcPath("tui-worker-home-reconnect", runtimeDir);
-        const worker = new FakeWorker("alpha", {
-            connectionState: "disconnected",
-            daemonState: "running",
-            ready: false,
-            status: "running",
+        const { session, worker } = await startSessionFixture(t, "tui-worker-home-reconnect", {
+            workerSnapshot: {
+                connectionState: "disconnected",
+                daemonState: "running",
+                ready: false,
+                status: "running",
+            },
         });
-        const server = createServer(socketPath, worker, () => 7);
-        const domains = createTuiDomainSession({ socketPath });
-        const session = new TuiControlSession({ domains });
-
-        await server.start();
-        t.after(async () => {
-            await session.stop();
-            await server.stop();
-            await rm(runtimeDir, { force: true, recursive: true });
-        });
-
-        await session.start();
-        assert.equal(
-            session.domains.instances.state.instances.find((instance) => instance.name === "alpha")
-                ?.homeDirectory,
-            undefined,
-        );
+        const homeDir = () =>
+            session.domains.instances.state.instances.find((i) => i.name === "alpha")
+                ?.homeDirectory;
+        assert.equal(homeDir(), undefined);
 
         worker.setHomeDirectory("/home/reconnected-alpha");
         worker.emit("worker.transportConnected");
         await session.domains.instances.refresh();
-
-        await waitFor(
-            () =>
-                session.domains.instances.state.instances.find(
-                    (instance) => instance.name === "alpha",
-                )?.homeDirectory === "/home/reconnected-alpha",
-        );
+        await waitFor(() => homeDir() === "/home/reconnected-alpha");
 
         worker.setHomeDirectory(undefined);
         worker.emit("instance.readyChanged", { ready: false });
         await session.domains.instances.refresh();
-        await waitFor(
-            () =>
-                session.domains.instances.state.instances.find(
-                    (instance) => instance.name === "alpha",
-                )?.homeDirectory === undefined,
-        );
+        await waitFor(() => homeDir() === undefined);
     });
 
     test("Comment delivery never stalls visible Audit refreshes for the bound call or later calls", async (t) => {
-        const runtimeDir = await createTestTempDirectory("tui-comment-audit-refresh");
-        const socketPath = createTestIpcPath("tui-comment-audit", runtimeDir);
-        const worker = new FakeWorker("alpha");
-        const server = createServer(socketPath, worker, () => 7);
-        const domains = createTuiDomainSession({ socketPath });
-        const session = new TuiControlSession({ domains });
-
-        await server.start();
-        t.after(async () => {
-            await session.stop();
-            await server.stop();
-            await rm(runtimeDir, { force: true, recursive: true });
-        });
-
-        await session.start();
+        const { session, worker } = await startSessionFixture(t, "tui-comment-audit-refresh");
         await waitFor(() => session.store.getState().connection.status === "connected");
         session.store.setSelectedInstance("alpha");
         session.store.setSelectedPage("audit");
         await refreshTuiAudit(session.domains, "alpha");
-        worker.addMessage({
-            createdAt: new Date(8).toISOString(),
-            ctxId: "ctx-alpha",
-            id: "message-1",
-            instance: "alpha",
-            status: "sent",
-            text: "first guidance",
-        });
-        worker.addMessage({
-            createdAt: new Date(8).toISOString(),
-            ctxId: "ctx-alpha",
-            id: "message-2",
-            instance: "alpha",
-            status: "sent",
-            text: "second guidance",
-        });
+        for (const [id, text] of [
+            ["message-1", "first guidance"],
+            ["message-2", "second guidance"],
+        ] as const) {
+            worker.addMessage({
+                createdAt: new Date(8).toISOString(),
+                ctxId: "ctx-alpha",
+                id,
+                instance: "alpha",
+                status: "sent",
+                text,
+            });
+        }
         await session.domains.messages.load(["alpha"]);
 
         const firstCompletedAt = new Date(10).toISOString();
@@ -411,21 +322,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
 
     test("TuiControlSession polls operational metrics through the Overview domain", async (t) => {
         t.mock.timers.enable({ apis: ["setInterval"] });
-        const runtimeDir = await createTestTempDirectory("tui-overview-poll");
-        const socketPath = createTestIpcPath("tui-overview-poll", runtimeDir);
-        const worker = new FakeWorker("alpha");
-        const server = createServer(socketPath, worker, () => 7);
-        const domains = createTuiDomainSession({ socketPath });
-        const session = new TuiControlSession({ domains });
-
-        await server.start();
-        t.after(async () => {
-            await session.stop();
-            await server.stop();
-            await rm(runtimeDir, { force: true, recursive: true });
-        });
-
-        await session.start();
+        const { session, worker } = await startSessionFixture(t, "tui-overview-poll");
         await waitFor(() => session.store.getState().connection.status === "connected");
         const readsBeforeTick = worker.toolCallReadCount;
         t.mock.timers.tick(5_000);
@@ -451,44 +348,15 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
 
     test("TuiControlSession does not poll OAuth approvals when OAuth is unavailable", async (t) => {
         t.mock.timers.enable({ apis: ["setInterval"] });
-        const runtimeDir = await createTestTempDirectory("tui-no-oauth-poll");
-        const socketPath = createTestIpcPath("tui-control", runtimeDir);
-        const worker = new FakeWorker("alpha");
-        const server = createServer(socketPath, worker, () => 7);
-        const domains = createTuiDomainSession({ socketPath });
-        const session = new TuiControlSession({ domains });
-
-        await server.start();
-        t.after(async () => {
-            await session.stop();
-            await server.stop();
-            await rm(runtimeDir, { force: true, recursive: true });
-        });
-
-        await session.start();
+        const { server, session } = await startSessionFixture(t, "tui-no-oauth-poll");
         await waitFor(() => session.store.getState().connection.status === "connected");
         const readsAfterInitialLoad = server.oauthApprovalReads();
-
         t.mock.timers.tick(1_000);
         assert.equal(server.oauthApprovalReads(), readsAfterInitialLoad);
     });
 
     test("TuiControlSession drops events that have no TUI presentation", async (t) => {
-        const runtimeDir = await createTestTempDirectory("tui-event-filter");
-        const socketPath = createTestIpcPath("tui-control", runtimeDir);
-        const worker = new FakeWorker("alpha");
-        const server = createServer(socketPath, worker, () => 7);
-        const domains = createTuiDomainSession({ socketPath });
-        const session = new TuiControlSession({ domains });
-
-        await server.start();
-        t.after(async () => {
-            await session.stop();
-            await server.stop();
-            await rm(runtimeDir, { force: true, recursive: true });
-        });
-
-        await session.start();
+        const { session, worker } = await startSessionFixture(t, "tui-event-filter");
         await waitFor(() => session.store.getState().connection.status === "connected");
         await refreshTuiAudit(session.domains, "alpha");
         await waitFor(() => worker.subscribeFromSeqs.length >= 1);
@@ -504,19 +372,9 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
     });
 
     test("TUI domain session sends explicit instance operations and preserves start relay output", async (t) => {
-        const runtimeDir = await createTestTempDirectory("tui-operations");
-        const socketPath = createTestIpcPath("tui-control", runtimeDir);
-        const worker = new FakeWorker("alpha");
-        const server = createServer(socketPath, worker, () => 7);
-        const domains = createTuiDomainSession({ socketPath });
-
-        t.after(async () => {
-            domains.close();
-            await server.stop();
-            await rm(runtimeDir, { force: true, recursive: true });
+        const { domains, worker } = await startSessionFixture(t, "tui-operations", {
+            startSession: false,
         });
-
-        await server.start();
         await domains.server.connect();
 
         const runtime = domains.runtime("alpha");
@@ -550,14 +408,9 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
     });
 
     test("TUI control restart reconnects after the socket runtime is replaced", async (t) => {
-        const runtimeDir = await createTestTempDirectory("tui-control-restart");
-        const socketPath = createTestIpcPath("tui-control-restart", runtimeDir);
-        const worker = new FakeWorker("alpha");
-        const server = createServer(socketPath, worker, () => 7, {
-            restartable: true,
+        const { domains, server, session } = await startSessionFixture(t, "tui-control-restart", {
+            serverOptions: { restartable: true },
         });
-        const domains = createTuiDomainSession({ socketPath });
-        const session = new TuiControlSession({ domains });
         const operations = new TuiRuntimeOperations({
             clients: {
                 artifact: domains.artifactTransport,
@@ -575,21 +428,11 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
             store: session.store,
         });
 
-        await server.start();
-        t.after(async () => {
-            await session.stop();
-            await server.stop();
-            await rm(runtimeDir, { force: true, recursive: true });
-        });
-        await session.start();
-
         await operations.restartControl();
 
         assert.equal(server.restartCount(), 1);
         assert.equal(session.store.getState().connection.status, "connected");
-        assert.deepEqual(await domains.serverTransport.ping(), {
-            pong: true,
-        });
+        assert.deepEqual(await domains.serverTransport.ping(), { pong: true });
     });
 
     test("module TUI client sends an OAuth approval payload accepted by the control route", async (t) => {
@@ -1026,57 +869,25 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         throw new Error(`Cannot serialize ${typeof value} to JSON.`);
     }
 
-    async function emptySubscription(stream: MessageStream): Promise<void> {
-        await stream.send({ name: "seed", payload: { events: [] } });
-    }
-
-    function isRecord(value: JsonValue | undefined): value is Record<string, JsonValue> {
-        return typeof value === "object" && value !== null && !Array.isArray(value);
-    }
-
-    function readFromSeq(payload: JsonValue | undefined): number {
+    const isRecord = (v: JsonValue | undefined): v is Record<string, JsonValue> =>
+        typeof v === "object" && v !== null && !Array.isArray(v);
+    const readFromSeq = (payload: JsonValue | undefined): number => {
         if (!isRecord(payload) || typeof payload.fromSeq !== "number")
             throw new Error("A subscription requires a numeric fromSeq.");
         return payload.fromSeq;
-    }
-
-    function readString(payload: JsonValue | undefined, field: string): string {
+    };
+    const readString = (payload: JsonValue | undefined, field: string): string => {
         if (!isRecord(payload) || typeof payload[field] !== "string")
             throw new Error(`Expected a string ${field}.`);
         return payload[field];
-    }
-
-    function readQueueInput(payload: JsonValue | undefined): {
-        ctxId: string;
-        text: string;
-    } {
-        return {
-            ctxId: readString(payload, "ctxId"),
-            text: readString(payload, "text"),
-        };
-    }
-
-    function emptyPreferences(): JsonValue {
-        return {
-            hiddenContexts: {},
-            orderByWorkspace: {},
-            titles: {},
-            version: 1,
-            workspaceOrder: [],
-        };
-    }
-
-    function contextRecord(status: ContextRecord["status"]): ContextRecord {
-        return {
-            createdAt: "2026-09-10T10:00:00.000Z",
-            ctxId: "ctx-alpha",
-            environments: [{ instance: "alpha", workspace: "/workspace/alpha" }],
-            expiresAt: "2099-09-10T10:00:00.000Z",
-            lastAccessedAt: "2026-09-10T10:00:01.000Z",
-            principal: "test",
-            status,
-        };
-    }
+    };
+    const readQueueInput = (payload: JsonValue | undefined) => ({
+        ctxId: readString(payload, "ctxId"),
+        text: readString(payload, "text"),
+    });
+    const emptyPreferences = emptyMessagePreferences;
+    const contextRecord = (status: ContextRecord["status"]): ContextRecord =>
+        makeContextRecord("ctx-alpha", status, "alpha");
 
     class FakeWorker {
         readonly #name: InstanceName;
@@ -1333,27 +1144,8 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         }
     }
 
-    async function waitFor(factory: () => boolean, timeoutMs = 2_000): Promise<void> {
-        const deadline = Date.now() + timeoutMs;
-
-        while (Date.now() < deadline) {
-            if (factory()) {
-                return;
-            }
-
-            await new Promise<void>((resolve) => setImmediate(resolve));
-        }
-
-        throw new Error("Timed out waiting for condition.");
-    }
-
-    function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
-        let resolve!: (value: T) => void;
-        const promise = new Promise<T>((next) => {
-            resolve = next;
-        });
-        return { promise, resolve };
-    }
+    const waitFor = (factory: () => boolean, timeoutMs = 2_000) =>
+        waitUntil(factory, timeoutMs, "Timed out waiting for condition.");
 }
 
 {

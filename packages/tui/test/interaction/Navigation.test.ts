@@ -9,19 +9,17 @@ import {
     type InstanceCreateDraft,
     type InstanceCreateSummary,
     type JsonValue,
+    type OAuthApprovalRequest,
     type ToolCallRecord,
 } from "@portable-devshell/shared";
 import {
-    buildFocusGraphForState,
     currentTuiRoute,
     selectMainScreenModel,
     topTuiOverlay,
     TuiAppStore,
     TuiCommandDispatcherFocus,
     TuiCommandDispatcherNavigation,
-    TuiFocusManager,
     buildTuiHitRegions,
-    contextMessageDraftKey,
     TuiCommandDispatcher,
     TuiKeyDispatcher,
     selectSidebarModel,
@@ -41,35 +39,26 @@ import { choiceLine, fieldLine } from "../../src/view/component/Editor.ts";
 import { tuiMessagesHistoryRows } from "../../src/view/page/activity/messages/Projection.ts";
 import { tuiTextDetailBodyRows } from "../../src/view/component/content/Detail.tsx";
 import { TuiTestDomains } from "../support/DomainHarness.js";
+import { createTuiFocusManager, makeContextRecord } from "../support/TuiTestHarness.ts";
 import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/projection/View.ts";
 
 {
     test("TUI header tolerates instances before their runtime snapshots arrive", () => {
         const store = new TuiAppStore();
         const domains = new TuiTestDomains();
-        domains.setInstances([
-            {
-                enabled: true,
-                homeDirectory: "/workspace/new",
-                mcpEnabled: true,
-                name: "new",
-                provider: "local",
-            },
-        ]);
+        const inst = {
+            enabled: true,
+            homeDirectory: "/workspace/new",
+            mcpEnabled: true,
+            name: "new",
+            provider: "local",
+        };
+        domains.setInstances([inst]);
         assert.equal(
             selectHeaderSummary(store.getState(), domains.reader),
             "instances 1 | live 0 | approvals 0",
         );
-        domains.setInstances([
-            {
-                enabled: true,
-                homeDirectory: "/workspace/new",
-                mcpEnabled: true,
-                name: "new",
-                provider: "local",
-                snapshot: { ready: true },
-            },
-        ]);
+        domains.setInstances([{ ...inst, snapshot: { ready: true } }]);
         assert.equal(
             selectHeaderSummary(store.getState(), domains.reader),
             "instances 1 | live 1 | approvals 0",
@@ -77,7 +66,7 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         domains.dispose();
     });
 
-    function createHarness() {
+    function createNavHarness() {
         const store = new TuiAppStore();
         const domains = new TuiTestDomains();
         const projection = domains.projection;
@@ -108,33 +97,7 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
                 status: "ready",
             },
         });
-        const focusManager = new TuiFocusManager(store, {
-            boxIdForLine: (lineId) =>
-                selectMainScreenModel(store.getState(), domains.reader).boxes.find((box) =>
-                    box.expandedLines.some((line) => line.id === lineId),
-                )?.id,
-            currentPage: () => store.getState().ui.selectedPage,
-            expandedKeyFor: (boxId) =>
-                selectMainScreenModel(store.getState(), domains.reader).boxes.find(
-                    (box) => box.id === boxId,
-                )?.expandedKey,
-            graphFor: (page, mode) =>
-                buildFocusGraphForState(
-                    {
-                        ...store.getState(),
-                        interaction: {
-                            ...store.getState().interaction,
-                            focusScope: mode,
-                        },
-                        ui: {
-                            ...store.getState().ui,
-                            selectedPage: page,
-                        },
-                    },
-                    domains.reader,
-                ),
-            mode: () => store.getState().interaction.focusScope,
-        });
+        const focusManager = createTuiFocusManager(store, domains);
         const focus = new TuiCommandDispatcherFocus({
             mainViewportRows: () => 30,
             projection,
@@ -171,33 +134,23 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
     }
 
     test("navigation controller owns page selection and the two-stage sidebar/main cycle", async () => {
-        const harness = createHarness();
-
+        const harness = createNavHarness();
         assert.equal(harness.store.getState().interaction.focusScope, "sidebarContext");
         assert.equal(
-            await harness.navigation.dispatch({
-                direction: "next",
-                type: "focus.move",
-            }),
+            await harness.navigation.dispatch({ direction: "next", type: "focus.move" }),
             true,
         );
         assert.equal(harness.store.getState().interaction.focusScope, "mainBoxes");
         assert.equal(harness.store.getState().ui.mainFocusId, "create-instance");
 
         assert.equal(
-            await harness.navigation.dispatch({
-                direction: "previous",
-                type: "focus.move",
-            }),
+            await harness.navigation.dispatch({ direction: "previous", type: "focus.move" }),
             true,
         );
         assert.equal(harness.store.getState().interaction.focusScope, "sidebarContext");
 
         assert.equal(
-            await harness.navigation.dispatch({
-                page: "config",
-                type: "page.select",
-            }),
+            await harness.navigation.dispatch({ page: "config", type: "page.select" }),
             true,
         );
         assert.equal(harness.store.getState().ui.selectedPage, "config");
@@ -207,19 +160,13 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         });
 
         assert.equal(
-            await harness.navigation.dispatch({
-                page: "audit",
-                type: "page.select",
-            }),
+            await harness.navigation.dispatch({ page: "audit", type: "page.select" }),
             true,
         );
         assert.deepEqual(harness.reloads, []);
 
         assert.equal(
-            await harness.navigation.dispatch({
-                index: 1,
-                type: "instance.selectIndex",
-            }),
+            await harness.navigation.dispatch({ index: 1, type: "instance.selectIndex" }),
             true,
         );
         assert.equal(harness.store.getState().ui.selectedInstance, "beta");
@@ -230,11 +177,10 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
     });
 
     test("sidebar wheel moves viewport focus without activating the Context or Instance", async () => {
-        const harness = createHarness();
+        const harness = createNavHarness();
         harness.store.setSelectedPage("instances");
         harness.store.setSidebarCursor({ id: "instances", kind: "context" });
         harness.store.setFocusScope("sidebarContext");
-
         assert.equal(
             await harness.navigation.dispatch({
                 delta: 1,
@@ -268,18 +214,11 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
     });
 
     test("navigation controller preserves and restores focus around search and confirm overlays", async () => {
-        const harness = createHarness();
-        await harness.navigation.dispatch({
-            page: "audit",
-            type: "page.select",
-        });
-
+        const harness = createNavHarness();
+        await harness.navigation.dispatch({ page: "audit", type: "page.select" });
         assert.equal(await harness.navigation.dispatch({ type: "search.open" }), true);
         assert.equal(harness.store.getState().interaction.focusScope, "search");
-        await harness.navigation.dispatch({
-            text: "error",
-            type: "search.append",
-        });
+        await harness.navigation.dispatch({ text: "error", type: "search.append" });
         assert.equal(harness.store.getState().ui.searchQueries.audit, "error");
         assert.equal(await harness.navigation.dispatch({ type: "search.submit" }), true);
         assert.equal(harness.store.getState().interaction.focusScope, "sidebarContext");
@@ -296,10 +235,7 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         assert.equal(harness.store.getState().interaction.focusScope, "confirm");
         let overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
         assert.equal(overlay?.kind, "confirmation");
-        await harness.navigation.dispatch({
-            button: "confirm",
-            type: "confirm.focus",
-        });
+        await harness.navigation.dispatch({ button: "confirm", type: "confirm.focus" });
         overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
         assert.equal(
             overlay?.kind === "confirmation" ? overlay.selectedAction : undefined,
@@ -311,11 +247,8 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
     });
 
     test("contextual help opens as an overlay and restores the exact page context", async () => {
-        const harness = createHarness();
-        await harness.navigation.dispatch({
-            page: "audit",
-            type: "page.select",
-        });
+        const harness = createNavHarness();
+        await harness.navigation.dispatch({ page: "audit", type: "page.select" });
         harness.store.setSidebarCursor({ id: "audit:back", kind: "context" });
         const routeBefore = currentTuiRoute(harness.store.getState());
         const cursorBefore = harness.store.getState().interaction.sidebarCursor;
@@ -336,57 +269,36 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
     });
 
     test("Messages scope rows switch between Current, History, and Hidden without leaving the feature", async () => {
-        const harness = createHarness();
-        await harness.navigation.dispatch({
-            page: "messages",
-            type: "page.select",
-        });
-        harness.store.setSidebarCursor({
-            id: "messages:scope:history",
-            kind: "context",
-        });
-
-        assert.equal(await harness.navigation.activateSidebarSelection(), true);
-        assert.equal(harness.store.getState().ui.messageScope, "history");
-        assert.deepEqual(currentTuiRoute(harness.store.getState()), {
-            page: "messages",
-            view: "contexts",
-        });
-
-        harness.store.setSidebarCursor({
-            id: "messages:scope:hidden",
-            kind: "context",
-        });
-        assert.equal(await harness.navigation.activateSidebarSelection(), true);
-        assert.equal(harness.store.getState().ui.messageScope, "hidden");
-
-        harness.store.setSidebarCursor({
-            id: "messages:scope:active",
-            kind: "context",
-        });
-        assert.equal(await harness.navigation.activateSidebarSelection(), true);
-        assert.equal(harness.store.getState().ui.messageScope, "active");
+        const harness = createNavHarness();
+        await harness.navigation.dispatch({ page: "messages", type: "page.select" });
+        for (const [id, expected] of [
+            ["messages:scope:history", "history"],
+            ["messages:scope:hidden", "hidden"],
+            ["messages:scope:active", "active"],
+        ] as const) {
+            harness.store.setSidebarCursor({ id, kind: "context" });
+            assert.equal(await harness.navigation.activateSidebarSelection(), true);
+            assert.equal(harness.store.getState().ui.messageScope, expected);
+            if (expected === "history") {
+                assert.deepEqual(currentTuiRoute(harness.store.getState()), {
+                    page: "messages",
+                    view: "contexts",
+                });
+            }
+        }
     });
 
     test("navigation controller owns box expansion, scrolling, reload, and redraw", async () => {
-        const harness = createHarness();
-        await harness.navigation.dispatch({
-            direction: "next",
-            type: "focus.move",
-        });
+        const harness = createNavHarness();
+        await harness.navigation.dispatch({ direction: "next", type: "focus.move" });
         harness.store.setMainFocusId("instance:alpha");
-
         assert.equal(await harness.navigation.dispatch({ type: "screen.toggle" }), true);
         assert.equal(harness.store.getState().ui.expandedBoxes["instances:alpha:instance"], true);
         assert.equal(await harness.navigation.dispatch({ type: "screen.pageDown" }), true);
         assert.equal(await harness.navigation.dispatch({ type: "screen.home" }), true);
-
         assert.deepEqual(harness.reloads, []);
         assert.equal(await harness.navigation.dispatch({ type: "page.reload" }), true);
-        assert.deepEqual(harness.reloads.at(-1), {
-            instance: "alpha",
-            page: "instances",
-        });
+        assert.deepEqual(harness.reloads.at(-1), { instance: "alpha", page: "instances" });
         assert.equal(await harness.navigation.dispatch({ type: "ui.redraw" }), true);
         assert.equal(harness.redraws(), 1);
     });
@@ -415,13 +327,13 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
 
     test("Audit replaces upper Context navigation with workspace sessions while Instances stays fixed", async () => {
         const harness = createHarness();
-        const rootSidebar = selectSidebarModel(harness.store.getState(), harness.domains.reader);
+        const rootSidebar = sidebarOf(harness);
         const rootInstances = rootSidebar.instances.map((entry) => entry.id);
 
         assert.equal(rootSidebar.context.kind, "pages");
         await harness.dispatch({ page: "audit", type: "page.select" });
 
-        const auditSidebar = selectSidebarModel(harness.store.getState(), harness.domains.reader);
+        const auditSidebar = sidebarOf(harness);
         assert.equal(auditSidebar.context.kind, "audit");
         assert.equal(auditSidebar.context.items[0]?.id, "audit:back");
         assert.deepEqual(
@@ -436,7 +348,7 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         assert.equal(session.label, "alpha");
         assert.equal(harness.focusManager.setFocus({ id: session.id, kind: "context" }), true);
         await harness.dispatch({ type: "focus.activate" });
-        assert.deepEqual(currentTuiRoute(harness.store.getState()), {
+        assert.deepEqual(routeOf(harness), {
             ctxId: "ctx-alpha",
             page: "audit",
             scope: "context",
@@ -444,43 +356,29 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         });
         assert.equal(harness.store.getState().interaction.focusScope, "sidebarContext");
 
-        assert.equal(
-            harness.focusManager.setFocus({
-                id: "audit:back",
-                kind: "context",
-            }),
-            true,
-        );
+        assert.equal(harness.focusManager.setFocus({ id: "audit:back", kind: "context" }), true);
         await harness.dispatch({ type: "focus.activate" });
-        assert.equal(
-            selectSidebarModel(harness.store.getState(), harness.domains.reader).context.kind,
-            "pages",
-        );
+        assert.equal(sidebarOf(harness).context.kind, "pages");
         assert.equal(harness.store.getState().ui.selectedPage, "audit");
 
         assert.equal(harness.focusManager.setFocus({ id: "audit", kind: "context" }), true);
         await harness.dispatch({ type: "focus.activate" });
-        assert.equal(
-            selectSidebarModel(harness.store.getState(), harness.domains.reader).context.kind,
-            "audit",
-        );
+        assert.equal(sidebarOf(harness).context.kind, "audit");
         assert.equal(harness.store.getState().ui.sidebarLevel, "section");
     });
 
     test("reload works on every current page", async () => {
         const harness = createHarness();
         const pages = tuiPageEntries.map((entry) => entry.id);
-
         for (const page of pages) {
             harness.store.setSelectedPage(page);
             await harness.press("r");
         }
-
         const reloaded = new Set(harness.pageReloads().map((entry) => entry.page));
-        for (const page of pages) {
+        for (const page of pages)
             assert.equal(reloaded.has(page), true, `missing reload for ${page}`);
-        }
     });
+
     test("Overview instance rows open the matching instance page", async () => {
         const harness = createHarness();
         harness.domains.setOverview({
@@ -523,12 +421,10 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
                 },
             ],
         });
-
         await harness.dispatch({ page: "overview", type: "page.select" });
         harness.store.setFocusScope("mainBoxes");
         harness.store.setMainFocusId("overview-instance:alpha");
         await harness.dispatch({ type: "focus.activate" });
-
         assert.equal(harness.store.getState().ui.selectedPage, "instances");
         assert.equal(harness.store.getState().ui.selectedInstance, "alpha");
         assert.equal(harness.store.getState().ui.mainFocusId, "instance:alpha");
@@ -536,55 +432,37 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
 
     test("search filters instances, config, messages, and audit", async () => {
         const harness = createHarness();
+        const search = async (text: string) => {
+            await harness.dispatch({ type: "search.open" });
+            await harness.dispatch({ text, type: "search.append" });
+        };
 
         harness.store.setSelectedPage("instances");
-        await harness.dispatch({ type: "search.open" });
-        await harness.dispatch({ text: "alpha", type: "search.append" });
-        assert.deepEqual(
-            selectMainScreenModel(harness.store.getState(), harness.domains.reader).boxes.map(
-                (box) => box.id,
-            ),
-            ["instances-filter-status", "instance:alpha"],
-        );
+        await search("alpha");
+        assert.deepEqual(boxIdsOf(harness), ["instances-filter-status", "instance:alpha"]);
         await harness.dispatch({ type: "search.submit" });
 
         harness.store.setSelectedPage("config");
-        await harness.dispatch({ type: "search.open" });
-        await harness.dispatch({ text: "local", type: "search.append" });
-        assert.equal(
-            selectMainScreenModel(harness.store.getState(), harness.domains.reader).boxes.some(
-                (box) => box.id === "configuration",
-            ),
-            true,
-        );
+        await search("local");
+        assert.equal(boxOf(harness, "configuration") !== undefined, true);
         await harness.dispatch({ type: "search.submit" });
 
         const now = new Date().toISOString();
         harness.domains.setContexts([
             {
+                ...makeContextRecord("ctx-message-search", "active"),
                 createdAt: now,
-                ctxId: "ctx-message-search",
-                environments: [
-                    {
-                        instance: "alpha",
-                        workspace: "/workspace/message-search",
-                    },
-                ],
+                environments: [{ instance: "alpha", workspace: "/workspace/message-search" }],
                 expiresAt: "2099-01-01T00:00:00.000Z",
                 lastAccessedAt: now,
                 principal: "client",
-                status: "active",
             },
         ]);
         harness.store.setSelectedPage("messages");
         harness.store.setSidebarLevel("section");
-        await harness.dispatch({ type: "search.open" });
-        await harness.dispatch({
-            text: "message-search",
-            type: "search.append",
-        });
+        await search("message-search");
         assert.equal(
-            selectSidebarModel(harness.store.getState(), harness.domains.reader).context.items.some(
+            sidebarOf(harness).context.items.some(
                 (entry) =>
                     entry.target.kind === "messageSession" &&
                     entry.target.route.ctxId === "ctx-message-search",
@@ -594,87 +472,57 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         await harness.dispatch({ type: "search.submit" });
 
         harness.store.setSelectedPage("audit");
-        await harness.dispatch({ type: "search.open" });
-        await harness.dispatch({ text: "bash_run", type: "search.append" });
-        assert.deepEqual(
-            selectMainScreenModel(harness.store.getState(), harness.domains.reader).boxes.map(
-                (box) => box.id,
-            ),
-            ["audit-filter-status", "audit-context:ctx-alpha"],
-        );
+        await search("bash_run");
+        assert.deepEqual(boxIdsOf(harness), ["audit-filter-status", "audit-context:ctx-alpha"]);
         await harness.dispatch({ type: "search.submit" });
 
         harness.store.setSelectedPage("connections");
         assert.equal(await dispatchResult(harness, { type: "search.open" }), false);
-        assert.equal(topTuiOverlay(harness.store.getState().interaction.overlays), undefined);
+        assert.equal(overlayOf(harness), undefined);
     });
+
     test("audit structured filters and persistent filter controls work", async () => {
         const harness = createHarness();
         harness.store.setSelectedPage("audit");
         await harness.dispatch({ type: "search.open" });
-        await harness.dispatch({
-            text: "risk:high tool:bash_run",
-            type: "search.append",
-        });
+        await harness.dispatch({ text: "risk:high tool:bash_run", type: "search.append" });
         await harness.dispatch({ type: "search.submit" });
 
-        assert.deepEqual(
-            selectMainScreenModel(harness.store.getState(), harness.domains.reader).boxes.map(
-                (box) => box.id,
-            ),
-            ["audit-filter-status", "audit-context:ctx-alpha"],
-        );
+        assert.deepEqual(boxIdsOf(harness), ["audit-filter-status", "audit-context:ctx-alpha"]);
         harness.store.setSearchQuery("audit", "workspace:/projects/alpha");
-        assert.deepEqual(
-            selectMainScreenModel(harness.store.getState(), harness.domains.reader).boxes.map(
-                (box) => box.id,
-            ),
-            ["audit-filter-status", "audit-context:ctx-alpha"],
+        assert.deepEqual(boxIdsOf(harness), ["audit-filter-status", "audit-context:ctx-alpha"]);
+        await activateDetail(
+            harness,
+            "audit-filter-status",
+            "audit-filter-status:button:clear-filter",
         );
-        const filter = expandBox(harness, "audit-filter-status");
-        harness.store.setMainFocusId(filter.id);
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setSelectedDetailLine(filter.expandedKey, `${filter.id}:button:clear-filter`);
-        await harness.dispatch({ type: "focus.activate" });
         assert.equal(harness.store.getState().ui.searchQueries.audit, "");
-        assert.deepEqual(
-            selectMainScreenModel(harness.store.getState(), harness.domains.reader).boxes.map(
-                (box) => box.id,
-            ),
-            ["audit-context:ctx-alpha", `audit-context:${statelessMcpContextId}`],
-        );
+        assert.deepEqual(boxIdsOf(harness), [
+            "audit-context:ctx-alpha",
+            `audit-context:${statelessMcpContextId}`,
+        ]);
     });
+
     test("Audit opens Comment message only from a concrete context route", async () => {
         const root = createHarness();
         root.store.setSelectedPage("audit");
         await root.press("m");
-        assert.deepEqual(currentTuiRoute(root.store.getState()), {
-            page: "audit",
-            view: "contexts",
-        });
-        assert.equal(topTuiOverlay(root.store.getState().interaction.overlays), undefined);
+        assert.deepEqual(routeOf(root), { page: "audit", view: "contexts" });
+        assert.equal(overlayOf(root), undefined);
 
         const unscoped = createHarness();
         enableContextMessageMcp(unscoped);
         unscoped.store.setSelectedPage("audit");
-        unscoped.store.replaceRoute({
-            page: "audit",
-            scope: "unscoped",
-            view: "context",
-        });
+        unscoped.store.replaceRoute({ page: "audit", scope: "unscoped", view: "context" });
         await unscoped.press("m");
-        assert.deepEqual(currentTuiRoute(unscoped.store.getState()), {
-            page: "audit",
-            scope: "unscoped",
-            view: "context",
-        });
-        assert.equal(topTuiOverlay(unscoped.store.getState().interaction.overlays), undefined);
+        assert.deepEqual(routeOf(unscoped), { page: "audit", scope: "unscoped", view: "context" });
+        assert.equal(overlayOf(unscoped), undefined);
 
         const stateless = createHarness();
         enableContextMessageMcp(stateless);
         enterAuditContext(stateless, statelessMcpContextId);
         await stateless.press("m");
-        assert.deepEqual(currentTuiRoute(stateless.store.getState()), {
+        assert.deepEqual(routeOf(stateless), {
             ctxId: statelessMcpContextId,
             page: "audit",
             scope: "context",
@@ -685,15 +533,15 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         enableContextMessageMcp(context);
         enterAuditContext(context, "ctx-alpha");
         await context.press("m");
-        assert.deepEqual(currentTuiRoute(context.store.getState()), {
+        assert.deepEqual(routeOf(context), {
             ctxId: "ctx-alpha",
             page: "audit",
             scope: "context",
             view: "message",
         } as never);
-        assert.equal(topTuiOverlay(context.store.getState().interaction.overlays), undefined);
+        assert.equal(overlayOf(context), undefined);
         await context.dispatch({ type: "ui.cancel" });
-        assert.deepEqual(currentTuiRoute(context.store.getState()), {
+        assert.deepEqual(routeOf(context), {
             ctxId: "ctx-alpha",
             page: "audit",
             scope: "context",
@@ -709,18 +557,14 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             },
         });
         harness.domains.setContexts([
-            {
-                createdAt: "2026-08-02T00:00:00.000Z",
-                ctxId: "ctx-alpha",
-                environments: [{ instance: "alpha", workspace: "/workspace/alpha" }],
-                expiresAt: "2026-08-02T01:00:00.000Z",
-                lastAccessedAt: "2026-08-02T00:05:00.000Z",
-                principal: "client-alpha",
-                status: "active",
-            },
+            { ...tuiContextRecord("ctx-alpha", "active"), expiresAt: "2026-08-02T01:00:00.000Z" },
         ]);
         harness.store.setSelectedPage("audit");
-        const context = expandBox(harness, "audit-context:ctx-alpha");
+        const context = await activateDetail(
+            harness,
+            "audit-context:ctx-alpha",
+            (line) => line.id?.endsWith(":context.disable") === true,
+        );
         assert.equal(context.title, "alpha");
         assert.equal(
             context.expandedLines.some((line) => line.text.includes("/workspace/alpha")),
@@ -730,25 +574,15 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             context.expandedLines.some((line) => line.text.includes("ctx-alpha")),
             true,
         );
-        harness.store.setMainFocusId(context.id);
-        harness.store.setFocusScope("boxDetail");
-        const disableLine = context.expandedLines.find(
-            (line) => line.id?.endsWith(":context.disable") === true,
-        );
-        assert.ok(disableLine?.id);
-        harness.store.setSelectedDetailLine(context.expandedKey, disableLine.id);
-
-        await harness.dispatch({ type: "focus.activate" });
 
         assert.deepEqual(disabled, []);
-        const overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        const overlay = overlayOf(harness);
         assert.equal(overlay?.kind, "confirmation");
         if (overlay?.kind !== "confirmation") throw new Error("confirmation overlay missing");
         assert.match(overlay.body, /\/workspace\/alpha/u);
         assert.equal(overlay.selectedAction, "cancel");
 
-        await harness.dispatch({ button: "confirm", type: "confirm.focus" });
-        await harness.dispatch({ type: "confirm.accept" });
+        await acceptConfirm(harness);
         assert.deepEqual(disabled, [{ ctxId: "ctx-alpha", instance: "alpha" }]);
     });
 
@@ -770,25 +604,22 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         });
         enableContextMessageMcp(harness);
         harness.domains.setContexts([tuiContextRecord("ctx-alpha", "active")]);
-        const commentCall: ToolCallRecord = {
-            callId: "call-comment",
-            completedAt: "2026-08-02T00:01:30.000Z",
-            ctxId: "ctx-alpha",
-            input: { command: "pwd" },
-            inputSummary: '{"command":"pwd"}',
-            instance: asInstanceName("alpha"),
-            output: {
-                comment: ["first comment"],
-                exitCode: 0,
-                stderr: "",
-                stdout: "/workspace\n",
-            },
-            source: "mcp",
-            startedAt: "2026-08-02T00:01:00.000Z",
-            status: "completed",
-            toolName: "bash_run",
-        };
-        harness.domains.setToolCalls("alpha", [commentCall]);
+        harness.domains.setToolCalls("alpha", [
+            makeCall({
+                callId: "call-comment",
+                completedAt: "2026-08-02T00:01:30.000Z",
+                input: { command: "pwd" },
+                inputSummary: '{"command":"pwd"}',
+                output: {
+                    comment: ["first comment"],
+                    exitCode: 0,
+                    stderr: "",
+                    stdout: "/workspace\n",
+                },
+                startedAt: "2026-08-02T00:01:00.000Z",
+                toolName: "bash_run",
+            }),
+        ]);
         harness.domains.setMessageHistory("alpha", [
             {
                 callId: "call-comment",
@@ -828,17 +659,21 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         let text = messageScreenText(harness);
         assert.equal(text.includes("other context comment"), false);
         assert.ok(text.indexOf("first comment") < text.indexOf("second comment"));
-        assert.match(text, /call-comment/i);
-        assert.match(text, /bash_run/i);
-        assert.match(text, /failed/i);
-        assert.match(text, /delivery failed/i);
-        assert.match(text, /2026-08-02T00:01:30.000Z/);
+        for (const pattern of [
+            /call-comment/i,
+            /bash_run/i,
+            /failed/i,
+            /delivery failed/i,
+            /2026-08-02T00:01:30.000Z/,
+        ]) {
+            assert.match(text, pattern);
+        }
 
         await harness.dispatch({ type: "contextMessage.edit" });
         await harness.press("new guidance");
         await harness.press("", { return: true });
         assert.deepEqual(sent, ["new guidance"]);
-        assert.deepEqual(currentTuiRoute(harness.store.getState()), {
+        assert.deepEqual(routeOf(harness), {
             ctxId: "ctx-alpha",
             page: "audit",
             scope: "context",
@@ -860,14 +695,12 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         await harness.press("m");
         await harness.dispatch({ type: "contextMessage.edit" });
         await harness.press("A👩‍💻éB");
-
         await harness.press("", { leftArrow: true });
         await harness.press("", { backspace: true });
         assert.equal(
             readContextMessageDraft(harness.store.getState(), "alpha", "ctx-alpha"),
             "A👩‍💻B",
         );
-
         await harness.press("", { backspace: true });
         assert.equal(readContextMessageDraft(harness.store.getState(), "alpha", "ctx-alpha"), "AB");
     });
@@ -875,40 +708,28 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
     test("Audit lists the newest Tool Calls first", () => {
         const harness = createHarness();
         harness.domains.setToolCalls("alpha", [
-            {
+            makeCall({
                 callId: "old-call",
                 ctxId: "ctx-order",
-                inputSummary: "{}",
-                instance: asInstanceName("alpha"),
-                source: "mcp",
                 startedAt: "2026-08-06T11:39:00.000Z",
-                status: "completed",
-                toolName: "file_read",
-            },
-            {
+            }),
+            makeCall({
                 callId: "new-call",
                 ctxId: "ctx-order",
-                inputSummary: "{}",
-                instance: asInstanceName("alpha"),
-                source: "mcp",
                 startedAt: "2026-08-06T11:52:00.000Z",
-                status: "completed",
-                toolName: "file_read",
-            },
+            }),
         ]);
         enterAuditContext(harness, "ctx-order");
-
-        const callBoxes = selectMainScreenModel(harness.store.getState(), harness.domains.reader)
-            .boxes.filter((box) => box.id.startsWith("audit-call:"))
-            .map((box) => box.id);
-
-        assert.deepEqual(callBoxes, ["audit-call:new-call", "audit-call:old-call"]);
+        assert.deepEqual(
+            boxIdsOf(harness).filter((id) => id.startsWith("audit-call:")),
+            ["audit-call:new-call", "audit-call:old-call"],
+        );
     });
 
     test("Comment message can queue to any active Context on the selected instance", async () => {
         const sent: Array<{ ctxId: string; text: string }> = [];
         const harness = createHarness({
-            onContextMessage: async (_instance, ctxId, text) => {
+            onContextMessage: async (_i, ctxId, text) => {
                 sent.push({ ctxId, text });
             },
         });
@@ -918,32 +739,24 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             tuiContextRecord("ctx-current", "active"),
         ]);
         harness.domains.setToolCalls("alpha", [
-            {
+            makeCall({
                 callId: "call-old",
                 completedAt: "2026-08-06T11:40:00.000Z",
                 ctxId: "ctx-old",
                 input: { path: "./old" },
                 inputSummary: '{"path":"./old"}',
-                instance: asInstanceName("alpha"),
                 output: {},
-                source: "mcp",
                 startedAt: "2026-08-06T11:39:00.000Z",
-                status: "completed",
-                toolName: "file_read",
-            },
-            {
+            }),
+            makeCall({
                 callId: "call-current",
                 completedAt: "2026-08-06T11:53:00.000Z",
                 ctxId: "ctx-current",
                 input: { path: "./current" },
                 inputSummary: '{"path":"./current"}',
-                instance: asInstanceName("alpha"),
                 output: {},
-                source: "mcp",
                 startedAt: "2026-08-06T11:52:00.000Z",
-                status: "completed",
-                toolName: "file_read",
-            },
+            }),
         ]);
         enterAuditContext(harness, "ctx-old");
         await harness.press("m");
@@ -957,43 +770,25 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             harness.store.getState().interaction.screenStatusByPage.audit,
             "Comment queued.",
         );
-        assert.equal(
-            selectMainScreenModel(harness.store.getState(), harness.domains.reader).boxes.find(
-                (box) => box.id === "message-composer",
-            )?.status,
-            "normal",
-        );
+        assert.equal(boxOf(harness, "message-composer")?.status, "normal");
     });
 
     test("Comment message remains writable for a disabled Context", async () => {
         const sent: Array<{ ctxId: string; text: string }> = [];
         const harness = createHarness({
-            onContextMessage: async (_instance, ctxId, text) => {
+            onContextMessage: async (_i, ctxId, text) => {
                 sent.push({ ctxId, text });
             },
         });
         enableContextMessageMcp(harness);
         harness.domains.setContexts([tuiContextRecord("ctx-disabled", "disabled")]);
         harness.domains.setToolCalls("alpha", [
-            {
-                callId: "call-disabled",
-                ctxId: "ctx-disabled",
-                inputSummary: "{}",
-                instance: asInstanceName("alpha"),
-                source: "mcp",
-                startedAt: "2026-08-06T12:00:00.000Z",
-                status: "completed",
-                toolName: "file_read",
-            },
+            makeCall({ callId: "call-disabled", ctxId: "ctx-disabled" }),
         ]);
         enterAuditContext(harness, "ctx-disabled");
         await harness.press("m");
 
-        const composer = selectMainScreenModel(
-            harness.store.getState(),
-            harness.domains.reader,
-        ).boxes.find((box) => box.id === "message-composer");
-        assert.notEqual(composer?.status, "disabled");
+        assert.notEqual(boxOf(harness, "message-composer")?.status, "disabled");
         assert.doesNotMatch(messageScreenText(harness), /blocked|read-only|unavailable/iu);
         await harness.dispatch({ type: "contextMessage.edit" });
         assert.equal(harness.store.getState().interaction.focusScope, "contextMessage");
@@ -1035,11 +830,7 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         await harness.press("", { return: true });
 
         assert.deepEqual(sent, [
-            {
-                ctxId: "ctx-history-only",
-                instance: "alpha",
-                text: "continue this message",
-            },
+            { ctxId: "ctx-history-only", instance: "alpha", text: "continue this message" },
         ]);
         assert.doesNotMatch(
             harness.store.getState().interaction.screenStatusByPage.messages ?? "",
@@ -1057,89 +848,67 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         const now = new Date().toISOString();
         harness.domains.setContexts([
             {
+                ...makeContextRecord("ctx-project-a", "active", "alpha"),
                 createdAt: now,
-                ctxId: "ctx-project-a",
                 environments: [{ instance: "alpha", workspace: "/workspace/project" }],
                 expiresAt: "2099-01-01T00:00:00.000Z",
                 lastAccessedAt: now,
                 principal: "client",
-                status: "active",
             },
             {
+                ...makeContextRecord("ctx-project-b", "active", "beta"),
                 createdAt: now,
-                ctxId: "ctx-project-b",
                 environments: [{ instance: "beta", workspace: "/workspace/project" }],
                 expiresAt: "2099-01-01T00:00:00.000Z",
                 lastAccessedAt: now,
                 principal: "client",
-                status: "active",
             },
         ]);
         harness.store.setSelectedPage("messages");
         harness.store.setSidebarLevel("section");
         harness.store.setFocusScope("sidebarContext");
 
-        const project = selectSidebarModel(
-            harness.store.getState(),
-            harness.domains.reader,
-        ).context.items.find((entry) => entry.target.kind === "messageProject");
+        const project = sidebarOf(harness).context.items.find(
+            (entry) => entry.target.kind === "messageProject",
+        );
         assert.equal(project?.target.kind, "messageProject");
         if (project?.target.kind !== "messageProject") return;
         assert.deepEqual(project.target.ctxIds.sort(), ["ctx-project-a", "ctx-project-b"]);
         harness.store.setSidebarCursor({ id: project.id, kind: "context" });
 
         assert.equal(
-            await harness.commandDispatcher.dispatch({
-                type: "messages.hideFocused",
-            }),
+            await harness.commandDispatcher.dispatch({ type: "messages.hideFocused" }),
             true,
         );
         assert.deepEqual(patches, [
-            {
-                hiddenContexts: {
-                    "ctx-project-a": true,
-                    "ctx-project-b": true,
-                },
-            },
+            { hiddenContexts: { "ctx-project-a": true, "ctx-project-b": true } },
         ]);
 
         harness.domains.setMessagePreferences({
             ...harness.domains.messagePreferences.state.preferences,
-            hiddenContexts: {
-                "ctx-project-a": true,
-                "ctx-project-b": true,
-            },
+            hiddenContexts: { "ctx-project-a": true, "ctx-project-b": true },
         });
         harness.store.setMessageScope("hidden");
-        const hiddenProject = selectSidebarModel(
-            harness.store.getState(),
-            harness.domains.reader,
-        ).context.items.find((entry) => entry.target.kind === "messageProject");
+        const hiddenProject = sidebarOf(harness).context.items.find(
+            (entry) => entry.target.kind === "messageProject",
+        );
         assert.equal(hiddenProject?.target.kind, "messageProject");
         if (hiddenProject?.target.kind !== "messageProject") return;
-        harness.store.setSidebarCursor({
-            id: hiddenProject.id,
-            kind: "context",
-        });
+        harness.store.setSidebarCursor({ id: hiddenProject.id, kind: "context" });
 
         assert.equal(
-            await harness.commandDispatcher.dispatch({
-                type: "messages.restoreFocused",
-            }),
+            await harness.commandDispatcher.dispatch({ type: "messages.restoreFocused" }),
             true,
         );
         assert.deepEqual(patches[1], {
-            hiddenContexts: {
-                "ctx-project-a": null,
-                "ctx-project-b": null,
-            },
+            hiddenContexts: { "ctx-project-a": null, "ctx-project-b": null },
         });
     });
 
     test("Comment submit remains writable when Context becomes disabled after editing starts", async () => {
         const sent: Array<{ ctxId: string; text: string }> = [];
         const harness = createHarness({
-            onContextMessage: async (_instance, ctxId, text) => {
+            onContextMessage: async (_i, ctxId, text) => {
                 sent.push({ ctxId, text });
             },
         });
@@ -1183,23 +952,15 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         ]);
         harness.store.setSelectedPage("instances");
         assert.equal(
-            selectMainScreenModel(harness.store.getState(), harness.domains.reader).boxes.some(
-                (box) => box.id.startsWith("goal:"),
-            ),
+            boxIdsOf(harness).some((id) => id.startsWith("goal:")),
             false,
         );
         harness.store.setSelectedPage("goals");
-        assert.deepEqual(
-            selectMainScreenModel(harness.store.getState(), harness.domains.reader).boxes.map(
-                (box) => box.id,
-            ),
-            ["goal:goal-visible"],
-        );
+        assert.deepEqual(boxIdsOf(harness), ["goal:goal-visible"]);
     });
 
     test("shifted number shortcuts switch the selected instance without coupling Instances box focus", async () => {
         const harness = createHarness();
-
         await harness.press("@", { shift: true });
         assert.equal(harness.store.getState().ui.selectedInstance, "beta");
         assert.equal(harness.store.getState().interaction.sidebarCursor?.kind, "instance");
@@ -1214,14 +975,10 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
 
     test("instance lifecycle buttons are disabled from runtime and command state", async () => {
         const harness = createHarness();
-
         await harness.press("", { tab: true });
         await harness.press("", { downArrow: true });
         await harness.press(" ");
-        let alpha = selectMainScreenModel(
-            harness.store.getState(),
-            harness.domains.reader,
-        ).boxes.find((box) => box.id === "instance:alpha")!;
+        let alpha = boxOf(harness, "instance:alpha")!;
         assert.notEqual(
             alpha.expandedLines.find((line) => line.id?.endsWith(":button:restart"))?.disabled,
             true,
@@ -1239,9 +996,7 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             targetInstance: "alpha",
             title: "Restart Worker: alpha",
         });
-        alpha = selectMainScreenModel(harness.store.getState(), harness.domains.reader).boxes.find(
-            (box) => box.id === "instance:alpha",
-        )!;
+        alpha = boxOf(harness, "instance:alpha")!;
         assert.equal(
             alpha.expandedLines.find((line) => line.id?.endsWith(":button:restart"))?.disabled,
             true,
@@ -1273,18 +1028,10 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         });
         harness.store.setSelectedInstance("beta");
         harness.store.setSelectedInstance("alpha");
-        const beta = expandBox(harness, "instance:beta");
-        harness.store.setMainFocusId(beta.id);
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setSelectedDetailLine(beta.expandedKey, "instance:beta:button:stop");
-
-        await harness.dispatch({ type: "focus.activate" });
-        const confirmation = topTuiOverlay(harness.store.getState().interaction.overlays);
-        assert.equal(confirmation?.kind, "confirmation");
+        await activateDetail(harness, "instance:beta", "instance:beta:button:stop");
+        assert.equal(overlayOf(harness)?.kind, "confirmation");
         assert.deepEqual(harness.instanceActions(), []);
-
-        await harness.dispatch({ button: "confirm", type: "confirm.focus" });
-        await harness.dispatch({ type: "confirm.accept" });
+        await acceptConfirm(harness);
         assert.deepEqual(harness.instanceActions(), [{ action: "stop", instance: "beta" }]);
         assert.equal(harness.store.getState().ui.selectedInstance, "alpha");
     });
@@ -2137,48 +1884,40 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         );
     });
 
-    test("config exposes Workspace enablement as a hot-applied choice", async () => {
-        const harness = createHarness();
-        harness.store.setSelectedPage("config");
-        openEditorForBox(harness, "config", "workspace");
-        const workspace = expandBox(harness, "workspace");
-        const enabled = workspace.expandedLines.find((line) =>
-            line.id?.includes(":field:workspace.enabled"),
-        );
-        assert.equal(enabled?.editableValue?.value, "true");
-        assert.ok(enabled?.id);
-        harness.store.setMainFocusId("workspace");
-        harness.store.setFocusScope("form");
-        harness.store.setSelectedDetailLine(workspace.expandedKey, enabled.id);
-        await harness.dispatch({
-            direction: "right",
-            type: "editor.cursorMove",
+    for (const tc of [
+        {
+            name: "config exposes Workspace enablement as a hot-applied choice",
+            field: ":field:workspace.enabled",
+            initial: "true",
+            read: (w?: { enabled?: boolean; inlineToolCalls?: boolean }) => w?.enabled,
+            after: false,
+        },
+        {
+            name: "config exposes Inline ToolCall UI as an explicit disabled-by-default choice",
+            field: ":field:workspace.inlineToolCalls",
+            initial: "false",
+            read: (w?: { enabled?: boolean; inlineToolCalls?: boolean }) => w?.inlineToolCalls,
+            after: true,
+        },
+    ]) {
+        test(tc.name, async () => {
+            const harness = createHarness();
+            harness.store.setSelectedPage("config");
+            openEditorForBox(harness, "config", "workspace");
+            const workspace = expandBox(harness, "workspace");
+            const line = workspace.expandedLines.find((entry) => entry.id?.includes(tc.field));
+            assert.equal(line?.editableValue?.value, tc.initial);
+            assert.ok(line?.id);
+            harness.store.setMainFocusId("workspace");
+            harness.store.setFocusScope("form");
+            harness.store.setSelectedDetailLine(workspace.expandedKey, line.id);
+            await harness.dispatch({ direction: "right", type: "editor.cursorMove" });
+            const draft = harness.store.getState().ui.formDrafts["config:alpha"] as {
+                workspace?: { enabled?: boolean; inlineToolCalls?: boolean };
+            };
+            assert.equal(tc.read(draft.workspace), tc.after);
         });
-        const draft = harness.store.getState().ui.formDrafts["config:alpha"] as {
-            workspace?: { enabled?: boolean };
-        };
-        assert.equal(draft.workspace?.enabled, false);
-    });
-
-    test("config exposes Inline ToolCall UI as an explicit disabled-by-default choice", async () => {
-        const harness = createHarness();
-        harness.store.setSelectedPage("config");
-        openEditorForBox(harness, "config", "workspace");
-        const workspace = expandBox(harness, "workspace");
-        const inline = workspace.expandedLines.find((line) =>
-            line.id?.includes(":field:workspace.inlineToolCalls"),
-        );
-        assert.equal(inline?.editableValue?.value, "false");
-        assert.ok(inline?.id);
-        harness.store.setMainFocusId("workspace");
-        harness.store.setFocusScope("form");
-        harness.store.setSelectedDetailLine(workspace.expandedKey, inline.id);
-        await harness.dispatch({ direction: "right", type: "editor.cursorMove" });
-        const draft = harness.store.getState().ui.formDrafts["config:alpha"] as {
-            workspace?: { inlineToolCalls?: boolean };
-        };
-        assert.equal(draft.workspace?.inlineToolCalls, true);
-    });
+    }
 
     test("self-managed reverse hides Control lifecycle actions and requires remote restart for rebuild changes", () => {
         const harness = createHarness();
@@ -2373,20 +2112,18 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             complete: true,
             files: [{ path: "src/example.ts", diff: "+new\n".repeat(40) }],
         };
-        const record: ToolCallRecord = {
-            callId: "live-patch",
-            completedAt: "2026-07-14T00:00:01.000Z",
-            ctxId: "ctx-live-patch",
-            input: { input: patch },
-            inputSummary: JSON.stringify({ input: patch }),
-            instance: asInstanceName("alpha"),
-            output,
-            source: "mcp",
-            startedAt: "2026-07-14T00:00:00.000Z",
-            status: "completed",
-            toolName: "file_edit",
-        };
-        harness.domains.setToolCalls("alpha", [record]);
+        harness.domains.setToolCalls("alpha", [
+            makeCall({
+                callId: "live-patch",
+                completedAt: "2026-07-14T00:00:01.000Z",
+                ctxId: "ctx-live-patch",
+                input: { input: patch },
+                inputSummary: JSON.stringify({ input: patch }),
+                output,
+                startedAt: "2026-07-14T00:00:00.000Z",
+                toolName: "file_edit",
+            }),
+        ]);
         enterAuditContext(harness, "ctx-live-patch");
         const audit = expandBox(harness, "audit-call:live-patch");
         assert.equal(audit.enterable, false);
@@ -2398,16 +2135,13 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             (line) => line.id === "audit-call:live-patch:output",
         );
         assert.ok(inputLine?.id && outputLine?.id);
-        assert.equal(inputLine.text.length <= 96, true);
-        assert.equal(outputLine.text.length <= 96, true);
-        assert.equal(inputLine.text.endsWith("…"), true);
-        assert.equal(outputLine.text.endsWith("…"), true);
+        for (const line of [inputLine, outputLine]) {
+            assert.equal(line.text.length <= 96, true);
+            assert.equal(line.text.endsWith("…"), true);
+        }
 
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setMainFocusId(audit.id);
-        harness.store.setSelectedDetailLine(audit.expandedKey, inputLine.id);
-        await harness.dispatch({ type: "focus.activate" });
-        let overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        await activateDetail(harness, audit.id, inputLine.id);
+        let overlay = overlayOf(harness);
         assert.equal(overlay?.kind, "text-detail");
         assert.equal(
             overlay?.kind === "text-detail" && overlay.body.includes("*** Begin Patch"),
@@ -2417,7 +2151,7 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         await harness.dispatch({ type: "textDetail.close" });
         harness.store.setSelectedDetailLine(audit.expandedKey, outputLine.id);
         await harness.dispatch({ type: "focus.activate" });
-        overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        overlay = overlayOf(harness);
         assert.equal(
             overlay?.kind === "text-detail" && overlay.body.includes("complete: true"),
             true,
@@ -2447,53 +2181,38 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
                 };
             },
         });
+        const source = {
+            instance: "alpha",
+            path: "./preview.png",
+            type: "file",
+            workspace: "/projects/image",
+        };
         harness.domains.setToolCalls("alpha", [
-            {
+            makeCall({
                 callId: "image-call",
                 completedAt: "2026-07-18T00:00:01.000Z",
                 ctxId: "ctx-image",
                 input: { path: "./preview.png" },
                 inputSummary: '{"path":"./preview.png"}',
-                instance: "alpha" as never,
                 output: {
                     blake3,
                     bytes: 68,
                     imageRef: `${blake3}.png`,
                     mediaType: "image/png",
                     name: "preview.png",
-                    source: {
-                        instance: "alpha",
-                        path: "./preview.png",
-                        type: "file",
-                        workspace: "/projects/image",
-                    },
+                    source,
                 },
-                source: "mcp",
                 startedAt: "2026-07-18T00:00:00.000Z",
-                status: "completed",
                 toolName: "artifact_viewImage",
-            },
+            }),
         ]);
         enterAuditContext(harness, "ctx-image");
-        const audit = expandBox(harness, "audit-call:image-call");
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setMainFocusId(audit.id);
-        harness.store.setSelectedDetailLine(audit.expandedKey, "audit-call:image-call:output");
-        await harness.dispatch({ type: "focus.activate" });
+        await activateDetail(harness, "audit-call:image-call", "audit-call:image-call:output");
 
-        const overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        const overlay = overlayOf(harness);
         assert.deepEqual(calls, [
             {
-                input: {
-                    imageRef: `${blake3}.png`,
-                    name: "preview.png",
-                    source: {
-                        instance: "alpha",
-                        path: "./preview.png",
-                        type: "file",
-                        workspace: "/projects/image",
-                    },
-                },
+                input: { imageRef: `${blake3}.png`, name: "preview.png", source },
                 instance: "alpha",
             },
         ]);
@@ -2518,9 +2237,7 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
                     typeof input === "object" && input !== null && "imageRef" in input
                         ? String((input as { imageRef: string }).imageRef)
                         : "";
-                if (ref === "page-2.png") {
-                    throw new Error("stored image expired");
-                }
+                if (ref === "page-2.png") throw new Error("stored image expired");
                 const name =
                     typeof input === "object" && input !== null && "name" in input
                         ? String((input as { name: string }).name)
@@ -2538,13 +2255,12 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             },
         });
         harness.domains.setToolCalls("alpha", [
-            {
+            makeCall({
                 callId: "read-pdf-call",
                 completedAt: "2026-07-18T00:00:02.000Z",
                 ctxId: "ctx-pdf",
                 input: { files: [{ path: "./report.pdf" }, { path: "./chart.png" }] },
                 inputSummary: '{"files":["./report.pdf","./chart.png"]}',
-                instance: "alpha" as never,
                 output: {
                     files: [
                         {
@@ -2576,21 +2292,23 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
                         },
                     ],
                 },
-                source: "mcp",
                 startedAt: "2026-07-18T00:00:00.000Z",
-                status: "completed",
-                toolName: "file_read",
-            },
+            }),
         ]);
         enterAuditContext(harness, "ctx-pdf");
-        const audit = expandBox(harness, "audit-call:read-pdf-call");
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setMainFocusId(audit.id);
-        harness.store.setSelectedDetailLine(audit.expandedKey, "audit-call:read-pdf-call:output");
-        await harness.dispatch({ type: "focus.activate" });
+        await activateDetail(
+            harness,
+            "audit-call:read-pdf-call",
+            "audit-call:read-pdf-call:output",
+        );
 
         const keys = new TuiKeyDispatcher();
-        let overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        const step = async (input: string, key: Record<string, boolean> = {}) => {
+            for (const intent of keys.dispatch("textDetail", { input, key }))
+                await harness.dispatch(intent);
+            return overlayOf(harness);
+        };
+        let overlay = overlayOf(harness);
         assert.equal(overlay?.kind, "text-detail");
         assert.equal(
             overlay?.kind === "text-detail" ? overlay.image?.imageRef : undefined,
@@ -2606,14 +2324,7 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         });
         assert.equal(selectFooterShortcuts(harness.store.getState()).includes("←→/pn image"), true);
 
-        // Step right to image 2/3 (which fails to load); overlay stays navigable.
-        for (const intent of keys.dispatch("textDetail", {
-            input: "",
-            key: { rightArrow: true },
-        })) {
-            await harness.dispatch(intent);
-        }
-        overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        overlay = await step("", { rightArrow: true });
         assert.equal(overlay?.kind, "text-detail");
         assert.equal(overlay?.kind === "text-detail" ? overlay.image : "unexpected", undefined);
         assert.equal(
@@ -2627,11 +2338,7 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             error: "stored image expired",
         });
 
-        // Step forward with 'n' to image 3/3 (from second file ./chart.png).
-        for (const intent of keys.dispatch("textDetail", { input: "n", key: {} })) {
-            await harness.dispatch(intent);
-        }
-        overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        overlay = await step("n");
         assert.equal(
             overlay?.kind === "text-detail" ? overlay.image?.imageRef : undefined,
             "chart-3.png",
@@ -2644,16 +2351,9 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             activeIndex: 2,
             count: 3,
         });
-
-        // Wrap forward to 1/3 -> served from cache without redundant onArtifactViewImage call.
         assert.equal(calls.length, 3);
-        for (const intent of keys.dispatch("textDetail", {
-            input: "",
-            key: { rightArrow: true },
-        })) {
-            await harness.dispatch(intent);
-        }
-        overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+
+        overlay = await step("", { rightArrow: true });
         assert.equal(
             overlay?.kind === "text-detail" ? overlay.image?.imageRef : undefined,
             "page-1.png",
@@ -2664,11 +2364,7 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         });
         assert.equal(calls.length, 3);
 
-        // Wrap backward with 'p' to 3/3 -> also served from cache.
-        for (const intent of keys.dispatch("textDetail", { input: "p", key: {} })) {
-            await harness.dispatch(intent);
-        }
-        overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        overlay = await step("p");
         assert.equal(
             overlay?.kind === "text-detail" ? overlay.image?.imageRef : undefined,
             "chart-3.png",
@@ -2694,13 +2390,12 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             }),
         });
         harness.domains.setToolCalls("alpha", [
-            {
+            makeCall({
                 callId: "read-single-call",
                 completedAt: "2026-07-18T00:00:02.000Z",
                 ctxId: "ctx-single",
                 input: { files: [{ path: "./single.png" }] },
                 inputSummary: '{"files":["./single.png"]}',
-                instance: "alpha" as never,
                 output: {
                     files: [
                         {
@@ -2711,23 +2406,17 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
                         },
                     ],
                 },
-                source: "mcp",
                 startedAt: "2026-07-18T00:00:00.000Z",
-                status: "completed",
-                toolName: "file_read",
-            },
+            }),
         ]);
         enterAuditContext(harness, "ctx-single");
-        const audit = expandBox(harness, "audit-call:read-single-call");
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setMainFocusId(audit.id);
-        harness.store.setSelectedDetailLine(
-            audit.expandedKey,
+        await activateDetail(
+            harness,
+            "audit-call:read-single-call",
             "audit-call:read-single-call:output",
         );
-        await harness.dispatch({ type: "focus.activate" });
 
-        const overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        const overlay = overlayOf(harness);
         assert.equal(overlay?.kind, "text-detail");
         assert.equal(
             overlay?.kind === "text-detail" ? overlay.imageGallery : "unexpected",
@@ -2788,29 +2477,19 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         enterConnectionsRoute(harness, "connector");
         harness.store.setFormDraft(
             "connector:alpha",
-            {
-                enabled: true,
-                listenHost: "0.0.0.0",
-                listenPort: 3210,
-            },
+            { enabled: true, listenHost: "0.0.0.0", listenPort: 3210 },
             true,
         );
-        harness.store.setEditor({
-            editing: false,
-            key: "connector:alpha",
-            kind: "connector",
-        });
+        harness.store.setEditor({ editing: false, key: "connector:alpha", kind: "connector" });
 
         await harness.dispatch({ type: "editor.discard" });
-        const overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        const overlay = overlayOf(harness);
         assert.equal(overlay?.kind, "confirmation");
         assert.equal(
             overlay?.kind === "confirmation" ? overlay.selectedAction : undefined,
             "cancel",
         );
-        await harness.dispatch({ button: "confirm", type: "confirm.focus" });
-        await harness.dispatch({ type: "confirm.accept" });
-
+        await acceptConfirm(harness);
         assert.equal(harness.store.getState().interaction.editor, undefined);
         assert.equal(harness.store.getState().ui.formDrafts["connector:alpha"], undefined);
     });
@@ -2824,21 +2503,14 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             targetInstance: "alpha",
             title: "Start Worker: alpha",
         });
-
-        assert.deepEqual(
-            selectMainScreenModel(harness.store.getState(), harness.domains.reader).boxes.map(
-                (box) => box.id,
-            ),
-            ["create-instance", "instance:alpha", "instance:beta"],
-        );
+        assert.deepEqual(boxIdsOf(harness), ["create-instance", "instance:alpha", "instance:beta"]);
     });
 
     test("connector editor presents only live endpoints and scopes unsaved feedback", () => {
         const harness = createHarness();
         enterConnectionsRoute(harness, "connector");
-        const connector = selectMainScreenModel(harness.store.getState(), harness.domains.reader);
         assert.deepEqual(
-            connector.boxes.map((box) => box.title),
+            modelOf(harness).boxes.map((b) => b.title),
             [
                 "Connection Endpoints",
                 "[Instance] MCP Endpoint",
@@ -2854,20 +2526,14 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             true,
         );
         assert.deepEqual(
-            connector.boxes
-                .find((box) => box.id === "connection-endpoints")
-                ?.collapsedLines.map((line) => line.text),
+            boxOf(harness, "connection-endpoints")?.collapsedLines.map((l) => l.text),
             ["local=unavailable", "public=unavailable"],
         );
 
         harness.domains.setConfig({
             instances: [
                 {
-                    mcp: {
-                        auth: "none",
-                        enabled: true,
-                        path: "/alpha/custom-mcp",
-                    },
+                    mcp: { auth: "none", enabled: true, path: "/alpha/custom-mcp" },
                     name: "alpha",
                     provider: "local",
                 },
@@ -2886,30 +2552,22 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
                 publicBaseUrl: "https://example.test/controller",
             },
         });
-        let configuredEndpoints = selectMainScreenModel(
-            harness.store.getState(),
-            harness.domains.reader,
-        ).boxes.find((box) => box.id === "connection-endpoints");
+        let ep = boxOf(harness, "connection-endpoints");
         assert.deepEqual(
-            configuredEndpoints?.collapsedLines.map((line) => line.text),
+            ep?.collapsedLines.map((l) => l.text),
             ["local=unavailable", "public=unavailable"],
         );
         assert.equal(
-            configuredEndpoints?.expandedLines.some(
-                (line) => line.text === "Web UI             https://example.test/controller/web",
+            ep?.expandedLines.some(
+                (l) => l.text === "Web UI             https://example.test/controller/web",
             ),
             true,
         );
 
-        harness.domains.setMcp({
-            status: { authMode: "none", running: true },
-        });
-        configuredEndpoints = selectMainScreenModel(
-            harness.store.getState(),
-            harness.domains.reader,
-        ).boxes.find((box) => box.id === "connection-endpoints");
+        harness.domains.setMcp({ status: { authMode: "none", running: true } });
+        ep = boxOf(harness, "connection-endpoints");
         assert.deepEqual(
-            configuredEndpoints?.collapsedLines.map((line) => line.text),
+            ep?.collapsedLines.map((l) => l.text),
             [
                 "local=http://127.0.0.1:3210/alpha/custom-mcp",
                 "public=https://example.test/tunnel/alpha/custom-mcp",
@@ -2920,11 +2578,7 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
                 "http://127.0.0.1:3210/alpha/custom-mcp",
                 "https://example.test/tunnel/alpha/custom-mcp",
             ]) {
-                assert.ok(
-                    configuredEndpoints?.expandedLines.some((line) =>
-                        line.text.endsWith(base + suffix),
-                    ),
-                );
+                assert.ok(ep?.expandedLines.some((l) => l.text.endsWith(base + suffix)));
             }
         }
 
@@ -2939,21 +2593,16 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             },
             true,
         );
-        const dirtyConnector = selectMainScreenModel(
-            harness.store.getState(),
-            harness.domains.reader,
-        );
         assert.equal(
-            dirtyConnector.boxes
-                .find((box) => box.id === "connection-endpoints")
-                ?.expandedLines.some(
-                    (line) =>
-                        line.text === "Web UI             https://example.test/controller/web",
-                ),
+            boxOf(harness, "connection-endpoints")?.expandedLines.some(
+                (l) => l.text === "Web UI             https://example.test/controller/web",
+            ),
             true,
         );
         assert.deepEqual(
-            dirtyConnector.boxes.slice(1, 5).map((box) => box.title),
+            modelOf(harness)
+                .boxes.slice(1, 5)
+                .map((b) => b.title),
             [
                 "[Instance] MCP Endpoint",
                 "[Global] Public Base URL",
@@ -2976,20 +2625,16 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             },
             true,
         );
-        const dirtyInstance = selectMainScreenModel(
-            harness.store.getState(),
-            harness.domains.reader,
-        );
         assert.equal(
-            dirtyInstance.boxes
-                .find((box) => box.id === "connection-endpoints")
-                ?.expandedLines.some(
-                    (line) => line.text.startsWith("Auth") && line.text.includes("none"),
-                ),
+            boxOf(harness, "connection-endpoints")?.expandedLines.some(
+                (l) => l.text.startsWith("Auth") && l.text.includes("none"),
+            ),
             true,
         );
         assert.deepEqual(
-            dirtyInstance.boxes.slice(1, 5).map((box) => box.title),
+            modelOf(harness)
+                .boxes.slice(1, 5)
+                .map((b) => b.title),
             [
                 "[Instance] MCP Endpoint [UNSAVED]",
                 "[Global] Public Base URL",
@@ -2999,18 +2644,15 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         );
 
         harness.store.setControlRestartRequired(true);
-        const restartPending = selectMainScreenModel(
-            harness.store.getState(),
-            harness.domains.reader,
-        ).boxes.find((box) => box.id === "connection-endpoints");
+        const restartPending = boxOf(harness, "connection-endpoints");
         assert.equal(restartPending?.title, "Connection Endpoints [RESTART REQUIRED]");
         assert.deepEqual(
-            restartPending?.collapsedLines.map((line) => line.text),
+            restartPending?.collapsedLines.map((l) => l.text),
             ["saved configuration pending Control restart"],
         );
         assert.equal(
             restartPending?.expandedLines.some(
-                (line) => line.text === "State              saved configuration is not live",
+                (l) => l.text === "State              saved configuration is not live",
             ),
             true,
         );
@@ -3018,51 +2660,53 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
 
     test("connections overview hides reverse-only navigation and shows the usable MCP endpoint", () => {
         const harness = createHarness();
-        harness.domains.setConfig({
-            instances: [
-                {
-                    enabled: true,
-                    mcp: {
-                        auth: "oauth2",
-                        oauth2: { requiredScopes: [], resourceName: "alpha" },
+        const setAuthConfig = (auth: "oauth2" | "none") =>
+            harness.domains.setConfig({
+                instances: [
+                    {
                         enabled: true,
-                        path: "/alpha/mcp",
+                        mcp:
+                            auth === "oauth2"
+                                ? {
+                                      auth: "oauth2",
+                                      oauth2: { requiredScopes: [], resourceName: "alpha" },
+                                      enabled: true,
+                                      path: "/alpha/mcp",
+                                  }
+                                : { auth: "none", enabled: true, path: "/alpha/mcp" },
+                        name: "alpha",
+                        provider: "local",
                     },
-                    name: "alpha",
-                    provider: "local",
+                ],
+                mcp: {
+                    enabled: true,
+                    listenHost: "127.0.0.1",
+                    listenPort: 3210,
+                    publicBaseUrl: "https://example.test/tunnel",
                 },
-            ],
-            mcp: {
-                enabled: true,
-                listenHost: "127.0.0.1",
-                listenPort: 3210,
-                publicBaseUrl: "https://example.test/tunnel",
-            },
-        });
-        harness.domains.setMcp({
-            status: { authMode: "oauth2", oauthReady: true, running: true },
-        });
+            });
+        setAuthConfig("oauth2");
+        harness.domains.setMcp({ status: { authMode: "oauth2", oauthReady: true, running: true } });
         harness.store.setSelectedPage("connections");
 
-        const overview = selectMainScreenModel(harness.store.getState(), harness.domains.reader);
         assert.deepEqual(
-            overview.boxes.map((box) => box.title),
+            modelOf(harness).boxes.map((b) => b.title),
             ["Connector", "OAuth Provider"],
         );
         const connector = expandBox(harness, "connections:connector:mcp");
         assert.equal(connector.status, "ready");
         assert.equal(
             connector.expandedLines.some(
-                (line) =>
-                    line.text.startsWith("Public MCP") &&
-                    line.text.includes("https://example.test/tunnel/alpha/mcp"),
+                (l) =>
+                    l.text.startsWith("Public MCP") &&
+                    l.text.includes("https://example.test/tunnel/alpha/mcp"),
             ),
             true,
         );
         const oauth = expandBox(harness, "connections:oauth:default");
         assert.equal(
             oauth.expandedLines.some(
-                (line) => line.text.startsWith("Provider") && line.text.includes("oauth2"),
+                (l) => l.text.startsWith("Provider") && l.text.includes("oauth2"),
             ),
             true,
         );
@@ -3070,91 +2714,49 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         harness.domains.setMcp({
             status: { authMode: "oauth2", oauthReady: false, running: true },
         });
-        const blockedOverview = selectMainScreenModel(
-            harness.store.getState(),
-            harness.domains.reader,
-        );
-        const blockedConnector = blockedOverview.boxes.find(
-            (box) => box.id === "connections:connector:mcp",
-        );
-        assert.equal(blockedConnector?.status, "warning");
+        assert.equal(boxOf(harness, "connections:connector:mcp")?.status, "warning");
         assert.equal(
-            blockedConnector?.expandedLines.some(
-                (line) => line.text.startsWith("Public MCP") && line.text.includes("unavailable"),
+            boxOf(harness, "connections:connector:mcp")?.expandedLines.some(
+                (l) => l.text.startsWith("Public MCP") && l.text.includes("unavailable"),
             ),
             true,
         );
-        assert.equal(
-            blockedOverview.boxes.find((box) => box.id === "connections:oauth:default")?.status,
-            "failed",
-        );
+        assert.equal(boxOf(harness, "connections:oauth:default")?.status, "failed");
 
         harness.store.setControlRestartRequired(true);
-        const restartOverview = selectMainScreenModel(
-            harness.store.getState(),
-            harness.domains.reader,
-        );
-        const restartConnector = restartOverview.boxes.find(
-            (box) => box.id === "connections:connector:mcp",
-        );
+        const restartConnector = boxOf(harness, "connections:connector:mcp");
         assert.equal(restartConnector?.status, "warning");
         assert.equal(
             restartConnector?.expandedLines.some(
-                (line) => line.text.startsWith("Runtime") && line.text.includes("restart required"),
+                (l) => l.text.startsWith("Runtime") && l.text.includes("restart required"),
             ),
             true,
         );
         assert.equal(
             restartConnector?.expandedLines.some(
-                (line) =>
-                    line.text.startsWith("Public MCP") &&
-                    line.text.includes("pending Control restart"),
+                (l) =>
+                    l.text.startsWith("Public MCP") && l.text.includes("pending Control restart"),
             ),
             true,
         );
-        const restartOAuth = restartOverview.boxes.find(
-            (box) => box.id === "connections:oauth:default",
-        );
+        const restartOAuth = boxOf(harness, "connections:oauth:default");
         assert.equal(restartOAuth?.status, "warning");
         assert.equal(
             restartOAuth?.expandedLines.some(
-                (line) =>
-                    line.text.startsWith("Ready") && line.text.includes("pending Control restart"),
+                (l) => l.text.startsWith("Ready") && l.text.includes("pending Control restart"),
             ),
             true,
         );
         harness.store.setControlRestartRequired(false);
 
-        harness.domains.setConfig({
-            instances: [
-                {
-                    enabled: true,
-                    mcp: {
-                        auth: "none",
-                        enabled: true,
-                        path: "/alpha/mcp",
-                    },
-                    name: "alpha",
-                    provider: "local",
-                },
-            ],
-            mcp: {
-                enabled: true,
-                listenHost: "127.0.0.1",
-                listenPort: 3210,
-                publicBaseUrl: "https://example.test/tunnel",
-            },
-        });
-        harness.domains.setMcp({
-            status: { authMode: "none", oauthReady: false, running: true },
-        });
+        setAuthConfig("none");
+        harness.domains.setMcp({ status: { authMode: "none", oauthReady: false, running: true } });
         assert.deepEqual(
-            selectMainScreenModel(harness.store.getState(), harness.domains.reader).boxes.map(
-                (box) => box.title,
-            ),
+            modelOf(harness).boxes.map((b) => b.title),
             ["Connector"],
         );
     });
+
     test("connections keeps global controls editable without a selected instance", async () => {
         const updates: Array<Record<string, unknown>> = [];
         const harness = createHarness({
@@ -3180,27 +2782,23 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             },
         });
         harness.domains.setInstances([]);
-        harness.domains.setMcp({
-            status: { authMode: "oauth2", oauthReady: true, running: true },
-        });
+        harness.domains.setMcp({ status: { authMode: "oauth2", oauthReady: true, running: true } });
         harness.store.setSelectedInstance(undefined);
         harness.store.setSelectedPage("connections");
 
-        const overview = selectMainScreenModel(harness.store.getState(), harness.domains.reader);
-        assert.equal(overview.emptyState, undefined);
+        assert.equal(modelOf(harness).emptyState, undefined);
         assert.deepEqual(
-            overview.boxes.map((box) => box.title),
+            modelOf(harness).boxes.map((b) => b.title),
             ["Global Connector", "OAuth Provider"],
         );
 
         enterConnectionsRoute(harness, "connector");
-        const connector = selectMainScreenModel(harness.store.getState(), harness.domains.reader);
         assert.equal(
-            connector.boxes.some((box) => box.title.startsWith("[Instance]")),
+            modelOf(harness).boxes.some((b) => b.title.startsWith("[Instance]")),
             false,
         );
         assert.equal(
-            connector.boxes.some((box) => box.title.startsWith("[Global] Web UI")),
+            modelOf(harness).boxes.some((b) => b.title.startsWith("[Global] Web UI")),
             true,
         );
         harness.store.setFormDraft(
@@ -3224,16 +2822,8 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             },
             false,
         );
-        harness.store.setEditor({
-            editing: false,
-            key: "connector",
-            kind: "connector",
-        });
-        const actions = expandBox(harness, "connector-actions");
-        harness.store.setMainFocusId(actions.id);
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setSelectedDetailLine(actions.expandedKey, "connector-actions:button:save");
-        await harness.dispatch({ type: "focus.activate" });
+        harness.store.setEditor({ editing: false, key: "connector", kind: "connector" });
+        await activateDetail(harness, "connector-actions", "connector-actions:button:save");
 
         assert.equal(updates.length, 1);
         assert.equal(updates[0]?.instance, undefined);
@@ -3244,6 +2834,7 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             publicBaseUrl: "https://example.test/mcp",
         });
     });
+
     test("connector page actions send all affected scopes in one configuration transaction", async () => {
         const updates: Array<Record<string, unknown>> = [];
         const harness = createHarness({
@@ -3255,11 +2846,7 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         enterConnectionsRoute(harness, "connector");
         harness.store.setFormDraft(
             "connector",
-            {
-                enabled: true,
-                listenHost: "127.0.0.1",
-                listenPort: 3210,
-            },
+            { enabled: true, listenHost: "127.0.0.1", listenPort: 3210 },
             true,
         );
         harness.store.setFormDraft(
@@ -3273,20 +2860,16 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             },
             true,
         );
-        harness.store.setEditor({
-            editing: false,
-            key: "connector",
-            kind: "connector",
-        });
-        const actions = expandBox(harness, "connector-actions");
+        harness.store.setEditor({ editing: false, key: "connector", kind: "connector" });
+        const actions = await activateDetail(
+            harness,
+            "connector-actions",
+            "connector-actions:button:save",
+        );
         assert.equal(
             actions.expandedLines.some((line) => line.text === "Affected scopes    mcp + web"),
             true,
         );
-        harness.store.setMainFocusId(actions.id);
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setSelectedDetailLine(actions.expandedKey, "connector-actions:button:save");
-        await harness.dispatch({ type: "focus.activate" });
         assert.equal(updates.length, 1);
         assert.equal(updates[0]?.instance, undefined);
         assert.deepEqual(updates[0]?.mcp, {
@@ -3302,45 +2885,35 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             publicBaseUrl: "127.0.0.1",
         });
     });
+
     test("long detail lines open a wrapped full-text viewer", async () => {
         const harness = createHarness();
         harness.domains.setMcp({
             approvals: [
-                {
+                makeOAuthApproval({
                     approvalId: "oauth-long",
                     clientId: "client-long",
                     clientName: "Long Client",
-                    createdAt: "2026-07-10T00:00:00.000Z",
-                    expiresAt: "2026-07-10T00:05:00.000Z",
-                    kind: "authorization",
                     redirectUris: [
                         "https://example.test/callback/with/a/very/long/path/that/does/not/fit/in/a/single/terminal/line",
                     ],
                     requestedResources: [],
-                    requestedScopes: ["mcp"],
                     status: "approved",
-                },
+                }),
             ],
         });
         enterConnectionsRoute(harness, "oauth");
-        const approval = expandBox(harness, "oauth-approval-oauth-long");
-        const redirect = approval.expandedLines.find((line) =>
+        await activateDetail(harness, "oauth-approval-oauth-long", (line) =>
             line.text.startsWith("redirectUris "),
         );
-        assert.ok(redirect?.id);
-        harness.store.setMainFocusId(approval.id);
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setSelectedDetailLine(approval.expandedKey, redirect.id);
-        await harness.dispatch({ type: "focus.activate" });
-        let overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        const overlay = overlayOf(harness);
         assert.equal(overlay?.kind, "text-detail");
         assert.equal(
             overlay?.kind === "text-detail" && /very\/long\/path/u.test(overlay.body),
             true,
         );
         await harness.press("", { return: true });
-        overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
-        assert.equal(overlay, undefined);
+        assert.equal(overlayOf(harness), undefined);
     });
 
     test("OAuth runtime switches approval mode and exposes a rotated token once", async () => {
@@ -3352,175 +2925,103 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             },
         });
         const current = harness.domains.config.state.view!;
-        harness.domains.setConfig({
-            ...current,
-            mcp: {
-                ...(current.mcp as Record<string, unknown>),
-                oauth2: { approval: "tui" },
-            },
-        } as never);
+        const setOAuth = (oauth2: Record<string, unknown>) =>
+            harness.domains.setConfig({
+                ...current,
+                mcp: { ...(current.mcp as Record<string, unknown>), oauth2 },
+            } as never);
+        setOAuth({ approval: "tui" });
         enterConnectionsRoute(harness, "oauth");
 
-        let runtime = expandBox(harness, "oauth-runtime");
+        const runtime = await activateDetail(
+            harness,
+            "oauth-runtime",
+            "oauth-runtime:oauth.approval.token",
+        );
         assert.equal(
             runtime.expandedLines.some((line) => line.text === "Approval mode      tui"),
             true,
         );
-        harness.store.setMainFocusId(runtime.id);
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setSelectedDetailLine(
-            runtime.expandedKey,
-            "oauth-runtime:oauth.approval.token",
-        );
-        await harness.dispatch({ type: "focus.activate" });
-
         assert.equal(updates.length, 1);
-        const first = updates[0] as {
-            mcp?: { oauth2?: { approval?: string; token?: string } };
-        };
+        const first = updates[0] as { mcp?: { oauth2?: { approval?: string; token?: string } } };
         assert.equal(first.mcp?.oauth2?.approval, "token");
         assert.match(first.mcp?.oauth2?.token ?? "", /^ds_[0-9a-f]{64}$/u);
-        const overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        const overlay = overlayOf(harness);
         assert.equal(overlay?.kind, "text-detail");
         if (overlay?.kind !== "text-detail") throw new Error("token detail missing");
         assert.match(overlay.body, /^ds_[0-9a-f]{64}/u);
         await harness.press("", { return: true });
 
-        harness.domains.setConfig({
-            ...current,
-            mcp: {
-                ...(current.mcp as Record<string, unknown>),
-                oauth2: { approval: "token", token: "********" },
-            },
-        } as never);
-        runtime = expandBox(harness, "oauth-runtime");
-        harness.store.setMainFocusId(runtime.id);
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setSelectedDetailLine(
-            runtime.expandedKey,
-            "oauth-runtime:oauth.approval.rotate",
-        );
-        await harness.dispatch({ type: "focus.activate" });
+        setOAuth({ approval: "token", token: "********" });
+        await activateDetail(harness, "oauth-runtime", "oauth-runtime:oauth.approval.rotate");
         assert.equal(updates.length, 2);
-        const rotated = updates[1] as {
-            mcp?: { oauth2?: { approval?: string; token?: string } };
-        };
+        const rotated = updates[1] as { mcp?: { oauth2?: { approval?: string; token?: string } } };
         assert.equal(rotated.mcp?.oauth2?.approval, "token");
         assert.match(rotated.mcp?.oauth2?.token ?? "", /^ds_[0-9a-f]{64}$/u);
         assert.notEqual(rotated.mcp?.oauth2?.token, first.mcp?.oauth2?.token);
     });
 
-    test("OAuth panel approves pending registration requests", async () => {
-        const harness = createHarness();
-        harness.domains.setMcp({
-            approvals: [
-                {
-                    approvalId: "oauth-1",
-                    clientId: "chatgpt-client",
-                    clientName: "ChatGPT",
-                    createdAt: "2026-07-10T00:00:00.000Z",
-                    expiresAt: "2026-07-10T00:05:00.000Z",
-                    kind: "registration",
-                    redirectUris: ["https://chatgpt.com/callback"],
-                    requestedResources: ["https://devshell.example/alpha/mcp"],
-                    requestedScopes: ["mcp"],
-                    status: "pending",
-                },
-            ],
+    for (const tc of [
+        {
+            name: "OAuth panel approves pending registration requests",
+            approvalId: "oauth-1",
+            kind: "registration" as const,
+            action: "approve" as const,
+            lineId: "oauth-approval-oauth-1:oauth.approve:oauth-1",
+        },
+        {
+            name: "OAuth denial requires the same reviewed request confirmation",
+            approvalId: "oauth-deny",
+            kind: "authorization" as const,
+            action: "deny" as const,
+            lineId: "oauth-approval-oauth-deny:oauth.deny:oauth-deny",
+        },
+    ]) {
+        test(tc.name, async () => {
+            const harness = createHarness();
+            harness.domains.setMcp({
+                approvals: [makeOAuthApproval({ approvalId: tc.approvalId, kind: tc.kind })],
+            });
+            enterConnectionsRoute(harness, "oauth");
+            await activateDetail(harness, `oauth-approval-${tc.approvalId}`, tc.lineId);
+            const overlay = overlayOf(harness);
+            assert.equal(overlay?.kind, "confirmation");
+            if (overlay?.kind !== "confirmation") throw new Error("confirmation overlay missing");
+            for (const pattern of [
+                /ChatGPT/u,
+                new RegExp(tc.kind, "u"),
+                /mcp/u,
+                /devshell\.example\/alpha\/mcp/u,
+                /chatgpt\.com\/callback/u,
+            ]) {
+                assert.match(overlay.body, pattern);
+            }
+            assert.deepEqual(harness.oauthApprovalDecisions(), []);
+            await acceptConfirm(harness);
+            assert.deepEqual(harness.oauthApprovalDecisions(), [
+                { approvalId: tc.approvalId, decision: tc.action },
+            ]);
         });
-        enterConnectionsRoute(harness, "oauth");
-        const approval = expandBox(harness, "oauth-approval-oauth-1");
-        harness.store.setMainFocusId(approval.id);
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setSelectedDetailLine(
-            approval.expandedKey,
-            "oauth-approval-oauth-1:oauth.approve:oauth-1",
-        );
-        await harness.dispatch({ type: "focus.activate" });
-        const overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
-        assert.equal(overlay?.kind, "confirmation");
-        if (overlay?.kind !== "confirmation") throw new Error("confirmation overlay missing");
-        assert.match(overlay.body, /ChatGPT/u);
-        assert.match(overlay.body, /registration/u);
-        assert.match(overlay.body, /mcp/u);
-        assert.match(overlay.body, /devshell\.example\/alpha\/mcp/u);
-        assert.match(overlay.body, /chatgpt\.com\/callback/u);
-        await harness.dispatch({ button: "confirm", type: "confirm.focus" });
-        await harness.dispatch({ type: "confirm.accept" });
-        assert.deepEqual(harness.oauthApprovalDecisions(), [
-            { approvalId: "oauth-1", decision: "approve" },
-        ]);
-    });
-    test("OAuth denial requires the same reviewed request confirmation", async () => {
-        const harness = createHarness();
-        harness.domains.setMcp({
-            approvals: [
-                {
-                    approvalId: "oauth-deny",
-                    clientId: "chatgpt-client",
-                    clientName: "ChatGPT",
-                    createdAt: "2026-07-10T00:00:00.000Z",
-                    expiresAt: "2026-07-10T00:05:00.000Z",
-                    kind: "authorization",
-                    redirectUris: ["https://chatgpt.com/callback"],
-                    requestedResources: ["https://devshell.example/alpha/mcp"],
-                    requestedScopes: ["mcp"],
-                    status: "pending",
-                },
-            ],
-        });
-        enterConnectionsRoute(harness, "oauth");
-        const approval = expandBox(harness, "oauth-approval-oauth-deny");
-        harness.store.setMainFocusId(approval.id);
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setSelectedDetailLine(
-            approval.expandedKey,
-            "oauth-approval-oauth-deny:oauth.deny:oauth-deny",
-        );
-
-        await harness.dispatch({ type: "focus.activate" });
-
-        const overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
-        assert.equal(overlay?.kind, "confirmation");
-        if (overlay?.kind !== "confirmation") throw new Error("confirmation overlay missing");
-        assert.match(overlay.body, /ChatGPT/u);
-        assert.match(overlay.body, /authorization/u);
-        assert.match(overlay.body, /mcp/u);
-        assert.match(overlay.body, /devshell\.example\/alpha\/mcp/u);
-        assert.match(overlay.body, /chatgpt\.com\/callback/u);
-        assert.deepEqual(harness.oauthApprovalDecisions(), []);
-        await harness.dispatch({ button: "confirm", type: "confirm.focus" });
-        await harness.dispatch({ type: "confirm.accept" });
-        assert.deepEqual(harness.oauthApprovalDecisions(), [
-            { approvalId: "oauth-deny", decision: "deny" },
-        ]);
-    });
+    }
     test("OAuth detail keeps static rows selectable after expanding a completed approval", async () => {
         const harness = createHarness();
         harness.domains.setMcp({
             approvals: [
-                {
+                makeOAuthApproval({
                     approvalId: "oauth-completed",
                     clientId: "completed-client",
                     clientName: "Completed Client",
-                    createdAt: "2026-07-10T00:00:00.000Z",
-                    expiresAt: "2026-07-10T00:05:00.000Z",
-                    kind: "authorization",
                     redirectUris: ["http://localhost:53242/callback"],
                     requestedResources: ["https://example.test/mcp"],
-                    requestedScopes: ["mcp"],
                     status: "approved",
-                },
+                }),
             ],
         });
         enterConnectionsRoute(harness, "oauth");
         harness.store.setFocusScope("mainBoxes");
         harness.store.setMainFocusId("oauth-approval-oauth-completed");
         await harness.press(" ");
-        const approval = selectMainScreenModel(
-            harness.store.getState(),
-            harness.domains.reader,
-        ).boxes.find((box) => box.id === "oauth-approval-oauth-completed")!;
+        const approval = boxOf(harness, "oauth-approval-oauth-completed")!;
         assert.equal(approval.selectedDetailLineId, "oauth-approval-oauth-completed:kind");
         assert.deepEqual(harness.focusManager.currentFocus(), {
             boxId: approval.id,
@@ -3529,14 +3030,13 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         });
         assert.equal(harness.focusManager.move("down"), true);
         assert.equal(
-            selectMainScreenModel(harness.store.getState(), harness.domains.reader).boxes.find(
-                (box) => box.id === approval.id,
-            )?.selectedDetailLineId,
+            boxOf(harness, approval.id)?.selectedDetailLineId,
             "oauth-approval-oauth-completed:client",
         );
     });
     test("Messages scrolling measures wrapped history with the actual main viewport width", async () => {
         const harness = createHarness({ mainContentColumns: 20 });
+        const longText = "wrapped message ".repeat(24);
         harness.domains.setMessageHistory("alpha", [
             {
                 createdAt: "2026-09-10T10:00:00.000Z",
@@ -3544,7 +3044,7 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
                 id: "long-message",
                 kind: "comment",
                 status: "delivered",
-                text: "wrapped message ".repeat(24),
+                text: longText,
             },
         ]);
         harness.domains.setMessages("alpha", [
@@ -3554,7 +3054,7 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
                 id: "long-message",
                 instance: "alpha",
                 status: "delivered",
-                text: "wrapped message ".repeat(24),
+                text: longText,
             },
         ]);
         harness.store.setSelectedPage("messages");
@@ -3567,7 +3067,6 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         const key = selectMainScrollKey(harness.store.getState());
 
         await harness.dispatch({ type: "screen.end" });
-
         const state = harness.store.getState();
         const actualMax = Math.max(
             0,
@@ -3617,37 +3116,31 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         harness.store.setScrollOffset(key, 0);
 
         let notifications = 0;
-        const unsubscribe = harness.store.subscribe(() => {
+        const countNotifications = () => {
             notifications += 1;
-        });
+        };
+        let unsubscribe = harness.store.subscribe(countNotifications);
         await harness.dispatch({ delta: -3, type: "screen.scroll" });
         assert.equal(notifications, 0);
         unsubscribe();
 
         await harness.dispatch({ type: "screen.end" });
         notifications = 0;
-        const unsubscribeBottom = harness.store.subscribe(() => {
-            notifications += 1;
-        });
+        unsubscribe = harness.store.subscribe(countNotifications);
         await harness.dispatch({ delta: 3, type: "screen.scroll" });
         assert.equal(notifications, 0);
-        unsubscribeBottom();
+        unsubscribe();
     });
 
     test("sidebar wheel input at the first item is a true no-op", async () => {
         const harness = createHarness();
         harness.store.setFocusScope("sidebarContext");
         harness.store.setSidebarCursor({ id: "overview", kind: "context" });
-
         let notifications = 0;
         const unsubscribe = harness.store.subscribe(() => {
             notifications += 1;
         });
-        await harness.dispatch({
-            delta: -3,
-            section: "context",
-            type: "sidebar.scroll",
-        });
+        await harness.dispatch({ delta: -3, section: "context", type: "sidebar.scroll" });
         assert.equal(notifications, 0);
         unsubscribe();
     });
@@ -3655,17 +3148,10 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
     test("text detail scroll state clamps to the rendered upper boundary", async () => {
         const harness = createHarness({ mainContentColumns: 80 });
         const body = Array.from({ length: 40 }, (_, index) => `line-${index}`).join("\n");
-        harness.store.pushOverlay({
-            body,
-            kind: "text-detail",
-            scrollOffset: 0,
-            title: "detail",
-        });
+        harness.store.pushOverlay({ body, kind: "text-detail", scrollOffset: 0, title: "detail" });
         harness.store.setFocusScope("textDetail");
-
         await harness.dispatch({ delta: 1_000_000, type: "textDetail.scroll" });
-
-        const overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        const overlay = overlayOf(harness);
         assert.equal(overlay?.kind, "text-detail");
         assert.equal(
             overlay?.kind === "text-detail" ? overlay.scrollOffset : undefined,
@@ -3692,14 +3178,11 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         assert.equal((harness.store.getState().ui.scrollOffsets[key] ?? 0) > 0, true);
         assert.notEqual(harness.store.getState().ui.mainFocusId, "instance:alpha");
     });
+
     test("instance Stop is direct in the box and defaults to Cancel", async () => {
         const harness = createHarness();
-        const instance = expandBox(harness, "instance:alpha");
-        harness.store.setMainFocusId(instance.id);
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setSelectedDetailLine(instance.expandedKey, "instance:alpha:button:stop");
-        await harness.dispatch({ type: "focus.activate" });
-        const overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        await activateDetail(harness, "instance:alpha", "instance:alpha:button:stop");
+        const overlay = overlayOf(harness);
         assert.equal(
             overlay?.kind === "confirmation" ? overlay.selectedAction : undefined,
             "cancel",
@@ -3707,23 +3190,20 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         await harness.press("", { return: true });
         assert.deepEqual(harness.instanceActions(), []);
     });
+
     test("enabled toggle disables through confirmation and enables directly", async () => {
         const harness = createHarness();
-        let instance = expandBox(harness, "instance:alpha");
-        harness.store.setMainFocusId(instance.id);
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setSelectedDetailLine(
-            instance.expandedKey,
+        await activateDetail(
+            harness,
+            "instance:alpha",
             "instance:alpha:instance.toggleEnabled:alpha",
         );
-        await harness.dispatch({ type: "focus.activate" });
-        const overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        const overlay = overlayOf(harness);
         assert.equal(
             overlay?.kind === "confirmation" ? overlay.title : undefined,
             "Confirm Disable",
         );
-        await harness.dispatch({ button: "confirm", type: "confirm.focus" });
-        await harness.dispatch({ type: "confirm.accept" });
+        await acceptConfirm(harness);
         assert.deepEqual(harness.enabledChanges(), [{ enabled: false, instance: "alpha" }]);
 
         harness.domains.setInstances(
@@ -3731,66 +3211,57 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
                 entry.name === "alpha" ? { ...entry, enabled: false } : entry,
             ),
         );
-        instance = expandBox(harness, "instance:alpha");
-        harness.store.setMainFocusId(instance.id);
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setSelectedDetailLine(
-            instance.expandedKey,
+        await activateDetail(
+            harness,
+            "instance:alpha",
             "instance:alpha:instance.toggleEnabled:alpha",
         );
-        await harness.dispatch({ type: "focus.activate" });
         assert.deepEqual(harness.enabledChanges(), [
             { enabled: false, instance: "alpha" },
             { enabled: true, instance: "alpha" },
         ]);
     });
+
     test("Pending Approval Enter opens an isolated approval detail without a tool form", async () => {
         const harness = createHarness();
         await openApprovalOverlay(harness);
-        const overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        const overlay = overlayOf(harness);
         assert.equal(overlay?.kind, "approval");
         assert.equal(overlay?.kind === "approval" ? overlay.approvalId : undefined, "approval-1");
         assert.equal(overlay?.kind === "approval" ? overlay.selectedAction : undefined, "back");
         assert.equal(harness.store.getState().interaction.focusScope, "approvalDetail");
         assert.deepEqual(harness.approvalDecisions(), []);
     });
+
     test("approval detail defaults to Back and requires explicit approval confirmation", async () => {
         const harness = createHarness();
         await openApprovalOverlay(harness);
-        let overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        let overlay = overlayOf(harness);
         assert.equal(overlay?.kind === "approval" ? overlay.selectedAction : undefined, "back");
-        await harness.press("", { downArrow: true });
-        await harness.press("", { downArrow: true });
-        await harness.press("", { downArrow: true });
+        for (let i = 0; i < 3; i += 1) await harness.press("", { downArrow: true });
         await harness.press("", { return: true });
-        overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        overlay = overlayOf(harness);
         assert.equal(
             overlay?.kind === "confirmation" ? overlay.title : undefined,
             "Confirm Approval",
         );
         if (overlay?.kind !== "confirmation") throw new Error("confirmation overlay missing");
-        assert.match(overlay.body, /bash_run/u);
-        assert.match(overlay.body, /alpha/u);
-        assert.match(overlay.body, /\/projects\/alpha/u);
-        assert.match(overlay.body, /high/u);
+        for (const p of [/bash_run/u, /alpha/u, /\/projects\/alpha/u, /high/u])
+            assert.match(overlay.body, p);
         assert.deepEqual(harness.approvalDecisions(), []);
-        await harness.dispatch({ button: "confirm", type: "confirm.focus" });
-        await harness.dispatch({ type: "confirm.accept" });
+        await acceptConfirm(harness);
         assert.deepEqual(harness.approvalDecisions(), [
-            {
-                approvalId: "approval-1",
-                decision: "approve",
-                instance: "alpha",
-            },
+            { approvalId: "approval-1", decision: "approve", instance: "alpha" },
         ]);
-        assert.equal(topTuiOverlay(harness.store.getState().interaction.overlays), undefined);
+        assert.equal(overlayOf(harness), undefined);
     });
+
     test("approval detail opens the associated structured input before a decision", async () => {
         const harness = createHarness();
         await openApprovalOverlay(harness);
         await harness.press("", { downArrow: true });
         await harness.press("", { return: true });
-        const overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        const overlay = overlayOf(harness);
         assert.equal(overlay?.kind, "text-detail");
         assert.equal(
             overlay?.kind === "text-detail" ? overlay.title : undefined,
@@ -3799,6 +3270,7 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         assert.equal(overlay?.kind === "text-detail" && /cmd:/u.test(overlay.body), true);
         assert.deepEqual(harness.approvalDecisions(), []);
     });
+
     test("approval detail Back restores the audit list focus and scroll position", async () => {
         const harness = createHarness();
         enterAuditContext(harness, "ctx-alpha");
@@ -3809,18 +3281,17 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         );
         const key = selectMainScrollKey(harness.store.getState());
         harness.store.setScrollOffset(key, 2);
-        harness.store.setMainFocusId(approval.id);
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setSelectedDetailLine(
-            approval.expandedKey,
+        await activateDetail(
+            harness,
+            "approval-approval-1",
             "approval-approval-1:approval.open:approval-1",
         );
-        await harness.dispatch({ type: "focus.activate" });
         await harness.press("", { return: true });
-        assert.equal(topTuiOverlay(harness.store.getState().interaction.overlays), undefined);
+        assert.equal(overlayOf(harness), undefined);
         assert.equal(harness.store.getState().ui.mainFocusId, approval.id);
         assert.equal(harness.store.getState().ui.scrollOffsets[key], 2);
     });
+
     test("Open Terminal is invoked directly from the expanded instance box", async () => {
         const harness = createHarness();
         harness.domains.setInstances(
@@ -3828,89 +3299,114 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
                 instance.name === "alpha" ? { ...instance, provider: "ssh" } : instance,
             ),
         );
-        const instance = expandBox(harness, "instance:alpha");
-        harness.store.setMainFocusId(instance.id);
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setSelectedDetailLine(
-            instance.expandedKey,
-            "instance:alpha:button:open-terminal",
-        );
-        await harness.dispatch({ type: "focus.activate" });
-        assert.equal(topTuiOverlay(harness.store.getState().interaction.overlays), undefined);
+        await activateDetail(harness, "instance:alpha", "instance:alpha:button:open-terminal");
+        assert.equal(overlayOf(harness), undefined);
         assert.deepEqual(harness.shellAttaches(), ["alpha"]);
     });
+    type Harness = ReturnType<typeof createHarness>;
+
+    const modelOf = (h: Harness) => selectMainScreenModel(h.store.getState(), h.domains.reader);
+    const boxOf = (h: Harness, id: string) => modelOf(h).boxes.find((b) => b.id === id);
+    const boxIdsOf = (h: Harness) => modelOf(h).boxes.map((b) => b.id);
+    const sidebarOf = (h: Harness) => selectSidebarModel(h.store.getState(), h.domains.reader);
+    const overlayOf = (h: Harness) => topTuiOverlay(h.store.getState().interaction.overlays);
+    const routeOf = (h: Harness) => currentTuiRoute(h.store.getState());
+
     async function dispatchResult(
-        harness: ReturnType<typeof createHarness>,
+        h: Harness,
         intent: Parameters<TuiCommandDispatcher["dispatch"]>[0],
-    ): Promise<boolean> {
-        return await harness.commandDispatcher.dispatch(intent);
+    ) {
+        return await h.commandDispatcher.dispatch(intent);
     }
 
-    function expandBox(harness: ReturnType<typeof createHarness>, id: string) {
-        let box = selectMainScreenModel(
-            harness.store.getState(),
-            harness.domains.reader,
-        ).boxes.find((candidate) => candidate.id === id);
+    async function acceptConfirm(h: Harness): Promise<void> {
+        await h.dispatch({ button: "confirm", type: "confirm.focus" });
+        await h.dispatch({ type: "confirm.accept" });
+    }
+
+    function expandBox(h: Harness, id: string) {
+        let box = boxOf(h, id);
         assert.ok(box !== undefined, `missing box ${id}`);
-        if (!box.expanded) harness.store.toggleExpanded(box.expandedKey);
-        box = selectMainScreenModel(harness.store.getState(), harness.domains.reader).boxes.find(
-            (candidate) => candidate.id === id,
-        );
+        if (!box.expanded) h.store.toggleExpanded(box.expandedKey);
+        box = boxOf(h, id);
         assert.ok(box?.expanded, `box ${id} did not expand`);
         return box;
     }
 
-    async function openPrimaryRoute(
-        harness: ReturnType<typeof createHarness>,
+    async function activateDetail(
+        h: Harness,
         boxId: string,
-    ): Promise<void> {
-        harness.store.setFocusScope("mainBoxes");
-        harness.store.setMainFocusId(boxId);
-        await harness.dispatch({ type: "focus.activate" });
+        lineIdOrMatcher: string | ((line: { id?: string; text: string }) => boolean),
+        scope: "boxDetail" | "form" = "boxDetail",
+    ) {
+        const box = expandBox(h, boxId);
+        const lineId =
+            typeof lineIdOrMatcher === "string"
+                ? lineIdOrMatcher
+                : box.expandedLines.find(lineIdOrMatcher)?.id;
+        assert.ok(lineId, `missing detail line in ${boxId}`);
+        h.store.setMainFocusId(box.id);
+        h.store.setFocusScope(scope);
+        h.store.setSelectedDetailLine(box.expandedKey, lineId);
+        await h.dispatch({ type: "focus.activate" });
+        return box;
     }
 
     function tuiContextRecord(ctxId: string, status: "active" | "disabled" | "expired") {
+        return makeContextRecord(ctxId, status, "alpha");
+    }
+
+    function makeCall(overrides: Partial<ToolCallRecord> & { callId: string }): ToolCallRecord {
         return {
-            createdAt: "2026-08-02T00:00:00.000Z",
-            ctxId,
-            environments: [{ instance: "alpha", workspace: "/workspace/alpha" }],
-            expiresAt: "2099-08-02T01:00:00.000Z",
-            lastAccessedAt: "2026-08-02T00:05:00.000Z",
-            principal: "client-alpha",
-            status,
+            ctxId: "ctx-alpha",
+            inputSummary: "{}",
+            instance: asInstanceName("alpha"),
+            source: "mcp",
+            startedAt: "2026-08-06T12:00:00.000Z",
+            status: "completed",
+            toolName: "file_read",
+            ...overrides,
         };
     }
 
-    function enableContextMessageMcp(harness: ReturnType<typeof createHarness>): void {
-        const view = harness.domains.config.state.view!;
+    function makeOAuthApproval(
+        overrides: Partial<OAuthApprovalRequest> & { approvalId: string },
+    ): OAuthApprovalRequest {
+        return {
+            clientId: "chatgpt-client",
+            clientName: "ChatGPT",
+            createdAt: "2026-07-10T00:00:00.000Z",
+            expiresAt: "2026-07-10T00:05:00.000Z",
+            kind: "authorization",
+            redirectUris: ["https://chatgpt.com/callback"],
+            requestedResources: ["https://devshell.example/alpha/mcp"],
+            requestedScopes: ["mcp"],
+            status: "pending",
+            ...overrides,
+        };
+    }
+
+    function enableContextMessageMcp(h: Harness): void {
+        const view = h.domains.config.state.view!;
         const instances = Array.isArray(view.instances) ? view.instances : [];
-        harness.domains.setConfig({
+        h.domains.setConfig({
             ...view,
             instances: instances.map((value: JsonValue): JsonValue => {
-                if (typeof value !== "object" || value === null || Array.isArray(value)) {
+                if (typeof value !== "object" || value === null || Array.isArray(value))
                     return value;
-                }
-                const instance = value as Record<string, JsonValue>;
-                if (instance.name !== "alpha") return instance;
-                const currentMcp =
-                    typeof instance.mcp === "object" &&
-                    instance.mcp !== null &&
-                    !Array.isArray(instance.mcp)
-                        ? (instance.mcp as Record<string, JsonValue>)
+                const inst = value as Record<string, JsonValue>;
+                if (inst.name !== "alpha") return inst;
+                const mcp =
+                    typeof inst.mcp === "object" && inst.mcp !== null && !Array.isArray(inst.mcp)
+                        ? (inst.mcp as Record<string, JsonValue>)
                         : {};
-                return {
-                    ...instance,
-                    mcp: {
-                        ...currentMcp,
-                        enabled: true,
-                    },
-                };
+                return { ...inst, mcp: { ...mcp, enabled: true } };
             }),
         });
     }
 
-    function messageScreenText(harness: ReturnType<typeof createHarness>): string {
-        return selectMainScreenModel(harness.store.getState(), harness.domains.reader)
+    function messageScreenText(h: Harness): string {
+        return modelOf(h)
             .boxes.flatMap((box) => [
                 box.title,
                 ...box.collapsedLines.map((line) => line.text),
@@ -3919,107 +3415,67 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             .join("\n");
     }
 
-    function enterAuditContext(harness: ReturnType<typeof createHarness>, ctxId: string): void {
-        harness.store.setSelectedPage("audit");
-        harness.store.pushRoute({
-            ctxId,
-            page: "audit",
-            scope: "context",
-            view: "context",
-        });
+    function enterAuditContext(h: Harness, ctxId: string): void {
+        h.store.setSelectedPage("audit");
+        h.store.pushRoute({ ctxId, page: "audit", scope: "context", view: "context" });
     }
 
-    function enterAuditUnscoped(harness: ReturnType<typeof createHarness>): void {
-        harness.store.setSelectedPage("audit");
-        harness.store.pushRoute({
-            page: "audit",
-            scope: "unscoped",
-            view: "context",
-        });
+    function enterAuditUnscoped(h: Harness): void {
+        h.store.setSelectedPage("audit");
+        h.store.pushRoute({ page: "audit", scope: "unscoped", view: "context" });
     }
 
-    function enterConnectionsRoute(
-        harness: ReturnType<typeof createHarness>,
-        view: "connector" | "oauth",
-    ): void {
-        harness.store.setSelectedPage("connections");
-        if (view === "connector") {
-            harness.store.pushRoute({
-                connectorId: "mcp",
-                page: "connections",
-                view: "connector",
-            });
-        } else {
-            harness.store.pushRoute({
-                page: "connections",
-                providerId: "default",
-                view: "oauth",
-            });
-        }
+    function enterConnectionsRoute(h: Harness, view: "connector" | "oauth"): void {
+        h.store.setSelectedPage("connections");
+        h.store.pushRoute(
+            view === "connector"
+                ? { connectorId: "mcp", page: "connections", view: "connector" }
+                : { page: "connections", providerId: "default", view: "oauth" },
+        );
     }
 
-    function openEditorForBox(
-        harness: ReturnType<typeof createHarness>,
-        kind: "config" | "connector",
-        boxId: string,
-    ): void {
-        const box = expandBox(harness, boxId);
+    function openEditorForBox(h: Harness, kind: "config" | "connector", boxId: string): void {
+        const box = expandBox(h, boxId);
         const field = box.expandedLines.find((line) => line.id?.includes(":field:"));
         assert.ok(field?.id, `missing editable field in ${boxId}`);
-        const key = kind === "config" ? "config:alpha" : "connector:alpha";
-        if (kind === "config" && harness.store.getState().ui.formDrafts[key] === undefined) {
-            harness.store.setFormDraft(
+        const key = `${kind}:alpha`;
+        if (h.store.getState().ui.formDrafts[key] === undefined) {
+            h.store.setFormDraft(
                 key,
-                {
-                    approvalPolicy: { mode: "ask" },
-                    enabled: true,
-                    extensions: {},
-                    mcp: {
-                        auth: "none",
-                        enabled: true,
-                        path: "/alpha/mcp",
-                    },
-                    name: "alpha",
-                    provider: "local",
-                    security: { mode: "disabled" },
-                    workspace: { enabled: true },
-                },
+                kind === "config"
+                    ? {
+                          approvalPolicy: { mode: "ask" },
+                          enabled: true,
+                          extensions: {},
+                          mcp: { auth: "none", enabled: true, path: "/alpha/mcp" },
+                          name: "alpha",
+                          provider: "local",
+                          security: { mode: "disabled" },
+                          workspace: { enabled: true },
+                      }
+                    : { enabled: true, listenHost: "127.0.0.1", listenPort: 3210 },
                 false,
             );
         }
-        if (kind === "connector" && harness.store.getState().ui.formDrafts[key] === undefined) {
-            harness.store.setFormDraft(
-                key,
-                {
-                    enabled: true,
-                    listenHost: "127.0.0.1",
-                    listenPort: 3210,
-                },
-                false,
-            );
-        }
-        harness.store.setEditor({ editing: false, key, kind });
-        harness.store.setMainFocusId(boxId);
-        harness.store.setFocusScope("form");
-        harness.store.setSelectedDetailLine(box.expandedKey, field.id);
+        h.store.setEditor({ editing: false, key, kind });
+        h.store.setMainFocusId(boxId);
+        h.store.setFocusScope("form");
+        h.store.setSelectedDetailLine(box.expandedKey, field.id);
     }
 
-    async function openApprovalOverlay(harness: ReturnType<typeof createHarness>): Promise<void> {
-        enterAuditContext(harness, "ctx-alpha");
-        const approval = expandBox(harness, "approval-approval-1");
-        harness.store.setMainFocusId(approval.id);
-        harness.store.setFocusScope("boxDetail");
-        harness.store.setSelectedDetailLine(
-            approval.expandedKey,
+    async function openApprovalOverlay(h: Harness): Promise<void> {
+        enterAuditContext(h, "ctx-alpha");
+        await activateDetail(
+            h,
+            "approval-approval-1",
             "approval-approval-1:approval.open:approval-1",
         );
-        await harness.dispatch({ type: "focus.activate" });
     }
 
-    async function openCreateWizard(harness: ReturnType<typeof createHarness>): Promise<void> {
-        await harness.press("", { tab: true });
-        assert.equal(harness.store.getState().ui.mainFocusId, "create-instance");
-        await harness.press("", { return: true });
+    async function openCreateWizard(h: Harness): Promise<void> {
+        await h.press("", { tab: true });
+        assert.equal(h.store.getState().ui.mainFocusId, "create-instance");
+        await h.press("", { return: true });
     }
 
     function instanceCreateSummary(draft: InstanceCreateDraft): InstanceCreateSummary {
@@ -4104,49 +3560,14 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
         const projection = domains.projection;
         seedPrompt3State(domains);
         store.setSelectedInstance("alpha");
-        const approvalDecisions: Array<{
-            approvalId: string;
-            decision: string;
-            instance: string;
-        }> = [];
-        const oauthApprovalDecisions: Array<{
-            approvalId: string;
-            decision: string;
-        }> = [];
+        const approvalDecisions: Array<{ approvalId: string; decision: string; instance: string }> =
+            [];
+        const oauthApprovalDecisions: Array<{ approvalId: string; decision: string }> = [];
         const instanceActions: Array<{ action: string; instance: string }> = [];
         const enabledChanges: Array<{ enabled: boolean; instance: string }> = [];
         const shellAttaches: string[] = [];
-        const pageReloads: Array<{
-            instance: string | undefined;
-            page: string;
-        }> = [];
-        const focusManager = new TuiFocusManager(store, {
-            boxIdForLine: (lineId) =>
-                selectMainScreenModel(store.getState(), domains.reader).boxes.find((box) =>
-                    box.expandedLines.some((line) => line.id === lineId),
-                )?.id,
-            currentPage: () => store.getState().ui.selectedPage,
-            expandedKeyFor: (boxId) =>
-                selectMainScreenModel(store.getState(), domains.reader).boxes.find(
-                    (box) => box.id === boxId,
-                )?.expandedKey,
-            graphFor: (page, mode) =>
-                buildFocusGraphForState(
-                    {
-                        ...store.getState(),
-                        interaction: {
-                            ...store.getState().interaction,
-                            focusScope: mode,
-                        },
-                        ui: {
-                            ...store.getState().ui,
-                            selectedPage: page,
-                        },
-                    },
-                    domains.reader,
-                ),
-            mode: () => store.getState().interaction.focusScope,
-        });
+        const pageReloads: Array<{ instance: string | undefined; page: string }> = [];
+        const focusManager = createTuiFocusManager(store, domains);
         const commandDispatcher = new TuiCommandDispatcher({
             focusManager,
             mainBoxInnerColumns: () => options.mainBoxInnerColumns ?? 80,
@@ -4209,7 +3630,6 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
             store,
         });
         const keyDispatcher = new TuiKeyDispatcher();
-
         focusManager.syncPanel(
             store.getState().ui.selectedPage,
             store.getState().interaction.focusScope,
@@ -4225,56 +3645,30 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
                     keyDispatcher.dispatch(store.getState().interaction.focusScope, { input, key }),
                 );
             },
-            approvalDecisions() {
-                return approvalDecisions;
-            },
+            approvalDecisions: () => approvalDecisions,
             domains,
-            enabledChanges() {
-                return enabledChanges;
-            },
+            enabledChanges: () => enabledChanges,
             focusManager,
-            instanceActions() {
-                return instanceActions;
-            },
-            oauthApprovalDecisions() {
-                return oauthApprovalDecisions;
-            },
-            pageReloads() {
-                return pageReloads;
-            },
+            instanceActions: () => instanceActions,
+            oauthApprovalDecisions: () => oauthApprovalDecisions,
+            pageReloads: () => pageReloads,
             projection,
-            shellAttaches() {
-                return shellAttaches;
-            },
+            shellAttaches: () => shellAttaches,
             store,
         };
     }
 
     function seedPrompt3State(domains: TuiTestDomains) {
         domains.setInstances([
-            {
-                homeDirectory: "/home/alpha",
-                enabled: true,
-                mcpEnabled: true,
-                name: "alpha",
-            },
-            {
-                homeDirectory: "/home/beta",
-                enabled: true,
-                mcpEnabled: false,
-                name: "beta",
-            },
+            { homeDirectory: "/home/alpha", enabled: true, mcpEnabled: true, name: "alpha" },
+            { homeDirectory: "/home/beta", enabled: true, mcpEnabled: false, name: "beta" },
         ]);
         domains.setConfig({
             instances: [
                 {
                     enabled: true,
                     extensions: {},
-                    mcp: {
-                        auth: "none",
-                        enabled: true,
-                        path: "/alpha/mcp",
-                    },
+                    mcp: { auth: "none", enabled: true, path: "/alpha/mcp" },
                     name: "alpha",
                     provider: "local",
                     security: { mode: "disabled" },
@@ -4282,21 +3676,13 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
                 {
                     enabled: true,
                     extensions: {},
-                    mcp: {
-                        auth: "none",
-                        enabled: false,
-                        path: "/beta/mcp",
-                    },
+                    mcp: { auth: "none", enabled: false, path: "/beta/mcp" },
                     name: "beta",
                     provider: "ssh",
                     security: { mode: "disabled" },
                 },
             ],
-            mcp: {
-                enabled: true,
-                listenHost: "127.0.0.1",
-                listenPort: 3210,
-            },
+            mcp: { enabled: true, listenHost: "127.0.0.1", listenPort: 3210 },
         });
         domains.setRuntime("alpha", {
             snapshot: {
@@ -4307,6 +3693,14 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
                 ready: true,
                 status: "ready",
             },
+            logs: Array.from({ length: 20 }, (_, index) => ({
+                at: `2026-07-09T00:00:${String(index).padStart(2, "0")}.000Z`,
+                ctxId: "ctx-alpha",
+                instanceName: "alpha",
+                message: `alpha line ${index + 1}`,
+                seq: index + 1,
+                stream: "stdout" as const,
+            })),
         });
         domains.setRuntime("beta", {
             snapshot: {
@@ -4317,6 +3711,16 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
                 ready: false,
                 status: "stopped",
             },
+            logs: [
+                {
+                    at: "2026-07-09T00:01:00.000Z",
+                    ctxId: "ctx-beta",
+                    instanceName: "beta",
+                    message: "beta line 1",
+                    seq: 1,
+                    stream: "stderr" as const,
+                },
+            ],
         });
         domains.setToolCalls("alpha", [
             {
@@ -4349,29 +3753,5 @@ import { selectFooterShortcuts, selectHeaderSummary } from "../../src/view/proje
                 workspace: "/projects/alpha",
             },
         ]);
-        domains.setRuntime("alpha", {
-            logs: [
-                ...Array.from({ length: 20 }, (_, index) => ({
-                    at: `2026-07-09T00:00:${String(index).padStart(2, "0")}.000Z`,
-                    ctxId: "ctx-alpha",
-                    instanceName: "alpha",
-                    message: `alpha line ${index + 1}`,
-                    seq: index + 1,
-                    stream: "stdout" as const,
-                })),
-            ],
-        });
-        domains.setRuntime("beta", {
-            logs: [
-                {
-                    at: "2026-07-09T00:01:00.000Z",
-                    ctxId: "ctx-beta",
-                    instanceName: "beta",
-                    message: "beta line 1",
-                    seq: 1,
-                    stream: "stderr" as const,
-                },
-            ],
-        });
     }
 }
