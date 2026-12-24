@@ -85,6 +85,7 @@ test("renderCliUsage places --no-instances under start and documents Secret Vaul
     );
     assert.match(usage, /Secret Vault/u);
     assert.match(usage, /@<instance> applies to/u);
+    assert.match(usage, /instance env \(except list\)/u);
 });
 
 test("CliMain omits workingDirectory for remote Control targets on extension commands and code.eval", async () => {

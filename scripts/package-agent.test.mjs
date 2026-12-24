@@ -425,6 +425,34 @@ test("thin Agent Extension guard forbids node_modules anywhere and restricts web
     assert.equal(await readFile(join(roundTripOut, "server.js"), "utf8"), "export {};\n");
 });
 
+test("stagePiWebStandalone fails fast on circular symlinks in standalone or referenced node_modules", async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "devshell-agent-cycle-"));
+    t.after(async () => await rm(root, { force: true, recursive: true }));
+
+    const sourceWeb = join(root, "source-web");
+    const standalone = join(sourceWeb, ".next", "standalone");
+    const externalNodeModules = join(sourceWeb, "node_modules");
+    const targetExt = join(root, "ext");
+
+    await mkdir(join(standalone, "node_modules"), { recursive: true });
+    await mkdir(externalNodeModules, { recursive: true });
+    await writeFile(
+        join(sourceWeb, "package.json"),
+        JSON.stringify({ name: "@portable-devshell/pi-web", version: "0.22.0" }),
+        "utf8",
+    );
+    await writeFile(join(standalone, "server.js"), "console.log('ok');\n", "utf8");
+
+    // Reproduce the exact self-referential node_modules/node_modules cycle copied by Next standalone.
+    await symlink(externalNodeModules, join(externalNodeModules, "node_modules"));
+    await symlink(externalNodeModules, join(standalone, "node_modules", "node_modules"));
+
+    await assert.rejects(
+        () => stagePiWebStandalone(targetExt, sourceWeb),
+        /Circular symbolic link detected while staging Pi Web standalone runtime/u,
+    );
+});
+
 async function listRelativePaths(root) {
     const results = [];
     const descend = async (dir, prefix) => {

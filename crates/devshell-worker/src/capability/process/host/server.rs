@@ -1,5 +1,7 @@
 use super::super::output::CaptureBudget;
-use super::super::protocol::{self, Handshake, PROTOCOL_VERSION, execution_identity};
+use super::super::protocol::{
+    self, CAP_TERMINAL_LEASE_OWNER, Handshake, PROTOCOL_VERSION, execution_identity,
+};
 use super::super::shell::ShellRuntime;
 use super::{Host, Registry};
 use crate::capability::execution::ExecutionConfig;
@@ -121,6 +123,7 @@ pub(crate) fn serve(instance: &InstanceName) -> Result<(), String> {
             instance: instance.as_str().to_owned(),
             generation: Uuid::new_v4().to_string(),
             execution_identity: execution_identity(&security_mode)?,
+            capabilities: vec![CAP_TERMINAL_LEASE_OWNER.to_owned()],
         },
     });
     while !host.stopped.load(Ordering::Acquire) {

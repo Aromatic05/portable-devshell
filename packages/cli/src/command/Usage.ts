@@ -64,7 +64,7 @@ export function renderCliUsage(commands: readonly CliCommandDescriptor[] = []): 
         "  help [command]                 Show this help or help for a command",
         "",
         "Run `devshell <command> --help` or `devshell help <command>` for related usage.",
-        "@<instance> applies to code, doctor, extension install/update, instance env, and instance-scoped extension commands.",
+        "@<instance> applies to code, doctor, extension install/update, instance env (except list), and instance-scoped extension commands.",
     ];
     if (commands.length > 0) {
         lines.push("", "Installed commands:");
