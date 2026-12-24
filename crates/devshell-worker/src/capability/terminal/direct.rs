@@ -37,11 +37,7 @@ pub fn accept_direct_offer(
     }
     let client = manager.require_client()?;
     let normalized_owner = lease_owner(owner);
-    client.call_rpc(
-        "process.v1.terminalAuthorize",
-        json!({ "id": input.terminal_id, "owner": normalized_owner }),
-        Duration::from_secs(5),
-    )?;
+    client.authorize_terminal(&input.terminal_id, owner, Duration::from_secs(5))?;
     let described = client.call_rpc(
         "process.v1.describe",
         json!({ "id": input.terminal_id }),

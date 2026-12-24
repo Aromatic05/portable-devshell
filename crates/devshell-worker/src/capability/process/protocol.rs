@@ -7,6 +7,7 @@ use crate::instance::sandbox::SecurityMode;
 use crate::instance::storage::InstancePaths;
 
 pub(super) const PROTOCOL_VERSION: u32 = 2;
+pub(super) const CAP_TERMINAL_LEASE_OWNER: &str = "terminal-lease-owner-v1";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,6 +17,9 @@ pub(super) struct Handshake {
     pub instance: String,
     pub generation: String,
     pub execution_identity: String,
+    // @compat process-host-legacy-v2-owner
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
 }
 
 /// The Host inherits daemon-phase execution configuration at launch. A new

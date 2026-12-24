@@ -125,11 +125,7 @@ impl TerminalManager {
         owner: Option<&RpcOwner>,
     ) -> Result<Value, RpcError> {
         if let Some(client) = self.connect()? {
-            client.call_rpc(
-                "process.v1.terminalAuthorize",
-                json!({"id": terminal_id, "owner": lease_owner(owner)}),
-                TIMEOUT,
-            )?;
+            client.authorize_terminal(terminal_id, owner, TIMEOUT)?;
         }
         let closed = super::direct::invalidate_direct_sessions(terminal_id);
         Ok(json!({ "closed": closed }))
@@ -143,7 +139,16 @@ impl TerminalManager {
         let Some(client) = self.connect()? else {
             return Ok(None);
         };
-        decode(client.call_rpc(method, params, TIMEOUT)?)
+        match client.call_rpc(method, params, TIMEOUT) {
+            Ok(value) => decode(value),
+            Err(error)
+                if !client.supports_terminal_lease_owner()
+                    && error.code == "rpc.methodNotFound" =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn open(
@@ -178,16 +183,19 @@ impl TerminalManager {
         }
         let (id, ttl) = resolve_lease_params(input.operation_lease_id, input.lease_ttl_ms, context);
         let created = match id {
-            Some(id) => leases.spawn_terminal(&id, ttl, owner, |ttl_ms| {
-                client.call_rpc(
-                    "process.v1.spawnLeasedTerminal",
-                    json!({
-                        "spawn": spawn_params,
-                        "lease": { "leaseId": id, "ttlMs": ttl_ms, "owner": lease_owner(owner) },
-                    }),
-                    TIMEOUT,
-                )
-            })?,
+            Some(id) => {
+                client.require_terminal_lease_owner()?;
+                leases.spawn_terminal(&id, ttl, owner, |ttl_ms| {
+                    client.call_rpc(
+                        "process.v1.spawnLeasedTerminal",
+                        json!({
+                            "spawn": spawn_params,
+                            "lease": { "leaseId": id, "ttlMs": ttl_ms, "owner": lease_owner(owner) },
+                        }),
+                        TIMEOUT,
+                    )
+                })?
+            }
             None => client.call_rpc("process.v1.spawn", spawn_params, TIMEOUT)?,
         };
         let descriptor: TerminalDescriptor = decode(created["terminal"].clone())?;
@@ -207,11 +215,7 @@ impl TerminalManager {
                 "Terminal generation changed.",
             ));
         }
-        client.call_rpc(
-            "process.v1.terminalAuthorize",
-            json!({"id": input.terminal_id, "owner": lease_owner(owner)}),
-            TIMEOUT,
-        )?;
+        client.authorize_terminal(&input.terminal_id, owner, TIMEOUT)?;
         let described = client.call_rpc(
             "process.v1.describe",
             json!({"id": input.terminal_id}),
@@ -221,11 +225,9 @@ impl TerminalManager {
         if !session.pty {
             return Err(RpcError::new("process.notTerminal", "process has no PTY"));
         }
-        let screen = client.call_rpc(
-            "process.v1.inspect",
-            json!({"id": input.terminal_id, "owner": lease_owner(owner)}),
-            TIMEOUT,
-        )?;
+        let inspect_params =
+            client.attach_terminal_owner(json!({"id": input.terminal_id}), owner)?;
+        let screen = client.call_rpc("process.v1.inspect", inspect_params, TIMEOUT)?;
         let cols = screen["cols"]
             .as_u64()
             .and_then(|value| u16::try_from(value).ok())
@@ -260,11 +262,9 @@ impl TerminalManager {
         owner: Option<&RpcOwner>,
     ) -> Result<TerminalAttachResult, RpcError> {
         let client = self.require()?;
-        let result: TerminalAttachResult = decode(client.call_rpc(
-            "process.v1.terminalAttach",
-            json!({"terminal": input, "owner": lease_owner(owner)}),
-            TIMEOUT,
-        )?)?;
+        let params = client.attach_terminal_owner(json!({"terminal": input}), owner)?;
+        let result: TerminalAttachResult =
+            decode(client.call_rpc("process.v1.terminalAttach", params, TIMEOUT)?)?;
         if result.exit.is_none() {
             self.bridge
                 .subscribe(&client, &result.session, result.session.latest_seq)?;
@@ -290,11 +290,14 @@ impl TerminalManager {
             } else {
                 "process.v1.releaseControl"
             };
-            return client.call_rpc(
-                method,
-                json!({"id": input.terminal_id, "controller": controller, "owner": lease_owner(owner)}),
-                TIMEOUT,
-            );
+            let params = client.attach_terminal_owner(
+                json!({"id": input.terminal_id, "controller": controller}),
+                owner,
+            )?;
+            return client.call_rpc(method, params, TIMEOUT);
+        }
+        if !client.supports_terminal_lease_owner() && lease_owner(owner).is_some() {
+            client.require_terminal_lease_owner()?;
         }
         self.bridge.take_control(&client, &input.terminal_id, owner)
     }
@@ -304,11 +307,9 @@ impl TerminalManager {
         input: TerminalWriteInput,
         owner: Option<&RpcOwner>,
     ) -> Result<Value, RpcError> {
-        self.require()?.call_rpc(
-            "process.v1.terminalWrite",
-            json!({"terminal": input, "owner": lease_owner(owner)}),
-            TIMEOUT,
-        )
+        let client = self.require()?;
+        let params = client.attach_terminal_owner(json!({"terminal": input}), owner)?;
+        client.call_rpc("process.v1.terminalWrite", params, TIMEOUT)
     }
 
     pub fn resize(
@@ -317,11 +318,9 @@ impl TerminalManager {
         owner: Option<&RpcOwner>,
     ) -> Result<Value, RpcError> {
         validate_dimensions(input.cols, input.rows)?;
-        self.require()?.call_rpc(
-            "process.v1.terminalResize",
-            json!({"terminal": input, "owner": lease_owner(owner)}),
-            TIMEOUT,
-        )
+        let client = self.require()?;
+        let params = client.attach_terminal_owner(json!({"terminal": input}), owner)?;
+        client.call_rpc("process.v1.terminalResize", params, TIMEOUT)
     }
 
     pub fn kill(
@@ -329,11 +328,9 @@ impl TerminalManager {
         input: TerminalCommandInput,
         owner: Option<&RpcOwner>,
     ) -> Result<TerminalDescriptor, RpcError> {
-        decode(self.require()?.call_rpc(
-            "process.v1.terminalKill",
-            json!({"terminal": input, "owner": lease_owner(owner)}),
-            TIMEOUT,
-        )?)
+        let client = self.require()?;
+        let params = client.attach_terminal_owner(json!({"terminal": input}), owner)?;
+        decode(client.call_rpc("process.v1.terminalKill", params, TIMEOUT)?)
     }
 
     pub fn list(&self) -> Result<Vec<TerminalDescriptor>, RpcError> {
