@@ -75,7 +75,12 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
 }
 
 .explorer-perspective-primary,
-.explorer-perspective-secondary {
+.explorer-perspective-secondary,
+.explorer-stream-bar,
+.explorer-inline-form,
+.explorer-action-row,
+.explorer-action-bar,
+.explorer-filter-pills {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -200,7 +205,9 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     background: var(--md-sys-color-primary-container);
     color: var(--md-sys-color-on-primary-container);
 }
-.explorer-combobox-item.active.focused {
+.explorer-combobox-item.active.focused,
+.explorer-tree-row:focus-visible,
+.explorer-table-clickable:focus-visible {
     outline: 2px solid var(--md-sys-color-primary);
     outline-offset: -2px;
 }
@@ -274,7 +281,10 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
 .explorer-toggle-chip:hover:not(:disabled),
 .explorer-back-btn:hover:not(:disabled),
 .explorer-tonal-btn:hover:not(:disabled),
-.explorer-btn:hover:not(:disabled) {
+.explorer-btn:hover:not(:disabled),
+.explorer-table-clickable:hover td,
+.explorer-compact-link:hover,
+.explorer-collapsible-summary:hover {
     background: var(--md-sys-color-surface-container-high);
 }
 .explorer-toggle-chip.active,
@@ -466,11 +476,6 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
 .explorer-tree-row:hover {
     background: var(--md-sys-color-surface-container-high);
 }
-.explorer-tree-row:focus-visible,
-.explorer-table-clickable:focus-visible {
-    outline: 2px solid var(--md-sys-color-primary);
-    outline-offset: -2px;
-}
 .explorer-tree-row.selected {
     background: var(--md-sys-color-primary-container);
     color: var(--md-sys-color-on-primary-container);
@@ -585,7 +590,9 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     min-height: 0;
     overflow-y: auto;
 }
-.explorer-inspector-head {
+.explorer-inspector-head,
+.explorer-cap-group,
+.explorer-kv-rows {
     display: flex;
     flex-direction: column;
     gap: 0.35rem;
@@ -678,7 +685,8 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     background: var(--md-sys-color-surface-container-high);
     color: var(--md-sys-color-on-surface);
 }
-.explorer-inspector-badges {
+.explorer-inspector-badges,
+.explorer-config-jump-bar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -845,9 +853,6 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
 .explorer-table-clickable {
     cursor: pointer;
 }
-.explorer-table-clickable:hover td {
-    background: var(--md-sys-color-surface-container-high);
-}
 
 .explorer-mono {
     font-family: var(--md-sys-typescale-font-mono);
@@ -874,7 +879,8 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     gap: 0.6rem;
 }
 
-.explorer-method-card {
+.explorer-method-card,
+.explorer-collapsible-section {
     border: 1px solid var(--md-sys-color-outline-variant);
     border-radius: var(--md-sys-shape-corner-md);
     background: var(--md-sys-color-surface-container-low);
@@ -925,7 +931,8 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     gap: 0.55rem;
     background: var(--md-sys-color-surface-container-lowest);
 }
-.explorer-try-head {
+.explorer-try-head,
+.explorer-filter-bar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -973,13 +980,6 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
 .explorer-invoke-output.error {
     border-color: var(--md-sys-color-error);
     color: var(--md-sys-color-error);
-}
-
-.explorer-stream-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.45rem;
 }
 .explorer-stream-search {
     min-width: 160px;
@@ -1063,7 +1063,8 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     align-items: flex-end;
     gap: 0.6rem;
 }
-.explorer-trace {
+.explorer-trace,
+.explorer-cap-pills {
     display: flex;
     flex-wrap: wrap;
     gap: 0.4rem;
@@ -1106,12 +1107,14 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     font-weight: 500;
 }
 
-.explorer-diff-drawer {
+.explorer-diff-drawer,
+.explorer-cap-groups {
     display: flex;
     flex-direction: column;
     gap: 0.65rem;
 }
-.explorer-diff-controls {
+.explorer-diff-controls,
+.explorer-dashboard-actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -1175,7 +1178,8 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     max-width: 100%;
 }
 
-.explorer-section {
+.explorer-section,
+.explorer-kv-editor {
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
@@ -1214,28 +1218,12 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     padding-top: 0;
     border-top: 0;
 }
-
-.explorer-cap-groups {
-    display: flex;
-    flex-direction: column;
-    gap: 0.65rem;
-}
-.explorer-cap-group {
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-}
 .explorer-cap-group-label {
     font-size: var(--md-sys-typescale-label-small-size);
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.04em;
     color: var(--md-sys-color-on-surface-variant);
-}
-.explorer-cap-pills {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
 }
 .explorer-cap-pill {
     display: inline-flex;
@@ -1280,33 +1268,14 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     text-decoration: none;
     cursor: pointer;
 }
-.explorer-compact-link:hover {
-    background: var(--md-sys-color-surface-container-high);
-}
-.explorer-compact-link > :last-child {
+.explorer-compact-link > :last-child,
+.explorer-config-summary-right {
     flex-shrink: 0;
-}
-
-.explorer-inline-form,
-.explorer-action-row,
-.explorer-action-bar,
-.explorer-filter-pills {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.45rem;
 }
 .explorer-confirm-inline {
     display: inline-flex;
     align-items: center;
     gap: 0.3rem;
-}
-.explorer-filter-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
 }
 .explorer-filter-input {
     flex: 1 1 220px;
@@ -1415,13 +1384,6 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     gap: 0.5rem;
     flex-wrap: wrap;
 }
-
-.explorer-dashboard-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.5rem;
-}
 .explorer-dashboard-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
@@ -1430,25 +1392,6 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
 }
 .explorer-dashboard-grid > .explorer-flat-section {
     min-width: 0;
-}
-.explorer-instance-workspace {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.45rem 0.65rem;
-    padding: 0.45rem 0.75rem;
-    border-radius: var(--md-sys-shape-corner-md);
-    background: var(--md-sys-color-surface-container-low);
-    border: 1px solid var(--md-sys-color-outline-variant);
-    font-size: var(--md-sys-typescale-body-small-size);
-}
-.explorer-instance-workspace code {
-    flex: 1 1 200px;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--md-sys-color-on-surface);
 }
 .explorer-call-row-main {
     display: inline-flex;
@@ -1470,27 +1413,8 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     color: var(--md-sys-color-primary);
     font-weight: 550;
 }
-.explorer-inspector-body .control-grid {
-    grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr));
-    align-items: start;
-}
-.explorer-inspector-body .connection-status-card dd {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.3rem 0.5rem;
-    word-break: break-all;
-}
-.explorer-inspector-body .extensions-grid {
-    grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
-}
 .explorer-enrollment-notice pre {
     margin: 0.5rem 0 0;
-}
-.explorer-instance-title {
-    margin: 0;
-    color: var(--md-sys-color-on-surface);
-    font-size: var(--md-sys-typescale-title-large-size);
 }
 .explorer-action-spacer {
     display: inline-flex;
@@ -1509,12 +1433,6 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     border: 1px solid var(--md-sys-color-outline-variant);
     background: var(--md-sys-color-surface-container-low);
 }
-.explorer-collapsible-section {
-    border: 1px solid var(--md-sys-color-outline-variant);
-    border-radius: var(--md-sys-shape-corner-md);
-    background: var(--md-sys-color-surface-container-low);
-    overflow: hidden;
-}
 .explorer-collapsible-summary {
     display: flex;
     flex-wrap: wrap;
@@ -1526,9 +1444,6 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     font-weight: 600;
     color: var(--md-sys-color-on-surface);
     cursor: pointer;
-}
-.explorer-collapsible-summary:hover {
-    background: var(--md-sys-color-surface-container-high);
 }
 .explorer-collapsible-body {
     display: flex;
@@ -1546,16 +1461,6 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     font-family: var(--md-sys-typescale-font-mono);
     font-size: var(--md-sys-typescale-label-small-size);
     color: var(--md-sys-color-on-surface-variant);
-}
-.explorer-kv-editor {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-}
-.explorer-kv-rows {
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
 }
 .explorer-kv-row {
     display: grid;
@@ -1597,12 +1502,6 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
 }
 .explorer-config-bar.sticky.is-dirty {
     border-color: var(--md-sys-color-primary);
-}
-.explorer-config-jump-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.35rem;
 }
 .explorer-config-form {
     display: flex;
@@ -1734,14 +1633,12 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     background: var(--md-sys-color-surface-container-lowest);
 }
 .explorer-config-summary-left,
-.explorer-config-summary-right {
+.explorer-config-summary-right,
+.explorer-sidebar-header-actions {
     display: inline-flex;
     align-items: center;
     gap: 0.45rem;
     min-width: 0;
-}
-.explorer-config-summary-right {
-    flex-shrink: 0;
 }
 .explorer-config-group-meta {
     font-size: var(--md-sys-typescale-label-small-size);
@@ -1936,13 +1833,6 @@ details[open] > .explorer-config-group-title .explorer-chevron-svg {
     background: var(--md-sys-color-surface-container-high);
     padding: 0.08rem 0.4rem;
     border-radius: var(--md-sys-shape-corner-xs);
-}
-
-.explorer-sidebar-header-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    min-width: 0;
 }
 
 /* Log & Stream Detail Header / JSON Block */
