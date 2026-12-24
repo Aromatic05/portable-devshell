@@ -18,6 +18,7 @@ import type {
 import type { ExtensionWorkerSession } from "@portable-devshell/extension/worker";
 
 import {
+    isSkillAllowedByPolicy,
     listSkills,
     loadSkill,
     MAX_ENTRY_BYTES,
@@ -26,6 +27,7 @@ import {
     readSkillFile,
     resolveSkillSource,
     searchSkills,
+    SKILL_NAME_RE,
     validateRelatedPath,
     validateSkillName,
     type LoadedSkill,
@@ -274,6 +276,8 @@ async function workerList(session: ExtensionWorkerSession, ctx: CodeObjectInvoca
                 : [],
         )
         .slice(0, MAX_SKILLS);
+    const emptyBuiltinPolicy = new Map();
+    const policy = controlOpts(ctx).policy;
     let project: SkillMetadata[] = [];
     if (paths.length > 0) {
         const read = asRec(
@@ -289,13 +293,19 @@ async function workerList(session: ExtensionWorkerSession, ctx: CodeObjectInvoca
                 typeof rec.path === "string" && typeof rec.content === "string"
                     ? SKILL_MD_RE.exec(rec.path)
                     : null;
-            if (match === null) return [];
+            if (match === null || !SKILL_NAME_RE.test(match[1]!)) return [];
+            const name = match[1]!;
             const parsed = parseSkillFrontmatter(normalizeLf(rec.content as string));
+            if (
+                !isSkillAllowedByPolicy(name, "project", parsed, policy, emptyBuiltinPolicy, true)
+            ) {
+                return [];
+            }
             return [
                 {
                     description: parsed.description,
                     ...(parsed.disableModelInvocation ? { disableModelInvocation: true } : {}),
-                    name: match[1]!,
+                    name,
                     source: "project" as const,
                 },
             ];
@@ -303,13 +313,9 @@ async function workerList(session: ExtensionWorkerSession, ctx: CodeObjectInvoca
     }
     const local = await listSkills(controlOpts(ctx));
     const accepted = new Set(project.map((s) => s.name));
-    const visibleProject =
-        ctx.audience === "model"
-            ? project.filter((s) => s.disableModelInvocation !== true)
-            : project;
     return {
-        skills: [...visibleProject, ...local.skills.filter((s) => !accepted.has(s.name))].sort(
-            (a, b) => a.name.localeCompare(b.name),
+        skills: [...project, ...local.skills.filter((s) => !accepted.has(s.name))].sort((a, b) =>
+            a.name.localeCompare(b.name),
         ),
         warnings: [...local.warnings],
     };
@@ -334,6 +340,19 @@ async function workerLoad(
     validateSkillName(name);
     const content = await readProjectSkillMd(session, name, ctx.signal);
     if (content !== undefined) {
+        const parsed = parseSkillFrontmatter(content);
+        if (
+            !isSkillAllowedByPolicy(
+                name,
+                "project",
+                parsed,
+                controlOpts(ctx).policy,
+                new Map(),
+                false,
+            )
+        ) {
+            throw new Error(`Skill '${name}' is not available in this session.`);
+        }
         const prefix = `./.agents/skills/${name}/`;
         const found = asRec(
             await session.callTool(
@@ -352,7 +371,6 @@ async function workerLoad(
                 return rel && rel !== "SKILL.md" && !rel.startsWith(".git/") ? [rel] : [];
             })
             .sort();
-        const parsed = parseSkillFrontmatter(content);
         const loaded: Omit<LoadedSkill, "sourcePath"> = {
             bytes: Buffer.byteLength(content, "utf8"),
             content,
@@ -376,7 +394,20 @@ async function workerRead(
 ) {
     validateSkillName(name);
     const rel = validateRelatedPath(path);
-    if ((await readProjectSkillMd(session, name, ctx.signal)) !== undefined) {
+    const mdContent = await readProjectSkillMd(session, name, ctx.signal);
+    if (mdContent !== undefined) {
+        if (
+            !isSkillAllowedByPolicy(
+                name,
+                "project",
+                parseSkillFrontmatter(mdContent),
+                controlOpts(ctx).policy,
+                new Map(),
+                false,
+            )
+        ) {
+            throw new Error(`Skill '${name}' is not available in this session.`);
+        }
         if (rel === "SKILL.md") throw new Error("Use skill load to read SKILL.md");
         const content = await workerReadComplete(
             session,

@@ -237,4 +237,91 @@ test("/control/skills unifies builtin, managed, and global catalogs, reads files
         instance: "box-a",
     })) as { instances: Array<{ skills: Array<{ inSync: boolean; name: string }> }> };
     assert.equal(proj2.instances[0]?.skills[0]?.inSync, false);
+
+    // 5. control.skills.projections ObjectDefinition is registered
+    assert.ok(objectCore.registry.getDefinition("control.skills.projections"));
+});
+
+test("/control/skills push({ all: true }) filters requiresRemoteAcl/disabled extensions, skips oversized SKILL.md, and rethrows AbortError", async (t) => {
+    const root = await createTestTempDirectory("skill-hub-policy");
+    const home = join(root, "home");
+    const extDir = join(root, "ext");
+    const objectCore = createObjectCore();
+    t.after(async () => {
+        objectCore.dispose();
+        await rm(root, { force: true, recursive: true });
+    });
+    await mkdir(join(extDir, "skills", "remote-only"), { recursive: true });
+    await writeFile(
+        join(extDir, "skills", "remote-only", "SKILL.md"),
+        "---\ndescription: Remote\n---\n",
+    );
+    await mkdir(join(home, ".devshell", "skills", "huge"), { recursive: true });
+    await writeFile(join(home, ".devshell", "skills", "huge", "SKILL.md"), "x".repeat(600 * 1024));
+    const extensions = {
+        generationDirectory: () => extDir,
+        listDeclarations: (pointId: string) =>
+            pointId === skillEntriesPoint.id
+                ? [
+                      {
+                          declaration: {
+                              directory: "skills/remote-only",
+                              id: "remote-only",
+                              requiresRemoteAcl: true,
+                          },
+                          extensionId: "instance",
+                          generation: "g1",
+                          id: "remote-only",
+                          pointId,
+                      },
+                      {
+                          declaration: { directory: "skills/remote-only", id: "../evil" },
+                          extensionId: "instance",
+                          generation: "g1",
+                          id: "../evil",
+                          pointId,
+                      },
+                  ]
+                : [],
+    };
+    const pushed: string[] = [];
+    const registered = registerControlObjects(objectCore, [
+        createSkillHubControlObject({
+            extensions,
+            homeDirectory: home,
+            listInstances: () => [
+                { enabled: true, name: "solo", provider: "local", remoteAcl: [], running: true },
+                { enabled: true, name: "hub", provider: "local", remoteAcl: ["*"], running: true },
+            ],
+            objectRegistry: objectCore.registry,
+            projectSkill: async ({ instance, name, signal }) => {
+                if (signal?.aborted) {
+                    const e = new Error("Aborted");
+                    e.name = "AbortError";
+                    throw e;
+                }
+                pushed.push(`${instance}:${name}`);
+                return { transferredBytes: 10 };
+            },
+        }),
+    ]);
+    t.after(() => registered.dispose());
+    const catalog = (await objectCore.dispatcher.invoke(
+        OWNER,
+        "/control/skills",
+        "catalog",
+        {},
+    )) as {
+        skills: Array<{ name: string }>;
+    };
+    // Oversized "huge" and invalid "../evil" are excluded
+    assert.deepEqual(
+        catalog.skills.map((s) => s.name),
+        ["remote-only"],
+    );
+    await objectCore.dispatcher.invoke(OWNER, "/control/skills", "push", {
+        all: true,
+        instances: ["solo", "hub"],
+    });
+    assert.deepEqual(pushed, ["hub:remote-only"]);
 });

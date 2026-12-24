@@ -798,3 +798,17 @@ export {
 export { KeyedMutex, KeyedReadWriteLock } from "./util/Lock.js";
 export { Fs, type AtomicWriteFileOptions, type AtomicWriteJsonOptions } from "./util/Fs.js";
 export { Http } from "./util/Http.js";
+export {
+    builtinSkillManifestFile,
+    listSkillRelativeFiles,
+    managedSkillsRoot,
+    MAX_SKILL_READ_BYTES,
+    parseSkillFrontmatter,
+    readBuiltinSkillManifest,
+    SKILL_NAME_RE,
+    validateSkillName,
+    validateSkillRelatedPath,
+    type BuiltinSkillManifest,
+    type BuiltinSkillManifestEntry,
+    type ParsedSkillFrontmatter,
+} from "./skill/Catalog.js";

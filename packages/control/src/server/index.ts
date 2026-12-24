@@ -7,6 +7,7 @@ import {
     createProcessTransport,
     createRemoteError,
     createToolTransport,
+    listDisabledInstanceExtensions,
     type ControlConfig,
     type ControlInstanceLoadFailure,
     type Endpoint,
@@ -251,12 +252,21 @@ export class ControlServer {
                     ? {}
                     : { homeDirectory: state.homeDirectory }),
                 listInstances: () =>
-                    options.config().instances.map((inst) => ({
-                        enabled: inst.enabled,
-                        name: inst.name,
-                        provider: inst.provider,
-                        ...(inst.tags === undefined ? {} : { tags: inst.tags }),
-                    })),
+                    options.config().instances.map((inst) => {
+                        const runtime = options.instances.get(inst.name);
+                        const disabledExtensions = listDisabledInstanceExtensions(inst.extensions);
+                        return {
+                            ...(disabledExtensions.length === 0 ? {} : { disabledExtensions }),
+                            enabled: inst.enabled,
+                            name: inst.name,
+                            provider: inst.provider,
+                            ...(inst.security.remote === undefined
+                                ? {}
+                                : { remoteAcl: inst.security.remote }),
+                            running: runtime !== undefined,
+                            ...(inst.tags === undefined ? {} : { tags: inst.tags }),
+                        };
+                    }),
                 ...(state.objectCore === undefined
                     ? {}
                     : { objectRegistry: state.objectCore.registry }),

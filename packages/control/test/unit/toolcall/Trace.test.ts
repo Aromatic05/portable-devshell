@@ -332,4 +332,157 @@ test("/control/toolcalls and /instances/<name>/toolcalls expose pipeline, traces
         instTraces.traces.map((tr) => tr.callId),
         ["call-3"],
     );
+
+    // Unified StreamNode subscription on both /control/toolcalls and /instances/box-a/toolcalls
+    const receivedAll: Array<{ name: string; payload: unknown }> = [];
+    const receivedInst: Array<{ name: string; payload: unknown }> = [];
+    const makeStream = (sink: Array<{ name: string; payload: unknown }>) => {
+        const ac = new AbortController();
+        const stream = {
+            close: async () => undefined,
+            onCancel: () => () => undefined,
+            onClose: () => () => undefined,
+            send: async (msg: { name: string; payload: unknown }) => {
+                sink.push(msg);
+            },
+        };
+        return { ac, stream };
+    };
+    const subAll = registered.subscriptions["/control/toolcalls"]!;
+    const sAll = makeStream(receivedAll);
+    const pAll = subAll(
+        sAll.stream as never,
+        { id: "r1", name: "subscribe", payload: { fromSeq: 2 } },
+        { signal: sAll.ac.signal } as never,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    sAll.ac.abort();
+    await pAll;
+    assert.equal(receivedAll[0]?.name, "seed");
+    assert.deepEqual(
+        (receivedAll[0]?.payload as { events: Array<{ data: { callId: string } }> }).events.map(
+            (e) => e.data.callId,
+        ),
+        ["call-2", "call-3", "call-4"],
+    );
+
+    const sInst = makeStream(receivedInst);
+    const pInst = objectCore.dispatcher.subscribe(
+        OWNER,
+        "/instances/box-a/toolcalls",
+        sInst.stream as never,
+        { fromSeq: 1 },
+        { signal: sInst.ac.signal },
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    sInst.ac.abort();
+    await pInst;
+    assert.equal(receivedInst[0]?.name, "seed");
+    assert.deepEqual(
+        (receivedInst[0]?.payload as { events: Array<{ data: { callId: string } }> }).events.map(
+            (e) => e.data.callId,
+        ),
+        ["call-1", "call-3"],
+    );
+});
+
+test("ToolCallRuntime records failing review/rewrite hook steps and hook acquisition failures; Trace.summarizeFailures avoids prototype keys and bounds error cardinality", async (t) => {
+    const traces: ToolCallExecutionTrace[] = [];
+    const runtime = createToolCallRuntime({
+        onTrace: (tr) => traces.push(tr),
+        resolveTarget: () => ({ dispatch: async () => ({ ok: true }) }),
+    });
+    t.after(() => runtime.close());
+    const offReview = runtime.hooks.registerReview({
+        hook: "10-boom",
+        id: "review-boom",
+        owner: "ext-a",
+        review: () => {
+            throw new Error("review timed out");
+        },
+    });
+    await assert.rejects(
+        () => runtime.api.call("box-a", "bash_run", {}, { source: "mcp" }),
+        /review timed out/u,
+    );
+    assert.equal(traces.length, 1);
+    assert.equal(traces[0]?.status, "failed");
+    assert.equal(traces[0]?.steps.length, 1);
+    assert.equal(traces[0]?.steps[0]?.stage, "inbound-review");
+    if (traces[0]?.steps[0]?.stage === "inbound-review") {
+        assert.equal(traces[0].steps[0].decision, "error");
+        assert.match(traces[0].steps[0].error ?? "", /review timed out/u);
+    }
+    offReview();
+
+    // Hook acquisition failure still emits a failed trace
+    const offContrib = runtime.hooks.registerContributor(() => {
+        throw new Error("acquire failed");
+    });
+    await assert.rejects(
+        () => runtime.api.call("box-a", "bash_run", {}, { source: "mcp" }),
+        /acquire failed/u,
+    );
+    assert.equal(traces.length, 2);
+    assert.equal(traces[1]?.status, "failed");
+    offContrib();
+
+    // summarizeFailures safely handles prototype keys and collapses unbounded messages
+    const core = createObjectCore();
+    t.after(() => core.dispose());
+    const hub = new ToolCallTraceHub();
+    const spec = createToolCallControlObjects({
+        describePipeline: () => ({
+            executors: [],
+            inboundReview: [],
+            inboundRewrite: [],
+            outboundReview: [],
+            outboundRewrite: [],
+        }),
+        hub,
+        readToolCalls: async () => [
+            {
+                callId: "c1",
+                completedAt: "2026-01-01T00:00:00Z",
+                error: "constructor",
+                input: {},
+                inputSummary: "{}",
+                instance: asInstanceName("box-a"),
+                source: "mcp",
+                startedAt: "2026-01-01T00:00:00Z",
+                status: "failed",
+                toolName: "toString",
+            },
+            {
+                callId: "c2",
+                completedAt: "2026-01-01T00:00:00Z",
+                error: "Very long unbounded message with spaces and unique id 12345",
+                input: {},
+                inputSummary: "{}",
+                instance: asInstanceName("box-a"),
+                source: "mcp",
+                startedAt: "2026-01-01T00:00:00Z",
+                status: "failed",
+                toolName: "bash_run",
+            },
+        ],
+    });
+    const reg = registerControlObjects(core, [spec]);
+    t.after(() => reg.dispose());
+    core.registry.upsertControlObject(
+        "/instances/box-a/toolcalls",
+        "instance.toolcalls",
+        "active",
+        "state",
+    );
+    const summary = (await core.dispatcher.invoke(
+        OWNER,
+        "/instances/box-a/toolcalls",
+        "failureSummary",
+        {},
+    )) as { byErrorCode: Record<string, number>; byTool: Record<string, number>; failed: number };
+    assert.equal(summary.failed, 2);
+    assert.equal(summary.byTool.toString, 1);
+    assert.equal(summary.byErrorCode.constructor, 1);
+    assert.equal(summary.byErrorCode["error.other"], 1);
 });

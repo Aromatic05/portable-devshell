@@ -19,6 +19,7 @@ import { ObjectDispatcher } from "./core/Dispatcher.js";
 import { RevocationLeaseManager } from "./core/Lease.js";
 import { SpaceProjection } from "./core/Projection.js";
 import { ObjectRegistry, type StateNode } from "./core/Registry.js";
+import { ObjectStorage, StreamNode } from "./core/Storage.js";
 import {
     createControlCodeObjectProvider,
     createObjectCoreCapabilityProvider,
@@ -58,6 +59,14 @@ export {
     parseWorkerMethod,
     syncWorkerCapabilities,
 } from "./route/Providers.js";
+
+export function createMemoryStreamNode(path: string, maxEntries = 200): StreamNode {
+    return new StreamNode(new ObjectStorage(":memory:"), path, `mem:${path}`, {
+        maxAgeMs: 24 * 60 * 60 * 1000,
+        maxBytes: 4 * 1024 * 1024,
+        maxEntries,
+    });
+}
 
 export const extensionCapabilityObjectPath = (extensionId: string, capabilityId: string): string =>
     capabilityId === extensionId

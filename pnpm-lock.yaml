@@ -187,6 +187,10 @@ importers:
       '@portable-devshell/extension':
         specifier: workspace:*
         version: link:../../packages/extension
+    devDependencies:
+      '@portable-devshell/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
 
   extensions/storage:
     dependencies:
@@ -4003,6 +4007,7 @@ snapshots:
     dependencies:
       '@hpke/core': 1.10.1
       protobufjs: 7.6.6
+      zod: 4.6.2
 
   '@portable-devshell/tui@file:packages/tui(@types/react@19.3.0)':
     dependencies:

@@ -7,30 +7,34 @@ import {
     type SkillEntryDeclaration,
 } from "@portable-devshell/extension/skill";
 import {
+    builtinSkillManifestFile,
     ControlObject,
     Errors,
     Fs,
+    hasRemoteInstanceAccess,
     Input,
+    listSkillRelativeFiles,
+    managedSkillsRoot,
+    MAX_SKILL_READ_BYTES,
+    parseSkillFrontmatter,
+    readBuiltinSkillManifest,
+    SKILL_NAME_RE,
     type ControlObjectSpec,
     type JsonValue,
 } from "@portable-devshell/shared";
 import type { ObjectRegistry } from "../../../../object/Api.js";
 import type { ExtensionRuntime } from "../../../Api.js";
-import {
-    builtinSkillManifestFile,
-    hashSkillDirectory,
-    managedSkillsRoot,
-    readBuiltinSkillManifest,
-} from "./Sync.js";
+import { hashSkillDirectory } from "./Sync.js";
 
-const MAX_READ_BYTES = 512 * 1024;
 const PROJECTIONS_STATE_PATH = "/control/skills/projections";
-const SKILL_NAME_RE = /^[a-z0-9][a-z0-9._-]*$/iu;
 
 export interface SkillHubInstanceTarget {
+    readonly disabledExtensions?: readonly string[];
     readonly enabled: boolean;
     readonly name: string;
     readonly provider: string;
+    readonly remoteAcl?: readonly string[];
+    readonly running?: boolean;
     readonly tags?: readonly string[];
 }
 
@@ -68,39 +72,6 @@ interface ResolvedCatalogSkill {
     readonly source: string;
 }
 
-function parseDescription(content: string): string {
-    const normalized = content.replaceAll("\r\n", "\n");
-    if (!normalized.startsWith("---\n")) return "";
-    const end = normalized.indexOf("\n---", 4);
-    if (end === -1) return "";
-    const block = normalized.slice(4, end);
-    for (const line of block.split("\n")) {
-        const m = /^description\s*:\s*(.*)$/u.exec(line.trim());
-        if (m !== null) {
-            return m[1]!.trim().replace(/^["']|["']$/gu, "");
-        }
-    }
-    return "";
-}
-
-async function listRelativeFiles(root: string): Promise<string[]> {
-    const files: string[] = [];
-    async function walk(dir: string): Promise<void> {
-        const entries = await readdir(dir, { withFileTypes: true });
-        for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-            if (entry.name === ".git" || entry.isSymbolicLink()) continue;
-            const full = join(dir, entry.name);
-            if (entry.isDirectory()) {
-                await walk(full);
-            } else if (entry.isFile()) {
-                files.push(relative(root, full).replaceAll("\\", "/"));
-            }
-        }
-    }
-    await walk(root);
-    return files.sort();
-}
-
 async function scanSkillDir(
     name: string,
     root: string,
@@ -115,15 +86,21 @@ async function scanSkillDir(
     if (info === undefined || info.isSymbolicLink() || !info.isDirectory()) return undefined;
     const skillMd = join(root, "SKILL.md");
     const mdInfo = await lstat(skillMd).catch(() => undefined);
-    if (mdInfo === undefined || mdInfo.isSymbolicLink() || !mdInfo.isFile()) return undefined;
+    if (
+        mdInfo === undefined ||
+        mdInfo.isSymbolicLink() ||
+        !mdInfo.isFile() ||
+        mdInfo.size > MAX_SKILL_READ_BYTES
+    )
+        return undefined;
     const [content, files, hash] = await Promise.all([
         readFile(skillMd, "utf8"),
-        listRelativeFiles(root),
+        listSkillRelativeFiles(root, { ignoreSymlinks: true }),
         hashSkillDirectory(root, { ignoreSymlinks: true }),
     ]);
     return {
         ...(extra?.customized === true ? { customized: true } : {}),
-        description: parseDescription(content),
+        description: parseSkillFrontmatter(content).description,
         ...(extra?.extensionId === undefined ? {} : { extensionId: extra.extensionId }),
         files,
         hash,
@@ -175,7 +152,7 @@ async function collectCatalog(
     // 2. Include any extension-declared skill.entries not yet materialized in ~/.devshell/skills
     for (const reg of options.extensions.listDeclarations(skillEntriesPoint.id)) {
         const decl = reg.declaration as SkillEntryDeclaration;
-        if (byName.has(decl.id)) continue;
+        if (!SKILL_NAME_RE.test(decl.id) || byName.has(decl.id)) continue;
         const codeDir = options.extensions.generationDirectory(reg.extensionId, reg.generation);
         let sourceDir: string;
         try {
@@ -225,6 +202,42 @@ function toPublicSkillEntry(skill: ResolvedCatalogSkill): JsonValue {
     };
 }
 
+export async function recordSkillProjection(
+    objectRegistry: ObjectRegistry | undefined,
+    input: {
+        readonly hash?: string;
+        readonly instance: string;
+        readonly name: string;
+        readonly projectedAt?: string;
+        readonly source: string;
+        readonly sourceDir?: string;
+    },
+): Promise<ProjectedSkillRecord | undefined> {
+    if (objectRegistry === undefined) return undefined;
+    const hash =
+        input.hash ??
+        (input.sourceDir !== undefined
+            ? await hashSkillDirectory(input.sourceDir, { ignoreSymlinks: true })
+            : undefined);
+    if (hash === undefined) return undefined;
+    const record: ProjectedSkillRecord = {
+        hash,
+        projectedAt: input.projectedAt ?? new Date().toISOString(),
+        source: input.source,
+    };
+    const node = objectRegistry.ensureState<ProjectionsState>(
+        PROJECTIONS_STATE_PATH,
+        "control.skills.projections",
+        {},
+        "sqlite",
+    );
+    await node.update((prev) => ({
+        ...prev,
+        [input.instance]: { ...(prev[input.instance] ?? {}), [input.name]: record },
+    }));
+    return record;
+}
+
 export function createSkillHubControlObject(options: SkillHubOptions): ControlObjectSpec {
     let memoryState: ProjectionsState = {};
     const stateNode = () =>
@@ -240,12 +253,14 @@ export function createSkillHubControlObject(options: SkillHubOptions): ControlOb
         skillName: string,
         record: ProjectedSkillRecord,
     ): Promise<void> => {
-        const node = stateNode();
-        if (node !== undefined) {
-            await node.update((prev) => ({
-                ...prev,
-                [instance]: { ...(prev[instance] ?? {}), [skillName]: record },
-            }));
+        if (options.objectRegistry !== undefined) {
+            await recordSkillProjection(options.objectRegistry, {
+                hash: record.hash,
+                instance,
+                name: skillName,
+                projectedAt: record.projectedAt,
+                source: record.source,
+            });
             return;
         }
         memoryState = {
@@ -265,6 +280,24 @@ export function createSkillHubControlObject(options: SkillHubOptions): ControlOb
     return ControlObject.define({
         objectId: "/control/skills",
         nodeKind: "state",
+        extraDefinitions: [
+            {
+                definition: {
+                    id: "control.skills.projections",
+                    kind: "control",
+                    methods: [{ name: "get", visibility: "owner" }],
+                    scope: "control",
+                },
+                handler: (_handle, method) => {
+                    if (method !== "get") {
+                        throw Errors.invalidTarget(
+                            `Unknown control.skills.projections method: ${method}`,
+                        );
+                    }
+                    return readProjections() as unknown as JsonValue;
+                },
+            },
+        ],
         methods: {
             catalog: ControlObject.ownerRead(readCatalog),
             list: ControlObject.ownerRead(readCatalog),
@@ -347,7 +380,12 @@ export function createSkillHubControlObject(options: SkillHubOptions): ControlOb
                 let targetInstances: string[];
                 if (tag !== undefined) {
                     targetInstances = allInstances
-                        .filter((i) => i.enabled && i.tags?.includes(tag) === true)
+                        .filter(
+                            (i) =>
+                                i.enabled &&
+                                (!all || i.running !== false) &&
+                                i.tags?.includes(tag) === true,
+                        )
                         .map((i) => i.name);
                 } else {
                     const uniqueExplicit = [...new Set(explicitInstances)];
@@ -385,8 +423,24 @@ export function createSkillHubControlObject(options: SkillHubOptions): ControlOb
                 let okCount = 0;
                 let failedCount = 0;
                 for (const instName of targetInstances) {
+                    const targetInst = instancesByName.get(instName);
                     for (const skill of selectedSkills) {
                         context.signal.throwIfAborted();
+                        if (all && targetInst !== undefined) {
+                            if (
+                                skill.requiresRemoteAcl === true &&
+                                targetInst.remoteAcl !== undefined &&
+                                !hasRemoteInstanceAccess(targetInst.remoteAcl)
+                            ) {
+                                continue;
+                            }
+                            if (
+                                skill.extensionId !== undefined &&
+                                targetInst.disabledExtensions?.includes(skill.extensionId) === true
+                            ) {
+                                continue;
+                            }
+                        }
                         try {
                             const projected = await options.projectSkill({
                                 instance: instName,
@@ -414,6 +468,12 @@ export function createSkillHubControlObject(options: SkillHubOptions): ControlOb
                                 transferredBytes: projected.transferredBytes,
                             });
                         } catch (error) {
+                            if (
+                                context.signal.aborted ||
+                                (error instanceof Error && error.name === "AbortError")
+                            ) {
+                                throw error;
+                            }
                             failedCount += 1;
                             results.push({
                                 error: error instanceof Error ? error.message : String(error),
@@ -487,9 +547,9 @@ export function createSkillHubControlObject(options: SkillHubOptions): ControlOb
                 ) {
                     throw Errors.invalidTarget(`Skill file "${relPath}" escapes skill "${name}".`);
                 }
-                if (info.size > MAX_READ_BYTES) {
+                if (info.size > MAX_SKILL_READ_BYTES) {
                     throw Errors.invalidTarget(
-                        `Skill file "${relPath}" exceeds ${MAX_READ_BYTES} bytes.`,
+                        `Skill file "${relPath}" exceeds ${MAX_SKILL_READ_BYTES} bytes.`,
                     );
                 }
                 const content = await readFile(realTarget, "utf8");
