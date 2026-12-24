@@ -653,7 +653,12 @@ export function SkillHubView({ ctx }: { ctx: ExplorerNodeContext }) {
         }
     };
 
-    const pushSkills = (key: string, payload: Record<string, JsonValue>, notice: string) =>
+    const pushSkills = (
+        key: string,
+        payload: Record<string, JsonValue>,
+        notice: string,
+        onSuccess?: () => void,
+    ) =>
         action.run(
             key,
             async () => {
@@ -687,6 +692,7 @@ export function SkillHubView({ ctx }: { ctx: ExplorerNodeContext }) {
                         `Skill push completed with errors: ${succeeded}${res.failedCount} failed${detail}.`,
                     );
                 }
+                onSuccess?.();
             },
             notice,
         );
@@ -1038,7 +1044,8 @@ export function SkillHubView({ ctx }: { ctx: ExplorerNodeContext }) {
                                             name: selectedProjection.skillName,
                                         },
                                         `Pushed "${selectedProjection.skillName}" to ${selectedProjection.instance}.`,
-                                    ).then(() => setSelectedProjection(undefined))
+                                        () => setSelectedProjection(undefined),
+                                    )
                                 }
                             />
                         </div>

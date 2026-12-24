@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { CONTROL_PROTOCOL_VERSION } from "@portable-devshell/shared";
+import {
+    CONTROL_PROTOCOL_VERSION,
+    Endpoint,
+    PROCESS_PORT,
+    type ProcessTransport,
+} from "@portable-devshell/shared";
 
 import { CliMain } from "../../src/app/Main.js";
 import { CliParser } from "../../src/command/Parse.js";
 import { renderCliUsage } from "../../src/command/Usage.js";
+import { createCliRuntimeAdapter } from "../../src/transport/Runtime.js";
 
 function createBuffer() {
     let text = "";
@@ -251,4 +257,24 @@ test("instance env validate sets failure exit code when validation returns ok: f
     validateResult = { issues: [], ok: true };
     assert.equal(await cli.run(["instance", "env", "validate", "--workspace", "/tmp/proj"]), 0);
     assert.match(stdout.flush(), /^ok:/u);
+});
+
+test("startInteractive cancels a hung post-open start stream when AbortSignal fires", async (t) => {
+    const endpoint = new Endpoint({ host: "alpha" });
+    t.after(() => endpoint.close());
+    const connection = await endpoint.connect("alpha", PROCESS_PORT);
+    endpoint.connect = async () => connection;
+    const adapter = createCliRuntimeAdapter(endpoint, "alpha", {} as ProcessTransport);
+
+    const controller = new AbortController();
+    const pending = adapter.start(undefined, { signal: controller.signal });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    controller.abort(new Error("Instance start timed out after 30000ms."));
+
+    await assert.rejects(pending, (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal((error as { code?: unknown }).code, "transport.aborted");
+        assert.match(error.message, /timed out after 30000ms/u);
+        return true;
+    });
 });

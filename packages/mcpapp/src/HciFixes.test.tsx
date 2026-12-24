@@ -206,6 +206,104 @@ test("ActivityCard resets loading state when session refreshes mid-fetch and avo
     expect(preText.split("line-2").length - 1).toBe(1);
 });
 
+test("taskTranscript preserves repeated identical task_input chunks after retained output is consumed", async () => {
+    const timeline = [
+        {
+            at: "2026-01-01T00:00:01.000Z",
+            callId: "call-bash-repeat",
+            name: "bash_run",
+            output: {
+                cursor: "c0",
+                stderr: "",
+                stdout: "start\n",
+                task: { id: "t-rep", status: "running" },
+            },
+            state: "completed",
+            target: "watch tick",
+            taskId: "t-rep",
+        },
+        {
+            at: "2026-01-01T00:00:02.000Z",
+            callId: "call-poll-1",
+            input: { cursor: "c0", task: "t-rep" },
+            name: "task_input",
+            output: {
+                cursor: "c1",
+                stderr: "",
+                stdout: "tick\n",
+                task: { id: "t-rep", status: "running" },
+            },
+            state: "completed",
+            taskId: "t-rep",
+        },
+        {
+            at: "2026-01-01T00:00:03.000Z",
+            callId: "call-poll-2",
+            input: { cursor: "c1", task: "t-rep" },
+            name: "task_input",
+            output: {
+                cursor: "c2",
+                stderr: "",
+                stdout: "tick\n",
+                task: { id: "t-rep", status: "completed" },
+            },
+            state: "completed",
+            taskId: "t-rep",
+        },
+    ];
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/timeline")) {
+            return new Response(JSON.stringify({ activity: timeline, ctxId: "ctx-rep" }), {
+                status: 200,
+            });
+        }
+        if (url.includes("/activity")) {
+            // Retained only contains the initial bash_run output ("start\n"), neither "tick\n" yet
+            return new Response(
+                JSON.stringify({ callId: "call-bash-repeat", stderr: "", stdout: "start\n" }),
+                { status: 200 },
+            );
+        }
+        return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+
+    const snapshot = {
+        agentBusy: false,
+        ctxId: "ctx-rep",
+        cursor: 1,
+        instance: "local-pc",
+        presentation: { background: [], work: [] },
+    };
+    const session: McpAppSession = {
+        ctxId: "ctx-rep",
+        liveBaseUrl: "https://devshell.example/live",
+        token: "tok-cccccccccccccccc",
+    };
+
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+        root?.render(
+            <WorkspaceDashboard snapshot={snapshot} session={session} renderItem={() => null} />,
+        );
+    });
+    const activityTab = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent === "Activity",
+    )!;
+    await act(async () => {
+        activityTab.click();
+    });
+    await act(async () => {
+        container!.querySelector<HTMLButtonElement>(".toolcall-compact")?.click();
+    });
+
+    const preText = container.querySelector("pre")?.textContent ?? "";
+    expect(preText).toBe("start\ntick\ntick\n");
+});
+
 test("ToolCallInline enforces initialName matching and extracts widgetPayload.input from postMessage", async () => {
     document.documentElement.setAttribute("data-tool-name", "bash_run");
     (window as Window & { openai?: unknown }).openai = {
