@@ -72,6 +72,12 @@ import { TuiInputFramer } from "../../src/testing.ts";
         ]);
         assert.deepEqual(dispatcher.dispatch("form", ctrlD), [{ type: "editor.discard" }]);
         assert.deepEqual(dispatcher.dispatch("mainBoxes", ctrlD), [{ type: "app.requestQuit" }]);
+        assert.deepEqual(dispatcher.dispatch("mainBoxes", { input: "q", key: {} }), [
+            { type: "app.requestQuit" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("form", { input: "q", key: {} }), [
+            { text: "q", type: "editor.append" },
+        ]);
     });
 
     test("key dispatcher maps left/right arrows to cursor movement in search, toolForm, and reverseMigrationForm", () => {

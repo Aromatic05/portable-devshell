@@ -22,6 +22,7 @@ export function buildHelpPageBoxes(state: TuiAppState): BoxModel[] {
                 "Kitty and Sixel images are replayed when the host terminal advertises support; DEVSHELL_TUI_GRAPHICS overrides detection.",
                 "On an Audit Context, M/m opens the Comment message; expand Write Comment, select Draft, Enter edits, and Enter sends.",
                 "r reloads the current page and / opens search where available.",
+                "q or Ctrl+D quits the TUI (outside text inputs and terminal); inside a form or wizard, Ctrl+D exits or confirms discarding unsaved edits.",
                 "? opens contextual help without leaving the current page; Ctrl+[ returns from detail, search, menus, and main focus.",
             ],
             id: "help-navigation",

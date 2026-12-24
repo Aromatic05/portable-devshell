@@ -345,6 +345,15 @@ export class TuiRuntimeControlOperations {
                     await this.options.domains.messages.loadContext(route.instance, route.ctxId);
                 return;
             }
+            case "extensions": {
+                const route = currentTuiRoute(this.options.store.getState());
+                if (route.page === "extensions" && route.view === "page") {
+                    await this.options.domains.extension.readTuiPage(route.pageId);
+                } else {
+                    await this.options.domains.extension.refreshCatalogs();
+                }
+                return;
+            }
             case "audit":
                 if (instance !== undefined) {
                     await refreshTuiAudit(this.options.domains, instance);

@@ -494,6 +494,9 @@ export class TuiKeyDispatcher {
         if (press.input === "g" || press.input === "G") {
             return [{ type: "reverseMigration.open" }];
         }
+        if (press.input === "q") {
+            return [{ type: "app.requestQuit" }];
+        }
         return [];
     }
 }
