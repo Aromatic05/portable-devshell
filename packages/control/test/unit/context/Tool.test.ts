@@ -709,8 +709,8 @@ for (const corruptDeclaration of ["destination", "unrelated"] as const) {
             destination = join(home, "destination"),
             corruptWorkspace = join(home, corruptDeclaration);
         await Promise.all([
-            mkdir(original),
-            mkdir(destination),
+            mkdir(original, { recursive: true }),
+            mkdir(destination, { recursive: true }),
             mkdir(corruptWorkspace, { recursive: true }),
         ]);
         const store = new WorkspaceEnvStore((i) => i === "local", createTestObjectRegistry(t));
