@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { access, readFile, rm } from "node:fs/promises";
 import test from "node:test";
 
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
@@ -12,7 +11,10 @@ import type {
 
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
 import { AccessBinaryManager } from "../../src/builtin/binary/AccessBinaryManager.ts";
-import { CloudflaredProvider } from "../../src/builtin/provider/CloudflaredProvider.ts";
+import {
+    CloudflaredProvider,
+    detectCloudflaredPublicUrl,
+} from "../../src/builtin/provider/CloudflaredProvider.ts";
 import { FrpProvider, renderFrpConfig } from "../../src/builtin/provider/FrpProvider.ts";
 import { buildSshArgs, SshReverseProvider } from "../../src/builtin/provider/SshReverseProvider.ts";
 import type { FrpAccessEndpoint, SshAccessEndpoint } from "../../src/builtin/Config.ts";
@@ -201,6 +203,7 @@ test("FRP and SSH providers render the expected reverse forwarding targets", asy
         "/keys/id_ed25519",
         "-R",
         "0.0.0.0:9443:127.0.0.1:8081",
+        "--",
         "devshell@gateway.example.test",
     ]);
 
@@ -217,6 +220,7 @@ test("FRP and SSH providers render the expected reverse forwarding targets", asy
         assert.ok(configPath);
         assert.match(await readFile(configPath, "utf8"), /localPort = 8080/u);
         await session.stop();
+        await assert.rejects(access(configPath));
 
         const sshHarness = processContext(directory);
         const sshProvider = new SshReverseProvider(
@@ -232,6 +236,140 @@ test("FRP and SSH providers render the expected reverse forwarding targets", asy
             buildSshArgs(ssh, new URL("http://127.0.0.1:8081/")),
         );
         await sshSession.stop();
+    } finally {
+        await rm(directory, { force: true, recursive: true });
+    }
+});
+
+test("FRP and SSH handle default HTTP/HTTPS ports, SSH blocks leading dash, and cloudflared strips IPv6 brackets", async () => {
+    const frp: FrpAccessEndpoint = {
+        binary: "/opt/frpc",
+        enabled: true,
+        id: "frp-port80",
+        provider: "frp",
+        remotePort: 9443,
+        serverHost: "frp.example.test",
+        serverPort: 7000,
+        target: "web",
+        tokenSecret: "FRP_TOKEN",
+    };
+    assert.match(renderFrpConfig(frp, new URL("http://127.0.0.1/"), "tok"), /localPort = 80\b/u);
+    assert.match(renderFrpConfig(frp, new URL("https://127.0.0.1/"), "tok"), /localPort = 443\b/u);
+
+    const ssh: SshAccessEndpoint = {
+        binary: "/usr/bin/ssh",
+        enabled: true,
+        host: "gateway.example.test",
+        id: "ssh-port80",
+        port: 22,
+        provider: "ssh",
+        remoteBindHost: "127.0.0.1",
+        remotePort: 9443,
+        target: "web",
+    };
+    assert.ok(
+        buildSshArgs(ssh, new URL("http://127.0.0.1/")).includes("127.0.0.1:9443:127.0.0.1:80"),
+    );
+    assert.ok(
+        buildSshArgs(ssh, new URL("https://127.0.0.1/")).includes("127.0.0.1:9443:127.0.0.1:443"),
+    );
+    assert.throws(
+        () =>
+            buildSshArgs({ ...ssh, host: "-oProxyCommand=id" }, new URL("http://127.0.0.1:8080/")),
+        /must not start with '-'/u,
+    );
+    assert.throws(
+        () => buildSshArgs({ ...ssh, user: "-bad" }, new URL("http://127.0.0.1:8080/")),
+        /must not start with '-'/u,
+    );
+
+    const detected = detectCloudflaredPublicUrl(
+        'INF Updated to new configuration config="{\\"ingress\\":[{\\"hostname\\":\\"ipv6.example.test\\",\\"service\\":\\"http://[::1]:9000\\"}]}" version=1',
+        new URL("http://127.0.0.1:9000/"),
+    );
+    assert.equal(detected, "https://ipv6.example.test/");
+
+    const directory = await createTestTempDirectory("access-secret-slot");
+    try {
+        const harness = processContext(directory);
+        const secretCapability = {
+            async get(key: string) {
+                if (key === "FRP_TOKEN") {
+                    return {
+                        base64: Buffer.from("slot-frp-secret").toString("base64"),
+                        key,
+                        metadata: {
+                            bytes: 15,
+                            createdAtMs: 1,
+                            key,
+                            persistence: "persistent" as const,
+                            scope: "extension:access",
+                            updatedAtMs: 1,
+                            visibility: "model-hidden" as const,
+                        },
+                        utf8: "slot-frp-secret",
+                    };
+                }
+                if (key === "CLOUDFLARED_TOKEN") {
+                    return {
+                        base64: Buffer.from("slot-cf-secret").toString("base64"),
+                        key,
+                        metadata: {
+                            bytes: 14,
+                            createdAtMs: 1,
+                            key,
+                            persistence: "persistent" as const,
+                            scope: "extension:access",
+                            updatedAtMs: 1,
+                            visibility: "model-hidden" as const,
+                        },
+                        utf8: "slot-cf-secret",
+                    };
+                }
+                return undefined;
+            },
+            async has(key: string) {
+                return key === "FRP_TOKEN" || key === "CLOUDFLARED_TOKEN";
+            },
+            async list() {
+                return [];
+            },
+        };
+        const frpProvider = new FrpProvider(
+            { ...harness.context, secrets: secretCapability },
+            new AccessBinaryManager(directory),
+        );
+        const frpSession = await frpProvider.open({
+            endpoint: frp,
+            target: { kind: "web", origin: new URL("http://127.0.0.1/") },
+        });
+        const configPath = harness.starts[0]?.args?.[1];
+        assert.ok(configPath);
+        assert.match(await readFile(configPath, "utf8"), /auth\.token = "slot-frp-secret"/u);
+        await frpSession.stop();
+        await assert.rejects(access(configPath));
+
+        const cfHarness = processContext(directory);
+        const cfProvider = new CloudflaredProvider(
+            { ...cfHarness.context, secrets: secretCapability },
+            new AccessBinaryManager(directory),
+        );
+        const opening = cfProvider.open({
+            endpoint: {
+                binary: "/opt/cloudflared",
+                enabled: true,
+                id: "cf-slot",
+                provider: "cloudflared",
+                target: "mcp",
+                tokenSecret: "CLOUDFLARED_TOKEN",
+            },
+            target: { kind: "mcp", origin: new URL("http://[::1]:9000/") },
+        });
+        await waitForProcess(cfHarness);
+        cfHarness.processes[0]!.emitStderr("INF Registered tunnel connection connIndex=0\n");
+        const cfSession = await opening;
+        assert.deepEqual(cfHarness.starts[0]?.environment, { TUNNEL_TOKEN: "slot-cf-secret" });
+        await cfSession.stop();
     } finally {
         await rm(directory, { force: true, recursive: true });
     }

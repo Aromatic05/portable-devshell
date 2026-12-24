@@ -6,7 +6,23 @@
   "name": "portable-devshell Access",
   "version": "0.2.0",
   "entry": "index.ts",
-  "capabilities": ["processes", "config.core"],
+  "capabilities": ["processes", "config.core", "secrets"],
+  "secrets": {
+    "slots": [
+      {
+        "key": "CLOUDFLARED_TOKEN",
+        "optional": true,
+        "summary": "Optional Cloudflare tunnel token referenced via tokenSecret on cloudflared access endpoints.",
+        "visibility": "model-hidden"
+      },
+      {
+        "key": "FRP_TOKEN",
+        "optional": true,
+        "summary": "Optional FRP authentication token referenced via tokenSecret on frp access endpoints.",
+        "visibility": "model-hidden"
+      }
+    ]
+  },
   "config": {
     "coreAccess": {
       "mcp.enabled": "read",
@@ -37,10 +53,12 @@
                   "target": { "enum": ["mcp", "web"] },
                   "binary": { "type": "string", "minLength": 1 },
                   "token": { "type": "string", "minLength": 1 },
-                  "publicUrl": { "type": "string", "minLength": 1 },
+                  "tokenSecret": { "type": "string", "minLength": 1 },
+                  "publicUrl": { "type": "string", "pattern": "^https?://[^\\s]+$" },
                   "arguments": { "type": "array", "items": { "type": "string" } }
                 },
-                "required": ["id", "enabled", "provider", "target", "token"]
+                "required": ["id", "enabled", "provider", "target"],
+                "anyOf": [{ "required": ["token"] }, { "required": ["tokenSecret"] }]
               },
               {
                 "type": "object",
@@ -55,7 +73,8 @@
                   "serverPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
                   "remotePort": { "type": "integer", "minimum": 1, "maximum": 65535 },
                   "token": { "type": "string" },
-                  "publicUrl": { "type": "string", "minLength": 1 },
+                  "tokenSecret": { "type": "string", "minLength": 1 },
+                  "publicUrl": { "type": "string", "pattern": "^https?://[^\\s]+$" },
                   "arguments": { "type": "array", "items": { "type": "string" } }
                 },
                 "required": ["id", "enabled", "provider", "target", "serverHost", "remotePort"]
@@ -69,13 +88,13 @@
                   "provider": { "const": "ssh" },
                   "target": { "enum": ["mcp", "web"] },
                   "binary": { "type": "string", "minLength": 1 },
-                  "host": { "type": "string", "minLength": 1 },
-                  "user": { "type": "string", "minLength": 1 },
+                  "host": { "type": "string", "pattern": "^[^-\\s][^\\s]*$" },
+                  "user": { "type": "string", "pattern": "^[^-\\s][^\\s]*$" },
                   "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
                   "remoteBindHost": { "type": "string", "minLength": 1 },
                   "remotePort": { "type": "integer", "minimum": 1, "maximum": 65535 },
                   "identityFile": { "type": "string", "minLength": 1 },
-                  "publicUrl": { "type": "string", "minLength": 1 },
+                  "publicUrl": { "type": "string", "pattern": "^https?://[^\\s]+$" },
                   "options": { "type": "array", "items": { "type": "string" } }
                 },
                 "required": ["id", "enabled", "provider", "target", "host", "remotePort"]

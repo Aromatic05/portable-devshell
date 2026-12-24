@@ -32,7 +32,17 @@ export class SshReverseProvider implements AccessProvider {
 }
 
 export function buildSshArgs(endpoint: SshAccessEndpoint, origin: URL): string[] {
+    if (endpoint.host.startsWith("-") || /[\s\r\n\0]/u.test(endpoint.host)) {
+        throw new TypeError("SSH host must not start with '-' or contain whitespace.");
+    }
+    if (
+        endpoint.user !== undefined &&
+        (endpoint.user.startsWith("-") || /[\s\r\n\0]/u.test(endpoint.user))
+    ) {
+        throw new TypeError("SSH user must not start with '-' or contain whitespace.");
+    }
     const localHost = sshHost(origin.hostname);
+    const localPort = origin.port || (origin.protocol === "https:" ? "443" : "80");
     const remoteHost = sshHost(endpoint.remoteBindHost);
     return [
         "-N",
@@ -48,7 +58,8 @@ export function buildSshArgs(endpoint: SshAccessEndpoint, origin: URL): string[]
         ...(endpoint.identityFile === undefined ? [] : ["-i", endpoint.identityFile]),
         ...(endpoint.options ?? []),
         "-R",
-        `${remoteHost}:${endpoint.remotePort}:${localHost}:${origin.port}`,
+        `${remoteHost}:${endpoint.remotePort}:${localHost}:${localPort}`,
+        "--",
         endpoint.user === undefined ? endpoint.host : `${endpoint.user}@${endpoint.host}`,
     ];
 }

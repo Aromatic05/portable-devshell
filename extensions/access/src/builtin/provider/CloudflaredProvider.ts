@@ -27,6 +27,7 @@ export class CloudflaredProvider implements AccessProvider {
         if (input.endpoint.provider !== this.kind)
             throw new TypeError("CloudflaredProvider received a non-cloudflared endpoint.");
         const endpoint: CloudflaredAccessEndpoint = input.endpoint;
+        const tunnelToken = await resolveCloudflaredToken(endpoint, this.#context);
         const command = await this.#binaries.resolve(this.kind, endpoint.binary);
         const detector = new CloudflaredHostnameDetector(input.target.origin);
         let publicUrl = endpoint.publicUrl;
@@ -34,7 +35,7 @@ export class CloudflaredProvider implements AccessProvider {
         const process = await this.#context.processes.start({
             args: ["tunnel", "--no-autoupdate", "run", ...(endpoint.arguments ?? [])],
             command,
-            environment: { TUNNEL_TOKEN: endpoint.token },
+            environment: { TUNNEL_TOKEN: tunnelToken },
         });
         let recentOutput = "";
         let resolveReady!: () => void;
@@ -219,13 +220,37 @@ function normalizedPort(url: URL): string {
     return url.protocol === "https:" ? "443" : url.protocol === "http:" ? "80" : "";
 }
 
+function stripIpv6Brackets(host: string): string {
+    return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+}
+
 function sameHost(left: string, right: string): boolean {
-    if (left === right) return true;
-    return isLoopback(left) && isLoopback(right);
+    const normalizedLeft = stripIpv6Brackets(left).toLowerCase();
+    const normalizedRight = stripIpv6Brackets(right).toLowerCase();
+    if (normalizedLeft === normalizedRight) return true;
+    return isLoopback(normalizedLeft) && isLoopback(normalizedRight);
 }
 
 function isLoopback(host: string): boolean {
-    return host === "localhost" || host === "127.0.0.1" || host === "::1";
+    const normalized = stripIpv6Brackets(host).toLowerCase();
+    return normalized === "localhost" || normalized === "127.0.0.1" || normalized === "::1";
+}
+
+async function resolveCloudflaredToken(
+    endpoint: CloudflaredAccessEndpoint,
+    context: AccessProviderContext,
+): Promise<string> {
+    if (endpoint.tokenSecret !== undefined) {
+        const secret = await context.secrets?.get(endpoint.tokenSecret);
+        if (secret?.utf8 === undefined || secret.utf8.trim().length === 0) {
+            throw new Error(
+                `Cloudflare secret slot "${endpoint.tokenSecret}" is not configured for endpoint "${endpoint.id}".`,
+            );
+        }
+        return secret.utf8.trim();
+    }
+    if (endpoint.token !== undefined && endpoint.token.trim().length > 0) return endpoint.token;
+    throw new Error(`Cloudflare tunnel token is not configured for endpoint "${endpoint.id}".`);
 }
 
 function normalizeHostname(value: string): string | undefined {

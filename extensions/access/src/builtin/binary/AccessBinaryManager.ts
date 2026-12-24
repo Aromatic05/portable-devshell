@@ -6,7 +6,10 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
 
-import type { ExtensionProcessCapability } from "@portable-devshell/extension/process";
+import type {
+    ExtensionManagedProcess,
+    ExtensionProcessCapability,
+} from "@portable-devshell/extension/process";
 
 import type { AccessProviderKind } from "../Config.js";
 
@@ -32,6 +35,8 @@ export interface AccessBinaryManagerOptions {
 }
 
 export class AccessBinaryManager {
+    readonly #activeAborts = new Set<AbortController>();
+    readonly #activeDownloads = new Set<ExtensionManagedProcess>();
     readonly #arch: NodeJS.Architecture;
     readonly #binDirectory: string;
     readonly #fetch?: typeof globalThis.fetch;
@@ -39,6 +44,7 @@ export class AccessBinaryManager {
     readonly #processes?: ExtensionProcessCapability;
     readonly #resolveManagedAsset: NonNullable<AccessBinaryManagerOptions["resolveManagedAsset"]>;
     readonly #resolving = new Map<string, Promise<string>>();
+    #disposed = false;
 
     constructor(dataDirectory: string, options: AccessBinaryManagerOptions = {}) {
         this.#arch = options.arch ?? process.arch;
@@ -52,12 +58,23 @@ export class AccessBinaryManager {
     async resolve(kind: AccessProviderKind, override?: string): Promise<string> {
         if (override !== undefined) return override;
         if (kind === "ssh") return "ssh";
+        if (this.#disposed) throw new Error("Access binary manager is disposed.");
         let resolving = this.#resolving.get(kind);
         if (resolving === undefined) {
             resolving = this.#resolveManaged(kind).finally(() => this.#resolving.delete(kind));
             this.#resolving.set(kind, resolving);
         }
         return await resolving;
+    }
+
+    async dispose(): Promise<void> {
+        if (this.#disposed) return;
+        this.#disposed = true;
+        for (const controller of [...this.#activeAborts]) controller.abort();
+        this.#activeAborts.clear();
+        const children = [...this.#activeDownloads];
+        this.#activeDownloads.clear();
+        await Promise.allSettled(children.map((child) => child.terminate()));
     }
 
     async #resolveManaged(kind: "cloudflared" | "frp"): Promise<string> {
@@ -90,9 +107,14 @@ export class AccessBinaryManager {
     }
 
     async #download(url: string, message: string): Promise<Buffer> {
+        if (this.#disposed) throw new Error(`${message}: Access binary manager is disposed.`);
         if (this.#processes !== undefined)
             return await this.#downloadWithManagedProcess(url, message);
         const fetch = this.#fetch ?? globalThis.fetch;
+        const abort = new AbortController();
+        const timeout = setTimeout(() => abort.abort(), 120_000);
+        timeout.unref?.();
+        this.#activeAborts.add(abort);
         let response: Response;
         try {
             response = await fetch(url, {
@@ -101,27 +123,38 @@ export class AccessBinaryManager {
                     "user-agent": "portable-devshell-access",
                 },
                 redirect: "follow",
-                signal: AbortSignal.timeout(120_000),
+                signal: abort.signal,
             });
+            if (!response.ok) throw new Error(`${message}: HTTP ${response.status}.`);
+            return Buffer.from(await response.arrayBuffer());
         } catch (error) {
+            if (error instanceof Error && error.message.startsWith(`${message}:`)) throw error;
             throw new Error(
                 `${message}: ${error instanceof Error ? error.message : String(error)}.`,
                 { cause: error },
             );
+        } finally {
+            clearTimeout(timeout);
+            this.#activeAborts.delete(abort);
         }
-        if (!response.ok) throw new Error(`${message}: HTTP ${response.status}.`);
-        return Buffer.from(await response.arrayBuffer());
     }
 
     async #downloadWithManagedProcess(url: string, message: string): Promise<Buffer> {
+        if (this.#disposed) throw new Error(`${message}: Access binary manager is disposed.`);
         const temporary = join(this.#binDirectory, `.download-${randomUUID()}.tmp`);
         let stderr = "";
         const worker = fileURLToPath(new URL("./DownloadWorker.js", import.meta.url));
+        let child: ExtensionManagedProcess | undefined;
         try {
-            const child = await this.#processes!.start({
+            child = await this.#processes!.start({
                 args: [worker, url, temporary],
                 command: process.execPath,
             });
+            if (this.#disposed) {
+                await child.terminate().catch(() => undefined);
+                throw new Error(`${message}: Access binary manager is disposed.`);
+            }
+            this.#activeDownloads.add(child);
             const removeStderr = child.onStderr((chunk) => {
                 stderr = `${stderr}${chunk}`.slice(-16 * 1024);
             });
@@ -130,7 +163,9 @@ export class AccessBinaryManager {
                 exit = await child.closed;
             } finally {
                 removeStderr();
+                this.#activeDownloads.delete(child);
             }
+            if (this.#disposed) throw new Error(`${message}: Access binary manager is disposed.`);
             if (exit.code !== 0) {
                 const detail = stderr.trim();
                 throw new Error(
@@ -139,6 +174,7 @@ export class AccessBinaryManager {
             }
             return await readFile(temporary);
         } finally {
+            if (child !== undefined) this.#activeDownloads.delete(child);
             await rm(temporary, { force: true }).catch(() => undefined);
         }
     }
