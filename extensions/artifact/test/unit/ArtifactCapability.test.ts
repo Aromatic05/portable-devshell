@@ -387,4 +387,37 @@ test("Model CLI and Code Mode enforce instance/context scope, ACL target resolut
             source: { instance: "instance-a", path: "./ok.txt", workspace: "/repo/a" },
         },
     ]);
+
+    // isShareVisible normalizes workspace paths (trailing slashes / relative segments)
+    cap.listShares = async () => [
+        makeShare("share-slash", "instance-a", "/repo/a/", { createdByContextId: "ctx-1" }),
+    ];
+    const visibleWithNormalizedWorkspace = await binding.invoke("shares", {}, modelCodeCtx);
+    assert.equal(Array.isArray(visibleWithNormalizedWorkspace), true);
+    assert.equal(
+        (visibleWithNormalizedWorkspace as Array<{ shareId: string }>)[0]?.shareId,
+        "share-slash",
+    );
+
+    // Native non-owner callers cannot mutate via share, transfer, revoke, or cancelTransfer
+    const nonOwnerNative: CodeObjectInvocationContext = {
+        audience: "native",
+        instance: "instance-a",
+        localOwner: false,
+        parentCallId: "native-1",
+        requestId: "req-non-owner",
+        signal: new AbortController().signal,
+        workspace: "/repo/a",
+    };
+    for (const [method, input] of [
+        ["share", { path: "./x" }],
+        ["revoke", { shareId: "share-slash" }],
+        ["transfer", { sourcePath: "./x", targetInstance: "instance-b", targetPath: "./y" }],
+        ["cancelTransfer", { transferId: "local" }],
+    ] as const) {
+        await assert.rejects(
+            () => Promise.resolve(binding.invoke(method, input, nonOwnerNative)),
+            /local owner authority/u,
+        );
+    }
 });

@@ -375,6 +375,10 @@ let builtinRuntime: BuiltinCommentRuntime | undefined;
 
 export async function activate(context: ExtensionContext): Promise<void> {
     if (builtinRuntime !== undefined) throw new Error("Comment Extension is already active.");
+    const artifacts = context.capabilities.artifacts;
+    if (artifacts === undefined) {
+        throw new Error("Comment Extension requires the artifacts capability.");
+    }
     const database = context.capabilities.database;
     if (database === undefined) {
         throw new Error("Comment Extension requires the database capability.");
@@ -418,7 +422,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
     const delivery = createCommentDelivery(comment.comment);
     const advice = createCommentAdvice();
     const retention = createCommentRetention((instance, text) =>
-        context.capabilities.artifacts!.retainText(instance, text),
+        artifacts.retainText(instance, text),
     );
     context.register(review, "toolcall-gate", async (input, invocation) => {
         await source.refresh();

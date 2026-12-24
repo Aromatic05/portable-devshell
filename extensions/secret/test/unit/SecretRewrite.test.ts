@@ -255,3 +255,32 @@ function deferred(): { promise: Promise<void>; resolve(): void } {
     });
     return { promise, resolve };
 }
+
+test("Secret rewrite masks trailing-newline trimmed secrets and object keys in outbound payloads", async () => {
+    const rewrite = createPayloadRewrite();
+    const host = rewriteContext({
+        FILE_KEY: "file-secret-token\n",
+        CRLF_KEY: "crlf-secret-token\r\n",
+        TINY_KEY: "abc\n",
+    });
+
+    await rewrite(
+        invocation("inbound", "${SECRET:FILE_KEY} ${SECRET:CRLF_KEY} ${SECRET:TINY_KEY}"),
+        host.context,
+    );
+    const masked = await rewrite(
+        invocation("outbound", {
+            "key-file-secret-token": "trimmed file-secret-token and crlf-secret-token",
+            nested: {
+                "crlf-secret-token": ["file-secret-token\n", "abc", "abc\n"],
+            },
+        }),
+        host.context,
+    );
+    assert.deepEqual(masked, {
+        "key-${SECRET:FILE_KEY}": "trimmed ${SECRET:FILE_KEY} and ${SECRET:CRLF_KEY}",
+        nested: {
+            "${SECRET:CRLF_KEY}": ["${SECRET:FILE_KEY}", "abc", "${SECRET:TINY_KEY}"],
+        },
+    });
+});

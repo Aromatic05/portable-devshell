@@ -6,6 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
 import { migrateMessageDatabase } from "../../src/message/migration/index.ts";
+import { MessageStore } from "../../src/message/store/MessageStore.ts";
+import { databaseConnection } from "../helpers/Database.ts";
 
 const entries = `
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -180,6 +182,58 @@ test("Comment refuses multiple differently named legacy stores instead of silent
     } finally {
         if (previous === undefined) delete process.env.PORTABLE_DEVSHELL_HOME;
         else process.env.PORTABLE_DEVSHELL_HOME = previous;
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test("MessageStore cleanup handles > 1000 protected control-state comment IDs without exceeding SQLite variable limit", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pds-comment-chunk-"));
+    const dbFile = join(root, "message.sqlite3");
+    let now = Date.parse("2026-10-01T00:00:00.000Z");
+    const store = new MessageStore({
+        filePath: dbFile,
+        instanceName: "demo",
+        now: () => now,
+        openDatabase: () => databaseConnection(dbFile),
+        retentionDays: 1,
+    });
+    try {
+        // Seed 1,100 protected comment IDs across control states + 1 expired unprotected comment
+        await store.insertComment({
+            createdAt: "2026-09-01T00:00:00.000Z",
+            ctxId: "ctx-protected-0",
+            deliveredAt: "2026-09-01T00:00:01.000Z",
+            id: "protected-comment-0",
+            instance: "demo",
+            status: "delivered",
+            text: "keep-me",
+        });
+        await store.writeControlState("ctx-protected-0", {
+            pendingReplyCommentId: "protected-comment-0",
+        });
+        for (let i = 1; i < 1_100; i += 1) {
+            await store.writeControlState(`ctx-protected-${i}`, {
+                pendingReplyCommentId: `protected-comment-${i}`,
+            });
+        }
+        await store.insertComment({
+            createdAt: "2026-09-01T00:00:00.000Z",
+            ctxId: "ctx-unprotected",
+            deliveredAt: "2026-09-01T00:00:01.000Z",
+            id: "expired-unprotected",
+            instance: "demo",
+            status: "delivered",
+            text: "prune-me",
+        });
+        await store.writeControlState("ctx-unprotected", {});
+        now = Date.parse("2026-10-10T00:00:00.000Z");
+        const remaining = await store.listComments({});
+        assert.deepEqual(
+            remaining.map((entry) => entry.id),
+            ["protected-comment-0"],
+        );
+    } finally {
+        await store.close();
         rmSync(root, { recursive: true, force: true });
     }
 });
