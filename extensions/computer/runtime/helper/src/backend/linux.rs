@@ -5,8 +5,9 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use crate::backend::{
-    coord_i32, encode_jpeg_frame, extract_window_id, filter_windows, parse_jpeg_dimensions,
-    parse_ref_index, DesktopBackend, RawScreenshot,
+    coord_i32, crop_screenshot_region, encode_jpeg_frame, extract_region, extract_window_id,
+    filter_windows, parse_jpeg_dimensions, parse_ref_index, DesktopBackend, RawScreenshot,
+    RegionRect,
 };
 use crate::{wayland_vkbd, x11_fallback};
 
@@ -21,14 +22,19 @@ impl LinuxDesktopBackend {
         params: Map<String, Value>,
         text: &str,
     ) -> Result<Value, String> {
-        match self.backend.dispatch("type_text", Value::Object(params)).await {
+        match self
+            .backend
+            .dispatch("type_text", Value::Object(params))
+            .await
+        {
             Ok(res) => Ok(res),
             Err(primary_err) => {
                 if !x11_fallback::is_native_x11() && std::env::var_os("WAYLAND_DISPLAY").is_some() {
                     let owned = text.to_string();
-                    let vkbd_res = tokio::task::spawn_blocking(move || wayland_vkbd::type_text(&owned))
-                        .await
-                        .map_err(|e| format!("wayland virtual keyboard task failed: {e}"))?;
+                    let vkbd_res =
+                        tokio::task::spawn_blocking(move || wayland_vkbd::type_text(&owned))
+                            .await
+                            .map_err(|e| format!("wayland virtual keyboard task failed: {e}"))?;
                     if vkbd_res.is_ok() {
                         return Ok(json!({
                             "ok": true,
@@ -46,14 +52,19 @@ impl LinuxDesktopBackend {
         params: Map<String, Value>,
         combo: &str,
     ) -> Result<Value, String> {
-        match self.backend.dispatch("press_key", Value::Object(params)).await {
+        match self
+            .backend
+            .dispatch("press_key", Value::Object(params))
+            .await
+        {
             Ok(res) => Ok(res),
             Err(primary_err) => {
                 if !x11_fallback::is_native_x11() && std::env::var_os("WAYLAND_DISPLAY").is_some() {
                     let owned = combo.to_string();
-                    let vkbd_res = tokio::task::spawn_blocking(move || wayland_vkbd::press_key(&owned))
-                        .await
-                        .map_err(|e| format!("wayland virtual keyboard task failed: {e}"))?;
+                    let vkbd_res =
+                        tokio::task::spawn_blocking(move || wayland_vkbd::press_key(&owned))
+                            .await
+                            .map_err(|e| format!("wayland virtual keyboard task failed: {e}"))?;
                     if vkbd_res.is_ok() {
                         return Ok(json!({
                             "ok": true,
@@ -137,12 +148,12 @@ impl DesktopBackend for LinuxDesktopBackend {
             }
             if let Some(readiness) = report.get_mut("readiness").and_then(Value::as_object_mut) {
                 readiness.insert("can_send_development_input".to_string(), json!(true));
-                if let Some(blockers) =
-                    readiness.get_mut("blockers").and_then(Value::as_array_mut)
+                if let Some(blockers) = readiness.get_mut("blockers").and_then(Value::as_array_mut)
                 {
                     blockers.retain(|b| {
-                        !b.as_str()
-                            .is_some_and(|s| s.contains("Development keyboard input is unavailable"))
+                        !b.as_str().is_some_and(|s| {
+                            s.contains("Development keyboard input is unavailable")
+                        })
                     });
                 }
             }
@@ -173,7 +184,8 @@ impl DesktopBackend for LinuxDesktopBackend {
 
     async fn displays(&self) -> Value {
         if x11_fallback::is_native_x11() {
-            if let Ok(Ok(displays)) = tokio::task::spawn_blocking(x11_fallback::read_displays).await {
+            if let Ok(Ok(displays)) = tokio::task::spawn_blocking(x11_fallback::read_displays).await
+            {
                 return displays;
             }
         }
@@ -463,17 +475,153 @@ impl DesktopBackend for LinuxDesktopBackend {
         self.press_key_with_fallback(params, combo).await
     }
 
-    async fn capture_screenshot(&self, _obj: &Map<String, Value>) -> Result<RawScreenshot, String> {
-        let raw = computer_use_linux::screenshot::capture_screenshot_raw()
-            .await
-            .map_err(|e| format!("screenshot capture failed: {e:#}"))?;
-        Ok(RawScreenshot {
-            bytes: raw.bytes,
-            width: raw.width,
-            height: raw.height,
-            mime_type: raw.mime_type,
-            source: raw.source,
-        })
+    async fn capture_screenshot(&self, obj: &Map<String, Value>) -> Result<RawScreenshot, String> {
+        let region = extract_region(obj)?;
+        let display_id = obj
+            .get("display")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let window_id = extract_window_id(obj);
+
+        let mut shot = if let Some(disp) = display_id {
+            if !x11_fallback::is_native_x11() && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                let mut cmd = Command::new("grim");
+                cmd.args(["-o", disp, "-"]).kill_on_drop(true);
+                match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
+                    Ok(Ok(out)) if out.status.success() && !out.stdout.is_empty() => {
+                        let img = image::load_from_memory(&out.stdout)
+                            .map_err(|e| format!("failed to decode grim output: {e}"))?;
+                        RawScreenshot {
+                            width: img.width(),
+                            height: img.height(),
+                            bytes: out.stdout,
+                            mime_type: "image/png".to_string(),
+                            source: "grim".to_string(),
+                        }
+                    }
+                    _ => {
+                        let raw = computer_use_linux::screenshot::capture_screenshot_raw()
+                            .await
+                            .map_err(|e| format!("screenshot capture failed: {e:#}"))?;
+                        RawScreenshot {
+                            bytes: raw.bytes,
+                            width: raw.width,
+                            height: raw.height,
+                            mime_type: raw.mime_type,
+                            source: raw.source,
+                        }
+                    }
+                }
+            } else {
+                let raw = computer_use_linux::screenshot::capture_screenshot_raw()
+                    .await
+                    .map_err(|e| format!("screenshot capture failed: {e:#}"))?;
+                let full = RawScreenshot {
+                    bytes: raw.bytes,
+                    width: raw.width,
+                    height: raw.height,
+                    mime_type: raw.mime_type,
+                    source: raw.source,
+                };
+                let displays = self.displays().await;
+                if let Some(d) = displays.as_array().and_then(|arr| {
+                    arr.iter().find(|entry| {
+                        entry.get("id").and_then(Value::as_str) == Some(disp)
+                            || entry.get("name").and_then(Value::as_str) == Some(disp)
+                    })
+                }) {
+                    if let (Some(x), Some(y), Some(w), Some(h)) = (
+                        d.get("x").and_then(Value::as_f64),
+                        d.get("y").and_then(Value::as_f64),
+                        d.get("width").and_then(Value::as_f64),
+                        d.get("height").and_then(Value::as_f64),
+                    ) {
+                        if w > 0.0 && h > 0.0 {
+                            let scale = d.get("scale").and_then(Value::as_f64).unwrap_or(1.0);
+                            crop_screenshot_region(
+                                full,
+                                RegionRect {
+                                    x,
+                                    y,
+                                    width: w,
+                                    height: h,
+                                },
+                                scale,
+                            )?
+                        } else {
+                            full
+                        }
+                    } else {
+                        full
+                    }
+                } else {
+                    full
+                }
+            }
+        } else {
+            let raw = computer_use_linux::screenshot::capture_screenshot_raw()
+                .await
+                .map_err(|e| format!("screenshot capture failed: {e:#}"))?;
+            RawScreenshot {
+                bytes: raw.bytes,
+                width: raw.width,
+                height: raw.height,
+                mime_type: raw.mime_type,
+                source: raw.source,
+            }
+        };
+
+        let scale = self.primary_display_scale().await;
+        if let Some(wid) = window_id {
+            if let Ok(wins) = self.windows(&Map::new()).await {
+                let list = wins
+                    .get("windows")
+                    .and_then(Value::as_array)
+                    .or_else(|| wins.as_array());
+                if let Some(win) = list.and_then(|arr| {
+                    arr.iter().find(|w| {
+                        w.get("id")
+                            .or_else(|| w.get("window_id"))
+                            .and_then(|v| {
+                                v.as_str()
+                                    .map(str::to_string)
+                                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+                            })
+                            .as_deref()
+                            == Some(wid.as_str())
+                    })
+                }) {
+                    if let Some(b) = win.get("bounds").and_then(Value::as_object) {
+                        if let (Some(x), Some(y), Some(w), Some(h)) = (
+                            b.get("x").and_then(Value::as_f64),
+                            b.get("y").and_then(Value::as_f64),
+                            b.get("width").and_then(Value::as_f64),
+                            b.get("height").and_then(Value::as_f64),
+                        ) {
+                            if w > 0.0 && h > 0.0 {
+                                shot = crop_screenshot_region(
+                                    shot,
+                                    RegionRect {
+                                        x,
+                                        y,
+                                        width: w,
+                                        height: h,
+                                    },
+                                    scale,
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(rect) = region {
+            shot = crop_screenshot_region(shot, rect, scale)?;
+        }
+
+        Ok(shot)
     }
 
     async fn capture_cast_jpeg(&self) -> Option<(u32, u32, Vec<u8>)> {

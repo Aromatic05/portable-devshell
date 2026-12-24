@@ -11,9 +11,17 @@ use tokio::process::Command;
 use tokio::sync::Notify;
 
 use crate::backend::{
-    as_obj, coord_i32, extract_window_id, filter_windows, parse_jpeg_dimensions, parse_ref_index,
-    DesktopBackend, RawScreenshot,
+    as_obj, coord_i32, crop_screenshot_region, extract_region, extract_window_id, filter_windows,
+    parse_jpeg_dimensions, parse_ref_index, DesktopBackend, RawScreenshot,
 };
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // CoreFoundation / CoreGraphics / ApplicationServices FFI
@@ -204,16 +212,9 @@ extern "C" {
         attribute: CFTypeRef,
         value: CFTypeRef,
     ) -> AXError;
-    fn AXUIElementCopyActionNames(
-        element: AXUIElementRef,
-        names: *mut CFTypeRef,
-    ) -> AXError;
+    fn AXUIElementCopyActionNames(element: AXUIElementRef, names: *mut CFTypeRef) -> AXError;
     fn AXUIElementPerformAction(element: AXUIElementRef, action: CFTypeRef) -> AXError;
-    fn AXValueGetValue(
-        value: AXValueRef,
-        the_type: AXValueType,
-        value_ptr: *mut c_void,
-    ) -> bool;
+    fn AXValueGetValue(value: AXValueRef, the_type: AXValueType, value_ptr: *mut c_void) -> bool;
     fn _AXUIElementGetWindow(element: AXUIElementRef, window_id: *mut CGWindowID) -> AXError;
 }
 
@@ -757,7 +758,9 @@ fn focused_application_element() -> Option<CfRef> {
     ax_copy_attr(sys.as_ptr(), "AXFocusedApplication")
 }
 
-fn find_ax_window(window_id_filter: Option<&str>) -> Result<(CfRef, Option<u32>, String, String), String> {
+fn find_ax_window(
+    window_id_filter: Option<&str>,
+) -> Result<(CfRef, Option<u32>, String, String), String> {
     if !unsafe { AXIsProcessTrusted() } {
         return Err(
             "macOS Accessibility permission (AXIsProcessTrusted) is not granted for this process."
@@ -791,7 +794,9 @@ fn find_ax_window(window_id_filter: Option<&str>) -> Result<(CfRef, Option<u32>,
                             }
                         }
                         if fallback_title_match.is_none() && !rec.title.is_empty() {
-                            if ax_attr_string(wptr, "AXTitle").as_deref() == Some(rec.title.as_str()) {
+                            if ax_attr_string(wptr, "AXTitle").as_deref()
+                                == Some(rec.title.as_str())
+                            {
                                 fallback_title_match = CfRef::from_borrowed(wptr);
                             }
                         }
@@ -842,14 +847,16 @@ fn walk_ax_tree(
         if json_nodes.len() >= max_nodes {
             break;
         }
-        let raw_role = ax_attr_string(node.as_ptr(), "AXRole").unwrap_or_else(|| "AXUnknown".into());
+        let raw_role =
+            ax_attr_string(node.as_ptr(), "AXRole").unwrap_or_else(|| "AXUnknown".into());
         let role = normalize_ax_role(&raw_role);
         let subrole = ax_attr_string(node.as_ptr(), "AXSubrole").filter(|s| !s.is_empty());
         let title = ax_attr_string(node.as_ptr(), "AXTitle");
         let desc = ax_attr_string(node.as_ptr(), "AXDescription");
         let label = ax_attr_string(node.as_ptr(), "AXLabel");
         let value = ax_attr_value_json(node.as_ptr(), "AXValue");
-        let placeholder = ax_attr_string(node.as_ptr(), "AXPlaceholderValue").filter(|s| !s.is_empty());
+        let placeholder =
+            ax_attr_string(node.as_ptr(), "AXPlaceholderValue").filter(|s| !s.is_empty());
         let name = title
             .filter(|s| !s.is_empty())
             .or_else(|| desc.filter(|s| !s.is_empty()))
@@ -982,7 +989,13 @@ fn post_mouse_event_with_flags(
     Ok(())
 }
 
-fn post_mouse_event(event_type: u32, button: u32, x: f64, y: f64, click_state: i64) -> Result<(), String> {
+fn post_mouse_event(
+    event_type: u32,
+    button: u32,
+    x: f64,
+    y: f64,
+    click_state: i64,
+) -> Result<(), String> {
     post_mouse_event_with_flags(event_type, button, x, y, click_state, 0)
 }
 
@@ -1049,13 +1062,21 @@ fn send_scroll_native(x: Option<f64>, y: Option<f64>, dx: f64, dy: f64) -> Resul
     // CoreGraphics scroll wheel: positive wheel1 scrolls UP, negative scrolls DOWN.
     let lines_y = if dy.abs() > 0.0 {
         let mag = ((dy.abs() / 40.0).ceil() as i32).clamp(1, 20);
-        if dy > 0.0 { -mag } else { mag }
+        if dy > 0.0 {
+            -mag
+        } else {
+            mag
+        }
     } else {
         0
     };
     let lines_x = if dx.abs() > 0.0 {
         let mag = ((dx.abs() / 40.0).ceil() as i32).clamp(1, 20);
-        if dx > 0.0 { -mag } else { mag }
+        if dx > 0.0 {
+            -mag
+        } else {
+            mag
+        }
     } else {
         0
     };
@@ -1322,8 +1343,8 @@ pub(crate) fn parse_key_combo(combo: &str) -> Result<(u16, u64), String> {
     let keycode = match main_key {
         Some(code) => code,
         None => {
-            let mod_code = last_modifier_code
-                .ok_or_else(|| format!("key combo '{combo}' is empty"))?;
+            let mod_code =
+                last_modifier_code.ok_or_else(|| format!("key combo '{combo}' is empty"))?;
             flags = 0;
             mod_code
         }
@@ -1587,44 +1608,45 @@ impl DesktopBackend for MacosDesktopBackend {
         let target_wid = window_id
             .parse::<u32>()
             .map_err(|_| format!("invalid macOS windowId: {window_id}"))?;
-        let (pid, app_name) = tokio::task::spawn_blocking(move || -> Result<(i32, String), String> {
-            let rec = list_windows_native()
-                .into_iter()
-                .find(|w| w.id == target_wid)
-                .ok_or_else(|| format!("window {target_wid} not found"))?;
-            if unsafe { AXIsProcessTrusted() } {
-                if let Some(app_elem) =
-                    unsafe { CfRef::from_owned(AXUIElementCreateApplication(rec.pid)) }
-                {
-                    let front_attr = cf_string("AXFrontmost");
-                    unsafe {
-                        AXUIElementSetAttributeValue(
-                            app_elem.as_ptr(),
-                            front_attr.as_ptr(),
-                            kCFBooleanTrue,
-                        );
-                    }
-                    if let Some(win_arr) = ax_copy_attr(app_elem.as_ptr(), "AXWindows") {
+        let (pid, app_name) =
+            tokio::task::spawn_blocking(move || -> Result<(i32, String), String> {
+                let rec = list_windows_native()
+                    .into_iter()
+                    .find(|w| w.id == target_wid)
+                    .ok_or_else(|| format!("window {target_wid} not found"))?;
+                if unsafe { AXIsProcessTrusted() } {
+                    if let Some(app_elem) =
+                        unsafe { CfRef::from_owned(AXUIElementCreateApplication(rec.pid)) }
+                    {
+                        let front_attr = cf_string("AXFrontmost");
                         unsafe {
-                            if CFGetTypeID(win_arr.as_ptr()) == CFArrayGetTypeID() {
-                                let count = CFArrayGetCount(win_arr.as_ptr());
-                                let raise_act = cf_string("AXRaise");
-                                for i in 0..count {
-                                    let wptr = CFArrayGetValueAtIndex(win_arr.as_ptr(), i);
-                                    if ax_window_id(wptr) == Some(target_wid) {
-                                        AXUIElementPerformAction(wptr, raise_act.as_ptr());
-                                        break;
+                            AXUIElementSetAttributeValue(
+                                app_elem.as_ptr(),
+                                front_attr.as_ptr(),
+                                kCFBooleanTrue,
+                            );
+                        }
+                        if let Some(win_arr) = ax_copy_attr(app_elem.as_ptr(), "AXWindows") {
+                            unsafe {
+                                if CFGetTypeID(win_arr.as_ptr()) == CFArrayGetTypeID() {
+                                    let count = CFArrayGetCount(win_arr.as_ptr());
+                                    let raise_act = cf_string("AXRaise");
+                                    for i in 0..count {
+                                        let wptr = CFArrayGetValueAtIndex(win_arr.as_ptr(), i);
+                                        if ax_window_id(wptr) == Some(target_wid) {
+                                            AXUIElementPerformAction(wptr, raise_act.as_ptr());
+                                            break;
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-            Ok((rec.pid, rec.app))
-        })
-        .await
-        .map_err(|e| format!("focus task failed: {e}"))??;
+                Ok((rec.pid, rec.app))
+            })
+            .await
+            .map_err(|e| format!("focus task failed: {e}"))??;
 
         // Reinforce app activation via System Events when AXFrontmost alone doesn't switch Space.
         let mut cmd = Command::new("/usr/bin/osascript");
@@ -1765,9 +1787,9 @@ impl DesktopBackend for MacosDesktopBackend {
         let count = obj.get("count").and_then(Value::as_u64).unwrap_or(1);
 
         let (x, y) = if let Some(raw_ref) = obj.get("ref").and_then(Value::as_str) {
-            let entry = self
-                .resolve_cached_element(raw_ref)
-                .ok_or_else(|| format!("element ref '{raw_ref}' not found; call observe() first"))?;
+            let entry = self.resolve_cached_element(raw_ref).ok_or_else(|| {
+                format!("element ref '{raw_ref}' not found; call observe() first")
+            })?;
             let (ex, ey, ew, eh) = entry
                 .bounds
                 .ok_or_else(|| format!("element ref '{raw_ref}' has no bounds"))?;
@@ -1876,6 +1898,7 @@ impl DesktopBackend for MacosDesktopBackend {
     }
 
     async fn capture_screenshot(&self, obj: &Map<String, Value>) -> Result<RawScreenshot, String> {
+        let region = extract_region(obj)?;
         let screen_ok = tokio::task::spawn_blocking(|| unsafe { CGPreflightScreenCaptureAccess() })
             .await
             .unwrap_or(false);
@@ -1886,19 +1909,26 @@ impl DesktopBackend for MacosDesktopBackend {
             );
         }
 
-        let tmp_path = self.temp_capture_path("png");
+        let tmp_guard = TempFileGuard(self.temp_capture_path("png"));
+        let tmp_path = &tmp_guard.0;
         let mut cmd = Command::new("/usr/sbin/screencapture");
         cmd.arg("-x").arg("-t").arg("png");
         if let Some(wid) = extract_window_id(obj) {
             cmd.arg("-l").arg(wid);
-        } else if let Some(display_id) = obj.get("display").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+        } else if let Some(display_id) = obj
+            .get("display")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
             // Map CGDirectDisplayID or 1-based index to screencapture -D <1..N>
             let displays = self.displays().await;
             let display_idx = displays
                 .as_array()
                 .and_then(|arr| {
                     arr.iter()
-                        .position(|d| d.get("id").and_then(Value::as_str) == Some(display_id.trim()))
+                        .position(|d| {
+                            d.get("id").and_then(Value::as_str) == Some(display_id.trim())
+                        })
                         .map(|i| i + 1)
                 })
                 .or_else(|| display_id.trim().parse::<usize>().ok().filter(|&n| n >= 1));
@@ -1906,14 +1936,13 @@ impl DesktopBackend for MacosDesktopBackend {
                 cmd.arg("-D").arg(idx.to_string());
             }
         }
-        cmd.arg(&tmp_path).kill_on_drop(true);
+        cmd.arg(tmp_path).kill_on_drop(true);
 
         let output = tokio::time::timeout(Duration::from_secs(10), cmd.output())
             .await
             .map_err(|_| "screencapture timed out".to_string())?
             .map_err(|e| format!("screencapture failed to spawn: {e}"))?;
         if !output.status.success() {
-            let _ = tokio::fs::remove_file(&tmp_path).await;
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
             return Err(if stderr.is_empty() {
                 "screencapture exited non-zero".to_string()
@@ -1922,21 +1951,26 @@ impl DesktopBackend for MacosDesktopBackend {
             });
         }
 
-        let bytes = tokio::fs::read(&tmp_path)
+        let bytes = tokio::fs::read(tmp_path)
             .await
             .map_err(|e| format!("failed to read captured screenshot: {e}"))?;
-        let _ = tokio::fs::remove_file(&tmp_path).await;
+        drop(tmp_guard);
 
         let img = image::load_from_memory(&bytes)
             .map_err(|e| format!("failed to decode captured screenshot dimensions: {e}"))?;
 
-        Ok(RawScreenshot {
+        let shot = RawScreenshot {
             width: img.width(),
             height: img.height(),
             bytes,
             mime_type: "image/png".to_string(),
             source: "screencapture".to_string(),
-        })
+        };
+        if let Some(rect) = region {
+            let scale = self.primary_display_scale().await;
+            return crop_screenshot_region(shot, rect, scale);
+        }
+        Ok(shot)
     }
 
     async fn capture_cast_jpeg(&self) -> Option<(u32, u32, Vec<u8>)> {
@@ -1945,11 +1979,7 @@ impl DesktopBackend for MacosDesktopBackend {
     }
 
     async fn on_cast_start(&self, fps: u64) {
-        let already_running = self
-            .sck_stream
-            .lock()
-            .map(|g| g.is_some())
-            .unwrap_or(false);
+        let already_running = self.sck_stream.lock().map(|g| g.is_some()).unwrap_or(false);
         if already_running {
             return;
         }
@@ -2001,20 +2031,14 @@ impl DesktopBackend for MacosDesktopBackend {
     }
 
     async fn capture_cast_frame(&self) -> Option<(u32, u32, f32, Vec<u8>)> {
-        let sck_active = self
-            .sck_stream
-            .lock()
-            .map(|g| g.is_some())
-            .unwrap_or(false);
+        let sck_active = self.sck_stream.lock().map(|g| g.is_some()).unwrap_or(false);
         if sck_active {
             if let Some(frame) = self.sck_slot.latest.lock().ok().and_then(|mut g| g.take()) {
                 return Some(frame);
             }
-            let _ = tokio::time::timeout(
-                Duration::from_millis(250),
-                self.sck_slot.notify.notified(),
-            )
-            .await;
+            let _ =
+                tokio::time::timeout(Duration::from_millis(250), self.sck_slot.notify.notified())
+                    .await;
             return self.sck_slot.latest.lock().ok().and_then(|mut g| g.take());
         }
 
@@ -2024,49 +2048,46 @@ impl DesktopBackend for MacosDesktopBackend {
         if !screen_ok {
             return None;
         }
-        let tmp_path = self.temp_capture_path("jpg");
+        let tmp_guard = TempFileGuard(self.temp_capture_path("jpg"));
+        let tmp_path = &tmp_guard.0;
         let mut cmd = Command::new("/usr/sbin/screencapture");
         cmd.args(["-x", "-t", "jpg", "-C"])
-            .arg(&tmp_path)
+            .arg(tmp_path)
             .kill_on_drop(true);
         let output = tokio::time::timeout(Duration::from_secs(5), cmd.output())
             .await
             .ok()?
             .ok()?;
         if !output.status.success() {
-            let _ = tokio::fs::remove_file(&tmp_path).await;
             return None;
         }
         let scale = self.primary_display_scale().await;
-        let raw_bytes = tokio::fs::read(&tmp_path).await.ok()?;
+        let raw_bytes = tokio::fs::read(tmp_path).await.ok()?;
         let (raw_w, raw_h) = parse_jpeg_dimensions(&raw_bytes)?;
 
         // On Retina displays (scale > 1.0), downscale cast frames to logical resolution
         // via Apple's hardware-accelerated sips/vImage, cutting bandwidth ~4x while keeping
         // FrameView logical coordinate mapping 1:1 (scale = 1.0).
-        if std::path::Path::new("/usr/bin/sips").exists() && (scale > 1.05 || raw_w.max(raw_h) > 1280) {
+        if std::path::Path::new("/usr/bin/sips").exists()
+            && (scale > 1.05 || raw_w.max(raw_h) > 1280)
+        {
             let logical_max = ((raw_w.max(raw_h) as f64) / scale).round();
             let target_max = logical_max.min(1280.0).max(640.0) as u32;
-            let scaled_path = self.temp_capture_path("jpg");
+            let scaled_guard = TempFileGuard(self.temp_capture_path("jpg"));
+            let scaled_path = &scaled_guard.0;
             let mut sips = Command::new("/usr/bin/sips");
-            sips.args([
-                "-Z",
-                &target_max.to_string(),
-                "-s",
-                "formatOptions",
-                "45",
-            ])
-            .arg(&tmp_path)
-            .arg("--out")
-            .arg(&scaled_path)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-            if let Ok(Ok(status)) = tokio::time::timeout(Duration::from_secs(3), sips.status()).await {
+            sips.args(["-Z", &target_max.to_string(), "-s", "formatOptions", "45"])
+                .arg(tmp_path)
+                .arg("--out")
+                .arg(scaled_path)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true);
+            if let Ok(Ok(status)) =
+                tokio::time::timeout(Duration::from_secs(3), sips.status()).await
+            {
                 if status.success() {
-                    if let Ok(scaled_bytes) = tokio::fs::read(&scaled_path).await {
-                        let _ = tokio::fs::remove_file(&tmp_path).await;
-                        let _ = tokio::fs::remove_file(&scaled_path).await;
+                    if let Ok(scaled_bytes) = tokio::fs::read(scaled_path).await {
                         if let Some((sw, sh)) = parse_jpeg_dimensions(&scaled_bytes) {
                             let logical_w = (raw_w as f64) / scale;
                             let eff_scale = if logical_w > 0.0 {
@@ -2079,10 +2100,8 @@ impl DesktopBackend for MacosDesktopBackend {
                     }
                 }
             }
-            let _ = tokio::fs::remove_file(&scaled_path).await;
         }
 
-        let _ = tokio::fs::remove_file(&tmp_path).await;
         Some((raw_w, raw_h, scale as f32, raw_bytes))
     }
 
@@ -2241,7 +2260,11 @@ impl DesktopBackend for MacosDesktopBackend {
                     .or_else(|| obj.get("key").and_then(Value::as_str))
                     .ok_or_else(|| format!("{kind} requires code or key"))?;
                 let keycode = map_macos_keycode(key_name)
-                    .or_else(|| obj.get("key").and_then(Value::as_str).and_then(map_macos_keycode))
+                    .or_else(|| {
+                        obj.get("key")
+                            .and_then(Value::as_str)
+                            .and_then(map_macos_keycode)
+                    })
                     .ok_or_else(|| format!("unsupported macOS viewer key: {key_name}"))?;
                 let is_down = kind == "keyDown";
                 let flags = {
@@ -2300,7 +2323,10 @@ mod tests {
         assert_eq!(map_macos_keycode("ArrowUp"), Some(0x7E));
         let (code, flags) = parse_key_combo("Cmd+Shift+p").unwrap();
         assert_eq!(code, 0x23);
-        assert_eq!(flags, K_CG_EVENT_FLAG_MASK_COMMAND | K_CG_EVENT_FLAG_MASK_SHIFT);
+        assert_eq!(
+            flags,
+            K_CG_EVENT_FLAG_MASK_COMMAND | K_CG_EVENT_FLAG_MASK_SHIFT
+        );
         let (super_code, super_flags) = parse_key_combo("Super").unwrap();
         assert_eq!(super_code, 0x37);
         assert_eq!(super_flags, 0);

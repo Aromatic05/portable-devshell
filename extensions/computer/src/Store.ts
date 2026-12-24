@@ -123,4 +123,8 @@ export class ComputerStore {
             [instance, Math.max(1, Math.min(limit, this.maxActionsPerInstance))],
         );
     }
+
+    close(): Promise<void> {
+        return this.db.close();
+    }
 }

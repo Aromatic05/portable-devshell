@@ -516,7 +516,8 @@ export class ComputerRuntime {
     ): Promise<ExtensionJsonValue> {
         const pending = this.#sessions.get(instance);
         if (pending === undefined) return { closed: true };
-        const session = await pending;
+        const session = await pending.catch(() => undefined);
+        if (session === undefined) return { closed: true };
         session.removeWebRtcViewer(viewerId);
         if (session.closed) return { closed: true };
         return await session.request(
@@ -536,7 +537,8 @@ export class ComputerRuntime {
         const pending = this.#sessions.get(instance);
         if (pending === undefined) return;
         try {
-            await (await pending).close();
+            const session = await pending.catch(() => undefined);
+            await session?.close();
         } finally {
             if (this.#sessions.get(instance) === pending) {
                 this.#sessions.delete(instance);

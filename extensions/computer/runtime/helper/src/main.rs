@@ -7,10 +7,13 @@ mod wire;
 #[cfg(target_os = "linux")]
 mod x11_fallback;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+const MAX_RETAINED_SCREENSHOTS: usize = 16;
 
 use anyhow::Result;
 use serde::Deserialize;
@@ -19,9 +22,7 @@ use tokio::io::{stdin, stdout, Stdout};
 use tokio::sync::{Mutex, Notify};
 use tokio::task::JoinHandle;
 
-use crate::backend::{
-    as_obj, extract_window_id, ActiveBackend, DesktopBackend,
-};
+use crate::backend::{as_obj, extract_window_id, ActiveBackend, DesktopBackend};
 use crate::webrtc::WebRtcHub;
 use crate::wire::{
     encode_frame, encode_message, read_record, write_packet, FRAME_ENCODING_JPEG, WIRE_KIND_MESSAGE,
@@ -39,6 +40,8 @@ struct HelperState {
     backend: Arc<ActiveBackend>,
     artifact_dir: PathBuf,
     shot_seq: AtomicU64,
+    recent_screenshots: Mutex<VecDeque<PathBuf>>,
+    closing: AtomicBool,
     casting: Arc<AtomicBool>,
     cast_relay: Arc<AtomicBool>,
     cast_task: Mutex<Option<JoinHandle<()>>>,
@@ -48,19 +51,44 @@ struct HelperState {
     webrtc: Arc<WebRtcHub>,
 }
 
+fn create_restricted_artifact_dir(dir: &PathBuf) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)?;
+    }
+    Ok(())
+}
+
+impl Drop for HelperState {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.artifact_dir);
+    }
+}
+
 impl HelperState {
     fn new() -> Result<Self> {
         let artifact_dir = std::env::temp_dir().join(format!(
             "devshell-computer-artifacts-{}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&artifact_dir)?;
+        create_restricted_artifact_dir(&artifact_dir)?;
         let backend = Arc::new(ActiveBackend::new());
         backend.hydrate_env();
         Ok(Self {
             backend,
             artifact_dir,
             shot_seq: AtomicU64::new(1),
+            recent_screenshots: Mutex::new(VecDeque::new()),
+            closing: AtomicBool::new(false),
             casting: Arc::new(AtomicBool::new(false)),
             cast_relay: Arc::new(AtomicBool::new(false)),
             cast_task: Mutex::new(None),
@@ -69,6 +97,26 @@ impl HelperState {
             cast_ack_seen: Arc::new(AtomicBool::new(false)),
             webrtc: Arc::new(WebRtcHub::new()),
         })
+    }
+
+    async fn record_and_prune_screenshot(&self, path: PathBuf) {
+        let mut evicted = Vec::new();
+        {
+            let mut ring = self.recent_screenshots.lock().await;
+            ring.push_back(path);
+            while ring.len() > MAX_RETAINED_SCREENSHOTS {
+                if let Some(old) = ring.pop_front() {
+                    evicted.push(old);
+                }
+            }
+        }
+        for old in evicted {
+            let _ = tokio::fs::remove_file(old).await;
+        }
+    }
+
+    fn cleanup_artifacts(&self) {
+        let _ = std::fs::remove_dir_all(&self.artifact_dir);
     }
 
     async fn stop_cast(&self) {
@@ -112,10 +160,12 @@ async fn dispatch_op(
     match op {
         "probe" => Ok(state.backend.probe()),
         "close" => {
+            state.closing.store(true, Ordering::SeqCst);
             state.webrtc.close_all().await;
             state.stop_cast().await;
             state.backend.release_viewer_input().await?;
             state.backend.shutdown();
+            state.cleanup_artifacts();
             Ok(json!({ "ok": true }))
         }
         "doctor" => state.backend.doctor().await,
@@ -187,6 +237,7 @@ async fn dispatch_op(
             tokio::fs::write(&full_path, &raw.bytes)
                 .await
                 .map_err(|e| format!("failed to write screenshot artifact: {e}"))?;
+            state.record_and_prune_screenshot(full_path).await;
             Ok(json!({
                 "file": file,
                 "artifactDir": state.artifact_dir.to_string_lossy(),
@@ -200,6 +251,9 @@ async fn dispatch_op(
         "clipboard" => state.backend.clipboard(obj).await,
         "input" => state.backend.viewer_input(&args).await,
         "webrtcOffer" => {
+            if state.closing.load(Ordering::SeqCst) {
+                return Err("computer helper is closing".to_string());
+            }
             let viewer_id = obj
                 .get("viewerId")
                 .and_then(Value::as_str)
@@ -252,12 +306,21 @@ async fn dispatch_op(
                     }),
                 )
                 .await?;
+            if state.closing.load(Ordering::SeqCst) {
+                state.webrtc.close_viewer(&viewer_id).await;
+                return Err("computer helper is closing".to_string());
+            }
             let fps = obj
                 .get("fps")
                 .and_then(Value::as_u64)
                 .unwrap_or(10)
                 .clamp(1, 30);
             ensure_cast_loop(state, writer, fps).await;
+            if state.closing.load(Ordering::SeqCst) {
+                state.webrtc.close_viewer(&viewer_id).await;
+                state.stop_cast().await;
+                return Err("computer helper is closing".to_string());
+            }
             Ok(json!({ "viewerId": viewer_id, "sessionId": session_id, "sdp": answer_sdp }))
         }
         "webrtcClose" => {
@@ -303,7 +366,14 @@ async fn dispatch_op(
 }
 
 async fn ensure_cast_loop(state: &Arc<HelperState>, writer: &Arc<Mutex<Stdout>>, fps: u64) {
+    if state.closing.load(Ordering::SeqCst) {
+        return;
+    }
     if !state.casting.swap(true, Ordering::SeqCst) {
+        if state.closing.load(Ordering::SeqCst) {
+            state.casting.store(false, Ordering::SeqCst);
+            return;
+        }
         spawn_cast_loop(state, writer, fps).await;
     }
 }
@@ -344,13 +414,15 @@ async fn spawn_cast_loop(state: &Arc<HelperState>, writer: &Arc<Mutex<Stdout>>, 
                     }
                     continue;
                 }
-                let wait_ms = if ack_seen.load(Ordering::Relaxed) { 1500 } else { 400 };
-                let timed_out = tokio::time::timeout(
-                    Duration::from_millis(wait_ms),
-                    credit_notify.notified(),
-                )
-                .await
-                .is_err();
+                let wait_ms = if ack_seen.load(Ordering::Relaxed) {
+                    1500
+                } else {
+                    400
+                };
+                let timed_out =
+                    tokio::time::timeout(Duration::from_millis(wait_ms), credit_notify.notified())
+                        .await
+                        .is_err();
                 if timed_out {
                     break;
                 }
@@ -369,9 +441,8 @@ async fn spawn_cast_loop(state: &Arc<HelperState>, writer: &Arc<Mutex<Stdout>>, 
                     }
                 }
             } else if relay_flag.load(Ordering::SeqCst) {
-                let _ = credits.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |c| {
-                    Some((c + 1).min(2))
-                });
+                let _ = credits
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |c| Some((c + 1).min(2)));
             }
         }
     });
@@ -437,18 +508,26 @@ async fn main() -> Result<()> {
         }
     }
 
+    state.closing.store(true, Ordering::SeqCst);
+    state.webrtc.close_all().await;
     state.stop_cast().await;
     if let Err(error) = state.backend.release_viewer_input().await {
         eprintln!("Failed to release viewer input on exit: {error}");
     }
     state.backend.shutdown();
+    state.cleanup_artifacts();
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::backend::{extract_window_id, parse_jpeg_dimensions, parse_ref_index};
+    use super::{create_restricted_artifact_dir, MAX_RETAINED_SCREENSHOTS};
+    use crate::backend::{
+        crop_screenshot_region, extract_region, extract_window_id, parse_jpeg_dimensions,
+        parse_ref_index, RawScreenshot,
+    };
     use serde_json::{json, Map};
+    use std::io::Cursor;
 
     #[test]
     fn parses_element_refs() {
@@ -475,5 +554,61 @@ mod tests {
         jpeg.extend_from_slice(&[0xFF, 0xD9]);
         assert_eq!(parse_jpeg_dimensions(&jpeg), Some((1920, 1080)));
         assert_eq!(parse_jpeg_dimensions(&[0x89, 0x50, 0x4E, 0x47]), None);
+    }
+
+    #[test]
+    fn crops_screenshot_to_validated_region() {
+        let mut png = Cursor::new(Vec::new());
+        let img = image::RgbaImage::from_pixel(100, 80, image::Rgba([10, 20, 30, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let raw = RawScreenshot {
+            bytes: png.into_inner(),
+            width: 100,
+            height: 80,
+            mime_type: "image/png".to_string(),
+            source: "test".to_string(),
+        };
+
+        let mut args = Map::new();
+        args.insert(
+            "region".to_string(),
+            json!({ "x": 10, "y": 5, "width": 20, "height": 15 }),
+        );
+        let rect = extract_region(&args).unwrap().unwrap();
+        let cropped = crop_screenshot_region(raw.clone(), rect, 2.0).unwrap();
+        assert_eq!((cropped.width, cropped.height), (40, 30));
+
+        let mut bad = Map::new();
+        bad.insert(
+            "region".to_string(),
+            json!({ "x": 0, "y": 0, "width": 0, "height": 10 }),
+        );
+        assert!(extract_region(&bad).is_err());
+
+        let mut oob = Map::new();
+        oob.insert(
+            "region".to_string(),
+            json!({ "x": 500, "y": 500, "width": 20, "height": 20 }),
+        );
+        let oob_rect = extract_region(&oob).unwrap().unwrap();
+        assert!(crop_screenshot_region(raw, oob_rect, 1.0).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn creates_artifact_dir_with_0700_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "devshell-computer-perm-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        create_restricted_artifact_dir(&dir).unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        assert_eq!(MAX_RETAINED_SCREENSHOTS, 16);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

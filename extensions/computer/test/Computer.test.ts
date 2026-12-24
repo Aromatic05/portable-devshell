@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -1030,5 +1030,87 @@ describe("Computer extension capability.objects and CLI run JS sandbox", () => {
             ).viewers,
             0,
         );
+    });
+
+    it("blocks computer.run({ file }) for model/non-owner callers, closes SQLite on deactivate, and guards webrtcClose", async () => {
+        let dbClosed = false;
+        const innerDb = createSqliteConnection();
+        const trackedDb: ExtensionDatabaseConnection = {
+            ...innerDb,
+            close: async () => {
+                dbClosed = true;
+                await innerDb.close();
+            },
+        };
+        const dir = await mkdtemp(join(tmpdir(), "devshell-computer-sec-"));
+        tempDirs.push(dir);
+        const scriptFile = join(dir, "owner-script.js");
+        await writeFile(scriptFile, 'return "owner-ok";\n', "utf8");
+
+        const store = new ComputerStore(trackedDb);
+        await store.initialize();
+        await store.setRuntime({
+            executable: "bin/devshell-computer-helper",
+            generation: "g1",
+            instance: "niri-box",
+        });
+
+        let failStart = false;
+        const helper = new FakeHelperProcess((req, push) => {
+            push(encodeMessage({ id: req.id, result: { ok: true } }));
+        });
+        const mock = createMockContext(dir, {
+            database: { open: async () => trackedDb },
+            workerProcesses: {
+                start: async () => {
+                    if (failStart) throw new Error("worker boot failed");
+                    return helper;
+                },
+            },
+        });
+        await activate(mock.context);
+
+        const binding = mock.getBinding<CodeObjectBinding>(capabilityObjects, "computer");
+        const signal = new AbortController().signal;
+
+        // Model caller cannot read host files via computer.run({ file })
+        await assert.rejects(
+            Promise.resolve(
+                binding.invoke("run", { file: scriptFile }, codeCtx(signal, { audience: "model" })),
+            ),
+            { code: "control.ownerAccessDenied" },
+        );
+        // Non-owner native caller cannot read host files via computer.run({ file })
+        await assert.rejects(
+            Promise.resolve(
+                binding.invoke(
+                    "run",
+                    { file: scriptFile },
+                    codeCtx(signal, { audience: "native", localOwner: false }),
+                ),
+            ),
+            { code: "control.ownerAccessDenied" },
+        );
+        // Local owner native caller CAN run a local script file
+        const ownerRun = (await binding.invoke(
+            "run",
+            { file: scriptFile },
+            codeCtx(signal, { audience: "native", localOwner: true }),
+        )) as { value: string };
+        assert.equal(ownerRun.value, "owner-ok");
+
+        // webrtcClose guards against rejected session startup promise
+        failStart = true;
+        const runtime = new ComputerRuntime(mock.context, store);
+        await assert.rejects(
+            runtime.webrtcOffer("niri-box", { sdp: "v=0", viewerId: "v1" }, signal),
+            /worker boot failed/u,
+        );
+        assert.deepEqual(await runtime.webrtcClose("niri-box", "v1", signal), { closed: true });
+
+        // deactivate() closes the SQLite store
+        assert.equal(dbClosed, false);
+        await deactivate();
+        assert.equal(dbClosed, true);
     });
 });
