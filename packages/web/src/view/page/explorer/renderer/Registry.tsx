@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import {
     Format,
+    generateOAuth2ApprovalToken,
     Input,
     type AuthExplainResult,
     type JsonValue,
@@ -173,12 +174,24 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const shares = artifactState.shares.filter((s) => s.source.instance === instName);
     const cfgRecord = configInstances(configState.view).find((item) => item.name === instName);
     const cfgEnabled = cfgRecord?.enabled;
-    const workspaceRoot =
-        cfgRecord &&
-        Input.isRecord(cfgRecord.workspace) &&
-        typeof cfgRecord.workspace.root === "string"
-            ? cfgRecord.workspace.root
+    const mcpGlobal = Input.isRecord(configState.view?.mcp) ? configState.view.mcp : undefined;
+    const mcpInstance = cfgRecord && Input.isRecord(cfgRecord.mcp) ? cfgRecord.mcp : undefined;
+    const mcpEnabled = mcpGlobal?.enabled !== false && mcpInstance?.enabled !== false;
+    const mcpPath =
+        typeof mcpInstance?.path === "string" && mcpInstance.path.length > 0
+            ? mcpInstance.path
+            : `/${instName}/mcp`;
+    const localMcpUrl =
+        mcpEnabled && mcpGlobal !== undefined
+            ? `http://${typeof mcpGlobal.listenHost === "string" ? mcpGlobal.listenHost : "127.0.0.1"}:${typeof mcpGlobal.listenPort === "number" ? mcpGlobal.listenPort : 0}${mcpPath}`
             : undefined;
+    const publicBase =
+        typeof mcpGlobal?.publicBaseUrl === "string"
+            ? mcpGlobal.publicBaseUrl.replace(/\/$/u, "")
+            : "";
+    const publicMcpUrl =
+        mcpEnabled && publicBase.length > 0 ? `${publicBase}${mcpPath}` : undefined;
+    const instanceAuthMode = typeof mcpInstance?.auth === "string" ? mcpInstance.auth : "none";
     const enabled =
         typeof cfgEnabled === "boolean"
             ? cfgEnabled
@@ -264,21 +277,6 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                         : [{ label: "Capabilities", sub: "mounted", value: capabilities.length }]),
                 ]}
             />
-            {workspaceRoot ? (
-                <div className="explorer-instance-workspace">
-                    <span className="explorer-metric-label">Workspace</span>
-                    <code className="explorer-mono" title={workspaceRoot}>
-                        {workspaceRoot}
-                    </code>
-                    <CopyButton
-                        className="explorer-meta-copy"
-                        copiedLabel="Copied"
-                        label="Copy"
-                        value={workspaceRoot}
-                    />
-                </div>
-            ) : null}
-
             {isDisabled ? (
                 <div className="explorer-banner warn" role="status">
                     This instance is disabled in configuration; enable it before starting the
@@ -356,6 +354,60 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                 <section className="explorer-flat-section">
                     <h3 className="explorer-section-heading">Reverse Link & Direct Probes</h3>
                     <ReverseDirectProbeDetails probe={snapshot.reverse.lastProbe} />
+                </section>
+            ) : null}
+
+            {localMcpUrl || publicMcpUrl ? (
+                <section className="explorer-section">
+                    <div className="explorer-section-head">
+                        <h3>MCP Connection</h3>
+                        <button
+                            className="explorer-link-btn"
+                            onClick={() => ctx.navigate("/config/mcp")}
+                            type="button"
+                        >
+                            Global MCP Config →
+                        </button>
+                    </div>
+                    <div className="explorer-compact-list">
+                        {localMcpUrl ? (
+                            <div className="explorer-compact-row">
+                                <span>
+                                    <span className="explorer-muted">Local MCP: </span>
+                                    <code className="explorer-mono">{localMcpUrl}</code>
+                                </span>
+                                <CopyButton
+                                    className="explorer-meta-copy"
+                                    copiedLabel="Copied"
+                                    label="Copy"
+                                    value={localMcpUrl}
+                                />
+                            </div>
+                        ) : null}
+                        {publicMcpUrl ? (
+                            <div className="explorer-compact-row">
+                                <span>
+                                    <span className="explorer-muted">Public MCP: </span>
+                                    <code className="explorer-mono">{publicMcpUrl}</code>
+                                </span>
+                                <CopyButton
+                                    className="explorer-meta-copy"
+                                    copiedLabel="Copied"
+                                    label="Copy"
+                                    value={publicMcpUrl}
+                                />
+                            </div>
+                        ) : null}
+                        <div className="explorer-compact-row">
+                            <span className="explorer-muted">
+                                Auth mode: <code className="explorer-mono">{instanceAuthMode}</code>
+                            </span>
+                            <span className="explorer-muted">
+                                Append <code>/stateless</code> for Gemini Web or{" "}
+                                <code>/agy-session</code> for AGY
+                            </span>
+                        </div>
+                    </div>
                 </section>
             ) : null}
 
@@ -507,6 +559,7 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const domains = useWebDomains();
     const config = useDomainSnapshot(domains.config);
     const action = useAsyncAction();
+    const [generatedApprovalToken, setGeneratedApprovalToken] = useState<string>();
 
     const statusQuery = useRpcQuery(async () => {
         const res = await ctx.invoke(ctx.node.path, "status", {});
@@ -570,6 +623,50 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const oauthReady = status?.oauthReady === true;
     const availablePaths = useMemo(() => collectExplorerPaths(ctx.root), [ctx.root]);
 
+    const mcpOAuth2 =
+        Input.isRecord(config.view?.mcp) && Input.isRecord(config.view.mcp.oauth2)
+            ? config.view.mcp.oauth2
+            : undefined;
+    const oauthApprovalMode: "token" | "tui" = mcpOAuth2?.approval === "token" ? "token" : "tui";
+    const oauthApprovalTokenConfigured =
+        oauthApprovalMode === "token" && typeof mcpOAuth2?.token === "string";
+
+    const updateOAuthApprovalMode = (mode: "token" | "tui", rotate = false) =>
+        action.run(
+            `oauth-approval:${mode}:${rotate ? "rotate" : "set"}`,
+            async () => {
+                const token =
+                    mode === "token" && (rotate || !oauthApprovalTokenConfigured)
+                        ? generateOAuth2ApprovalToken()
+                        : undefined;
+                const ok = await ctx.store.updateConfig({
+                    mcp: {
+                        oauth2:
+                            mode === "tui"
+                                ? { approval: "tui" }
+                                : {
+                                      approval: "token",
+                                      ...(token === undefined ? {} : { token }),
+                                  },
+                    },
+                });
+                if (!ok) {
+                    throw new Error(
+                        ctx.store.state.error ??
+                            "OAuth2 approval configuration could not be saved.",
+                    );
+                }
+                setGeneratedApprovalToken(token);
+                await domains.config.refresh();
+                await statusQuery.reload();
+            },
+            mode === "tui"
+                ? "OAuth2 approval mode changed to TUI / Web."
+                : rotate
+                  ? "OAuth2 approval token rotated."
+                  : "OAuth2 token approval enabled.",
+        );
+
     const decide = (approvalId: string, decision: "approve" | "deny") =>
         action.run(
             `${approvalId}:${decision}`,
@@ -619,6 +716,64 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                     {action.notice}
                 </div>
             ) : null}
+
+            <section className="explorer-section">
+                <div className="explorer-section-head">
+                    <h3>MCP OAuth2 Approval Mode</h3>
+                    <button
+                        className="explorer-link-btn"
+                        onClick={() => ctx.navigate("/config/mcp")}
+                        type="button"
+                    >
+                        MCP Config →
+                    </button>
+                </div>
+                <p className="explorer-muted">
+                    Choose whether MCP OAuth2 authorization requests are approved interactively
+                    (TUI/Web) or with a static approval token.
+                </p>
+                <div className="explorer-inline-form">
+                    <button
+                        className={`explorer-toggle-chip${oauthApprovalMode === "tui" ? " active" : ""}`}
+                        disabled={action.busyKey !== undefined || ctx.disabled}
+                        onClick={() => void updateOAuthApprovalMode("tui")}
+                        type="button"
+                    >
+                        Interactive (TUI / Web)
+                    </button>
+                    <button
+                        className={`explorer-toggle-chip${oauthApprovalMode === "token" ? " active" : ""}`}
+                        disabled={action.busyKey !== undefined || ctx.disabled}
+                        onClick={() => void updateOAuthApprovalMode("token")}
+                        type="button"
+                    >
+                        Approval Token
+                    </button>
+                    {oauthApprovalMode === "token" ? (
+                        <InlineConfirmButton
+                            busyLabel="Rotating…"
+                            confirmLabel="Confirm Rotate"
+                            disabled={action.busyKey !== undefined || ctx.disabled}
+                            isBusy={action.busyKey === "oauth-approval:token:rotate"}
+                            label="Rotate Token"
+                            onConfirm={() => void updateOAuthApprovalMode("token", true)}
+                        />
+                    ) : null}
+                </div>
+                {generatedApprovalToken ? (
+                    <div className="explorer-banner warn explorer-banner-row" role="status">
+                        <span>
+                            New approval token (shown once):{" "}
+                            <code className="explorer-mono">{generatedApprovalToken}</code>
+                        </span>
+                        <CopyButton
+                            copiedLabel="Copied"
+                            label="Copy token"
+                            value={generatedApprovalToken}
+                        />
+                    </div>
+                ) : null}
+            </section>
 
             <section className="explorer-section">
                 <div className="explorer-section-head">

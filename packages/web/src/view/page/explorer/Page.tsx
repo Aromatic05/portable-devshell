@@ -16,7 +16,6 @@ import { useNow } from "../../Clock.js";
 import { ChevronRightIcon } from "../../component/Icons.js";
 import { ConnectDevicePanel } from "../../component/ConnectDevicePanel.js";
 import { SystemResources } from "../../component/SystemResources.js";
-import { Connections } from "../Connections.js";
 import { InstanceCreate } from "../InstancesCreate.js";
 import type { WebStore } from "../../../state/Store.js";
 import {
@@ -45,7 +44,7 @@ import { MethodsPanel } from "./shell/MethodsPanel.js";
 import { ChevronIcon, CopyButton, StatusTag, SummaryStrip } from "./shell/Primitives.js";
 import { StreamPanel } from "./shell/StreamPanel.js";
 
-type InspectorTab = "access" | "config" | "connections" | "methods" | "overview" | "stream";
+type InspectorTab = "access" | "config" | "methods" | "overview" | "stream";
 
 const TREE_WIDTH_KEY = "portable-devshell.explorer.treeWidth";
 
@@ -111,13 +110,11 @@ function isVirtualObjectFolder(node: ExplorerTreeNode): boolean {
 
 export function ExplorerPage({
     disabled,
-    instanceView,
     navigate,
     route,
     store,
 }: {
     disabled?: boolean;
-    instanceView?: "config" | "connections";
     navigate(route: WebRoute): boolean | void;
     route?: Extract<WebRoute, { page: "explorer" }>;
     store: WebStore;
@@ -277,17 +274,11 @@ export function ExplorerPage({
             setTab("access");
             return;
         }
-        if (isInstanceNode && instanceView === "connections") {
-            setTab("connections");
-            return;
-        }
         setTab(isMethodFirstCapability ? "methods" : "overview");
     }, [
         explainMethod,
         headerKind,
         headerPath,
-        instanceView,
-        isInstanceNode,
         isLogsNode,
         isMethodFirstCapability,
         selectedPath,
@@ -298,7 +289,6 @@ export function ExplorerPage({
         if (
             (tab === "stream" && !hasStreamOrLogsTab) ||
             (tab === "config" && !hasConfig && !isInstanceNode) ||
-            (tab === "connections" && !isInstanceNode) ||
             (tab === "overview" && isMethodFirstCapability)
         ) {
             setTab(isMethodFirstCapability ? "methods" : "overview");
@@ -1182,28 +1172,16 @@ export function ExplorerPage({
                                             </button>
                                         ) : null}
                                         {isInstanceNode ? (
-                                            <>
-                                                <button
-                                                    aria-controls="explorer-inspector-panel"
-                                                    aria-selected={tab === "config"}
-                                                    className={`explorer-tab${tab === "config" ? " active" : ""}`}
-                                                    onClick={() => setTab("config")}
-                                                    role="tab"
-                                                    type="button"
-                                                >
-                                                    Config
-                                                </button>
-                                                <button
-                                                    aria-controls="explorer-inspector-panel"
-                                                    aria-selected={tab === "connections"}
-                                                    className={`explorer-tab${tab === "connections" ? " active" : ""}`}
-                                                    onClick={() => setTab("connections")}
-                                                    role="tab"
-                                                    type="button"
-                                                >
-                                                    Connections
-                                                </button>
-                                            </>
+                                            <button
+                                                aria-controls="explorer-inspector-panel"
+                                                aria-selected={tab === "config"}
+                                                className={`explorer-tab${tab === "config" ? " active" : ""}`}
+                                                onClick={() => setTab("config")}
+                                                role="tab"
+                                                type="button"
+                                            >
+                                                Config
+                                            </button>
                                         ) : hasConfig ? (
                                             <button
                                                 aria-controls="explorer-inspector-panel"
@@ -1324,13 +1302,6 @@ export function ExplorerPage({
                                         <ConfigEditorView
                                             ctx={makeNodeContext(selectedNode)}
                                             targetPath={`/config/instances/${selectedNode.name}`}
-                                        />
-                                    ) : null}
-                                    {tab === "connections" && isInstanceNode ? (
-                                        <Connections
-                                            disabled={Boolean(disabled)}
-                                            instance={selectedNode.name}
-                                            store={store}
                                         />
                                     ) : null}
                                     {(tab === "config" && !isInstanceNode && hasConfig && header) ||

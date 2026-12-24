@@ -9,16 +9,15 @@ import {
     ToolCallViewModel,
 } from "../../../../shared/src/index.js";
 import { ConfigBatchEditor } from "../../../../control/src/config/editor/Batch.js";
-import { Connections } from "../../../src/view/page/Connections.js";
 import { ToolCallEntry } from "../../../src/view/page/activity/audit/tool/Entry.js";
 import { deferred } from "../../support/BetaMatrixHarness.js";
 import type { ToolCallQuery, ToolCallRecord } from "@portable-devshell/shared";
 import { WebStore } from "../../../src/state/Store.js";
-import { WebTestDomains, withWebDomains } from "../../support/DomainHarness.js";
+import { WebTestDomains } from "../../support/DomainHarness.js";
 
 afterEach(() => vi.useRealTimers());
 
-it("replays remote commit within ConfigViewModel coalescing window: Connections Save preserves untouched remote public URL", async () => {
+it("replays remote commit within ConfigViewModel coalescing window: partial patch preserves untouched remote public URL", async () => {
     vi.useFakeTimers();
     let current = createDefaultControlConfig();
     let revision = 0;
@@ -70,16 +69,6 @@ it("replays remote commit within ConfigViewModel coalescing window: Connections 
         const domains = new WebTestDomains();
         Object.assign(domains.domains, { config: model });
         const store = new WebStore(domains.domains);
-        render(withWebDomains(domains, <Connections disabled={false} store={store} />));
-        const card = screen.getByRole("heading", {
-            name: "[Global] MCP listener",
-        }).parentElement!;
-        // Select by visible label, preserving all other loaded endpoint fields.
-        const labels = [...card.querySelectorAll("label")];
-        const portField = labels
-            .find((label) => label.textContent?.includes("Listen port"))!
-            .querySelector("input")!;
-        fireEvent.change(portField, { target: { value: "3200" } });
         const oldUrl = current.mcp.publicBaseUrl;
         await batch.updateConfig({
             mcp: { publicBaseUrl: "https://new.example" },
@@ -93,15 +82,13 @@ it("replays remote commit within ConfigViewModel coalescing window: Connections 
         });
         expect(current.mcp.publicBaseUrl).toBe("https://new.example");
         expect(model.state.view?.mcp.publicBaseUrl).toBe(oldUrl);
-        expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
         await act(async () => {
-            fireEvent.click(screen.getByRole("button", { name: "Save" }));
+            await store.updateConfig({ mcp: { listenPort: 3200 } });
         });
         expect(store.state.error).toBeUndefined();
         expect(updates).toEqual([{ mcp: { listenPort: 3200 } }]);
         expect(current.mcp.listenPort).toBe(3200);
         expect(current.mcp.publicBaseUrl).toBe("https://new.example");
-        expect(screen.queryByText(/settings changed on the server/)).toBeNull();
     } finally {
         model.close();
     }

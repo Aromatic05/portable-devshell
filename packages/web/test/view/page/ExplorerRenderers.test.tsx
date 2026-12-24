@@ -894,4 +894,107 @@ describe("Explorer renderers aligned with unified object tree", () => {
             }),
         );
     });
+
+    it("AccessEndpointsView hydrates all edit fields, preserves cloudflared token when hasToken=true, and omits arguments on ssh", async () => {
+        const domains = new WebTestDomains();
+        const endpoints = [
+            {
+                arguments: ["--protocol", "http2"],
+                binary: "/usr/local/bin/cloudflared",
+                enabled: true,
+                hasToken: true,
+                id: "cf-existing",
+                provider: "cloudflared",
+                publicUrl: "https://mcp.example.test",
+                state: "running",
+                target: "mcp",
+            },
+            {
+                binary: "/usr/bin/ssh",
+                enabled: true,
+                host: "bastion.example.test",
+                id: "ssh-existing",
+                identityFile: "~/.ssh/id_ed25519",
+                options: ["ServerAliveInterval=30"],
+                port: 2222,
+                provider: "ssh",
+                remoteBindHost: "0.0.0.0",
+                remotePort: 9443,
+                state: "running",
+                target: "web",
+                user: "tunnel",
+            },
+        ];
+        const invoke = vi.fn(async (_path: string, method: string, input?: JsonValue) => {
+            if (method === "list") return endpoints as unknown as JsonValue;
+            return { input, method, ok: true } as unknown as JsonValue;
+        });
+        const headers = [
+            {
+                definitionId: "control.extensions.access",
+                kind: "capability" as const,
+                path: "/extensions/access",
+                revision: 1,
+                status: "active" as const,
+                uuid: "ext-access",
+            },
+        ];
+        const ctx = makeContext(domains, headers, "/extensions/access", invoke);
+        render(
+            <WebDomainProvider domains={domains.domains}>
+                {resolveExplorerOverviewRenderer(ctx.node)(ctx)}
+            </WebDomainProvider>,
+        );
+
+        // Edit cloudflared without re-entering token -> Save Endpoint is enabled and omits token!
+        const cfRow = (await screen.findByText("cf-existing")).closest("tr")!;
+        fireEvent.click(within(cfRow).getByRole("button", { name: "Edit" }));
+        expect(screen.getByDisplayValue("--protocol http2")).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Save Endpoint" })).toBeEnabled();
+        fireEvent.click(screen.getByRole("button", { name: "Save Endpoint" }));
+        await screen.findByText(/Saved access endpoint "cf-existing"/u);
+        const cfCall = invoke.mock.calls.find(
+            (call) =>
+                call[1] === "set" && (call[2] as Record<string, unknown>)?.id === "cf-existing",
+        );
+        expect(cfCall?.[2]).toEqual({
+            arguments: ["--protocol", "http2"],
+            binary: "/usr/local/bin/cloudflared",
+            enabled: true,
+            id: "cf-existing",
+            provider: "cloudflared",
+            publicUrl: "https://mcp.example.test",
+            target: "mcp",
+        });
+
+        // Edit ssh -> hydrates host/user/port/remotePort/identityFile/options and NEVER sends arguments
+        const sshRow = screen.getByText("ssh-existing").closest("tr")!;
+        fireEvent.click(within(sshRow).getByRole("button", { name: "Edit" }));
+        expect(screen.getByDisplayValue("bastion.example.test")).toBeInTheDocument();
+        expect(screen.getByDisplayValue("tunnel")).toBeInTheDocument();
+        expect(screen.getByDisplayValue("2222")).toBeInTheDocument();
+        expect(screen.getByDisplayValue("9443")).toBeInTheDocument();
+        expect(screen.getByDisplayValue("~/.ssh/id_ed25519")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "Save Endpoint" }));
+        await screen.findByText(/Saved access endpoint "ssh-existing"/u);
+        const sshCall = invoke.mock.calls.find(
+            (call) =>
+                call[1] === "set" && (call[2] as Record<string, unknown>)?.id === "ssh-existing",
+        );
+        expect(sshCall?.[2]).toEqual({
+            binary: "/usr/bin/ssh",
+            enabled: true,
+            host: "bastion.example.test",
+            id: "ssh-existing",
+            identityFile: "~/.ssh/id_ed25519",
+            options: ["ServerAliveInterval=30"],
+            port: 2222,
+            provider: "ssh",
+            remoteBindHost: "0.0.0.0",
+            remotePort: 9443,
+            target: "web",
+            user: "tunnel",
+        });
+        expect((sshCall?.[2] as Record<string, unknown>).arguments).toBeUndefined();
+    });
 });

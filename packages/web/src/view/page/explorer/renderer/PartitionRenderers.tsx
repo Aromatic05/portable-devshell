@@ -1913,14 +1913,27 @@ function compactHash(value: string): string {
 const ACCESS_EXTENSION_PATH = "/extensions/access";
 
 interface AccessEndpointRow {
+    readonly arguments?: readonly string[];
+    readonly binary?: string;
     readonly enabled: boolean;
     readonly error?: string;
+    readonly hasToken?: boolean;
+    readonly host?: string;
     readonly id: string;
+    readonly identityFile?: string;
+    readonly options?: readonly string[];
     readonly origin?: string;
+    readonly port?: number;
     readonly provider: string;
     readonly publicUrl?: string;
+    readonly remoteBindHost?: string;
+    readonly remotePort?: number;
+    readonly serverHost?: string;
+    readonly serverPort?: number;
     readonly state: string;
     readonly target: string;
+    readonly tokenSecret?: string;
+    readonly user?: string;
 }
 
 function parseAccessEndpoints(raw: JsonValue | undefined): AccessEndpointRow[] {
@@ -1929,18 +1942,48 @@ function parseAccessEndpoints(raw: JsonValue | undefined): AccessEndpointRow[] {
     for (const item of raw) {
         if (!Input.isRecord(item) || typeof item.id !== "string") continue;
         rows.push({
+            arguments: Array.isArray(item.arguments)
+                ? item.arguments.filter((x): x is string => typeof x === "string")
+                : undefined,
+            binary:
+                typeof item.binary === "string" && item.binary.length > 0 ? item.binary : undefined,
             enabled: item.enabled !== false,
             error: typeof item.error === "string" && item.error.length > 0 ? item.error : undefined,
+            hasToken: item.hasToken === true,
+            host: typeof item.host === "string" && item.host.length > 0 ? item.host : undefined,
             id: item.id,
+            identityFile:
+                typeof item.identityFile === "string" && item.identityFile.length > 0
+                    ? item.identityFile
+                    : undefined,
+            options: Array.isArray(item.options)
+                ? item.options.filter((x): x is string => typeof x === "string")
+                : undefined,
             origin:
                 typeof item.origin === "string" && item.origin.length > 0 ? item.origin : undefined,
+            port: typeof item.port === "number" ? item.port : undefined,
             provider: str(item.provider, "unknown"),
             publicUrl:
                 typeof item.publicUrl === "string" && item.publicUrl.length > 0
                     ? item.publicUrl
                     : undefined,
+            remoteBindHost:
+                typeof item.remoteBindHost === "string" && item.remoteBindHost.length > 0
+                    ? item.remoteBindHost
+                    : undefined,
+            remotePort: typeof item.remotePort === "number" ? item.remotePort : undefined,
+            serverHost:
+                typeof item.serverHost === "string" && item.serverHost.length > 0
+                    ? item.serverHost
+                    : undefined,
+            serverPort: typeof item.serverPort === "number" ? item.serverPort : undefined,
             state: str(item.state, item.enabled === false ? "disabled" : "waiting"),
             target: str(item.target, "mcp"),
+            tokenSecret:
+                typeof item.tokenSecret === "string" && item.tokenSecret.length > 0
+                    ? item.tokenSecret
+                    : undefined,
+            user: typeof item.user === "string" && item.user.length > 0 ? item.user : undefined,
         });
     }
     return rows;
@@ -1962,6 +2005,8 @@ export function AccessEndpointsView({ ctx }: { ctx: ExplorerNodeContext }) {
     const [target, setTarget] = useState<"mcp" | "web">("mcp");
     const [enabled, setEnabled] = useState(true);
     const [token, setToken] = useState("");
+    const [tokenSecret, setTokenSecret] = useState("");
+    const [editingHasToken, setEditingHasToken] = useState(false);
     const [publicUrl, setPublicUrl] = useState("");
     const [host, setHost] = useState("");
     const [user, setUser] = useState("");
@@ -1974,6 +2019,45 @@ export function AccessEndpointsView({ ctx }: { ctx: ExplorerNodeContext }) {
     const [extraArgs, setExtraArgs] = useState("");
     const [identityFile, setIdentityFile] = useState("");
     const [sshOptions, setSshOptions] = useState("");
+
+    const resetForm = () => {
+        setEndpointId("");
+        setProvider("cloudflared");
+        setTarget("mcp");
+        setEnabled(true);
+        setToken("");
+        setTokenSecret("");
+        setEditingHasToken(false);
+        setPublicUrl("");
+        setHost("");
+        setUser("");
+        setSshPort("22");
+        setRemoteBindHost("127.0.0.1");
+        setServerHost("");
+        setServerPort("7000");
+        setRemotePort("");
+        setBinary("");
+        setExtraArgs("");
+        setIdentityFile("");
+        setSshOptions("");
+    };
+
+    const handleProviderChange = (next: "cloudflared" | "frp" | "ssh") => {
+        setProvider(next);
+        setToken("");
+        setTokenSecret("");
+        setEditingHasToken(false);
+        setHost("");
+        setUser("");
+        setSshPort("22");
+        setRemoteBindHost("127.0.0.1");
+        setServerHost("");
+        setServerPort("7000");
+        setRemotePort("");
+        setExtraArgs("");
+        setIdentityFile("");
+        setSshOptions("");
+    };
 
     const rows = useMemo(() => parseAccessEndpoints(query.data), [query.data]);
     const runningCount = rows.filter((r) => r.state === "running").length;
@@ -2034,8 +2118,10 @@ export function AccessEndpointsView({ ctx }: { ctx: ExplorerNodeContext }) {
             .filter(Boolean);
         const commonOptional: Record<string, JsonValue> = {
             ...(binary.trim() ? { binary: binary.trim() } : {}),
-            ...(parsedArgs.length > 0 ? { arguments: parsedArgs } : {}),
+            ...(provider !== "ssh" && parsedArgs.length > 0 ? { arguments: parsedArgs } : {}),
         };
+        const trimmedToken = token.trim();
+        const trimmedTokenSecret = tokenSecret.trim();
         let payload: Record<string, JsonValue>;
         if (provider === "cloudflared") {
             payload = {
@@ -2044,7 +2130,11 @@ export function AccessEndpointsView({ ctx }: { ctx: ExplorerNodeContext }) {
                 id,
                 provider: "cloudflared",
                 target,
-                token: token.trim(),
+                ...(trimmedToken
+                    ? { token: trimmedToken }
+                    : trimmedTokenSecret
+                      ? { tokenSecret: trimmedTokenSecret }
+                      : {}),
                 ...(trimmedPublicUrl ? { publicUrl: trimmedPublicUrl } : {}),
             };
         } else if (provider === "ssh") {
@@ -2078,20 +2168,18 @@ export function AccessEndpointsView({ ctx }: { ctx: ExplorerNodeContext }) {
                 serverHost: serverHost.trim(),
                 serverPort: Number(serverPort),
                 target,
-                ...(token.trim() ? { token: token.trim() } : {}),
+                ...(trimmedToken
+                    ? { token: trimmedToken }
+                    : trimmedTokenSecret
+                      ? { tokenSecret: trimmedTokenSecret }
+                      : {}),
             };
         }
         void action.run(
             "upsert",
             async () => {
                 await ctx.invoke(ACCESS_EXTENSION_PATH, "set", payload);
-                setEndpointId("");
-                setToken("");
-                setPublicUrl("");
-                setBinary("");
-                setExtraArgs("");
-                setIdentityFile("");
-                setSshOptions("");
+                resetForm();
                 setShowAdd(false);
                 await query.reload();
                 await ctx.refresh();
@@ -2101,6 +2189,7 @@ export function AccessEndpointsView({ ctx }: { ctx: ExplorerNodeContext }) {
     };
 
     const startEditRow = (row: (typeof rows)[number]) => {
+        resetForm();
         setEndpointId(row.id);
         if (row.provider === "cloudflared" || row.provider === "ssh" || row.provider === "frp") {
             setProvider(row.provider);
@@ -2110,14 +2199,27 @@ export function AccessEndpointsView({ ctx }: { ctx: ExplorerNodeContext }) {
         }
         setEnabled(row.enabled);
         setPublicUrl(row.publicUrl ?? "");
+        setHost(row.host ?? "");
+        setUser(row.user ?? "");
+        setSshPort(row.port !== undefined ? String(row.port) : "22");
+        setRemoteBindHost(row.remoteBindHost ?? "127.0.0.1");
+        setRemotePort(row.remotePort !== undefined ? String(row.remotePort) : "");
+        setServerHost(row.serverHost ?? "");
+        setServerPort(row.serverPort !== undefined ? String(row.serverPort) : "7000");
+        setBinary(row.binary ?? "");
+        setExtraArgs(row.arguments?.join(" ") ?? "");
+        setIdentityFile(row.identityFile ?? "");
+        setSshOptions(row.options?.join("\n") ?? "");
         setToken("");
+        setTokenSecret(row.tokenSecret ?? "");
+        setEditingHasToken(row.hasToken === true);
         setShowAdd(true);
     };
 
     const canSubmitAdd =
         endpointId.trim().length > 0 &&
         (provider === "cloudflared"
-            ? token.trim().length > 0
+            ? token.trim().length > 0 || tokenSecret.trim().length > 0 || editingHasToken
             : provider === "ssh"
               ? host.trim().length > 0 && Number(remotePort) >= 1 && Number(remotePort) <= 65535
               : serverHost.trim().length > 0 &&
@@ -2141,7 +2243,15 @@ export function AccessEndpointsView({ ctx }: { ctx: ExplorerNodeContext }) {
                     <button
                         className={`explorer-tonal-btn sm${showAdd ? " active" : ""}`}
                         disabled={ctx.disabled || action.busyKey !== undefined}
-                        onClick={() => setShowAdd((v) => !v)}
+                        onClick={() => {
+                            if (showAdd) {
+                                resetForm();
+                                setShowAdd(false);
+                            } else {
+                                resetForm();
+                                setShowAdd(true);
+                            }
+                        }}
                         type="button"
                     >
                         {showAdd ? "Close Form" : "+ Add Endpoint"}
@@ -2214,7 +2324,9 @@ export function AccessEndpointsView({ ctx }: { ctx: ExplorerNodeContext }) {
                             <span>Provider</span>
                             <select
                                 onChange={(e) =>
-                                    setProvider(e.target.value as "cloudflared" | "frp" | "ssh")
+                                    handleProviderChange(
+                                        e.target.value as "cloudflared" | "frp" | "ssh",
+                                    )
                                 }
                                 value={provider}
                             >
@@ -2235,16 +2347,34 @@ export function AccessEndpointsView({ ctx }: { ctx: ExplorerNodeContext }) {
                         </label>
 
                         {provider === "cloudflared" ? (
-                            <label className="explorer-config-field">
-                                <span>Tunnel Token</span>
-                                <input
-                                    autoComplete="off"
-                                    onChange={(e) => setToken(e.target.value)}
-                                    placeholder="Cloudflare tunnel token"
-                                    type="password"
-                                    value={token}
-                                />
-                            </label>
+                            <>
+                                <label className="explorer-config-field">
+                                    <span>
+                                        Tunnel Token
+                                        {editingHasToken ? " (leave blank to keep existing)" : ""}
+                                    </span>
+                                    <input
+                                        autoComplete="off"
+                                        onChange={(e) => setToken(e.target.value)}
+                                        placeholder={
+                                            editingHasToken
+                                                ? "Stored token retained unless changed"
+                                                : "Cloudflare tunnel token"
+                                        }
+                                        type="password"
+                                        value={token}
+                                    />
+                                </label>
+                                <label className="explorer-config-field">
+                                    <span>Token Secret Slot (optional)</span>
+                                    <input
+                                        onChange={(e) => setTokenSecret(e.target.value)}
+                                        placeholder="e.g. cloudflaredToken"
+                                        type="text"
+                                        value={tokenSecret}
+                                    />
+                                </label>
+                            </>
                         ) : null}
 
                         {provider === "ssh" ? (
@@ -2324,12 +2454,29 @@ export function AccessEndpointsView({ ctx }: { ctx: ExplorerNodeContext }) {
                                     />
                                 </label>
                                 <label className="explorer-config-field">
-                                    <span>Auth Token (optional)</span>
+                                    <span>
+                                        Auth Token (optional
+                                        {editingHasToken ? ", leave blank to keep existing" : ""})
+                                    </span>
                                     <input
                                         autoComplete="off"
                                         onChange={(e) => setToken(e.target.value)}
+                                        placeholder={
+                                            editingHasToken
+                                                ? "Stored token retained unless changed"
+                                                : undefined
+                                        }
                                         type="password"
                                         value={token}
+                                    />
+                                </label>
+                                <label className="explorer-config-field">
+                                    <span>Token Secret Slot (optional)</span>
+                                    <input
+                                        onChange={(e) => setTokenSecret(e.target.value)}
+                                        placeholder="e.g. frpToken"
+                                        type="text"
+                                        value={tokenSecret}
                                     />
                                 </label>
                             </>
@@ -2359,15 +2506,17 @@ export function AccessEndpointsView({ ctx }: { ctx: ExplorerNodeContext }) {
                                     value={binary}
                                 />
                             </label>
-                            <label className="explorer-config-field">
-                                <span>Extra arguments (space-separated)</span>
-                                <input
-                                    onChange={(e) => setExtraArgs(e.target.value)}
-                                    placeholder="--protocol http2"
-                                    type="text"
-                                    value={extraArgs}
-                                />
-                            </label>
+                            {provider !== "ssh" ? (
+                                <label className="explorer-config-field">
+                                    <span>Extra arguments (space-separated)</span>
+                                    <input
+                                        onChange={(e) => setExtraArgs(e.target.value)}
+                                        placeholder="--protocol http2"
+                                        type="text"
+                                        value={extraArgs}
+                                    />
+                                </label>
+                            ) : null}
                             {provider === "ssh" ? (
                                 <>
                                     <label className="explorer-config-field">
