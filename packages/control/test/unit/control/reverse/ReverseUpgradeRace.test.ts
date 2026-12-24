@@ -8,7 +8,6 @@ import test, { type TestContext } from "node:test";
 
 import { ReverseConnections, type Instance } from "@portable-devshell/core";
 import {
-    ChannelBase,
     Endpoint,
     Rpc,
     WORKER_PROTOCOL_VERSION,
@@ -25,30 +24,7 @@ import { WorkerTunnel } from "../../../../../core/src/instance/runtime/execution
 import { TransportConnection } from "../../../../../core/src/instance/transport/endpoint/Connection.ts";
 import { TransportFactory } from "../../../../../core/src/instance/transport/endpoint/Factory.ts";
 import { WorkerProtocolClient } from "../../../../../core/src/instance/transport/packet/Client.ts";
-
-function barrier() {
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => {
-        resolve = done;
-    });
-    return { promise, resolve };
-}
-
-class MemoryChannel extends ChannelBase {
-    peer!: MemoryChannel;
-    async write(data: Uint8Array): Promise<void> {
-        if (this.closed || this.peer.closed) throw new Error("Memory channel closed.");
-        const copy = Uint8Array.from(data);
-        queueMicrotask(() => {
-            if (!this.peer.closed) this.peer.emitData(copy);
-        });
-    }
-    close(error?: Error): void {
-        if (this.closed) return;
-        this.finish(error);
-        this.peer.close(error);
-    }
-}
+import { barrier, createMemoryChannelPair } from "./ReverseUnitHarness.ts";
 
 async function fixture(t: TestContext, reply: "staged" | "lost" | "transfer-failed" = "staged") {
     // Only the asset boundary and process tunnel are fake. No shell is run,
@@ -148,12 +124,9 @@ async function fixture(t: TestContext, reply: "staged" | "lost" | "transfer-fail
     function worker(
         generation: number,
         build = target,
-        handshakeGate?: ReturnType<typeof barrier>,
+        handshakeGate?: ReturnType<typeof barrier<void>>,
     ) {
-        const control = new MemoryChannel();
-        const remote = new MemoryChannel();
-        control.peer = remote;
-        remote.peer = control;
+        const [control, remote] = createMemoryChannelPair();
         const peer = new Endpoint({ host: "worker" });
         workers.push(peer);
         const entered = barrier();

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import test from "node:test";
@@ -27,6 +27,10 @@ import {
     type TestInstanceEditorCoordinator,
 } from "./EditorHarness.ts";
 
+const DEMO = "demo-local";
+const unused = (label: string) => async () => {
+    throw new Error(`Unused test ${label}.`);
+};
 const testProcessEnvelope = (): InstanceProcessEnvelope => ({
     lastSeq: 0,
     snapshot: {
@@ -45,9 +49,7 @@ const testProcessEnvelope = (): InstanceProcessEnvelope => ({
     },
 });
 const testEnvironmentTransport: EnvironmentTransport = {
-    async prepareExtensionResource() {
-        throw new Error("Unused test environment transport.");
-    },
+    prepareExtensionResource: unused("environment transport"),
     async prepareWorkspace(workspace) {
         return {
             projectMemoryAgentFile: `${workspace}/AGENTS.md`,
@@ -56,47 +58,25 @@ const testEnvironmentTransport: EnvironmentTransport = {
             workspace,
         };
     },
-    async readAlerts() {
-        return { advice: [] };
-    },
-    async releaseAlerts() {},
-    async touchAlerts() {
-        return { advice: [] };
-    },
-    async touchTemporaryDirectory() {},
+    readAlerts: async () => ({ advice: [] }),
+    releaseAlerts: async () => {},
+    touchAlerts: async () => ({ advice: [] }),
+    touchTemporaryDirectory: async () => {},
 };
 const testProcessTransport: ProcessTransport = {
-    async readLogs() {
-        return [];
-    },
-    async refresh() {
-        return testProcessEnvelope();
-    },
-    async snapshot() {
-        return testProcessEnvelope();
-    },
-    async start() {
-        throw new Error("Unused test process transport.");
-    },
-    async stop() {
-        throw new Error("Unused test process transport.");
-    },
-    async subscribe() {
-        throw new Error("Unused test process transport.");
-    },
+    readLogs: async () => [],
+    refresh: async () => testProcessEnvelope(),
+    snapshot: async () => testProcessEnvelope(),
+    start: unused("process transport"),
+    stop: unused("process transport"),
+    subscribe: unused("process transport"),
 };
 const testInstanceRuntimeTransport: InstanceRuntimeTransport = {
-    async acquireReference() {
-        return {};
-    },
-    async appendEvent() {},
-    async readEvents() {
-        throw new Error("Unused test instance runtime.");
-    },
-    async releaseReference() {},
-    async subscribeEvents() {
-        throw new Error("Unused test instance runtime.");
-    },
+    acquireReference: async () => ({}),
+    appendEvent: async () => {},
+    readEvents: unused("instance runtime"),
+    releaseReference: async () => {},
+    subscribeEvents: unused("instance runtime"),
 };
 const createTestContextRuntime = (contextFile: string) =>
     createContextRuntime({
@@ -106,6 +86,68 @@ const createTestContextRuntime = (contextFile: string) =>
         process: () => testProcessTransport,
         runtime: () => testInstanceRuntimeTransport,
     });
+
+type Harness = ReturnType<typeof createEditorHarness>;
+const upd = (h: Harness, patch: Record<string, unknown>, instanceName = DEMO) =>
+    h.instances.updateInstanceConfig({ instanceName, patch } as never);
+const del = (h: Harness, instanceName = DEMO) => h.instances.deleteInstance({ instanceName });
+const dis = (h: Harness, instanceName = DEMO) => h.instances.disableInstance({ instanceName });
+const en = (h: Harness, instanceName = DEMO) => h.instances.enableInstance({ instanceName });
+
+const stoppedSnapshot = () => ({
+    connectionState: "disconnected",
+    daemonState: "stopped",
+    effectiveSecurityMode: "disabled",
+    lastSeq: 0,
+    name: DEMO,
+    ready: false,
+    status: "stopped",
+});
+const runningSnapshot = () => ({
+    connectionState: "connected",
+    daemonState: "running",
+    effectiveSecurityMode: "disabled",
+    lastSeq: 0,
+    name: DEMO,
+    ready: true,
+    status: "ready",
+});
+const hasCode = (code: string) => (error: unknown) => {
+    assert.equal((error as { code?: string }).code, code);
+    return true;
+};
+
+interface WaitEntry {
+    status: string;
+    waitId: string;
+}
+function mockWait(
+    waits: WaitEntry[],
+    hooks: {
+        onCancel?: (id: string) => void;
+        onConsume?: (id: string) => void;
+        onGet?: (id: string) => WaitEntry | undefined;
+    } = {},
+) {
+    return {
+        async cancel(waitId: string) {
+            hooks.onCancel?.(waitId);
+            const w = waits.find((e) => e.waitId === waitId)!;
+            w.status = "cancelled";
+            return w;
+        },
+        async consume(waitId: string) {
+            hooks.onConsume?.(waitId);
+            const w = waits.find((e) => e.waitId === waitId)!;
+            w.status = "consumed";
+            return w;
+        },
+        async get(waitId: string) {
+            return hooks.onGet ? hooks.onGet(waitId) : waits.find((e) => e.waitId === waitId);
+        },
+        list: async () => waits,
+    };
+}
 
 async function withOccupiedPort(fn: (port: number) => Promise<void>): Promise<void> {
     const occupied = createServer();
@@ -126,8 +168,10 @@ test("config editor returns each patch apply summary to the initiating request",
     const view = h.editor.getConfigView() as {
         instances: Array<{ security: { effectiveMode: string; mode: string } }>;
     };
-    assert.equal(view.instances[0]?.security.mode, "disabled");
-    assert.equal(view.instances[0]?.security.effectiveMode, "disabled");
+    assert.deepEqual(
+        [view.instances[0]?.security.mode, view.instances[0]?.security.effectiveMode],
+        ["disabled", "disabled"],
+    );
 
     const configView = h.editor.getConfigView() as {
         instances: Array<Record<string, unknown>>;
@@ -147,16 +191,13 @@ test("config editor returns each patch apply summary to the initiating request",
     assert.equal(validated.instances[0]?.security.mode, "workspace");
     assert.equal(h.config.instances[0]?.security.mode, "disabled");
 
-    const instanceResult = (await h.instances.updateInstanceConfig({
-        instanceName: "demo-local",
-        patch: { approvalPolicy: { mode: "ask" }, security: { mode: "workspace" } },
+    const instanceResult = (await upd(h, {
+        approvalPolicy: { mode: "ask" },
+        security: { mode: "workspace" },
     })) as { appliedChanges: Array<{ kind: string; target: string }> };
     assert.equal(h.writes.length, 1);
     assert.equal(h.config.instances[0]?.security.mode, "workspace");
-    assert.equal(
-        h.registry.get("demo-local")?.supervision.snapshot().effectiveSecurityMode,
-        "workspace",
-    );
+    assert.equal(h.registry.get(DEMO)?.supervision.snapshot().effectiveSecurityMode, "workspace");
 
     const mcpResult = (await h.editor.updateConfig({
         mcp: {
@@ -180,25 +221,20 @@ test("config editor returns each patch apply summary to the initiating request",
         appliedChanges: Array<{ kind: string; target: string }>;
         restartControlRequired: boolean;
     };
-    const authResult = (await h.instances.updateInstanceConfig({
-        instanceName: "demo-local",
-        patch: { mcp: { auth: "token", token: "0123456789abcdef0123456789abcdef" } },
+    const authResult = (await upd(h, {
+        mcp: { auth: "token", token: "0123456789abcdef0123456789abcdef" },
     })) as {
         appliedChanges: Array<{ kind: string; target: string }>;
         affectedMcpEndpoints: string[];
     };
 
-    assert.deepEqual(instanceResult.appliedChanges, [
-        { kind: "instance.updated", target: "demo-local" },
-    ]);
+    assert.deepEqual(instanceResult.appliedChanges, [{ kind: "instance.updated", target: DEMO }]);
     assert.deepEqual(mcpResult.appliedChanges, [{ kind: "mcp.endpoint.updated", target: "mcp" }]);
     assert.equal(mcpResult.restartControlRequired, true);
     assert.deepEqual(webResult.appliedChanges, [{ kind: "web.updated", target: "web" }]);
     assert.equal(webResult.restartControlRequired, true);
-    assert.deepEqual(authResult.appliedChanges, [
-        { kind: "instance.updated", target: "demo-local" },
-    ]);
-    assert.deepEqual(authResult.affectedMcpEndpoints, ["/demo-local/mcp"]);
+    assert.deepEqual(authResult.appliedChanges, [{ kind: "instance.updated", target: DEMO }]);
+    assert.deepEqual(authResult.affectedMcpEndpoints, [`/${DEMO}/mcp`]);
 });
 
 test("config batch update persists instance, MCP, and Web changes as one transaction", async () => {
@@ -212,10 +248,9 @@ test("config batch update persists instance, MCP, and Web changes as one transac
             },
         },
     });
-
     const result = (await h.editor.updateConfig({
         instance: {
-            instanceName: "demo-local",
+            instanceName: DEMO,
             patch: { approvalPolicy: { mode: "ask" }, security: { mode: "workspace" } },
         },
         mcp: { listenPort: 17891, publicBaseUrl: "http://127.0.0.1:17891" },
@@ -232,12 +267,9 @@ test("config batch update persists instance, MCP, and Web changes as one transac
     assert.equal(h.config.mcp.listenPort, 17891);
     assert.equal(h.config.web.listenPort, 17892);
     assert.deepEqual(h.config.web.auth, { mode: "token", token: "a".repeat(48) });
-    assert.equal(
-        h.registry.get("demo-local")?.supervision.snapshot().effectiveSecurityMode,
-        "workspace",
-    );
+    assert.equal(h.registry.get(DEMO)?.supervision.snapshot().effectiveSecurityMode, "workspace");
     assert.deepEqual(result.appliedChanges, [
-        { kind: "instance.updated", target: "demo-local" },
+        { kind: "instance.updated", target: DEMO },
         { kind: "mcp.endpoint.updated", target: "mcp" },
         { kind: "web.updated", target: "web" },
     ]);
@@ -250,7 +282,7 @@ test("config batch preflight failure leaves every requested scope unchanged", as
         await assert.rejects(
             h.editor.updateConfig({
                 instance: {
-                    instanceName: "demo-local",
+                    instanceName: DEMO,
                     patch: { approvalPolicy: { mode: "ask" }, security: { mode: "workspace" } },
                 },
                 web: { enabled: true, listenHost: "127.0.0.1", listenPort: port },
@@ -262,7 +294,7 @@ test("config batch preflight failure leaves every requested scope unchanged", as
         assert.equal(h.config.instances[0]?.approvalPolicy, undefined);
         assert.equal(h.config.web.enabled, false);
         assert.equal(
-            h.registry.get("demo-local")?.supervision.snapshot().effectiveSecurityMode,
+            h.registry.get(DEMO)?.supervision.snapshot().effectiveSecurityMode,
             "disabled",
         );
     });
@@ -279,51 +311,48 @@ test("config view and validation mask all tokens while updates preserve masked s
             config.instances[0]!.mcp.auth = { mode: "token", token: instanceToken };
         },
     });
-
     const view = h.editor.getConfigView() as {
         instances: Array<Record<string, unknown>>;
         mcp: { oauth2: { token?: string } };
         web: { auth: string; token?: string };
     };
-    assert.equal(view.mcp.oauth2.token, MASKED_CONFIG_TOKEN);
-    assert.ok(!JSON.stringify(view).includes(oauthApprovalToken));
-    assert.equal(view.web.auth, "token");
-    assert.equal(view.web.token, MASKED_CONFIG_TOKEN);
-    assert.ok(!JSON.stringify(view).includes(strongToken));
-    assert.equal((view.instances[0]?.mcp as { token?: string }).token, MASKED_CONFIG_TOKEN);
-    assert.ok(!JSON.stringify(view).includes(instanceToken));
+    const serializedView = JSON.stringify(view);
+    assert.deepEqual(
+        [
+            view.mcp.oauth2.token,
+            view.web.auth,
+            view.web.token,
+            (view.instances[0]?.mcp as { token?: string }).token,
+        ],
+        [MASKED_CONFIG_TOKEN, "token", MASKED_CONFIG_TOKEN, MASKED_CONFIG_TOKEN],
+    );
+    for (const secret of [oauthApprovalToken, strongToken, instanceToken])
+        assert.ok(!serializedView.includes(secret));
 
-    const draft = {
+    const validated = h.editor.validateConfigDraft({
         ...view,
         instances: view.instances.map((i) => ({
             ...i,
             security: { mode: (i.security as { mode: string }).mode },
         })),
-    };
-    const validated = h.editor.validateConfigDraft(draft as unknown as JsonValue) as {
-        mcp: { oauth2: { token?: string } };
-        web: { token?: string };
-    };
+    } as unknown as JsonValue) as { mcp: { oauth2: { token?: string } }; web: { token?: string } };
     assert.equal(validated.mcp.oauth2.token, MASKED_CONFIG_TOKEN);
     assert.equal(validated.web.token, MASKED_CONFIG_TOKEN);
-    assert.ok(!JSON.stringify(validated).includes(oauthApprovalToken));
-    assert.ok(!JSON.stringify(validated).includes(strongToken));
-    assert.ok(!JSON.stringify(validated).includes(instanceToken));
+    for (const secret of [oauthApprovalToken, strongToken, instanceToken])
+        assert.ok(!JSON.stringify(validated).includes(secret));
 
-    await h.instances.updateInstanceConfig({
-        instanceName: h.config.instances[0]!.name,
-        patch: { mcp: { auth: "token", token: MASKED_CONFIG_TOKEN } },
-    });
+    await upd(
+        h,
+        { mcp: { auth: "token", token: MASKED_CONFIG_TOKEN } },
+        h.config.instances[0]!.name,
+    );
     assert.deepEqual(h.config.instances[0]!.mcp.auth, { mode: "token", token: instanceToken });
-
     await h.editor.updateConfig({ web: { auth: "token", token: MASKED_CONFIG_TOKEN } });
     assert.deepEqual(h.config.web.auth, { mode: "token", token: strongToken });
-
     await h.editor.updateConfig({
         mcp: { oauth2: { approval: "token", token: MASKED_CONFIG_TOKEN } },
     });
     assert.deepEqual(h.config.mcp.oauth2, { approval: "token", token: oauthApprovalToken });
-
     await h.editor.updateConfig({ web: { auth: "token", token: "b".repeat(48) } });
     assert.deepEqual(h.config.web.auth, { mode: "token", token: "b".repeat(48) });
 });
@@ -389,14 +418,8 @@ test("namespace auth updates apply runtime protection before exposing OAuth", as
             },
         },
     });
-    await h.instances.updateInstanceConfig({
-        instanceName: "demo-local",
-        patch: {
-            mcp: {
-                auth: "oauth2",
-                oauth2: { requiredScopes: ["mcp"], resourceName: "demo-local" },
-            },
-        },
+    await upd(h, {
+        mcp: { auth: "oauth2", oauth2: { requiredScopes: ["mcp"], resourceName: DEMO } },
     });
     assert.equal(applyCalls, 1);
 });
@@ -404,7 +427,7 @@ test("namespace auth updates apply runtime protection before exposing OAuth", as
 test("config editor hot-applies approval policy and rejects live worker rebuild", async () => {
     const approvalPolicies: unknown[] = [];
     let stopCalls = 0;
-    const instanceDescriptor = descriptor(
+    const inst = descriptor(
         {
             snapshot: runningSnapshot,
             async stop() {
@@ -412,68 +435,56 @@ test("config editor hot-applies approval policy and rejects live worker rebuild"
                 return stoppedSnapshot();
             },
         },
-        {
-            approval: {
-                setPolicy(policy: unknown) {
-                    approvalPolicies.push(policy);
-                },
-            },
-        },
+        { approval: { setPolicy: (p: unknown) => approvalPolicies.push(p) } },
     );
-    const originalUpdate = instanceDescriptor.update.bind(instanceDescriptor);
-    instanceDescriptor.update = (next) => {
+    const originalUpdate = inst.update.bind(inst);
+    inst.update = (next) => {
         approvalPolicies.push(next.approvalPolicy);
         originalUpdate(next);
     };
-    const h = createEditorHarness({ instances: [instanceDescriptor] });
-    registerLifecycle(h.instances, instanceDescriptor);
+    const h = createEditorHarness({ instances: [inst] });
+    registerLifecycle(h.instances, inst);
 
     const previous = h.config;
     await assert.rejects(
-        h.instances.updateInstanceConfig({
-            instanceName: "demo-local",
-            patch: { alerts: { intervalMs: 2_000, maxUncommittedChanges: 5 } },
-        }),
+        upd(h, { alerts: { intervalMs: 2_000, maxUncommittedChanges: 5 } }),
         /must be stopped before rebuilding/u,
     );
     assert.equal(h.config, previous);
-    assert.equal(h.registry.get("demo-local"), instanceDescriptor);
+    assert.equal(h.registry.get(DEMO), inst);
 
-    await h.instances.updateInstanceConfig({
-        instanceName: "demo-local",
-        patch: { approvalPolicy: { mode: "ask" } },
-    });
-    assert.equal(h.registry.get("demo-local"), instanceDescriptor);
+    await upd(h, { approvalPolicy: { mode: "ask" } });
+    assert.equal(h.registry.get(DEMO), inst);
     assert.equal(h.config.instances[0]?.approvalPolicy?.mode, "ask");
     assert.deepEqual(h.config.instances[0]?.alerts, previous.instances[0]?.alerts);
 
     const enabledChanges: boolean[] = [];
     h.instances.objectRegistry.onChange((event) => {
         if (event.kind === "instance")
-            enabledChanges.push(h.registry.get("demo-local")?.config.enabled === true);
+            enabledChanges.push(h.registry.get(DEMO)?.config.enabled === true);
     });
-    await h.instances.disableInstance({ instanceName: "demo-local" });
+    await dis(h);
     assert.equal(h.config.instances[0]?.enabled, false);
     assert.equal(stopCalls, 1);
     assert.equal(h.config.instances[0]?.security.mode, "disabled");
     assert.deepEqual(approvalPolicies, [{ mode: "ask" }, { mode: "ask" }]);
-    assert.equal(h.registry.get("demo-local"), undefined);
+    assert.equal(h.registry.get(DEMO), undefined);
     assert.deepEqual(enabledChanges, [false]);
 
-    await h.instances.enableInstance({ instanceName: "demo-local" });
-    assert.equal(h.registry.get("demo-local")?.config.enabled, true);
+    await en(h);
+    assert.equal(h.registry.get(DEMO)?.config.enabled, true);
     assert.deepEqual(enabledChanges, [false, true]);
 });
 
 test("generic enabled=false config patch stops the worker and cancels unresolved Workspace waits", async () => {
     let stopCalls = 0;
     const cancelledWaits: string[] = [];
-    const waits = [
+    const waits: WaitEntry[] = [
         { status: "waiting", waitId: "wait-question" },
         { status: "detached", waitId: "wait-process" },
         { status: "resolved", waitId: "wait-result" },
     ];
-    const instanceDescriptor = descriptor(
+    const inst = descriptor(
         {
             reconfigure() {},
             snapshot: runningSnapshot,
@@ -482,35 +493,17 @@ test("generic enabled=false config patch stops the worker and cancels unresolved
                 return stoppedSnapshot();
             },
         },
-        {
-            wait: {
-                async cancel(waitId: string) {
-                    cancelledWaits.push(waitId);
-                    const wait = waits.find((e) => e.waitId === waitId)!;
-                    wait.status = "cancelled";
-                    return wait;
-                },
-                async get(waitId: string) {
-                    return waits.find((e) => e.waitId === waitId);
-                },
-                async list() {
-                    return waits;
-                },
-            },
-        },
+        { wait: mockWait(waits, { onCancel: (id) => cancelledWaits.push(id) }) },
     );
-    const h = createEditorHarness({ instances: [instanceDescriptor] });
-    registerLifecycle(h.instances, instanceDescriptor);
+    const h = createEditorHarness({ instances: [inst] });
+    registerLifecycle(h.instances, inst);
 
-    await h.instances.updateInstanceConfig({
-        instanceName: "demo-local",
-        patch: { enabled: false },
-    });
+    await upd(h, { enabled: false });
     assert.equal(stopCalls, 1);
     assert.deepEqual(cancelledWaits, ["wait-question", "wait-process"]);
     assert.equal(waits.find((e) => e.waitId === "wait-result")?.status, "resolved");
     assert.equal(h.config.instances[0]?.enabled, false);
-    assert.equal(h.registry.get("demo-local"), undefined);
+    assert.equal(h.registry.get(DEMO), undefined);
 });
 
 test("failed managed-instance stop does not roll back a committed disable", async () => {
@@ -524,12 +517,10 @@ test("failed managed-instance stop does not roll back a committed disable", asyn
             }),
         ],
     });
-    const warnings = await captureWarnings(() =>
-        h.instances.disableInstance({ instanceName: "demo-local" }),
-    );
+    const warnings = await captureWarnings(() => dis(h));
     assert.equal(h.writes.length, 1);
     assert.equal(h.config.instances[0]?.enabled, false);
-    assert.equal(h.registry.get("demo-local"), undefined);
+    assert.equal(h.registry.get(DEMO), undefined);
     assert.equal(warnings.length, 1);
     assert.match(String(warnings[0]), /cleanup was incomplete/u);
 });
@@ -543,23 +534,15 @@ test("instance cleanup debt survives coordinator restart and gates the next gene
             cleanupDebtFile,
             createRuntimeInstance,
             instances: [
-                descriptor({
-                    snapshot: runningSnapshot,
-                    async stop() {
-                        return stoppedSnapshot();
-                    },
-                }),
+                descriptor({ snapshot: runningSnapshot, stop: async () => stoppedSnapshot() }),
             ],
         });
         first.instances.registerInstanceGenerationRetirement(async () => {
             throw new Error("terminal retirement failed");
         });
-
-        const warnings = await captureWarnings(() =>
-            first.instances.disableInstance({ instanceName: "demo-local" }),
-        );
+        const warnings = await captureWarnings(() => dis(first));
         assert.equal(first.config.instances[0]?.enabled, false);
-        assert.equal(first.registry.get("demo-local"), undefined);
+        assert.equal(first.registry.get(DEMO), undefined);
         assert.equal(warnings.length, 1);
 
         const second = createEditorHarness({
@@ -568,18 +551,17 @@ test("instance cleanup debt survives coordinator restart and gates the next gene
             createRuntimeInstance,
             instances: [],
         });
-        let replayedGenerationRetirement = 0;
+        let replayed = 0;
         second.instances.registerInstanceGenerationRetirement(async () => {
-            replayedGenerationRetirement += 1;
+            replayed += 1;
         });
-
         await second.instances.reconcileCleanupDebt();
         await second.instances.reconcileCleanupDebt();
-        assert.equal(replayedGenerationRetirement, 1);
+        assert.equal(replayed, 1);
 
-        await second.instances.enableInstance({ instanceName: "demo-local" });
+        await en(second);
         assert.equal(second.config.instances[0]?.enabled, true);
-        assert.notEqual(second.registry.get("demo-local"), undefined);
+        assert.notEqual(second.registry.get(DEMO), undefined);
     });
 });
 
@@ -606,42 +588,25 @@ test("failed cleanup debt persistence does not leave a phantom in-memory debt", 
         debtState.update = async () => {
             throw new Error("debt write unavailable");
         };
-
-        const warnings = await captureWarnings(() =>
-            h.instances.disableInstance({ instanceName: "demo-local" }),
-        );
+        const warnings = await captureWarnings(() => dis(h));
         debtState.update = origUpdate;
         assert.equal(warnings.length, 1);
         assert.equal(generationRetirements, 1);
-
-        await h.instances.enableInstance({ instanceName: "demo-local" });
+        await en(h);
         assert.equal(generationRetirements, 1);
         assert.equal(h.config.instances[0]?.enabled, true);
     });
 });
 
 test("every disable entrypoint commits before cleanup and runs committed lifecycle once", async (t) => {
-    const entrypoints: Array<{
-        name: string;
-        run(h: ReturnType<typeof createEditorHarness>): Promise<unknown>;
-    }> = [
-        {
-            name: "disableInstance",
-            run: (h) => h.instances.disableInstance({ instanceName: "demo-local" }),
-        },
-        {
-            name: "updateInstanceConfig",
-            run: (h) =>
-                h.instances.updateInstanceConfig({
-                    instanceName: "demo-local",
-                    patch: { enabled: false },
-                }),
-        },
+    const entrypoints: Array<{ name: string; run(h: Harness): Promise<unknown> }> = [
+        { name: "disableInstance", run: (h) => dis(h) },
+        { name: "updateInstanceConfig", run: (h) => upd(h, { enabled: false }) },
         {
             name: "updateConfig",
             run: (h) =>
                 h.editor.updateConfig({
-                    instance: { instanceName: "demo-local", patch: { enabled: false } },
+                    instance: { instanceName: DEMO, patch: { enabled: false } },
                 }),
         },
     ];
@@ -650,42 +615,34 @@ test("every disable entrypoint commits before cleanup and runs committed lifecyc
             let stopCalls = 0;
             let startCalls = 0;
             const waiting = { status: "waiting", waitId: "wait-retirement-failure" };
-            const instanceDescriptor = descriptor(
+            const inst = descriptor(
                 {
                     snapshot: runningSnapshot,
-                    async stop() {
-                        stopCalls += 1;
-                        return stoppedSnapshot();
-                    },
-                    async start() {
-                        startCalls += 1;
-                        return runningSnapshot();
-                    },
+                    stop: async () => ((stopCalls += 1), stoppedSnapshot()),
+                    start: async () => ((startCalls += 1), runningSnapshot()),
                 },
                 {
-                    wait: {
-                        async cancel() {
+                    wait: mockWait([waiting], {
+                        onCancel: () => {
                             throw new Error("wait retirement failed");
                         },
-                        async get() {
-                            return waiting;
-                        },
-                        async list() {
-                            return [waiting];
-                        },
-                    },
+                    }),
                 },
             );
-            const h = createEditorHarness({ instances: [instanceDescriptor] });
-            registerLifecycle(h.instances, instanceDescriptor);
-
+            const h = createEditorHarness({ instances: [inst] });
+            registerLifecycle(h.instances, inst);
             const warnings = await captureWarnings(() => entrypoint.run(h));
-            assert.equal(stopCalls, 1);
-            assert.equal(startCalls, 0);
-            assert.equal(h.writes.length, 1);
-            assert.equal(h.config.instances[0]?.enabled, false);
-            assert.equal(h.registry.get("demo-local"), undefined);
-            assert.equal(warnings.length, 1);
+            assert.deepEqual(
+                [
+                    stopCalls,
+                    startCalls,
+                    h.writes.length,
+                    h.config.instances[0]?.enabled,
+                    warnings.length,
+                ],
+                [1, 0, 1, false, 1],
+            );
+            assert.equal(h.registry.get(DEMO), undefined);
         });
     }
 });
@@ -696,10 +653,7 @@ test("disable commits before stopping the Worker and retiring interactions", asy
         instances: [
             descriptor({
                 snapshot: runningSnapshot,
-                async stop() {
-                    actions.push("worker.stop");
-                    return stoppedSnapshot();
-                },
+                stop: async () => (actions.push("worker.stop"), stoppedSnapshot()),
             }),
         ],
         onWrite: () => {
@@ -709,10 +663,10 @@ test("disable commits before stopping the Worker and retiring interactions", asy
     h.instances.registerInstanceDisableRetirement(async (instance) => {
         actions.push(`interaction.retire:${instance.name}`);
     });
-    await h.instances.disableInstance({ instanceName: "demo-local" });
+    await dis(h);
     assert.deepEqual(actions.slice(0, 3), [
         "config.write",
-        "interaction.retire:demo-local",
+        `interaction.retire:${DEMO}`,
         "worker.stop",
     ]);
     assert.equal(h.config.instances[0]?.enabled, false);
@@ -730,32 +684,22 @@ test("disable persistence failure performs no Worker or interaction cleanup", as
         instances: [
             descriptor({
                 snapshot: runningSnapshot,
-                async stop() {
-                    stopCalls += 1;
-                    return stoppedSnapshot();
-                },
-                async start() {
-                    startCalls += 1;
-                    return runningSnapshot();
-                },
+                stop: async () => ((stopCalls += 1), stoppedSnapshot()),
+                start: async () => ((startCalls += 1), runningSnapshot()),
             }),
         ],
     });
-    await assert.rejects(
-        h.instances.disableInstance({ instanceName: "demo-local" }),
-        /config persistence failed/u,
-    );
-    assert.equal(stopCalls, 0);
-    assert.equal(startCalls, 0);
+    await assert.rejects(dis(h), /config persistence failed/u);
+    assert.deepEqual([stopCalls, startCalls], [0, 0]);
     assert.equal(h.config.instances[0]?.enabled, true);
-    assert.equal(h.registry.get("demo-local")?.config.enabled, true);
+    assert.equal(h.registry.get(DEMO)?.config.enabled, true);
 });
 
 test("Control disable does not stop self-managed reverse workers but retires local pending interactions", async () => {
     let stopCalls = 0;
     const cancelledApprovals: string[] = [];
     const cancelledWaits: string[] = [];
-    const instanceDescriptor = descriptor(
+    const inst = descriptor(
         {
             managementMode: "selfManaged",
             snapshot: runningSnapshot,
@@ -765,34 +709,22 @@ test("Control disable does not stop self-managed reverse workers but retires loc
             },
         },
         {
-            approval: {
-                async retire() {
-                    cancelledApprovals.push("approval-self-managed");
-                },
-            },
-            wait: {
-                async cancel(waitId: string) {
-                    cancelledWaits.push(waitId);
-                    return { status: "cancelled", waitId };
-                },
-                async get() {
-                    return undefined;
-                },
-                async list() {
-                    return [{ status: "waiting", waitId: "wait-self-managed" }];
-                },
-            },
+            approval: { retire: async () => cancelledApprovals.push("approval-self-managed") },
+            wait: mockWait([{ status: "waiting", waitId: "wait-self-managed" }], {
+                onCancel: (id) => cancelledWaits.push(id),
+                onGet: () => undefined,
+            }),
         },
     );
-    const h = createEditorHarness({ instances: [instanceDescriptor] });
-    registerLifecycle(h.instances, instanceDescriptor);
+    const h = createEditorHarness({ instances: [inst] });
+    registerLifecycle(h.instances, inst);
 
-    await h.instances.disableInstance({ instanceName: "demo-local" });
+    await dis(h);
     assert.equal(stopCalls, 0);
     assert.deepEqual(cancelledApprovals, ["approval-self-managed"]);
     assert.deepEqual(cancelledWaits, ["wait-self-managed"]);
     assert.equal(h.config.instances[0]?.enabled, false);
-    assert.equal(h.registry.get("demo-local"), undefined);
+    assert.equal(h.registry.get(DEMO), undefined);
 });
 
 test("batch instance failure restores a hot-applied endpoint before configuration and descriptor state", async () => {
@@ -801,14 +733,14 @@ test("batch instance failure restores a hot-applied endpoint before configuratio
     const failure = new Error("worker reconfigure failed");
     let runtimePolicyMode = "none";
     let updateCalls = 0;
-    const originalDescriptor = descriptor({ snapshot: stoppedSnapshot });
-    const originalUpdate = originalDescriptor.update.bind(originalDescriptor);
-    originalDescriptor.update = (next) => {
+    const original = descriptor({ snapshot: stoppedSnapshot });
+    const origUpdate = original.update.bind(original);
+    original.update = (next) => {
         updateCalls += 1;
         runtimePolicyMode = next.approvalPolicy?.mode ?? "none";
         actions.push(`instance:${runtimePolicyMode}`);
         if (updateCalls === 1) throw failure;
-        originalUpdate(next);
+        origUpdate(next);
     };
     let configChangeCount = 0;
     let runtimeWebEnabled = false;
@@ -822,7 +754,7 @@ test("batch instance failure restores a hot-applied endpoint before configuratio
                 writes.push(nextConfig);
             },
         },
-        instances: [originalDescriptor],
+        instances: [original],
         noopPreflight: true,
         runtimeApply: {
             apply: async (_prev: ControlConfig, nextConfig: ControlConfig) => {
@@ -837,12 +769,11 @@ test("batch instance failure restores a hot-applied endpoint before configuratio
 
     await assert.rejects(
         h.editor.updateConfig({
-            instance: { instanceName: "demo-local", patch: { approvalPolicy: { mode: "ask" } } },
+            instance: { instanceName: DEMO, patch: { approvalPolicy: { mode: "ask" } } },
             web: { enabled: true },
         }),
         failure,
     );
-
     assert.deepEqual(actions, [
         "persist:true",
         "runtime:true",
@@ -854,41 +785,34 @@ test("batch instance failure restores a hot-applied endpoint before configuratio
     assert.equal(writes.length, 2);
     assert.equal(writes[1], previous);
     assert.equal(h.config, previous);
-    assert.equal(runtimePolicyMode, "none");
-    assert.equal(updateCalls, 2);
-    assert.equal(runtimeWebEnabled, previous.web.enabled);
-    assert.equal(h.registry.get("demo-local"), originalDescriptor);
-    assert.equal(configChangeCount, 0);
+    assert.deepEqual(
+        [runtimePolicyMode, updateCalls, runtimeWebEnabled, configChangeCount],
+        ["none", 2, previous.web.enabled, 0],
+    );
+    assert.equal(h.registry.get(DEMO), original);
 });
 
 test("instance reconfigure failure restores persisted and runtime configuration", async () => {
     let runtimePolicyMode = "none";
     let failNext = true;
-    const originalDescriptor = descriptor({ snapshot: stoppedSnapshot });
-    const originalUpdate = originalDescriptor.update.bind(originalDescriptor);
-    originalDescriptor.update = (next) => {
+    const original = descriptor({ snapshot: stoppedSnapshot });
+    const origUpdate = original.update.bind(original);
+    original.update = (next) => {
         runtimePolicyMode = next.approvalPolicy?.mode ?? "none";
         if (failNext) {
             failNext = false;
             throw new Error("instance update failed");
         }
-        originalUpdate(next);
+        origUpdate(next);
     };
-    const h = createEditorHarness({ instances: [originalDescriptor] });
-
-    await assert.rejects(
-        h.instances.updateInstanceConfig({
-            instanceName: "demo-local",
-            patch: { approvalPolicy: { mode: "ask" } },
-        }),
-        /instance update failed/u,
-    );
+    const h = createEditorHarness({ instances: [original] });
+    await assert.rejects(upd(h, { approvalPolicy: { mode: "ask" } }), /instance update failed/u);
     assert.equal(h.writes.length, 2);
     assert.equal(h.config.instances[0]?.security.mode, "disabled");
     assert.equal(h.config.instances[0]?.approvalPolicy, undefined);
     assert.equal(runtimePolicyMode, "none");
-    assert.equal(h.registry.get("demo-local"), originalDescriptor);
-    assert.equal(originalDescriptor.config.enabled, true);
+    assert.equal(h.registry.get(DEMO), original);
+    assert.equal(original.config.enabled, true);
 });
 
 test("reverse configuration rebuild replaces only a disconnected offline binding", async () => {
@@ -915,46 +839,36 @@ test("reverse configuration rebuild replaces only a disconnected offline binding
             createTestInstance(next, { managementMode: "selfManaged" }),
         instances: [current],
         mutateConfig: (c) => {
-            c.instances = [
-                normalizeConfigInstanceDraft({ name: "demo-local", provider: "reverse" }),
-            ];
+            c.instances = [normalizeConfigInstanceDraft({ name: DEMO, provider: "reverse" })];
         },
     });
-    const patch = {
-        instance: { instanceName: "demo-local", patch: { logs: { retentionDays: 14 } } },
-    };
+    const patch = { instance: { instanceName: DEMO, patch: { logs: { retentionDays: 14 } } } };
     await assert.rejects(h.editor.updateConfig(patch), /Disconnect self-managed/u);
     offline = true;
     await h.editor.updateConfig(patch);
     assert.equal(h.config.instances[0]?.logs?.retentionDays, 14);
-    assert.ok(h.registry.get("demo-local"));
-    assert.notEqual(h.registry.get("demo-local"), current);
+    assert.ok(h.registry.get(DEMO));
+    assert.notEqual(h.registry.get(DEMO), current);
 });
 
 test("successful instance rebuild replaces the descriptor then closes the old Worker generation", async () => {
     const actions: string[] = [];
     const oldDescriptor = descriptor({
         snapshot: stoppedSnapshot,
-        async close() {
+        close: async () => {
             actions.push("old.close");
         },
     });
     const replacement = descriptor({ snapshot: stoppedSnapshot });
     const h = createEditorHarness({
-        createRuntimeInstance: () => {
-            actions.push("replacement.prepare");
-            return replacement;
-        },
+        createRuntimeInstance: () => (actions.push("replacement.prepare"), replacement),
         instances: [oldDescriptor],
         onWrite: () => {
             actions.push("config.write");
         },
     });
-    await h.instances.updateInstanceConfig({
-        instanceName: "demo-local",
-        patch: { tools: { scheduler: { maxRunning: 2 } } },
-    });
-    assert.equal(h.registry.get("demo-local"), replacement);
+    await upd(h, { tools: { scheduler: { maxRunning: 2 } } });
+    assert.equal(h.registry.get(DEMO), replacement);
     assert.deepEqual(actions, ["replacement.prepare", "config.write", "old.close"]);
 });
 
@@ -964,7 +878,7 @@ test("instance rebuild cleanup debt withholds replacement and reconciles before 
         let replacementClosed = 0;
         const replacement = descriptor({
             snapshot: stoppedSnapshot,
-            async close() {
+            close: async () => {
                 replacementClosed += 1;
             },
         });
@@ -976,18 +890,19 @@ test("instance rebuild cleanup debt withholds replacement and reconciles before 
         h.instances.registerInstanceGenerationRetirement(async () => {
             throw new Error("old generation cleanup failed");
         });
-
         const warnings = await captureWarnings(() =>
-            h.instances.updateInstanceConfig({
-                instanceName: "demo-local",
-                patch: { tools: { scheduler: { maxRunning: 2 } } },
-            }),
+            upd(h, { tools: { scheduler: { maxRunning: 2 } } }),
         );
-        assert.equal(h.writes.length, 1);
-        assert.equal(h.config.instances[0]?.tools?.scheduler?.maxRunning, 2);
-        assert.equal(h.registry.get("demo-local"), undefined);
-        assert.equal(replacementClosed, 1);
-        assert.equal(warnings.length, 1);
+        assert.deepEqual(
+            [
+                h.writes.length,
+                h.config.instances[0]?.tools?.scheduler?.maxRunning,
+                replacementClosed,
+                warnings.length,
+            ],
+            [1, 2, 1, 1],
+        );
+        assert.equal(h.registry.get(DEMO), undefined);
 
         const startupDescriptor = descriptor({ snapshot: stoppedSnapshot });
         const restarted = createEditorHarness({
@@ -998,12 +913,12 @@ test("instance rebuild cleanup debt withholds replacement and reconciles before 
         let replayed = 0;
         restarted.instances.registerInstanceGenerationRetirement(async () => {
             replayed += 1;
-            assert.equal(restarted.registry.get("demo-local"), undefined);
+            assert.equal(restarted.registry.get(DEMO), undefined);
         });
         await restarted.instances.reconcileCleanupDebt();
         await restarted.instances.reconcileCleanupDebt();
         assert.equal(replayed, 1);
-        assert.equal(restarted.registry.get("demo-local"), startupDescriptor);
+        assert.equal(restarted.registry.get(DEMO), startupDescriptor);
     });
 });
 
@@ -1012,7 +927,7 @@ test("failed rebuild persistence closes the uncommitted replacement descriptor",
     const oldDescriptor = descriptor({ snapshot: stoppedSnapshot });
     const replacement = descriptor({
         snapshot: stoppedSnapshot,
-        async close() {
+        close: async () => {
             replacementClosed += 1;
         },
     });
@@ -1026,20 +941,17 @@ test("failed rebuild persistence closes the uncommitted replacement descriptor",
         instances: [oldDescriptor],
     });
     await assert.rejects(
-        h.instances.updateInstanceConfig({
-            instanceName: "demo-local",
-            patch: { tools: { scheduler: { maxRunning: 2 } } },
-        }),
+        upd(h, { tools: { scheduler: { maxRunning: 2 } } }),
         /rebuild persistence failed/u,
     );
     assert.equal(replacementClosed, 1);
-    assert.equal(h.registry.get("demo-local"), oldDescriptor);
+    assert.equal(h.registry.get(DEMO), oldDescriptor);
     assert.equal(h.config.instances[0]?.tools, undefined);
 });
 
 test("instance delete detaches Context before terminal resource cleanup", async () => {
     const actions: string[] = [];
-    const waits = [
+    const waits: WaitEntry[] = [
         { status: "waiting", waitId: "wait-live" },
         { status: "resolved", waitId: "wait-result" },
         { status: "consumed", waitId: "wait-history" },
@@ -1052,70 +964,33 @@ test("instance delete detaches Context before terminal resource cleanup", async 
             descriptor(
                 {
                     snapshot: stoppedSnapshot,
-                    async retireRuntime() {
-                        actions.push("runtime.retire");
-                    },
-                    async retireProviderResources() {
-                        actions.push("provider.retire");
-                    },
-                    async close() {
-                        actions.push("worker.close");
-                    },
+                    retireRuntime: async () => void actions.push("runtime.retire"),
+                    retireProviderResources: async () => void actions.push("provider.retire"),
+                    close: async () => void actions.push("worker.close"),
                 },
                 {
-                    approval: {
-                        async retire() {
-                            actions.push("approval.retire");
-                        },
-                    },
-                    goal: {
-                        async stopAll() {
-                            actions.push("goals.stopAll");
-                            return [];
-                        },
-                    },
-                    todo: {
-                        async cancelAll() {
-                            actions.push("todos.cancelAll");
-                        },
-                    },
-                    wait: {
-                        async cancel(waitId: string) {
-                            actions.push(`wait.cancel:${waitId}`);
-                            const w = waits.find((e) => e.waitId === waitId)!;
-                            w.status = "cancelled";
-                            return w;
-                        },
-                        async consume(waitId: string) {
-                            actions.push(`wait.consume:${waitId}`);
-                            const w = waits.find((e) => e.waitId === waitId)!;
-                            w.status = "consumed";
-                            return w;
-                        },
-                        async get(waitId: string) {
-                            return waits.find((e) => e.waitId === waitId);
-                        },
-                        async list() {
-                            return waits;
-                        },
-                    },
+                    approval: { retire: async () => void actions.push("approval.retire") },
+                    goal: { stopAll: async () => (actions.push("goals.stopAll"), []) },
+                    todo: { cancelAll: async () => void actions.push("todos.cancelAll") },
+                    wait: mockWait(waits, {
+                        onCancel: (id) => actions.push(`wait.cancel:${id}`),
+                        onConsume: (id) => actions.push(`wait.consume:${id}`),
+                    }),
                 },
             ),
         ],
         mcp: {
             registerInstance() {},
             async retireMcpApp() {},
-            unregisterInstance(instance: string) {
-                actions.push(`mcp.unregister:${instance}`);
-            },
+            unregisterInstance: (instance: string) =>
+                void actions.push(`mcp.unregister:${instance}`),
         },
     });
-    registerLifecycle(h.instances, h.registry.get("demo-local"));
-    await h.instances.deleteInstance({ instanceName: "demo-local" });
-
+    registerLifecycle(h.instances, h.registry.get(DEMO));
+    await del(h);
     assert.deepEqual(actions, [
-        "mcp.unregister:demo-local",
-        "context.detach:demo-local",
+        `mcp.unregister:${DEMO}`,
+        `context.detach:${DEMO}`,
         "approval.retire",
         "wait.cancel:wait-live",
         "wait.consume:wait-result",
@@ -1126,7 +1001,7 @@ test("instance delete detaches Context before terminal resource cleanup", async 
         "worker.close",
     ]);
     assert.equal(h.config.instances.length, 0);
-    assert.equal(h.registry.get("demo-local"), undefined);
+    assert.equal(h.registry.get(DEMO), undefined);
 });
 
 test("deleting a disabled MCP instance preserves and reattaches its Context", async () => {
@@ -1136,7 +1011,7 @@ test("deleting a disabled MCP instance preserves and reattaches its Context", as
         await contexts.initialize();
         const context = await contexts.api.registry.create({
             principal: "local",
-            environments: [{ instance: "demo-local", workspace: "/historical" }],
+            environments: [{ instance: DEMO, workspace: "/historical" }],
         });
         const h = createEditorHarness({
             cleanupDebtFile: join(contextHome, "cleanup-debt.json"),
@@ -1150,7 +1025,7 @@ test("deleting a disabled MCP instance preserves and reattaches its Context", as
             },
         });
 
-        await h.instances.deleteInstance({ instanceName: "demo-local" });
+        await del(h);
         assert.equal(h.config.instances.length, 0);
         const detached = await contexts.api.registry.lookup(context.ctxId, { principal: "local" });
         assert.equal(detached.status, "active");
@@ -1178,64 +1053,51 @@ test("deleting a disabled MCP instance preserves and reattaches its Context", as
 
 test("instance deletion starts cleanup-only worker before releasing pending Context alerts", async () => {
     await withTempDir("config-delete-context-alerts", async (contextHome) => {
-        const instanceName = "demo-local";
         const events: string[] = [];
         let ready = false;
-        const removedDescriptor = descriptor({
+        const removed = descriptor({
             managementMode: "controllerManaged",
             snapshot: () => ({ daemonState: ready ? "running" : "stopped", ready }),
-            async start() {
-                events.push("worker.start");
-                ready = true;
-            },
-            async stop() {
-                events.push("worker.stop");
-                ready = false;
-            },
-            async releaseAlerts(workspace: string) {
+            start: async () => void (events.push("worker.start"), (ready = true)),
+            stop: async () => void (events.push("worker.stop"), (ready = false)),
+            releaseAlerts: async (ws: string) => {
                 assert.equal(ready, true);
-                events.push(`alerts.release:${workspace}`);
+                events.push(`alerts.release:${ws}`);
             },
-            async retireRuntime() {
-                events.push("worker.retire");
-            },
-            async retireProviderResources() {
-                events.push("provider.retire");
-            },
-            async close() {
-                events.push("worker.close");
-            },
+            retireRuntime: async () => void events.push("worker.retire"),
+            retireProviderResources: async () => void events.push("provider.retire"),
+            close: async () => void events.push("worker.close"),
         });
         const contexts = createTestContextRuntime(join(contextHome, "contexts.json"));
         await contexts.initialize();
         const context = await contexts.api.registry.create({
             principal: "local",
-            environments: [{ instance: instanceName, workspace: "/historical" }],
+            environments: [{ instance: DEMO, workspace: "/historical" }],
         });
         await contexts.api.registry.recordEnvironmentCleanup(context.ctxId, {
-            instance: instanceName,
+            instance: DEMO,
             kind: "instance_reference",
         });
         await contexts.api.registry.recordEnvironmentCleanup(context.ctxId, {
-            instance: instanceName,
+            instance: DEMO,
             kind: "alerts",
             workspace: "/historical",
         });
         const h = createEditorHarness({
             cleanupDebtFile: join(contextHome, "cleanup-debt.json"),
-            detachContextInstance: async (instance) => {
-                await contexts.api.detachInstance(instance);
+            detachContextInstance: async (i) => {
+                await contexts.api.detachInstance(i);
             },
-            instances: [removedDescriptor],
+            instances: [removed],
             mutateConfig: (c) => {
                 c.mcp.enabled = false;
                 c.instances[0]!.enabled = false;
             },
-            reconcileContextInstanceCleanup: (instance, target) =>
-                contexts.api.cleanup.reconcileInstance(instance, target),
+            reconcileContextInstanceCleanup: (i, target) =>
+                contexts.api.cleanup.reconcileInstance(i, target),
         });
 
-        await h.instances.deleteInstance({ instanceName });
+        await del(h);
         assert.deepEqual(events, [
             "worker.start",
             "alerts.release:/historical",
@@ -1244,7 +1106,7 @@ test("instance deletion starts cleanup-only worker before releasing pending Cont
             "provider.retire",
             "worker.close",
         ]);
-        assert.equal(h.registry.get(instanceName), undefined);
+        assert.equal(h.registry.get(DEMO), undefined);
         assert.deepEqual(await contexts.api.registry.listEnvironmentCleanup(), []);
         await contexts.reconcile();
     });
@@ -1253,53 +1115,35 @@ test("instance deletion starts cleanup-only worker before releasing pending Cont
 test("failed Context cleanup keeps both debts and cleanup capability through retry and replay", async () => {
     await withTempDir("config-delete-context-alerts-retry", async (root) => {
         for (const mode of ["retry", "replay"] as const) {
-            const instanceName = mode === "retry" ? "demo-local" : "demo-replay";
+            const instanceName = mode === "retry" ? DEMO : "demo-replay";
             const contextHome = join(root, mode);
             const cleanupDebtFile = join(contextHome, "cleanup-debt.json");
             const events: string[] = [];
             let allowRelease = false;
-            let ready = false;
             let activeRegistry: InstanceRegistry | undefined;
-            const makeWorker = (
-                startTag: string,
-                getReady: () => boolean,
-                setReady: (v: boolean) => void,
-            ) => ({
-                managementMode: "controllerManaged",
-                snapshot: () => ({
-                    daemonState: getReady() ? "running" : "stopped",
-                    ready: getReady(),
-                }),
-                async start() {
-                    assert.equal(activeRegistry?.get(instanceName), undefined);
-                    events.push(startTag);
-                    setReady(true);
-                },
-                async releaseAlerts(workspace: string) {
-                    assert.equal(getReady(), true);
-                    events.push(`alerts.release:${workspace}`);
-                    if (!allowRelease) throw new Error("alerts release unavailable");
-                },
-                async retireRuntime() {
-                    events.push("worker.retire");
-                },
-                async retireProviderResources() {
-                    events.push("provider.retire");
-                },
-                async close() {
-                    events.push("worker.close");
-                },
-            });
-            const originalDescriptor = descriptor(
-                makeWorker(
-                    "worker.start",
-                    () => ready,
-                    (v) => {
-                        ready = v;
+            const makeWorker = (startTag: string) => {
+                let ready = false;
+                return descriptor(
+                    {
+                        managementMode: "controllerManaged",
+                        snapshot: () => ({ daemonState: ready ? "running" : "stopped", ready }),
+                        async start() {
+                            assert.equal(activeRegistry?.get(instanceName), undefined);
+                            events.push(startTag);
+                            ready = true;
+                        },
+                        async releaseAlerts(workspace: string) {
+                            assert.equal(ready, true);
+                            events.push(`alerts.release:${workspace}`);
+                            if (!allowRelease) throw new Error("alerts release unavailable");
+                        },
+                        retireRuntime: async () => void events.push("worker.retire"),
+                        retireProviderResources: async () => void events.push("provider.retire"),
+                        close: async () => void events.push("worker.close"),
                     },
-                ),
-                { mcpPath: `/${instanceName}/mcp`, name: instanceName },
-            );
+                    { mcpPath: `/${instanceName}/mcp`, name: instanceName },
+                );
+            };
             const contexts = createTestContextRuntime(join(contextHome, "contexts.json"));
             await contexts.initialize();
             const context = await contexts.api.registry.create({
@@ -1311,27 +1155,29 @@ test("failed Context cleanup keeps both debts and cleanup capability through ret
                 kind: "alerts",
                 workspace: "/historical",
             });
-
+            const ctxHooks = {
+                detachContextInstance: async (i: string) => {
+                    await contexts.api.detachInstance(i);
+                },
+                reconcileContextInstanceCleanup: (
+                    i: string,
+                    target: Parameters<typeof contexts.api.cleanup.reconcileInstance>[1],
+                ) => contexts.api.cleanup.reconcileInstance(i, target),
+            };
             const h = createEditorHarness({
                 cleanupDebtFile,
-                detachContextInstance: async (instance) => {
-                    await contexts.api.detachInstance(instance);
-                },
-                instances: [originalDescriptor],
+                ...ctxHooks,
+                instances: [makeWorker("worker.start")],
                 mutateConfig: (c) => {
                     c.instances[0]!.name = instanceName;
                     c.instances[0]!.mcp.path = `/${instanceName}/mcp`;
                     c.instances[0]!.enabled = false;
                     c.mcp.enabled = false;
                 },
-                reconcileContextInstanceCleanup: (instance, target) =>
-                    contexts.api.cleanup.reconcileInstance(instance, target),
             });
             activeRegistry = h.registry;
 
-            const warnings = await captureWarnings(() =>
-                h.instances.deleteInstance({ instanceName }),
-            );
+            const warnings = await captureWarnings(() => del(h, instanceName));
             assert.equal(warnings.length, 1);
             assert.equal(h.registry.get(instanceName), undefined);
             assert.deepEqual(await contexts.api.registry.listEnvironmentCleanup(), [
@@ -1350,27 +1196,12 @@ test("failed Context cleanup keeps both debts and cleanup capability through ret
             if (mode === "retry") {
                 await h.instances.reconcileCleanupDebt();
             } else {
-                let replayReady = false;
-                const replayDescriptor = descriptor(
-                    makeWorker(
-                        "replay.start",
-                        () => replayReady,
-                        (v) => {
-                            replayReady = v;
-                        },
-                    ),
-                    { mcpPath: `/${instanceName}/mcp`, name: instanceName },
-                );
                 const replay = createEditorHarness({
                     cleanupDebtFile,
                     config: h.config,
-                    createRuntimeInstance: () => replayDescriptor,
-                    detachContextInstance: async (instance) => {
-                        await contexts.api.detachInstance(instance);
-                    },
+                    createRuntimeInstance: () => makeWorker("replay.start"),
+                    ...ctxHooks,
                     instances: [],
-                    reconcileContextInstanceCleanup: (instance, target) =>
-                        contexts.api.cleanup.reconcileInstance(instance, target),
                 });
                 activeRegistry = replay.registry;
                 await replay.instances.reconcileCleanupDebt();
@@ -1387,83 +1218,51 @@ test("failed Context cleanup keeps both debts and cleanup capability through ret
     });
 });
 
-test("instance delete preserves wait cleanup and readback failures", async () => {
-    const waiting = { status: "waiting", waitId: "wait-readback" };
-    const h = createEditorHarness({
-        instances: [
-            descriptor(
-                { snapshot: stoppedSnapshot },
-                {
-                    wait: {
-                        async cancel() {
-                            throw new Error("wait cancel failed");
-                        },
-                        async consume() {
-                            throw new Error("unused");
-                        },
-                        async get() {
-                            throw new Error("wait readback failed");
-                        },
-                        async list() {
-                            return [waiting];
-                        },
-                    },
-                },
-            ),
-        ],
+for (const tc of [
+    {
+        name: "instance delete preserves wait cleanup and readback failures",
+        wait: mockWait([{ status: "waiting", waitId: "wait-readback" }], {
+            onCancel: () => {
+                throw new Error("wait cancel failed");
+            },
+            onConsume: () => {
+                throw new Error("unused");
+            },
+            onGet: () => {
+                throw new Error("wait readback failed");
+            },
+        }),
+        expected: ["wait cancel failed", "wait readback failed"],
+    },
+    {
+        name: "instance delete does not treat a still-resolved wait as consumed",
+        wait: mockWait([{ status: "resolved", waitId: "wait-result" }], {
+            onCancel: () => {
+                throw new Error("unused");
+            },
+            onConsume: () => {
+                throw new Error("wait consume failed");
+            },
+        }),
+        expected: ["wait consume failed"],
+    },
+]) {
+    test(tc.name, async () => {
+        const h = createEditorHarness({
+            instances: [descriptor({ snapshot: stoppedSnapshot }, { wait: tc.wait })],
+        });
+        registerLifecycle(h.instances, h.registry.get(DEMO));
+        const warnings = await captureWarnings(() => del(h));
+        assert.equal(warnings.length, 1);
+        assert.ok(warnings[0] instanceof AggregateError);
+        const inner = warnings[0].errors[0];
+        assert.ok(inner instanceof AggregateError);
+        assert.deepEqual(
+            inner.errors.map((e) => (e as Error).message),
+            tc.expected,
+        );
     });
-    registerLifecycle(h.instances, h.registry.get("demo-local"));
-    const warnings = await captureWarnings(() =>
-        h.instances.deleteInstance({ instanceName: "demo-local" }),
-    );
-    assert.equal(warnings.length, 1);
-    assert.ok(warnings[0] instanceof AggregateError);
-    const inner = warnings[0].errors[0];
-    assert.ok(inner instanceof AggregateError);
-    assert.deepEqual(
-        inner.errors.map((e) => (e as Error).message),
-        ["wait cancel failed", "wait readback failed"],
-    );
-});
-
-test("instance delete does not treat a still-resolved wait as consumed", async () => {
-    const resolved = { status: "resolved", waitId: "wait-result" };
-    const h = createEditorHarness({
-        instances: [
-            descriptor(
-                { snapshot: stoppedSnapshot },
-                {
-                    wait: {
-                        async cancel() {
-                            throw new Error("unused");
-                        },
-                        async consume() {
-                            throw new Error("wait consume failed");
-                        },
-                        async get() {
-                            return resolved;
-                        },
-                        async list() {
-                            return [resolved];
-                        },
-                    },
-                },
-            ),
-        ],
-    });
-    registerLifecycle(h.instances, h.registry.get("demo-local"));
-    const warnings = await captureWarnings(() =>
-        h.instances.deleteInstance({ instanceName: "demo-local" }),
-    );
-    assert.equal(warnings.length, 1);
-    assert.ok(warnings[0] instanceof AggregateError);
-    const inner = warnings[0].errors[0];
-    assert.ok(inner instanceof AggregateError);
-    assert.deepEqual(
-        inner.errors.map((e) => (e as Error).message),
-        ["wait consume failed"],
-    );
-});
+}
 
 test("instance delete commits configuration before generation retirement", async () => {
     const actions: string[] = [];
@@ -1476,54 +1275,47 @@ test("instance delete commits configuration before generation retirement", async
     h.instances.registerInstanceDeleteRetirement(async (instance) => {
         actions.push(`generation.retire:${instance.name}`);
     });
-    await h.instances.deleteInstance({ instanceName: "demo-local" });
-    assert.deepEqual(actions, ["config.write:0", "generation.retire:demo-local"]);
+    await del(h);
+    assert.deepEqual(actions, ["config.write:0", `generation.retire:${DEMO}`]);
 });
 
-test("instance delete remains committed when generation retirement fails", async () => {
-    const h = createEditorHarness({ instances: [descriptor({ snapshot: stoppedSnapshot })] });
-    h.instances.registerInstanceDeleteRetirement(async () => {
-        throw new Error("generation retirement failed");
-    });
-    const warnings = await captureWarnings(() =>
-        h.instances.deleteInstance({ instanceName: "demo-local" }),
-    );
-    assert.deepEqual(
-        h.writes.map((w) => w.instances.length),
-        [0],
-    );
-    assert.equal(h.config.instances.length, 0);
-    assert.equal(h.registry.get("demo-local"), undefined);
-    assert.equal(warnings.length, 1);
-});
-
-test("instance delete remains committed when live-state retirement fails", async () => {
-    const h = createEditorHarness({
-        instances: [
-            descriptor(
-                { snapshot: stoppedSnapshot },
-                {
-                    goal: {
-                        async stopAll() {
-                            throw new Error("goal retirement failed");
-                        },
-                    },
+for (const tc of [
+    {
+        name: "instance delete remains committed when generation retirement fails",
+        setup: (h: Harness) => {
+            h.instances.registerInstanceDeleteRetirement(async () => {
+                throw new Error("generation retirement failed");
+            });
+        },
+        extra: {},
+    },
+    {
+        name: "instance delete remains committed when live-state retirement fails",
+        setup: (h: Harness) => registerLifecycle(h.instances, h.registry.get(DEMO)),
+        extra: {
+            goal: {
+                async stopAll() {
+                    throw new Error("goal retirement failed");
                 },
-            ),
-        ],
+            },
+        },
+    },
+]) {
+    test(tc.name, async () => {
+        const h = createEditorHarness({
+            instances: [descriptor({ snapshot: stoppedSnapshot }, tc.extra)],
+        });
+        tc.setup(h);
+        const warnings = await captureWarnings(() => del(h));
+        assert.deepEqual(
+            h.writes.map((w) => w.instances.length),
+            [0],
+        );
+        assert.equal(h.config.instances.length, 0);
+        assert.equal(h.registry.get(DEMO), undefined);
+        assert.equal(warnings.length, 1);
     });
-    registerLifecycle(h.instances, h.registry.get("demo-local"));
-    const warnings = await captureWarnings(() =>
-        h.instances.deleteInstance({ instanceName: "demo-local" }),
-    );
-    assert.deepEqual(
-        h.writes.map((w) => w.instances.length),
-        [0],
-    );
-    assert.equal(h.config.instances.length, 0);
-    assert.equal(h.registry.get("demo-local"), undefined);
-    assert.equal(warnings.length, 1);
-});
+}
 
 test("instance delete persistence failure performs no destructive cleanup", async () => {
     const actions: string[] = [];
@@ -1533,35 +1325,21 @@ test("instance delete persistence failure performs no destructive cleanup", asyn
                 throw new Error("delete persistence failed");
             },
         },
-        detachContextInstance: async (instance) => {
-            actions.push(`context.detach:${instance}`);
-        },
+        detachContextInstance: async (i) => void actions.push(`context.detach:${i}`),
         instances: [
             descriptor(
                 { snapshot: stoppedSnapshot },
                 {
-                    goal: {
-                        async stopAll() {
-                            actions.push("goals.stopAll");
-                            return [];
-                        },
-                    },
-                    todo: {
-                        async cancelAll() {
-                            actions.push("todos.cancelAll");
-                        },
-                    },
+                    goal: { stopAll: async () => (actions.push("goals.stopAll"), []) },
+                    todo: { cancelAll: async () => void actions.push("todos.cancelAll") },
                 },
             ),
         ],
     });
-    await assert.rejects(
-        h.instances.deleteInstance({ instanceName: "demo-local" }),
-        /delete persistence failed/u,
-    );
+    await assert.rejects(del(h), /delete persistence failed/u);
     assert.deepEqual(actions, []);
     assert.equal(h.config.instances.length, 1);
-    assert.notEqual(h.registry.get("demo-local"), undefined);
+    assert.notEqual(h.registry.get(DEMO), undefined);
 });
 
 test("instance delete commits failed and stale local instances while retaining unresolved runtime cleanup", async () => {
@@ -1587,15 +1365,12 @@ test("instance delete commits failed and stale local instances while retaining u
                 }),
             ],
         });
-        const result = (await h.instances.deleteInstance({ instanceName: "demo-local" })) as Record<
-            string,
-            unknown
-        >;
+        const result = (await del(h)) as Record<string, unknown>;
         assert.equal(result.cleanupPending, true);
         assert.equal((await h.instances.listCleanupDebts())[0]!.state, "pending");
         assert.equal(h.config.instances.length, 0, `${daemonState} config should be deleted`);
         assert.equal(
-            h.registry.get("demo-local"),
+            h.registry.get(DEMO),
             undefined,
             `${daemonState} descriptor should be removed`,
         );
@@ -1624,35 +1399,23 @@ test("instance delete permits a stopped instance when runtime and provider clean
             }),
         ],
     });
-    await h.instances.deleteInstance({ instanceName: "demo-local" });
+    await del(h);
     assert.equal(h.config.instances.length, 0);
-    assert.equal(h.registry.get("demo-local"), undefined);
+    assert.equal(h.registry.get(DEMO), undefined);
     assert.deepEqual(workerRetirements, ["runtime", "provider"]);
 });
 
 test("config editor allows deleting a running instance but rejects rebuild patches", async () => {
     const h = createEditorHarness({ instances: [descriptor({ snapshot: runningSnapshot })] });
-    await assert.rejects(
-        h.instances.updateInstanceConfig({
-            instanceName: "demo-local",
-            patch: { tools: { scheduler: { maxRunning: 2 } } },
-        }),
-        hasCode("instance.conflict"),
-    );
-    await assert.rejects(
-        h.instances.updateInstanceConfig({
-            instanceName: "demo-local",
-            patch: { security: { mode: "workspace" } },
-        }),
-        hasCode("instance.conflict"),
-    );
+    for (const patch of [
+        { tools: { scheduler: { maxRunning: 2 } } },
+        { security: { mode: "workspace" } },
+    ])
+        await assert.rejects(upd(h, patch), hasCode("instance.conflict"));
     assert.equal(h.writes.length, 0);
     assert.equal(h.config.instances[0]?.tools, undefined);
     assert.equal(h.config.instances[0]?.security.mode, "disabled");
-    const result = (await h.instances.deleteInstance({ instanceName: "demo-local" })) as Record<
-        string,
-        unknown
-    >;
+    const result = (await del(h)) as Record<string, unknown>;
     assert.equal(result.cleanupPending, false);
     assert.equal(h.writes.length, 1);
     assert.deepEqual(h.config.instances, []);
@@ -1674,57 +1437,42 @@ test("config editor hot-applies model Extension ACL and MCP auth changes without
         },
     });
 
-    await h.instances.updateInstanceConfig({
-        instanceName: "demo-local",
-        patch: { extensions: { artifact: { enabled: false } } },
-    });
+    await upd(h, { extensions: { artifact: { enabled: false } } });
     assert.equal(mcp.registered.length, 1);
     assert.deepEqual(mcp.retiredMcpApps, []);
-    assert.equal(mcp.registered[0]?.instance, "demo-local");
+    assert.equal(mcp.registered[0]?.instance, DEMO);
     assert.deepEqual(mcp.registered[0]?.auth, { mode: "none" });
     assert.deepEqual(h.config.instances[0]?.extensions, { artifact: { enabled: false } });
 
     const token = "0123456789abcdef0123456789abcdef";
-    await h.instances.updateInstanceConfig({
-        instanceName: "demo-local",
-        patch: { mcp: { auth: "token", token } },
-    });
-    assert.equal(mcp.registered[1]?.instance, "demo-local");
+    await upd(h, { mcp: { auth: "token", token } });
+    assert.equal(mcp.registered[1]?.instance, DEMO);
     assert.equal(h.config.instances[0]?.workspace.enabled, true);
     assert.deepEqual(mcp.registered[1]?.auth, { mode: "token", token });
 
-    await h.instances.updateInstanceConfig({
-        instanceName: "demo-local",
-        patch: { workspace: { enabled: false } },
-    });
-    assert.deepEqual(mcp.retiredMcpApps, ["demo-local"]);
-    assert.equal(mcp.registered[2]?.instance, "demo-local");
+    await upd(h, { workspace: { enabled: false } });
+    assert.deepEqual(mcp.retiredMcpApps, [DEMO]);
+    assert.equal(mcp.registered[2]?.instance, DEMO);
     assert.equal(h.config.instances[0]?.workspace.enabled, false);
 
-    const authUpdate = (await h.instances.updateInstanceConfig({
-        instanceName: "demo-local",
-        patch: { mcp: { auth: "token", token } },
-    })) as { appliedChanges: Array<{ kind: string; target: string }> };
+    const authUpdate = (await upd(h, { mcp: { auth: "token", token } })) as {
+        appliedChanges: Array<{ kind: string; target: string }>;
+    };
     assert.deepEqual(mcp.registered[3]?.auth, { mode: "token", token });
-    assert.deepEqual(authUpdate.appliedChanges, [
-        { kind: "instance.updated", target: "demo-local" },
-    ]);
+    assert.deepEqual(authUpdate.appliedChanges, [{ kind: "instance.updated", target: DEMO }]);
 
-    await h.instances.disableInstance({ instanceName: "demo-local" });
-    assert.deepEqual(mcp.unregistered, ["demo-local"]);
-    assert.deepEqual(mcp.retiredMcpApps, ["demo-local", "demo-local"]);
-    await h.instances.enableInstance({ instanceName: "demo-local" });
+    await dis(h);
+    assert.deepEqual(mcp.unregistered, [DEMO]);
+    assert.deepEqual(mcp.retiredMcpApps, [DEMO, DEMO]);
+    await en(h);
     assert.equal(mcp.registered.length, 5);
     assert.equal(h.config.instances[0]?.workspace.enabled, false);
-    await h.instances.updateInstanceConfig({
-        instanceName: "demo-local",
-        patch: { workspace: { enabled: true } },
-    });
+    await upd(h, { workspace: { enabled: true } });
     assert.equal(mcp.registered.length, 6);
     assert.equal(h.config.instances[0]?.workspace.enabled, true);
-    await h.instances.deleteInstance({ instanceName: "demo-local" });
-    assert.deepEqual(mcp.unregistered, ["demo-local", "demo-local"]);
-    assert.equal(h.registry.get("demo-local"), undefined);
+    await del(h);
+    assert.deepEqual(mcp.unregistered, [DEMO, DEMO]);
+    assert.equal(h.registry.get(DEMO), undefined);
 });
 
 test("config editor applies Core path updates transactionally and restores on runtime failure", async () => {
@@ -1752,7 +1500,6 @@ test("config editor applies Core path updates transactionally and restores on ru
             },
         },
     });
-
     await h.editor.updateCorePaths({ "mcp.publicBaseUrl": "https://public.example.test/mcp" });
     assert.equal(h.config.mcp.publicBaseUrl, "https://public.example.test/mcp");
     assert.deepEqual(runtimeChanges, [{ mcp: true, web: false }]);
@@ -1785,12 +1532,8 @@ test("MCP OAuth2 approval changes also invalidate an active Web OAuth2 runtime",
         },
         noopPreflight: true,
         runtimeApply: {
-            async apply(
-                _prev: ControlConfig,
-                _next: ControlConfig,
-                runtimeChanges: ConfigRuntimeChangeSet,
-            ) {
-                changes.push({ mcp: runtimeChanges.mcp, web: runtimeChanges.web });
+            async apply(_prev: ControlConfig, _next: ControlConfig, c: ConfigRuntimeChangeSet) {
+                changes.push({ mcp: c.mcp, web: c.web });
                 return true;
             },
         },
@@ -1801,14 +1544,27 @@ test("MCP OAuth2 approval changes also invalidate an active Web OAuth2 runtime",
     assert.deepEqual(changes, [{ mcp: true, web: true }]);
 });
 
+const RESERVED_DESCRIPTOR_KEYS = new Set([
+    "approval",
+    "enabled",
+    "goal",
+    "mcpEnabled",
+    "mcpPath",
+    "modelExtensions",
+    "name",
+    "provider",
+    "todo",
+    "worker",
+]);
+
 function descriptor(worker: Record<string, unknown>, extra: Record<string, unknown> = {}) {
     const config = normalizeConfigInstanceDraft({
         enabled: (extra.enabled as boolean | undefined) ?? true,
         mcp: {
             enabled: (extra.mcpEnabled as boolean | undefined) ?? true,
-            path: (extra.mcpPath as string | undefined) ?? "/demo-local/mcp",
+            path: (extra.mcpPath as string | undefined) ?? `/${DEMO}/mcp`,
         },
-        name: (extra.name as string | undefined) ?? "demo-local",
+        name: (extra.name as string | undefined) ?? DEMO,
         provider: (extra.provider as "local" | undefined) ?? "local",
     });
     const instance = createTestInstance(config, {
@@ -1825,57 +1581,27 @@ function descriptor(worker: Record<string, unknown>, extra: Record<string, unkno
             ...(extra.approval as Record<string, unknown> | undefined),
         },
         goal: {
-            async continuation() {
-                return {};
-            },
-            async list() {
-                return [];
-            },
-            async manage() {
-                return undefined;
-            },
-            async read() {
-                return undefined;
-            },
-            async recordReentry() {},
-            async stopAll() {
-                return [];
-            },
-            async touch() {},
+            continuation: async () => ({}),
+            list: async () => [],
+            manage: async () => undefined,
+            read: async () => undefined,
+            recordReentry: async () => {},
+            stopAll: async () => [],
+            touch: async () => {},
             ...(extra.goal as Record<string, unknown> | undefined),
         },
         todo: {
-            async cancelAll() {},
-            async control() {
-                throw new Error("unused");
-            },
-            async delete() {},
-            async read() {
-                return { items: [], revision: 0, summary: { completed: 0, total: 0 } };
-            },
-            summaries() {
-                return [];
-            },
-            async write() {
-                throw new Error("unused");
-            },
+            cancelAll: async () => {},
+            control: unused("todo.control"),
+            delete: async () => {},
+            read: async () => ({ items: [], revision: 0, summary: { completed: 0, total: 0 } }),
+            summaries: () => [],
+            write: unused("todo.write"),
             ...(extra.todo as Record<string, unknown> | undefined),
         },
     };
-    const reserved = new Set([
-        "approval",
-        "enabled",
-        "goal",
-        "mcpEnabled",
-        "mcpPath",
-        "modelExtensions",
-        "name",
-        "provider",
-        "todo",
-        "worker",
-    ]);
     for (const [key, value] of Object.entries(extra)) {
-        if (!reserved.has(key)) runtimeFields[key] = value;
+        if (!RESERVED_DESCRIPTOR_KEYS.has(key)) runtimeFields[key] = value;
     }
     return Object.assign(instance, runtimeFields);
 }
@@ -1888,7 +1614,7 @@ interface TestLifecycleDescriptor {
         cancel(waitId: string): Promise<unknown>;
         consume?(waitId: string): Promise<unknown>;
         get?(waitId: string): Promise<unknown>;
-        list(): Promise<Array<{ status: string; waitId: string }>>;
+        list(): Promise<WaitEntry[]>;
     };
 }
 
@@ -1897,11 +1623,8 @@ function registerLifecycle(editor: TestInstanceEditorCoordinator, descriptorValu
     editor.registerInstanceDisableRetirement(async (instance) => {
         d.approval.setPolicy(instance.approvalPolicy);
         await d.approval.retire(`Instance ${instance.name} was disabled before approval.`);
-        if (d.wait !== undefined) {
-            for (const wait of await d.wait.list()) {
-                if (wait.status !== "waiting" && wait.status !== "detached") continue;
-                await d.wait.cancel(wait.waitId);
-            }
+        for (const w of (await d.wait?.list()) ?? []) {
+            if (w.status === "waiting" || w.status === "detached") await d.wait!.cancel(w.waitId);
         }
     });
     editor.registerInstanceDeleteRetirement(async (instance) => {
@@ -1911,32 +1634,26 @@ function registerLifecycle(editor: TestInstanceEditorCoordinator, descriptorValu
             .catch((e) => failures.push(e));
         if (d.wait !== undefined) {
             try {
-                for (const wait of await d.wait.list()) {
-                    if (
-                        wait.status !== "waiting" &&
-                        wait.status !== "detached" &&
-                        wait.status !== "resolved"
-                    )
-                        continue;
+                for (const w of await d.wait.list()) {
+                    if (!["waiting", "detached", "resolved"].includes(w.status)) continue;
                     try {
-                        if (wait.status === "resolved") await d.wait.consume?.(wait.waitId);
-                        else await d.wait.cancel(wait.waitId);
+                        if (w.status === "resolved") await d.wait.consume?.(w.waitId);
+                        else await d.wait.cancel(w.waitId);
                     } catch (error) {
                         let current: { status?: string } | undefined;
                         try {
-                            current = (await d.wait.get?.(wait.waitId)) as
+                            current = (await d.wait.get?.(w.waitId)) as
                                 { status?: string } | undefined;
                         } catch (readError) {
                             failures.push(error, readError);
                             continue;
                         }
                         if (
-                            current === undefined ||
-                            current.status === "cancelled" ||
-                            current.status === "consumed"
+                            current !== undefined &&
+                            current.status !== "cancelled" &&
+                            current.status !== "consumed"
                         )
-                            continue;
-                        failures.push(error);
+                            failures.push(error);
                     }
                 }
             } catch (error) {
@@ -1953,26 +1670,3 @@ function registerLifecycle(editor: TestInstanceEditorCoordinator, descriptorValu
         }
     });
 }
-
-const stoppedSnapshot = () => ({
-    connectionState: "disconnected",
-    daemonState: "stopped",
-    effectiveSecurityMode: "disabled",
-    lastSeq: 0,
-    name: "demo-local",
-    ready: false,
-    status: "stopped",
-});
-const runningSnapshot = () => ({
-    connectionState: "connected",
-    daemonState: "running",
-    effectiveSecurityMode: "disabled",
-    lastSeq: 0,
-    name: "demo-local",
-    ready: true,
-    status: "ready",
-});
-const hasCode = (code: string) => (error: unknown) => {
-    assert.equal((error as { code?: string }).code, code);
-    return true;
-};

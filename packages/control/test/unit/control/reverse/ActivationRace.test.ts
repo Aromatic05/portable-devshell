@@ -2,20 +2,19 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
 
-import { ReverseConnections, type Instance } from "@portable-devshell/core";
+import { ReverseConnections } from "@portable-devshell/core";
 import {
-    ChannelBase,
     Endpoint,
     Rpc,
     ReverseSseChannel,
     WebServerChannel,
     WORKER_PROTOCOL_VERSION,
-    asInstanceName,
     type Channel,
 } from "@portable-devshell/shared";
 import { ReverseCredentials } from "../../../../src/instance/reverse/Credentials.ts";
 import { ReverseCredentialStore } from "../../../../src/instance/reverse/credential/Store.ts";
 import { createTestObjectRegistry } from "../../../support/ObjectRegistry.ts";
+import { CallbackChannel, createMockReverseInstance, deferred } from "./ReverseUnitHarness.ts";
 
 for (const transport of ["wss", "sse"] as const) {
     for (const mutation of ["revoke", "rotate"] as const) {
@@ -32,40 +31,24 @@ for (const transport of ["wss", "sse"] as const) {
                         return { ok: true };
                     },
                 });
-                // The descriptor exposes only the lifecycle/attachment contract used
-                // by ReverseConnections; the candidate carries real Endpoint RPC.
-                const instance: Instance = {
-                    config: { name: asInstanceName("reverse-race"), provider: "reverse" },
-                    lifecycle: { acquireLease: () => ({ instance, release() {} }) },
-                    provision: {
-                        reverseConnection: {
-                            async attach(channel: Channel, input: { signal: AbortSignal }) {
-                                attached = channel;
-                                await controller.reconnect({
-                                    signal: input.signal,
-                                    verify: async (connect) => {
-                                        const rpc = new Rpc(connect("race-worker", "core"));
-                                        try {
-                                            await rpc.request(
-                                                "worker.ping",
-                                                undefined,
-                                                input.signal,
-                                            );
-                                            await rpc.request(
-                                                "worker.handshake",
-                                                undefined,
-                                                input.signal,
-                                            );
-                                        } finally {
-                                            rpc.close();
-                                        }
-                                    },
-                                });
+                const { instance, lookup: registry } = createMockReverseInstance(
+                    "reverse-race",
+                    async (channel, _generation, signal) => {
+                        attached = channel;
+                        await controller.reconnect({
+                            signal,
+                            verify: async (connect) => {
+                                const rpc = new Rpc(connect("race-worker", "core"));
+                                try {
+                                    await rpc.request("worker.ping", undefined, signal);
+                                    await rpc.request("worker.handshake", undefined, signal);
+                                } finally {
+                                    rpc.close();
+                                }
                             },
-                        },
+                        });
                     },
-                } as unknown as Instance;
-                const registry = { get: () => instance };
+                );
                 const connections = new ReverseConnections({ instances: registry });
                 const objectRegistry = createTestObjectRegistry(t);
                 const credentials = new ReverseCredentials({
@@ -159,44 +142,23 @@ for (const transport of ["wss", "sse"] as const) {
     }
 }
 
-class WorkerChannel extends ChannelBase {
-    constructor(
-        readonly send: (data: Uint8Array) => Promise<void>,
-        readonly disconnect: () => void,
-    ) {
-        super();
-    }
-    receive(data: Uint8Array): void {
-        this.emitData(data);
-    }
-    async write(data: Uint8Array): Promise<void> {
-        if (this.closed) throw new Error("Worker channel is closed.");
-        await this.send(data);
-    }
-    close(): void {
-        if (this.closed) return;
-        this.finish();
-        this.disconnect();
-    }
-}
-
 async function transportChannel(
     transport: "wss" | "sse",
     upstream: (data: Uint8Array) => void,
 ): Promise<{
     control: Channel;
-    worker: WorkerChannel;
+    worker: CallbackChannel;
     closed: Promise<unknown>;
     dispose(): Promise<void>;
 }> {
+    const closed = deferred();
     if (transport === "sse") {
-        const closed = deferred();
         const response = Object.assign(new EventEmitter(), {
             writableEnded: false,
             write(value: string) {
                 const frame = /^data: (.+)$/mu.exec(value);
                 assert.ok(frame);
-                worker.receive(Buffer.from(frame[1]!, "base64"));
+                worker.emit(Buffer.from(frame[1]!, "base64"));
                 return true;
             },
             end() {
@@ -208,25 +170,16 @@ async function transportChannel(
         const control = new ReverseSseChannel(response as never, 0, {
             heartbeatIntervalMs: 60_000,
         });
-        const worker = new WorkerChannel(
+        const worker = new CallbackChannel(
             async (data) => upstream(data),
             () => control.close(),
         );
-        return {
-            control,
-            worker,
-            closed: closed.promise,
-            async dispose() {
-                control.close();
-            },
-        };
+        return { control, worker, closed: closed.promise, dispose: async () => control.close() };
     }
-    const closed = deferred();
-    // Model only the WebSocket boundary; framing, Endpoint and RPC are real.
     const socket = Object.assign(new EventEmitter(), {
         readyState: 1,
         send(data: Uint8Array, _options: { binary: true }, callback: (error?: Error) => void) {
-            worker.receive(data);
+            worker.emit(data);
             callback();
         },
         close() {
@@ -241,26 +194,11 @@ async function transportChannel(
         },
     });
     const control = new WebServerChannel(socket);
-    const worker = new WorkerChannel(
+    const worker = new CallbackChannel(
         async (data) => {
             socket.emit("message", Buffer.from(data), true);
         },
         () => control.close(),
     );
-    return {
-        control,
-        worker,
-        closed: closed.promise,
-        async dispose() {
-            control.close();
-        },
-    };
-}
-
-function deferred(): { promise: Promise<void>; resolve(): void } {
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => {
-        resolve = done;
-    });
-    return { promise, resolve };
+    return { control, worker, closed: closed.promise, dispose: async () => control.close() };
 }

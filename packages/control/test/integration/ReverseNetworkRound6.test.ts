@@ -1,23 +1,24 @@
 import assert from "node:assert/strict";
 import { request } from "node:http";
 import test from "node:test";
-
 import WebSocket from "ws";
 
 import { ReverseCredentialStore } from "../../src/instance/reverse/credential/Store.ts";
+import { createTestObjectRegistry } from "../support/ObjectRegistry.ts";
 import {
     barrier,
     fixture,
     headers,
+    pausedHandshake,
     ping,
     post,
     sse,
     until,
     type UpstreamFrame,
 } from "./ReverseNetworkRound6Fixture.ts";
-import { createTestObjectRegistry } from "../support/ObjectRegistry.ts";
 
 const options = { timeout: 10_000 };
+const BOOT_METHODS = ["worker.ping", "worker.handshake", "tools.list", "worker.ping"];
 
 test(
     "Round6 WSS physical continuation fragments and duplicate reliable records complete real RPC",
@@ -27,22 +28,15 @@ test(
         const worker = f.connect(await f.enroll(), 1, { fragment: true, duplicate: true });
         await worker.ready;
         assert.deepEqual(await ping(f.alpha), { pong: true });
-        assert.deepEqual(worker.methods, [
-            "worker.ping",
-            "worker.handshake",
-            "tools.list",
-            "worker.ping",
-        ]);
+        assert.deepEqual(worker.methods, BOOT_METHODS);
         await until(
             () =>
                 worker.acks.filter((ack) => ack !== "DSR2:ready").length ===
                 worker.frames.length * 2,
         );
-        const acknowledgements = worker.acks.filter((ack) => ack !== "DSR2:ready");
+        const acks = worker.acks.filter((ack) => ack !== "DSR2:ready");
         assert.ok(worker.frames.length >= 4);
-        for (let index = 0; index < acknowledgements.length; index += 2) {
-            assert.equal(acknowledgements[index], acknowledgements[index + 1]);
-        }
+        for (let i = 0; i < acks.length; i += 2) assert.equal(acks[i], acks[i + 1]);
         assert.deepEqual(worker.errors, []);
         assert.equal(f.alpha.supervision.snapshot().ready, true);
     },
@@ -56,31 +50,21 @@ test(
         const worker = f.connect(await f.enroll(), 9);
         await worker.ready;
         const indices = [2, 0, 1];
-        const ackFor = (index: number) => {
-            const frame = worker.frames[index]!;
+        const ackFor = (i: number) => {
+            const frame = worker.frames[i]!;
             return `DSR2:${frame.subarray(4, 20).toString("hex")}:${frame.readBigUInt64BE(20)}`;
         };
-        // Wait for the original acknowledgements and then for the exact replay ACKs.
-        // Background RPC replies may be acknowledged concurrently.
         await until(() =>
-            indices.every(
-                (index) =>
-                    worker.frames[index] !== undefined && worker.acks.includes(ackFor(index)),
-            ),
+            indices.every((i) => worker.frames[i] !== undefined && worker.acks.includes(ackFor(i))),
         );
-        for (const index of indices) {
-            const ack = ackFor(index);
-            const count = worker.acks.filter((value) => value === ack).length;
-            await worker.replay(index);
-            await until(() => worker.acks.filter((value) => value === ack).length === count + 1);
+        for (const i of indices) {
+            const ack = ackFor(i);
+            const count = worker.acks.filter((v) => v === ack).length;
+            await worker.replay(i);
+            await until(() => worker.acks.filter((v) => v === ack).length === count + 1);
         }
         assert.deepEqual(await ping(f.alpha), { pong: true });
-        assert.deepEqual(worker.methods, [
-            "worker.ping",
-            "worker.handshake",
-            "tools.list",
-            "worker.ping",
-        ]);
+        assert.deepEqual(worker.methods, BOOT_METHODS);
         assert.equal(worker.socket.readyState, WebSocket.OPEN);
         assert.deepEqual(worker.errors, []);
     },
@@ -169,17 +153,10 @@ test(
         const first = f.connect(old, 11);
         await first.ready;
         const replacement = await f.enroll();
-        const entered = barrier();
-        const release = barrier();
-        t.after(release.resolve);
+        const gate = pausedHandshake(t);
         const started = performance.now();
-        const slow = f.connect(replacement, 1, {
-            handshake: async () => {
-                entered.resolve();
-                await release.promise;
-            },
-        });
-        await entered.promise;
+        const slow = f.connect(replacement, 1, gate.options);
+        await gate.entered.promise;
         const beta = f.connect(await f.enroll("r6-beta"), 1, {}, "r6-beta");
         await beta.ready;
         assert.deepEqual(await ping(f.beta), { pong: true });
@@ -194,7 +171,7 @@ test(
         const reopened = new ReverseCredentialStore(createTestObjectRegistry(t, f.database));
         assert.equal(await reopened.authenticate("r6-alpha", old), true);
         assert.equal(await reopened.authenticate("r6-alpha", replacement), true);
-        release.resolve();
+        gate.release.resolve();
         const retry = f.connect(replacement, 1);
         await retry.ready;
         await first.closed;
@@ -211,16 +188,9 @@ test(
         const token = await f.enroll();
         const first = f.connect(token, 1);
         await first.ready;
-        const entered = barrier();
-        const release = barrier();
-        t.after(release.resolve);
-        const slow = f.connect(token, 2, {
-            handshake: async () => {
-                entered.resolve();
-                await release.promise;
-            },
-        });
-        await entered.promise;
+        const gate = pausedHandshake(t);
+        const slow = f.connect(token, 2, gate.options);
+        await gate.entered.promise;
         const queued = f.connect(token, 3);
         const beta = f.connect(await f.enroll("r6-beta"), 1, {}, "r6-beta");
         await beta.ready;
@@ -229,7 +199,7 @@ test(
         await slow.closed;
         await queued.ready;
         await first.closed;
-        release.resolve();
+        gate.release.resolve();
         assert.deepEqual(await ping(f.alpha), { pong: true });
         assert.deepEqual(await ping(f.beta), { pong: true });
         assert.equal(f.alpha.supervision.snapshot().reverse?.generation, 3);
@@ -245,12 +215,7 @@ test(
         const stream = await sse(t, f.base, await f.enroll(), 1, undefined, 300);
         await until(() => f.alpha.supervision.snapshot().ready);
         assert.deepEqual(await ping(f.alpha), { pong: true });
-        assert.deepEqual(stream.methods, [
-            "worker.ping",
-            "worker.handshake",
-            "tools.list",
-            "worker.ping",
-        ]);
+        assert.deepEqual(stream.methods, BOOT_METHODS);
         assert.ok(
             stream.sequence() >= 12,
             "each RPC response crosses at least three upstream byte fragments",
@@ -278,10 +243,7 @@ async function interruptedPost(base: string, token: string, frames: UpstreamFram
         req.once("response", () =>
             reject(new Error("truncated POST must not produce a successful response")),
         );
-        // The complete first frame exists in the prefix, but the enclosing JSON is incomplete.
-        req.write(body.slice(0, body.lastIndexOf("}")), () => {
-            setTimeout(() => req.destroy(), 30);
-        });
+        req.write(body.slice(0, body.lastIndexOf("}")), () => setTimeout(() => req.destroy(), 30));
     });
 }
 
@@ -382,7 +344,7 @@ test(
             );
             req.on("error", reject);
             req.flushHeaders();
-            req.write(body.slice(0, 10), sent.resolve);
+            req.write(body.slice(0, 10), () => sent.resolve());
         });
         t.after(() => req.destroy());
         await sent.promise;

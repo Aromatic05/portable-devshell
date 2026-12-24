@@ -7,7 +7,6 @@ import type { TestContext } from "node:test";
 import { Instance, ReverseConnections } from "@portable-devshell/core";
 import { HttpHost } from "@portable-devshell/mcp/testing";
 import {
-    ChannelBase,
     Endpoint,
     Rpc,
     WORKER_PROTOCOL_VERSION,
@@ -20,23 +19,36 @@ import { InstanceRegistry } from "../../src/instance/Registry.ts";
 import { ReverseCredentials } from "../../src/instance/reverse/Credentials.ts";
 import { ReverseCredentialStore } from "../../src/instance/reverse/credential/Store.ts";
 import { ReverseIngress } from "../../src/server/reverse/Ingress.ts";
+import { barrier, waitUntil } from "../support/Async.ts";
+import { CallbackChannel } from "../support/MemoryChannel.ts";
 import { createTestObjectRegistry } from "../support/ObjectRegistry.ts";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
 
-export function barrier() {
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => {
-        resolve = done;
-    });
-    return { promise, resolve };
+export { barrier };
+
+export async function until(
+    predicate: () => boolean | Promise<boolean>,
+    timeout = 10_000,
+    message: string | (() => string) = "Round6 lifecycle boundary timed out",
+) {
+    await waitUntil(predicate, { intervalMs: 5, message, timeoutMs: timeout });
 }
 
-export async function until(predicate: () => boolean | Promise<boolean>, timeout = 10_000) {
-    const deadline = performance.now() + timeout;
-    while (!(await predicate())) {
-        assert.ok(performance.now() < deadline, "Round6 lifecycle boundary timed out");
-        await new Promise((resolve) => setTimeout(resolve, 5));
-    }
+export function withIsolatedHomeEnv(t: TestContext, home: string): void {
+    const env = {
+        HOME: home,
+        USERPROFILE: home,
+        PORTABLE_DEVSHELL_HOME: `${home}/.devshell`,
+        XDG_RUNTIME_DIR: home,
+    };
+    const prev = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, env);
+    t.after(() => {
+        for (const k of Object.keys(env)) {
+            if (prev[k] === undefined) delete process.env[k];
+            else process.env[k] = prev[k];
+        }
+    });
 }
 
 export function headers(token: string, generation: number, name = "r6-alpha") {
@@ -54,11 +66,13 @@ export interface WorkerOptions {
     firstSequence?: number;
     handshake?: () => Promise<void>;
     failHandshake?: boolean;
+    protocol?: "v1" | "v2";
     session?: Buffer;
+    splitFrames?: boolean;
 }
 
 // Real admission and disk commits; only an explicitly requested commit pause is injected.
-class ReverseNetworkRound6Store extends ReverseCredentialStore {
+export class CommitBarrierStore extends ReverseCredentialStore {
     blockedToken?: string;
     readonly entered = barrier();
     readonly release = barrier();
@@ -77,35 +91,37 @@ class ReverseNetworkRound6Store extends ReverseCredentialStore {
     }
 }
 
+export function pausedHandshake(t: TestContext, failHandshake = false) {
+    const entered = barrier();
+    const release = barrier();
+    t.after(() => release.resolve());
+    return {
+        entered,
+        release,
+        options: {
+            failHandshake,
+            handshake: async () => {
+                entered.resolve();
+                await release.promise;
+            },
+        } satisfies WorkerOptions,
+    };
+}
+
 const streamCleanups = new WeakMap<TestContext, Array<() => Promise<void>>>();
 
-export async function fixture(t: TestContext) {
+export async function fixture(t: TestContext, names: readonly string[] = ["r6-alpha", "r6-beta"]) {
+    const defaultName = names[0]!;
     const home = await createTestTempDirectory("reverse-network-round6");
     // Instance.create resolves os.homedir() synchronously for its audit storage.
-    // Scope all incidental Instance paths to this disposable fixture as well.
-    const environment = {
-        HOME: home,
-        USERPROFILE: home,
-        PORTABLE_DEVSHELL_HOME: `${home}/.devshell`,
-        XDG_RUNTIME_DIR: home,
-    };
-    const previous = Object.fromEntries(
-        Object.keys(environment).map((key) => [key, process.env[key]]),
-    );
-    Object.assign(process.env, environment);
-    t.after(() => {
-        for (const key of Object.keys(environment)) {
-            if (previous[key] === undefined) delete process.env[key];
-            else process.env[key] = previous[key];
-        }
-    });
-    const instances = ["r6-alpha", "r6-beta"].map((name) =>
+    withIsolatedHomeEnv(t, home);
+    const instances = names.map((name) =>
         Instance.create(normalizeConfigInstanceDraft({ enabled: true, name, provider: "reverse" })),
     );
     const registry = new InstanceRegistry(instances);
     const database = join(home, "control.sqlite3");
     const objectRegistry = createTestObjectRegistry(t, database);
-    const store = new ReverseNetworkRound6Store(objectRegistry);
+    const store = new CommitBarrierStore(objectRegistry);
     const connections = new ReverseConnections({ instances: registry });
     const publicBaseUrl = "http://127.0.0.1/base";
     const credentials = new ReverseCredentials({
@@ -135,8 +151,9 @@ export async function fixture(t: TestContext) {
     ingress.install(host);
     await host.start();
     assert.ok(host.address && typeof host.address === "object");
-    const base = `http://127.0.0.1:${host.address.port}/base/reverse/v1`;
-    const enroll = async (name = "r6-alpha") => {
+    const port = host.address.port;
+    const base = `http://127.0.0.1:${port}/base/reverse/v1`;
+    const enroll = async (name = defaultName) => {
         const code = await store.createDeviceCode(name);
         const response = await fetch(`${base}/enroll`, {
             method: "POST",
@@ -155,7 +172,7 @@ export async function fixture(t: TestContext) {
         token: string,
         generation: number,
         options: WorkerOptions = {},
-        name = "r6-alpha",
+        name = defaultName,
     ) => {
         const result = worker(base, token, generation, name, options);
         workers.push(result);
@@ -166,6 +183,7 @@ export async function fixture(t: TestContext) {
         store,
         credentials,
         connections,
+        port,
         base,
         enroll,
         connect,
@@ -204,9 +222,7 @@ async function send(socket: WebSocket, data: Uint8Array, fragment = false) {
         : [data];
     for (const [index, part] of parts.entries()) {
         await new Promise<void>((resolve, reject) => {
-            const closed = () => {
-                reject(new Error("Round6 socket closed during write"));
-            };
+            const closed = () => reject(new Error("Round6 socket closed during write"));
             socket.once("close", closed);
             socket.send(part, { binary: true, fin: index === parts.length - 1 }, (error) => {
                 socket.off("close", closed);
@@ -224,15 +240,17 @@ function worker(
     name: string,
     options: WorkerOptions,
 ) {
+    const protocol = options.protocol ?? "v2";
     const socket = new WebSocket(
         `${base.replace("http:", "ws:")}/connect`,
-        "devshell-worker-transport.v2",
+        `devshell-worker-transport.${protocol}`,
         { headers: headers(token, generation, name) },
     );
     return workerSession(socket, name, options);
 }
 
 export function workerSession(socket: WebSocket, name: string, options: WorkerOptions = {}) {
+    const protocol = options.protocol ?? "v2";
     const ready = barrier();
     const waitReconciled = barrier();
     const methods: string[] = [];
@@ -242,9 +260,10 @@ export function workerSession(socket: WebSocket, name: string, options: WorkerOp
     let sequence = (options.firstSequence ?? 1) - 1;
     let reconcileTarget: number | undefined;
     const frames: Buffer[] = [];
-    const channel = new ReverseNetworkRound6Channel(
+    const channel = new CallbackChannel(
         async (data) => {
-            const frame = envelope(session, ++sequence, data);
+            const frame =
+                protocol === "v2" ? envelope(session, ++sequence, data) : Buffer.from(data);
             frames.push(frame);
             await send(socket, frame, options.fragment);
             if (options.duplicate) await send(socket, frame, options.fragment);
@@ -263,11 +282,12 @@ export function workerSession(socket: WebSocket, name: string, options: WorkerOp
         channel.finish(error);
     });
     socket.on("message", (data, binary) => {
-        if (!binary) {
+        if (!binary && protocol === "v2") {
             acks.push(data.toString());
             if (data.toString() === "DSR2:ready") ready.resolve();
             return;
         }
+        assert.equal(binary, true);
         channel.emit(Buffer.from(data as Buffer));
     });
     const closed = new Promise<{ code: number; reason: string }>((resolve) =>
@@ -276,8 +296,17 @@ export function workerSession(socket: WebSocket, name: string, options: WorkerOp
             resolve({ code, reason: reason.toString() });
         }),
     );
+    const opened =
+        socket.readyState === WebSocket.OPEN
+            ? Promise.resolve()
+            : new Promise<void>((resolve, reject) => {
+                  socket.once("open", () => resolve());
+                  socket.once("error", reject);
+              });
+    void opened.catch(() => undefined);
     return {
         socket,
+        opened,
         ready: ready.promise,
         waitReconciled: waitReconciled.promise,
         closed,
@@ -289,8 +318,7 @@ export function workerSession(socket: WebSocket, name: string, options: WorkerOp
         replay: async (index: number) => {
             await send(socket, frames[index]!);
         },
-        // Invalid input deliberately causes immediate server termination; do not
-        // require a successful local flush callback as an additional invariant.
+        // Invalid input deliberately causes immediate server termination.
         inject: (seq: number) => {
             socket.send(envelope(session, seq, new Uint8Array([0])), { binary: true });
         },
@@ -313,6 +341,10 @@ async function serve(
         "worker.ping": () => {
             methods.push("worker.ping");
             return { pong: true };
+        },
+        "worker.stop": () => {
+            methods.push("worker.stop");
+            return { stopping: true };
         },
         "worker.handshake": async () => {
             methods.push("worker.handshake");
@@ -360,10 +392,11 @@ export async function post(
     generation: number,
     frames: UpstreamFrame[],
     name = "r6-alpha",
+    headerGeneration = generation,
 ) {
     return await fetch(`${base}/frames`, {
         method: "POST",
-        headers: headers(token, generation, name),
+        headers: headers(token, headerGeneration, name),
         body: JSON.stringify({ generation, frames }),
     });
 }
@@ -374,12 +407,13 @@ export async function chunkedPost(
     token: string,
     generation: number,
     frames: UpstreamFrame[],
+    name = "r6-alpha",
 ) {
     const body = JSON.stringify({ generation, frames });
     return await new Promise<{ status: number; body: unknown }>((resolve, reject) => {
         const req = request(
             `${base}/frames`,
-            { method: "POST", headers: headers(token, generation) },
+            { method: "POST", headers: headers(token, generation, name) },
             (res) => {
                 const chunks: Buffer[] = [];
                 res.on("data", (bytes: Buffer) => chunks.push(bytes));
@@ -411,9 +445,10 @@ export async function sse(
     upload?: (frames: UpstreamFrame[]) => Promise<void>,
     lastEventId = 0,
     options: WorkerOptions = {},
+    name = "r6-alpha",
 ) {
     const response = await fetch(`${base}/events`, {
-        headers: { ...headers(token, generation), "Last-Event-ID": String(lastEventId) },
+        headers: { ...headers(token, generation, name), "Last-Event-ID": String(lastEventId) },
     });
     assert.equal(response.status, 200);
     assert.ok(response.body);
@@ -422,27 +457,26 @@ export async function sse(
     const ids: number[] = [];
     const errors: unknown[] = [];
     let sequence = 0;
-    const channel = new ReverseNetworkRound6Channel(
-        async (bytes) => {
-            // Split FrameProtocol headers and payloads across independent upstream sequences.
-            const cuts = [bytes.subarray(0, 1), bytes.subarray(1, 7), bytes.subarray(7)].filter(
-                (part) => part.length > 0,
-            );
-            const frames = cuts.map((part) => ({
-                seq: ++sequence,
-                frame: Buffer.from(part).toString("base64"),
-            }));
-            if (upload) await upload(frames);
-            else {
-                const result = await chunkedPost(base, token, generation, frames);
-                assert.equal(result.status, 200);
-                assert.deepEqual(result.body, { acceptedThrough: sequence, generation });
-            }
-        },
-        () => undefined,
-    );
+    const splitFrames = options.splitFrames ?? true;
+    const channel = new CallbackChannel(async (bytes) => {
+        const cuts = splitFrames
+            ? [bytes.subarray(0, 1), bytes.subarray(1, 7), bytes.subarray(7)].filter(
+                  (part) => part.length > 0,
+              )
+            : [bytes];
+        const frames = cuts.map((part) => ({
+            seq: ++sequence,
+            frame: Buffer.from(part).toString("base64"),
+        }));
+        if (upload) await upload(frames);
+        else {
+            const result = await chunkedPost(base, token, generation, frames, name);
+            assert.equal(result.status, 200);
+            assert.deepEqual(result.body, { acceptedThrough: sequence, generation });
+        }
+    });
     const waitReconciled = barrier();
-    const serving = serve(channel, methods, "r6-alpha", options, waitReconciled.resolve).catch(
+    const serving = serve(channel, methods, name, options, waitReconciled.resolve).catch(
         (error: unknown) => {
             errors.push(error);
         },
@@ -492,46 +526,6 @@ export async function sse(
         waitReconciled: waitReconciled.promise,
         drain: () => channel.drain(),
         cancel: () => reader.cancel(),
+        finish: () => channel.finish(),
     };
-}
-
-class ReverseNetworkRound6Channel extends ChannelBase {
-    readonly #send: (data: Uint8Array) => Promise<void>;
-    readonly #closeTransport: () => void;
-    #writeTail: Promise<void> = Promise.resolve();
-
-    constructor(send: (data: Uint8Array) => Promise<void>, closeTransport: () => void) {
-        super();
-        this.#send = send;
-        this.#closeTransport = closeTransport;
-    }
-
-    write(data: Uint8Array): Promise<void> {
-        if (this.closed) return Promise.reject(new Error("Round6 worker channel is closed"));
-        const copy = Uint8Array.from(data);
-        const operation = this.#writeTail.then(() => this.#send(copy));
-        this.#writeTail = operation.catch(() => undefined);
-        return operation;
-    }
-
-    async drain(): Promise<void> {
-        for (;;) {
-            const tail = this.#writeTail;
-            await tail;
-            if (tail === this.#writeTail) return;
-        }
-    }
-
-    close(error?: Error): void {
-        if (this.closed) return;
-        this.#closeTransport();
-        this.finish(error);
-    }
-
-    emit(data: Uint8Array): void {
-        this.emitData(data);
-    }
-    override finish(error?: Error): void {
-        super.finish(error);
-    }
 }
