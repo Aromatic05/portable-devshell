@@ -5,7 +5,7 @@ import { useWebDomains } from "../../app/domain/Context.js";
 import { isAndroidHost } from "../../app/android/Bridge.js";
 import { copyToClipboard } from "../../app/Clipboard.js";
 
-export function MobilePairCard() {
+export function MobilePairCard({ onCreated }: { onCreated?: () => void } = {}) {
     const domains = useWebDomains();
     const [open, setOpen] = useState(false);
     const [loading, setLoading] = useState(false);
@@ -24,6 +24,7 @@ export function MobilePairCard() {
             const next = await domains.serverTransport.createMobilePair();
             setPair(next);
             setOpen(true);
+            onCreated?.();
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
             setOpen(true);

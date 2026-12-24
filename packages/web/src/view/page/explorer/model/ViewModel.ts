@@ -35,6 +35,8 @@ export interface ExplorerProjectionDiff {
     readonly revision: number;
 }
 
+export type ExplorerStreamStatus = "connecting" | "disconnected" | "error" | "idle" | "live";
+
 export interface ExplorerState {
     readonly detail?: VisibleObjectSummary;
     readonly detailError?: string;
@@ -55,24 +57,28 @@ export interface ExplorerState {
     readonly stateError?: string;
     readonly stateSnapshot?: JsonValue;
     readonly streamConnected: boolean;
+    readonly streamError?: string;
     readonly streamEvents: readonly ExplorerStreamEntry[];
     readonly streamGap: boolean;
     readonly streamHasMore: boolean;
     readonly streamLoadingMore: boolean;
     readonly streamOldestSeq?: number;
     readonly streamPath?: string;
+    readonly streamStatus: ExplorerStreamStatus;
     readonly streamUuid?: string;
 }
 
 const EMPTY_STREAM = {
     pausedEvents: undefined,
     streamConnected: false,
+    streamError: undefined,
     streamEvents: [],
     streamGap: false,
     streamHasMore: false,
     streamLoadingMore: false,
     streamOldestSeq: undefined,
     streamPath: undefined,
+    streamStatus: "idle" as ExplorerStreamStatus,
     streamUuid: undefined,
 } as const;
 const MAX_STREAM_EVENTS = 300;
@@ -89,6 +95,7 @@ export class ExplorerViewModel {
     #refreshTimer?: ReturnType<typeof setTimeout>;
     #listEpoch = 0;
     #detailEpoch = 0;
+    #streamHistoryCap = MAX_STREAM_EVENTS;
     #started = false;
     #closed = false;
 
@@ -265,13 +272,27 @@ export class ExplorerViewModel {
     async openStream(path?: string): Promise<void> {
         if (path && this.#state.streamPath === path && this.#nodeStream) return;
         this.#stopNodeStream();
-        this.#patch({ ...EMPTY_STREAM, streamPath: path });
+        this.#streamHistoryCap = MAX_STREAM_EVENTS;
+        this.#patch({
+            ...EMPTY_STREAM,
+            streamPath: path,
+            streamStatus: path ? "connecting" : "idle",
+        });
         if (path) void this.#startNodeStream(path);
+    }
+
+    reconnectStream(): void {
+        const path = this.#state.streamPath;
+        if (!path || this.#closed) return;
+        this.#stopNodeStream();
+        this.#patch({ streamConnected: false, streamError: undefined, streamStatus: "connecting" });
+        void this.#startNodeStream(path);
     }
 
     closeNodeStream(): void {
         if (!this.#nodeStream && this.#state.streamPath === undefined) return;
         this.#stopNodeStream();
+        this.#streamHistoryCap = MAX_STREAM_EVENTS;
         this.#patch({ ...EMPTY_STREAM });
     }
 
@@ -318,10 +339,26 @@ export class ExplorerViewModel {
                 Input.isRecord(res) && typeof res.oldestSeq === "number"
                     ? res.oldestSeq
                     : this.#state.streamOldestSeq;
+            const seen = new Set(this.#state.streamEvents.map((e) => e.seq));
+            const uniqueOlder = older.filter((e) => !seen.has(e.seq));
+            const mergedEvents = [...uniqueOlder, ...this.#state.streamEvents];
+            this.#streamHistoryCap = Math.max(this.#streamHistoryCap, mergedEvents.length);
+            const nextPaused =
+                this.#state.pausedEvents !== undefined
+                    ? [
+                          ...older.filter(
+                              (e) => !this.#state.pausedEvents!.some((p) => p.seq === e.seq),
+                          ),
+                          ...this.#state.pausedEvents,
+                      ]
+                    : undefined;
             this.#patch({
-                streamEvents: [...older, ...this.#state.streamEvents],
+                ...(nextPaused !== undefined ? { pausedEvents: nextPaused } : {}),
+                streamEvents: mergedEvents,
                 streamHasMore:
-                    oldestSeq !== undefined && !!older.length && older[0]!.seq > oldestSeq,
+                    oldestSeq !== undefined &&
+                    uniqueOlder.length > 0 &&
+                    uniqueOlder[0]!.seq > oldestSeq,
                 streamLoadingMore: false,
                 streamOldestSeq: oldestSeq,
             });
@@ -376,6 +413,7 @@ export class ExplorerViewModel {
     }
 
     clearStream(): void {
+        this.#streamHistoryCap = MAX_STREAM_EVENTS;
         this.#patch({
             pausedEvents: undefined,
             streamEvents: [],
@@ -516,6 +554,7 @@ export class ExplorerViewModel {
     async #startNodeStream(path: string): Promise<void> {
         this.#stopNodeStream();
         const epoch = ++this.#nodeStreamEpoch;
+        this.#patch({ streamConnected: false, streamError: undefined, streamStatus: "connecting" });
         let stream: MessageStream | undefined;
         try {
             stream = await this.#client.subscribe(path, {
@@ -527,7 +566,7 @@ export class ExplorerViewModel {
                 return;
             }
             this.#nodeStream = stream;
-            this.#patch({ streamConnected: true });
+            this.#patch({ streamConnected: true, streamError: undefined, streamStatus: "live" });
             while (!this.#closed && epoch === this.#nodeStreamEpoch) {
                 const chunk = await stream.readMessage();
                 if (
@@ -561,7 +600,9 @@ export class ExplorerViewModel {
                 const seen = new Set(this.#state.streamEvents.map((e) => e.seq));
                 const fresh = incoming.filter((e) => !seen.has(e.seq));
                 if (fresh.length === 0) continue;
-                const events = [...this.#state.streamEvents, ...fresh].slice(-MAX_STREAM_EVENTS);
+                const events = [...this.#state.streamEvents, ...fresh].slice(
+                    -this.#streamHistoryCap,
+                );
                 const { streamOldestSeq } = this.#state;
                 this.#patch({
                     streamEvents: events,
@@ -570,11 +611,17 @@ export class ExplorerViewModel {
                 });
             }
             if (!this.#closed && epoch === this.#nodeStreamEpoch) {
-                this.#patch({ streamConnected: false });
+                this.#patch({ streamConnected: false, streamStatus: "disconnected" });
             }
         } catch (err) {
             if (!this.#closed && epoch === this.#nodeStreamEpoch) {
-                this.#patch({ detailError: Errors.message(err), streamConnected: false });
+                const msg = Errors.message(err);
+                this.#patch({
+                    detailError: msg,
+                    streamConnected: false,
+                    streamError: msg,
+                    streamStatus: "error",
+                });
             }
         } finally {
             if (stream !== undefined && this.#nodeStream === stream) {

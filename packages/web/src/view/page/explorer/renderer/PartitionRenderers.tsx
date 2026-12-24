@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import {
     Errors,
     findOfficialExtensionById,
@@ -40,7 +40,6 @@ import {
     useAsyncAction,
     useRpcQuery,
 } from "../shell/Primitives.js";
-import { ConfigEditorView } from "./ConfigEditor.js";
 import type { ExplorerNodeContext } from "./Registry.js";
 
 export function useInstanceActions(ctx: ExplorerNodeContext) {
@@ -1381,6 +1380,16 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                     const webApps = extDomain.webApplications.filter(
                         (app) => app.extensionId === id,
                     );
+                    const extRec = ext as Record<string, unknown>;
+                    const extSecretSlots = Array.isArray(extRec.secretSlots)
+                        ? extRec.secretSlots.filter((s): s is Record<string, JsonValue> =>
+                              Input.isRecord(s),
+                          )
+                        : [];
+                    const missingRequiredSecrets = extSecretSlots.filter(
+                        (s) => s.configured !== true && s.optional !== true,
+                    ).length;
+                    const extHasConfig = extRec.hasConfig === true || extSecretSlots.length > 0;
                     const isBusy = busyId !== undefined;
 
                     return (
@@ -1412,7 +1421,21 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                                 )}
                                 {catalog?.runtime.kind === "on-demand" ? (
                                     <p className="explorer-ext-sub">
-                                        Runtime: <code>{catalog.runtime.prepareCommand}</code>
+                                        Runtime: <code>{catalog.runtime.prepareCommand}</code>{" "}
+                                        <CopyButton
+                                            className="explorer-meta-copy"
+                                            copiedLabel="Copied"
+                                            label="Copy"
+                                            value={catalog.runtime.prepareCommand}
+                                        />
+                                    </p>
+                                ) : null}
+                                {missingRequiredSecrets > 0 ? (
+                                    <p className="explorer-ext-sub">
+                                        <StatusTag
+                                            label={`${missingRequiredSecrets} required secret${missingRequiredSecrets === 1 ? "" : "s"} missing`}
+                                            status="pending"
+                                        />
                                     </p>
                                 ) : null}
                                 {failure === undefined ? null : (
@@ -1431,6 +1454,16 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                             </td>
                             <td className="explorer-ext-actions-col">
                                 <div className="explorer-ext-actions">
+                                    {extHasConfig ? (
+                                        <button
+                                            className="explorer-tonal-btn sm"
+                                            disabled={ctx.disabled}
+                                            onClick={() => ctx.navigate(`/extensions/${id}`)}
+                                            type="button"
+                                        >
+                                            Configure
+                                        </button>
+                                    ) : null}
                                     {webPages.map((page) => (
                                         <button
                                             className="explorer-tonal-btn sm"
@@ -1752,6 +1785,12 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                             <code>
                                                                 {entry.runtime.prepareCommand}
                                                             </code>{" "}
+                                                            <CopyButton
+                                                                className="explorer-meta-copy"
+                                                                copiedLabel="Copied"
+                                                                label="Copy"
+                                                                value={entry.runtime.prepareCommand}
+                                                            />{" "}
                                                             to pull Chromium on demand.
                                                         </p>
                                                     ) : null}
@@ -1989,7 +2028,13 @@ function parseAccessEndpoints(raw: JsonValue | undefined): AccessEndpointRow[] {
     return rows;
 }
 
-export function AccessEndpointsView({ ctx }: { ctx: ExplorerNodeContext }) {
+export function AccessEndpointsView({
+    ctx,
+    embedded = false,
+}: {
+    ctx: ExplorerNodeContext;
+    embedded?: boolean;
+}) {
     const query = useRpcQuery(
         () => ctx.invoke(ACCESS_EXTENSION_PATH, "list"),
         [ctx.activeSpace.id],
@@ -2279,13 +2324,15 @@ export function AccessEndpointsView({ ctx }: { ctx: ExplorerNodeContext }) {
                     >
                         {query.loading ? "Refreshing…" : "Refresh"}
                     </button>
-                    <button
-                        className="explorer-link-btn"
-                        onClick={() => ctx.navigate(configPath)}
-                        type="button"
-                    >
-                        Edit Config →
-                    </button>
+                    {!embedded ? (
+                        <button
+                            className="explorer-link-btn"
+                            onClick={() => ctx.navigate(configPath)}
+                            type="button"
+                        >
+                            Edit Config →
+                        </button>
+                    ) : null}
                 </div>
             </div>
 
@@ -2737,22 +2784,37 @@ export function AccessEndpointsView({ ctx }: { ctx: ExplorerNodeContext }) {
     );
 }
 
-export function ExtensionDetailView({ ctx }: { ctx: ExplorerNodeContext }) {
+export function ExtensionDetailView({
+    ctx,
+    customTab,
+}: {
+    ctx: ExplorerNodeContext;
+    customTab?: {
+        readonly label: string;
+        readonly render: () => ReactNode;
+    };
+}) {
     const domains = useWebDomains();
     const extDomain = useDomainSnapshot(domains.extension);
     const extId = ctx.node.name;
+    const [subTab, setSubTab] = useState<"custom" | "runtime">(customTab ? "custom" : "runtime");
     const [cascadeDisable, setCascadeDisable] = useState(false);
     const [purgeRemove, setPurgeRemove] = useState(false);
     const [slotEditor, setSlotEditor] = useState<
         { readonly key: string; readonly scope: string; readonly visibility?: string } | undefined
     >(undefined);
     const [slotValue, setSlotValue] = useState("");
-    const [showInlineConfig, setShowInlineConfig] = useState(false);
     const action = useAsyncAction();
+
+    useEffect(() => {
+        setSubTab(customTab ? "custom" : "runtime");
+    }, [customTab?.label, extId]);
 
     const metaQuery = useRpcQuery(async () => {
         const res = await ctx.invoke("/extensions", "get", { extensionId: extId });
-        return Input.isRecord(res) ? res : undefined;
+        return Input.isRecord(res) && (typeof res.id === "string" || typeof res.state === "string")
+            ? res
+            : undefined;
     }, [extId, ctx.activeSpace.id]);
 
     const domainMeta = extDomain.extensions.find((e) => e.id === extId);
@@ -2858,7 +2920,13 @@ export function ExtensionDetailView({ ctx }: { ctx: ExplorerNodeContext }) {
                     {catalog.runtime.kind === "on-demand" ? (
                         <>
                             {" "}
-                            Runtime: <code>{catalog.runtime.prepareCommand}</code>
+                            Runtime: <code>{catalog.runtime.prepareCommand}</code>{" "}
+                            <CopyButton
+                                className="explorer-meta-copy"
+                                copiedLabel="Copied"
+                                label="Copy"
+                                value={catalog.runtime.prepareCommand}
+                            />
                         </>
                     ) : null}
                 </p>
@@ -2887,7 +2955,7 @@ export function ExtensionDetailView({ ctx }: { ctx: ExplorerNodeContext }) {
                             confirmLabel="Confirm Disable"
                             disabled={action.busyKey !== undefined || ctx.disabled}
                             isBusy={action.busyKey === "disable"}
-                            label="Disable"
+                            label={customTab ? "Disable Extension" : "Disable"}
                             onConfirm={() => void act("disable")}
                         />
                     )
@@ -2898,7 +2966,11 @@ export function ExtensionDetailView({ ctx }: { ctx: ExplorerNodeContext }) {
                         onClick={() => void act("enable")}
                         type="button"
                     >
-                        {action.busyKey === "enable" ? "Enabling…" : "Enable"}
+                        {action.busyKey === "enable"
+                            ? "Enabling…"
+                            : customTab
+                              ? "Enable Extension"
+                              : "Enable"}
                     </button>
                 )}
                 <button
@@ -2907,7 +2979,11 @@ export function ExtensionDetailView({ ctx }: { ctx: ExplorerNodeContext }) {
                     onClick={() => void act("reload")}
                     type="button"
                 >
-                    {action.busyKey === "reload" ? "Reloading…" : "Reload"}
+                    {action.busyKey === "reload"
+                        ? "Reloading…"
+                        : customTab
+                          ? "Reload Extension"
+                          : "Reload"}
                 </button>
                 {!builtin ? (
                     <InlineConfirmButton
@@ -2925,30 +3001,21 @@ export function ExtensionDetailView({ ctx }: { ctx: ExplorerNodeContext }) {
                         confirmLabel={purgeRemove ? "Confirm Remove + Purge" : "Confirm Remove"}
                         disabled={action.busyKey !== undefined || ctx.disabled}
                         isBusy={action.busyKey === "remove"}
-                        label="Remove"
+                        label={customTab ? "Remove Extension" : "Remove"}
                         onConfirm={() => void act("remove")}
                     />
                 ) : null}
                 {configTarget ? (
-                    <>
-                        <button
-                            className="explorer-tonal-btn sm"
-                            onClick={() => setShowInlineConfig((v) => !v)}
-                            type="button"
-                        >
-                            {showInlineConfig ? "Hide Config" : "Inline Config"}
-                        </button>
-                        <button
-                            className="explorer-link-btn"
-                            onClick={() => ctx.navigate(configTarget)}
-                            type="button"
-                        >
-                            Edit Config →
-                        </button>
-                    </>
+                    <button
+                        className="explorer-link-btn"
+                        onClick={() => ctx.navigate(configTarget)}
+                        type="button"
+                    >
+                        Edit Config →
+                    </button>
                 ) : null}
             </div>
-            {metaQuery.error && !record ? (
+            {metaQuery.error && !record && !customTab ? (
                 <div className="explorer-banner warn" role="status">
                     Extension lifecycle metadata unavailable: {metaQuery.error}
                 </div>
@@ -2964,328 +3031,373 @@ export function ExtensionDetailView({ ctx }: { ctx: ExplorerNodeContext }) {
                 </div>
             ) : null}
 
-            {showInlineConfig && configTarget ? (
-                <section className="explorer-section">
-                    <div className="explorer-section-head">
-                        <h3>Extension Configuration ({configTarget})</h3>
-                    </div>
-                    <ConfigEditorView ctx={ctx} targetPath={configTarget} />
-                </section>
-            ) : null}
-
-            {contributions.length > 0 ? (
-                <section className="explorer-section">
-                    <div className="explorer-section-head">
-                        <h3>Extension Point Contributions ({contributions.length} points)</h3>
-                    </div>
-                    <table className="explorer-table">
-                        <thead>
-                            <tr>
-                                <th>Extension Point</th>
-                                <th>Contributions</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {contributions.map(([point, items]) => (
-                                <tr key={point}>
-                                    <td className="explorer-mono">{point}</td>
-                                    <td>
-                                        <div className="explorer-cap-pills">
-                                            {(items as JsonValue[]).map((item, idx) => {
-                                                const rec = Input.isRecord(item) ? item : undefined;
-                                                const id = str(rec?.id ?? item, String(idx));
-                                                const scope =
-                                                    typeof rec?.scopeLevel === "string"
-                                                        ? rec.scopeLevel
-                                                        : undefined;
-                                                const desc =
-                                                    typeof rec?.summary === "string"
-                                                        ? rec.summary
-                                                        : undefined;
-                                                return (
-                                                    <span
-                                                        className="explorer-tag neutral explorer-mono"
-                                                        key={`${point}:${id}:${idx}`}
-                                                        title={desc}
-                                                    >
-                                                        {id}
-                                                        {scope ? ` (${scope})` : ""}
-                                                    </span>
-                                                );
-                                            })}
-                                        </div>
-                                    </td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                </section>
-            ) : null}
-
-            {secretSlots.length > 0 ? (
-                <section className="explorer-section">
-                    <div className="explorer-section-head">
-                        <h3>Secret Slots ({secretSlots.length})</h3>
-                        <button
-                            className="explorer-link-btn"
-                            onClick={() => ctx.navigate("/control/secret")}
-                            type="button"
-                        >
-                            Open Secret Vault →
-                        </button>
-                    </div>
-                    {slotEditor ? (
-                        <div className="explorer-card-panel explorer-inline-form">
-                            <span className="explorer-mono">{slotEditor.key}</span>
-                            <input
-                                aria-label={`Secret value for ${slotEditor.key}`}
-                                className="explorer-compact-input"
-                                onChange={(e) => setSlotValue(e.target.value)}
-                                placeholder="Enter secret value"
-                                type="password"
-                                value={slotValue}
-                            />
-                            <button
-                                className="explorer-exec-btn sm"
-                                disabled={
-                                    !slotValue || action.busyKey !== undefined || ctx.disabled
-                                }
-                                onClick={() =>
-                                    void action.run(
-                                        `slot:${slotEditor.key}`,
-                                        async () => {
-                                            await ctx.invoke("/control/secret", "persistentSet", {
-                                                bytesBase64: encodeUtf8Base64(slotValue),
-                                                key: slotEditor.key,
-                                                scope: slotEditor.scope,
-                                                ...(slotEditor.visibility !== undefined
-                                                    ? { visibility: slotEditor.visibility }
-                                                    : {}),
-                                            });
-                                            setSlotEditor(undefined);
-                                            setSlotValue("");
-                                            await metaQuery.reload();
-                                        },
-                                        `Saved secret slot ${slotEditor.key}.`,
-                                    )
-                                }
-                                type="button"
-                            >
-                                Save Slot
-                            </button>
-                            <button
-                                className="explorer-tonal-btn sm"
-                                onClick={() => {
-                                    setSlotEditor(undefined);
-                                    setSlotValue("");
-                                }}
-                                type="button"
-                            >
-                                Cancel
-                            </button>
-                        </div>
-                    ) : null}
-                    <table className="explorer-table">
-                        <thead>
-                            <tr>
-                                <th>Key</th>
-                                <th>Summary</th>
-                                <th>Status</th>
-                                <th>Action</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {secretSlots.map((slot) => {
-                                const key = str(slot.key, "");
-                                const configured = slot.configured === true;
-                                const rawVis =
-                                    typeof slot.visibility === "string"
-                                        ? slot.visibility
-                                        : undefined;
-                                const visibility =
-                                    rawVis === "model-hidden" ||
-                                    rawVis === "model-blind" ||
-                                    rawVis === "user-only"
-                                        ? rawVis
-                                        : undefined;
-                                return (
-                                    <tr key={key}>
-                                        <td className="explorer-mono">{key}</td>
-                                        <td className="explorer-muted">
-                                            {str(slot.summary)}
-                                            {slot.optional === true ? " (optional)" : ""}
-                                        </td>
-                                        <td>
-                                            <StatusTag
-                                                label={configured ? "configured" : "missing"}
-                                                status={
-                                                    configured
-                                                        ? "active"
-                                                        : slot.optional === true
-                                                          ? "neutral"
-                                                          : "warn"
-                                                }
-                                            />
-                                        </td>
-                                        <td>
-                                            <button
-                                                className="explorer-tonal-btn sm"
-                                                disabled={ctx.disabled}
-                                                onClick={() => {
-                                                    setSlotEditor({
-                                                        key,
-                                                        scope: `extension:${extId}`,
-                                                        visibility,
-                                                    });
-                                                    setSlotValue("");
-                                                }}
-                                                type="button"
-                                            >
-                                                {configured ? "Update" : "Configure"}
-                                            </button>
-                                        </td>
-                                    </tr>
-                                );
-                            })}
-                        </tbody>
-                    </table>
-                </section>
-            ) : null}
-
-            {assets?.declared === true || assetBundles.length > 0 ? (
-                <section className="explorer-section">
-                    <div className="explorer-section-head">
-                        <h3>
-                            Assets ({assetBundles.length} bundle
-                            {assetBundles.length === 1 ? "" : "s"})
-                        </h3>
-                    </div>
-                    {assetBundles.length === 0 ? (
-                        <p className="explorer-empty-hint">
-                            Assets declared; no materialized bundles cached yet.
-                        </p>
-                    ) : (
-                        <div className="explorer-cap-pills">
-                            {assetBundles.map((b, idx) => (
-                                <span
-                                    className="explorer-tag neutral explorer-mono"
-                                    key={str(b.generation, String(idx))}
-                                >
-                                    gen {str(b.generation)}
-                                </span>
-                            ))}
-                        </div>
-                    )}
-                </section>
-            ) : null}
-
-            <section className="explorer-section">
-                <div className="explorer-section-head">
-                    <h3>Mounted Capabilities ({mountedCaps.length})</h3>
+            {customTab ? (
+                <div aria-label="Extension sub-views" className="explorer-chips" role="tablist">
+                    <button
+                        aria-selected={subTab === "custom"}
+                        className={`explorer-toggle-chip${subTab === "custom" ? " active" : ""}`}
+                        onClick={() => setSubTab("custom")}
+                        role="tab"
+                        type="button"
+                    >
+                        {customTab.label}
+                    </button>
+                    <button
+                        aria-selected={subTab === "runtime"}
+                        className={`explorer-toggle-chip${subTab === "runtime" ? " active" : ""}`}
+                        onClick={() => setSubTab("runtime")}
+                        role="tab"
+                        type="button"
+                    >
+                        Extension & Runtime
+                    </button>
                 </div>
-                {mountedCaps.length === 0 ? (
-                    <p className="explorer-empty-hint">
-                        No runtime capability objects are currently mounted for {extId}.
-                    </p>
-                ) : (
-                    <div className="explorer-cap-pills">
-                        {mountedCaps.map((cap) => (
-                            <button
-                                className="explorer-cap-pill"
-                                key={cap.path}
-                                onClick={() => ctx.navigate(cap.path)}
-                                title={`Open ${cap.path}`}
-                                type="button"
-                            >
-                                <span className={`explorer-dot ${cap.status}`} />
-                                <span className="explorer-tag neutral">{cap.scope}</span>
-                                <span>{cap.label}</span>
-                                <span className="explorer-muted">→</span>
-                            </button>
-                        ))}
-                    </div>
-                )}
-            </section>
-
-            {webPages.length > 0 || webApps.length > 0 ? (
-                <section className="explorer-section">
-                    <div className="explorer-section-head">
-                        <h3>Extension Pages</h3>
-                    </div>
-                    <div className="explorer-cap-pills">
-                        {webPages.map((p) => (
-                            <a
-                                className="explorer-cap-pill"
-                                href={webRouteHref({ id: p.id, page: "extension" })}
-                                key={p.id}
-                            >
-                                <span className="explorer-tag accent">Page</span>
-                                <span>{p.title}</span>
-                                <span className="explorer-muted">→</span>
-                            </a>
-                        ))}
-                        {webApps.map((a) => (
-                            <a
-                                className="explorer-cap-pill"
-                                href={extensionApplicationHref(a.id)}
-                                key={a.id}
-                            >
-                                <span className="explorer-tag neutral">App</span>
-                                <span>{a.title}</span>
-                                <span className="explorer-muted">→</span>
-                            </a>
-                        ))}
-                    </div>
-                </section>
             ) : null}
 
-            {extraEntries.length > 0 ? (
-                <details className="explorer-collapsible-section">
-                    <summary className="explorer-collapsible-summary">
-                        <span>Runtime Metadata ({extraEntries.length} fields)</span>
-                        <span className="explorer-muted">
-                            Generation hashes and runtime state details
-                        </span>
-                    </summary>
-                    <div className="explorer-collapsible-body">
-                        <table className="explorer-table">
-                            <thead>
-                                <tr>
-                                    <th>Field</th>
-                                    <th>Value</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {extraEntries.map(([k, v]) => {
-                                    const isLongStr = typeof v === "string" && v.length > 30;
-                                    const isEmptyArr = Array.isArray(v) && v.length === 0;
-                                    return (
-                                        <tr key={k}>
-                                            <td className="explorer-muted">
-                                                {EXT_FIELD_LABELS[k] ?? k}
-                                            </td>
+            {customTab && subTab === "custom" ? (
+                customTab.render()
+            ) : (
+                <>
+                    {contributions.length > 0 ? (
+                        <section className="explorer-section">
+                            <div className="explorer-section-head">
+                                <h3>
+                                    Extension Point Contributions ({contributions.length} points)
+                                </h3>
+                            </div>
+                            <table className="explorer-table">
+                                <thead>
+                                    <tr>
+                                        <th>Extension Point</th>
+                                        <th>Contributions</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {contributions.map(([point, items]) => (
+                                        <tr key={point}>
+                                            <td className="explorer-mono">{point}</td>
                                             <td>
-                                                {isLongStr ? (
-                                                    <div className="explorer-inline-form">
-                                                        <code className="explorer-mono" title={v}>
-                                                            {compactHash(v)}
-                                                        </code>
-                                                        <CopyButton value={v} />
-                                                    </div>
-                                                ) : isEmptyArr ? (
-                                                    <span className="explorer-muted">None</span>
-                                                ) : (
-                                                    <StructuredJson value={v} />
-                                                )}
+                                                <div className="explorer-cap-pills">
+                                                    {(items as JsonValue[]).map((item, idx) => {
+                                                        const rec = Input.isRecord(item)
+                                                            ? item
+                                                            : undefined;
+                                                        const id = str(
+                                                            rec?.id ?? item,
+                                                            String(idx),
+                                                        );
+                                                        const scope =
+                                                            typeof rec?.scopeLevel === "string"
+                                                                ? rec.scopeLevel
+                                                                : undefined;
+                                                        const desc =
+                                                            typeof rec?.summary === "string"
+                                                                ? rec.summary
+                                                                : undefined;
+                                                        return (
+                                                            <span
+                                                                className="explorer-tag neutral explorer-mono"
+                                                                key={`${point}:${id}:${idx}`}
+                                                                title={desc}
+                                                            >
+                                                                {id}
+                                                                {scope ? ` (${scope})` : ""}
+                                                            </span>
+                                                        );
+                                                    })}
+                                                </div>
                                             </td>
                                         </tr>
-                                    );
-                                })}
-                            </tbody>
-                        </table>
-                    </div>
-                </details>
-            ) : null}
+                                    ))}
+                                </tbody>
+                            </table>
+                        </section>
+                    ) : null}
+
+                    {secretSlots.length > 0 ? (
+                        <section className="explorer-section">
+                            <div className="explorer-section-head">
+                                <h3>Secret Slots ({secretSlots.length})</h3>
+                                <button
+                                    className="explorer-link-btn"
+                                    onClick={() => ctx.navigate("/control/secret")}
+                                    type="button"
+                                >
+                                    Open Secret Vault →
+                                </button>
+                            </div>
+                            {slotEditor ? (
+                                <div className="explorer-card-panel explorer-inline-form">
+                                    <span className="explorer-mono">{slotEditor.key}</span>
+                                    <input
+                                        aria-label={`Secret value for ${slotEditor.key}`}
+                                        className="explorer-compact-input"
+                                        onChange={(e) => setSlotValue(e.target.value)}
+                                        placeholder="Enter secret value"
+                                        type="password"
+                                        value={slotValue}
+                                    />
+                                    <button
+                                        className="explorer-exec-btn sm"
+                                        disabled={
+                                            !slotValue ||
+                                            action.busyKey !== undefined ||
+                                            ctx.disabled
+                                        }
+                                        onClick={() =>
+                                            void action.run(
+                                                `slot:${slotEditor.key}`,
+                                                async () => {
+                                                    await ctx.invoke(
+                                                        "/control/secret",
+                                                        "persistentSet",
+                                                        {
+                                                            bytesBase64:
+                                                                encodeUtf8Base64(slotValue),
+                                                            key: slotEditor.key,
+                                                            scope: slotEditor.scope,
+                                                            ...(slotEditor.visibility !== undefined
+                                                                ? {
+                                                                      visibility:
+                                                                          slotEditor.visibility,
+                                                                  }
+                                                                : {}),
+                                                        },
+                                                    );
+                                                    setSlotEditor(undefined);
+                                                    setSlotValue("");
+                                                    await metaQuery.reload();
+                                                },
+                                                `Saved secret slot ${slotEditor.key}.`,
+                                            )
+                                        }
+                                        type="button"
+                                    >
+                                        Save Slot
+                                    </button>
+                                    <button
+                                        className="explorer-tonal-btn sm"
+                                        onClick={() => {
+                                            setSlotEditor(undefined);
+                                            setSlotValue("");
+                                        }}
+                                        type="button"
+                                    >
+                                        Cancel
+                                    </button>
+                                </div>
+                            ) : null}
+                            <table className="explorer-table">
+                                <thead>
+                                    <tr>
+                                        <th>Key</th>
+                                        <th>Summary</th>
+                                        <th>Status</th>
+                                        <th>Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {secretSlots.map((slot) => {
+                                        const key = str(slot.key, "");
+                                        const configured = slot.configured === true;
+                                        const rawVis =
+                                            typeof slot.visibility === "string"
+                                                ? slot.visibility
+                                                : undefined;
+                                        const visibility =
+                                            rawVis === "model-hidden" ||
+                                            rawVis === "model-blind" ||
+                                            rawVis === "user-only"
+                                                ? rawVis
+                                                : undefined;
+                                        return (
+                                            <tr key={key}>
+                                                <td className="explorer-mono">{key}</td>
+                                                <td className="explorer-muted">
+                                                    {str(slot.summary)}
+                                                    {slot.optional === true ? " (optional)" : ""}
+                                                </td>
+                                                <td>
+                                                    <StatusTag
+                                                        label={
+                                                            configured ? "configured" : "missing"
+                                                        }
+                                                        status={
+                                                            configured
+                                                                ? "active"
+                                                                : slot.optional === true
+                                                                  ? "neutral"
+                                                                  : "warn"
+                                                        }
+                                                    />
+                                                </td>
+                                                <td>
+                                                    <button
+                                                        className="explorer-tonal-btn sm"
+                                                        disabled={ctx.disabled}
+                                                        onClick={() => {
+                                                            setSlotEditor({
+                                                                key,
+                                                                scope: `extension:${extId}`,
+                                                                visibility,
+                                                            });
+                                                            setSlotValue("");
+                                                        }}
+                                                        type="button"
+                                                    >
+                                                        {configured ? "Update" : "Configure"}
+                                                    </button>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        </section>
+                    ) : null}
+
+                    {assets?.declared === true || assetBundles.length > 0 ? (
+                        <section className="explorer-section">
+                            <div className="explorer-section-head">
+                                <h3>
+                                    Assets ({assetBundles.length} bundle
+                                    {assetBundles.length === 1 ? "" : "s"})
+                                </h3>
+                            </div>
+                            {assetBundles.length === 0 ? (
+                                <p className="explorer-empty-hint">
+                                    Assets declared; no materialized bundles cached yet.
+                                </p>
+                            ) : (
+                                <div className="explorer-cap-pills">
+                                    {assetBundles.map((b, idx) => (
+                                        <span
+                                            className="explorer-tag neutral explorer-mono"
+                                            key={str(b.generation, String(idx))}
+                                        >
+                                            gen {str(b.generation)}
+                                        </span>
+                                    ))}
+                                </div>
+                            )}
+                        </section>
+                    ) : null}
+
+                    <section className="explorer-section">
+                        <div className="explorer-section-head">
+                            <h3>Mounted Capabilities ({mountedCaps.length})</h3>
+                        </div>
+                        {mountedCaps.length === 0 ? (
+                            <p className="explorer-empty-hint">
+                                No runtime capability objects are currently mounted for {extId}.
+                            </p>
+                        ) : (
+                            <div className="explorer-cap-pills">
+                                {mountedCaps.map((cap) => (
+                                    <button
+                                        className="explorer-cap-pill"
+                                        key={cap.path}
+                                        onClick={() => ctx.navigate(cap.path)}
+                                        title={`Open ${cap.path}`}
+                                        type="button"
+                                    >
+                                        <span className={`explorer-dot ${cap.status}`} />
+                                        <span className="explorer-tag neutral">{cap.scope}</span>
+                                        <span>{cap.label}</span>
+                                        <span className="explorer-muted">→</span>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </section>
+
+                    {webPages.length > 0 || webApps.length > 0 ? (
+                        <section className="explorer-section">
+                            <div className="explorer-section-head">
+                                <h3>Extension Pages</h3>
+                            </div>
+                            <div className="explorer-cap-pills">
+                                {webPages.map((p) => (
+                                    <a
+                                        className="explorer-cap-pill"
+                                        href={webRouteHref({ id: p.id, page: "extension" })}
+                                        key={p.id}
+                                    >
+                                        <span className="explorer-tag accent">Page</span>
+                                        <span>{p.title}</span>
+                                        <span className="explorer-muted">→</span>
+                                    </a>
+                                ))}
+                                {webApps.map((a) => (
+                                    <a
+                                        className="explorer-cap-pill"
+                                        href={extensionApplicationHref(a.id)}
+                                        key={a.id}
+                                    >
+                                        <span className="explorer-tag neutral">App</span>
+                                        <span>{a.title}</span>
+                                        <span className="explorer-muted">→</span>
+                                    </a>
+                                ))}
+                            </div>
+                        </section>
+                    ) : null}
+
+                    {extraEntries.length > 0 ? (
+                        <details className="explorer-collapsible-section">
+                            <summary className="explorer-collapsible-summary">
+                                <span>Runtime Metadata ({extraEntries.length} fields)</span>
+                                <span className="explorer-muted">
+                                    Generation hashes and runtime state details
+                                </span>
+                            </summary>
+                            <div className="explorer-collapsible-body">
+                                <table className="explorer-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Field</th>
+                                            <th>Value</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {extraEntries.map(([k, v]) => {
+                                            const isLongStr =
+                                                typeof v === "string" && v.length > 30;
+                                            const isEmptyArr = Array.isArray(v) && v.length === 0;
+                                            return (
+                                                <tr key={k}>
+                                                    <td className="explorer-muted">
+                                                        {EXT_FIELD_LABELS[k] ?? k}
+                                                    </td>
+                                                    <td>
+                                                        {isLongStr ? (
+                                                            <div className="explorer-inline-form">
+                                                                <code
+                                                                    className="explorer-mono"
+                                                                    title={v}
+                                                                >
+                                                                    {compactHash(v)}
+                                                                </code>
+                                                                <CopyButton value={v} />
+                                                            </div>
+                                                        ) : isEmptyArr ? (
+                                                            <span className="explorer-muted">
+                                                                None
+                                                            </span>
+                                                        ) : (
+                                                            <StructuredJson value={v} />
+                                                        )}
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </details>
+                    ) : null}
+                </>
+            )}
         </div>
     );
 }
