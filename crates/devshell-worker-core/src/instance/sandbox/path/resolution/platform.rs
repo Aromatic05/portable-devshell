@@ -1,9 +1,12 @@
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::fs::File;
 #[cfg(not(unix))]
 use std::io;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 #[cfg(unix)]
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

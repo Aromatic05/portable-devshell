@@ -36,16 +36,37 @@ const JSON_ACCEPT = {
     "content-type": "application/json",
 };
 
+const lifoCleanups = new WeakMap<TestContext, Array<() => Promise<unknown> | unknown>>();
+function onCleanup(t: TestContext, fn: () => Promise<unknown> | unknown): void {
+    let stack = lifoCleanups.get(t);
+    if (!stack) {
+        stack = [];
+        lifoCleanups.set(t, stack);
+        t.after(async () => {
+            let firstError: unknown;
+            while (stack!.length > 0) {
+                try {
+                    await stack!.pop()!();
+                } catch (error) {
+                    firstError ??= error;
+                }
+            }
+            if (firstError !== undefined) throw firstError;
+        });
+    }
+    stack.push(fn);
+}
+
 async function tempDir(t: TestContext, prefix: string): Promise<string> {
     const dir = await createTestTempDirectory(prefix);
-    t.after(() => rm(dir, { force: true, recursive: true }));
+    onCleanup(t, () => rm(dir, { force: true, recursive: true }));
     return dir;
 }
 
 async function startHost(t: TestContext, overrides?: Parameters<typeof createHost>[0]) {
     const host = createHost(overrides);
     await host.start();
-    t.after(() => host.stop());
+    onCleanup(t, () => host.stop());
     const port = requireTcpPort(host.server.address);
     return { host, port, base: `http://127.0.0.1:${port}` };
 }

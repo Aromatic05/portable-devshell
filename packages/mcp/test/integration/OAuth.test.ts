@@ -49,10 +49,8 @@ const preRegisteredRedirectUri = "http://127.0.0.1:33418/callback";
 const isUnauthorized = (error: unknown) =>
     error instanceof UnauthorizedError || /401|unauthorized/iu.test(String(error));
 
-async function tempDir(t: TestContext, prefix: string): Promise<string> {
-    const dir = await createTestTempDirectory(prefix);
-    t.after(() => rm(dir, { force: true, recursive: true }));
-    return dir;
+async function removeDirs(...dirs: string[]): Promise<void> {
+    await Promise.all(dirs.map((dir) => rm(dir, { force: true, recursive: true })));
 }
 
 async function seedPreRegisteredClient(storageDir: string, scope: string): Promise<void> {
@@ -98,10 +96,10 @@ async function startOAuthFrozenHost(
 ) {
     const proxy = await startLoopbackHttpProxy();
     const origin = proxy.origin;
-    const storageDir = await tempDir(t, `${opts.prefix}-client`);
-    const workspacePath = await tempDir(t, `${opts.prefix}-workspace`);
-    const homeDirectory = await tempDir(t, `${opts.prefix}-home`);
-    const runtimeDirectory = await tempDir(t, `${opts.prefix}-runtime`);
+    const storageDir = await createTestTempDirectory(`${opts.prefix}-client`);
+    const workspacePath = await createTestTempDirectory(`${opts.prefix}-workspace`);
+    const homeDirectory = await createTestTempDirectory(`${opts.prefix}-home`);
+    const runtimeDirectory = await createTestTempDirectory(`${opts.prefix}-runtime`);
     if (opts.marker)
         await writeFile(join(workspacePath, opts.marker.name), opts.marker.value, "utf8");
     const instance = createFrozenWorker(opts.name, homeDirectory, runtimeDirectory);
@@ -136,6 +134,7 @@ async function startOAuthFrozenHost(
             await instance.close();
         } finally {
             await proxy.close();
+            await removeDirs(storageDir, workspacePath, homeDirectory, runtimeDirectory);
         }
     });
     await seedPreRegisteredClient(storageDir, "mcp offline_access");
@@ -196,7 +195,7 @@ test(
     "a real MCP SDK client receives a queued Comment in the next ordinary tool result",
     realWorkerTestOptions(workerBinaryPath),
     async (t) => {
-        const contextRoot = await tempDir(t, "real-comment-state");
+        const contextRoot = await createTestTempDirectory("real-comment-state");
         const commentKey = {};
         const comment = new CommentExtension({
             instances: {
@@ -220,7 +219,13 @@ test(
                     : join(contextRoot, "message.sqlite3"),
             ),
         });
-        t.after(() => comment.close());
+        t.after(async () => {
+            try {
+                comment.close();
+            } finally {
+                await removeDirs(contextRoot);
+            }
+        });
         let reviewHooks: ToolCallReviewHook[] = [];
         let rewriteHooks: ToolCallRewriteHook[] = [];
         const commentGate = createCommentToolCallGate(comment.comment);
@@ -909,9 +914,9 @@ async function startFrozenWorkerHost(
         runtime: ReturnType<typeof createToolCallRuntime>,
     ) => void,
 ) {
-    const homeDirectory = await tempDir(t, `mcp-real-${name}-home`);
-    const runtimeDirectory = await tempDir(t, `mcp-real-${name}-runtime`);
-    const workspacePath = await tempDir(t, `mcp-real-${name}-workspace`);
+    const homeDirectory = await createTestTempDirectory(`mcp-real-${name}-home`);
+    const runtimeDirectory = await createTestTempDirectory(`mcp-real-${name}-runtime`);
+    const workspacePath = await createTestTempDirectory(`mcp-real-${name}-workspace`);
     const markerName = `real-${name}-marker.txt`;
     const markerValue = `real-${name}-frozen-worker`;
     await writeFile(join(workspacePath, markerName), markerValue, "utf8");
@@ -930,8 +935,12 @@ async function startFrozenWorkerHost(
               }),
     });
     t.after(async () => {
-        await host.stop();
-        await instance.close();
+        try {
+            await host.stop();
+            await instance.close();
+        } finally {
+            await removeDirs(homeDirectory, runtimeDirectory, workspacePath);
+        }
     });
     await instance.start();
     await host.start();

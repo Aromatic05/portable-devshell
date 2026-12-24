@@ -17,13 +17,19 @@ async function setupDeletion(
         });
     }
     let directory = opts.directory;
+    let created: string | undefined;
     if (!directory) {
         directory = await createTestTempDirectory("round5-deletion");
-        const created = directory;
-        t.after(() => rm(created, { force: true, recursive: true }));
+        created = directory;
     }
     const f = await deletionFixture(directory, overrides, opts.existing);
-    t.after(() => f.close());
+    t.after(async () => {
+        try {
+            await f.close();
+        } finally {
+            if (created) await rm(created, { force: true, recursive: true });
+        }
+    });
     return { directory, f, warnings };
 }
 

@@ -53,6 +53,7 @@ async function setupDb(
 ) {
     const root = await createTestTempDirectory(prefix);
     const file = join(root, opts.subpath ?? "audit.sqlite3");
+    const dbs: AuditDatabase[] = [];
     const open = (
         override: { maxBytes?: number; now?: () => number; retentionDays?: number } = {},
     ) => {
@@ -61,10 +62,16 @@ async function setupDb(
             now: override.now ?? opts.now ?? (() => DEFAULT_NOW),
             retentionDays: override.retentionDays ?? opts.retentionDays ?? 30,
         });
-        t.after(() => db.close());
+        dbs.push(db);
         return db;
     };
-    t.after(() => rm(root, { recursive: true, force: true }));
+    t.after(async () => {
+        try {
+            for (const d of dbs) d.close();
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
     const db = open();
     return {
         root,
