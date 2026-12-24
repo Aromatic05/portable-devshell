@@ -21,6 +21,7 @@ import {
     type CanonicalCapabilityObjectDescriptor,
 } from "@portable-devshell/extension/capability";
 import {
+    applyDelegatedCreateDefaults,
     resolveEntryInstanceControlPermissions,
     validateDelegatedInstanceCreate,
 } from "../../instance/Public.js";
@@ -48,30 +49,18 @@ type CtxLike = Pick<CodeExecutionPrincipal, "audience" | "ctxId" | "instance" | 
     readonly requestId?: string;
 };
 
-interface NsMethod {
+interface ControlMethodEntry {
     readonly audiences: readonly CodeAudience[];
     readonly describe?: (p: CodeExecutionPrincipal) => Partial<CodeMethodDescriptor> | undefined;
-    readonly example?: string;
     readonly handler: (
         input: Record<string, JsonValue>,
         ctx: CodeMethodInvocationContext,
     ) => Promise<JsonValue | undefined> | JsonValue | undefined;
     readonly inputSchema: JsonValue;
     readonly name: string;
-    readonly outputSchema?: JsonValue;
     readonly ownerOnly?: boolean;
     readonly summary: string;
     readonly visible?: (p: CodeExecutionPrincipal) => boolean;
-}
-
-interface NsDef {
-    readonly callable?: boolean;
-    readonly describeCallable?: (
-        p: CodeExecutionPrincipal,
-    ) => Pick<CodeObjectDescriptor, "callableExample" | "callableSignature">;
-    readonly id: string;
-    readonly methods: readonly NsMethod[];
-    readonly summary: string;
 }
 
 const STR: JsonValue = { type: "string" };
@@ -88,37 +77,7 @@ const objSchema = (
 const EMPTY_SCHEMA = objSchema({});
 const ID_SCHEMA = objSchema({ id: STR }, ["id"]);
 const NAME_SCHEMA = objSchema({ name: STR }, ["name"]);
-const MANUAL_HANDLE_SCHEMA = objSchema(
-    {
-        handle: {
-            description: 'Opaque instance handle (ih-...) from instance.list() or "current".',
-            type: "string",
-        },
-    },
-    ["handle"],
-);
-const listSchema = (extra: Record<string, JsonValue>, required: readonly string[]): JsonValue => ({
-    items: {
-        properties: {
-            description: STR,
-            enabled: BOOL,
-            provider: STR,
-            tags: { items: STR, type: "array" },
-            ...extra,
-        },
-        required: ["enabled", "provider", ...required],
-        type: "object",
-    },
-    type: "array",
-});
-const NATIVE_LIST_SCHEMA = listSchema({ active: BOOL, mcpEnabled: BOOL, name: STR }, [
-    "active",
-    "mcpEnabled",
-    "name",
-]);
-const MODEL_AUTO_LIST_SCHEMA = listSchema({ current: BOOL, name: STR }, ["current", "name"]);
-const MODEL_MANUAL_LIST_SCHEMA = listSchema({ current: BOOL, handle: STR }, ["current"]);
-
+const MANUAL_HANDLE_SCHEMA = objSchema({ handle: STR }, ["handle"]);
 const isManualModel = (p: Pick<CodeExecutionPrincipal, "audience" | "autoRemote">) =>
     p.audience === "model" && p.autoRemote !== true;
 const requireStr = (input: Record<string, JsonValue>, key: string): string =>
@@ -135,10 +94,6 @@ const remoteErr = (code: string, message: string, details: Record<string, JsonVa
         message,
         retryable: false,
     });
-const metaFields = (item: { description?: string; tags?: readonly string[] }) => ({
-    ...(item.description === undefined ? {} : { description: item.description }),
-    ...(item.tags?.length ? { tags: [...item.tags] } : {}),
-});
 
 const buildObjectCorePrincipal = (
     objectCore: ObjectCoreRuntime,
@@ -156,9 +111,8 @@ const buildObjectCorePrincipal = (
     });
 
 function redactModelInstanceIdentity(value: JsonValue, rawName: string, label: string): JsonValue {
-    if (Array.isArray(value)) {
+    if (Array.isArray(value))
         return value.map((e) => redactModelInstanceIdentity(e, rawName, label));
-    }
     if (typeof value !== "object" || value === null) return value;
     const next: Record<string, JsonValue> = {};
     for (const [k, v] of Object.entries(value)) {
@@ -170,6 +124,7 @@ function redactModelInstanceIdentity(value: JsonValue, rawName: string, label: s
     return next;
 }
 
+/** Thin Code Mode projection over Control's ObjectCore namespaces (`instance`, `config`, `extension`, `context`), preserving manual-mode `ih-` handle redaction. */
 export function createControlCodeObjectProvider(options: {
     readonly config?: () => ControlConfig;
     readonly contexts?: ContextApi;
@@ -192,7 +147,6 @@ export function createControlCodeObjectProvider(options: {
 
     const checkDelegatedAdmin = (p: CtxLike, op: ControlInstanceAdminOperation) => {
         const entryName = p.entryInstance ?? p.instance;
-        const remoteAcl = targets.entryRemoteAcl(entryName);
         const cfg = entryName
             ? options.config?.().instances.find((i) => i.name === entryName)
             : undefined;
@@ -212,12 +166,17 @@ export function createControlCodeObjectProvider(options: {
                 ? (options.instances.get(entryName)?.config.disabledExtensions ?? [])
                 : []),
         ];
+        const oauthScopes =
+            cfg?.mcp.auth.mode === "oauth2" ? cfg.mcp.auth.oauth2.requiredScopes : undefined;
         const policy = {
             controlInstances,
             ...(disabledExtensions.length > 0 ? { disabledExtensions } : {}),
             entryName,
             ...(cfg?.mcp.auth.mode === undefined ? {} : { mcpAuthMode: cfg.mcp.auth.mode }),
-            remoteAcl,
+            ...(oauthScopes !== undefined && oauthScopes.length > 0
+                ? { mcpOAuthRequiredScopes: oauthScopes }
+                : {}),
+            remoteAcl: targets.entryRemoteAcl(entryName),
             ...(cfg?.security.mode === undefined ? {} : { securityMode: cfg.security.mode }),
         };
         if (entryName === undefined) return { allowed: false, policy };
@@ -231,27 +190,28 @@ export function createControlCodeObjectProvider(options: {
         };
     };
 
-    const invokeInstanceAdmin = async (
+    const invokeControl = async (
         ctx: CodeMethodInvocationContext,
-        method: ControlInstanceAdminOperation,
+        path: string,
+        method: string,
         input: JsonValue,
     ): Promise<JsonValue | undefined> => {
         if (!options.objectCore) {
             throw remoteErr(
                 controlErrorCodes.ownerAccessDenied,
-                `devshell.instance.${method} is unavailable without the Control object runtime.`,
-                { operation: `instance.${method}` },
+                `${path}.${method} is unavailable without the Control object runtime.`,
+                { operation: `${path}.${method}` },
             );
         }
         const principal = buildObjectCorePrincipal(options.objectCore, ctx);
         if (!principal) {
             throw remoteErr(
                 controlErrorCodes.ownerAccessDenied,
-                `devshell.instance.${method} requires a mounted Context.`,
-                { operation: `instance.${method}` },
+                `${path}.${method} requires a mounted Context.`,
+                { operation: `${path}.${method}` },
             );
         }
-        return await options.objectCore.dispatcher.invoke(principal, "/instances", method, input, {
+        return await options.objectCore.dispatcher.invoke(principal, path, method, input, {
             signal: ctx.signal,
         });
     };
@@ -276,29 +236,34 @@ export function createControlCodeObjectProvider(options: {
         return policy;
     };
 
-    const observedMethod = (
+    const native = (
+        name: string,
+        summary: string,
+        handler: ControlMethodEntry["handler"],
+        inputSchema: JsonValue = ID_SCHEMA,
+        ownerOnly = false,
+    ): ControlMethodEntry => ({
+        audiences: ["native"],
+        handler,
+        inputSchema,
+        name,
+        ...(ownerOnly ? { ownerOnly: true } : {}),
+        summary,
+    });
+
+    const observed = (
         name: "logs" | "status",
         summary: string,
-        manualSummary: string,
-        nativeEx: string,
-        manualEx: string,
         read: (
             proc: ReturnType<typeof createProcessTransport>,
             input: Record<string, JsonValue>,
             signal: AbortSignal,
         ) => Promise<JsonValue>,
         extra?: Record<string, JsonValue>,
-    ): NsMethod => ({
+    ): ControlMethodEntry => ({
         audiences: ["native", "model"],
         describe: (p) =>
-            isManualModel(p)
-                ? {
-                      example: manualEx,
-                      inputSchema: objSchema({ handle: STR, ...extra }),
-                      summary: manualSummary,
-                  }
-                : undefined,
-        example: nativeEx,
+            isManualModel(p) ? { inputSchema: objSchema({ handle: STR, ...extra }) } : undefined,
         handler: async (input, ctx) => {
             const resolved = await targets.resolveObservedInstance(input, ctx);
             const value = await read(
@@ -315,31 +280,10 @@ export function createControlCodeObjectProvider(options: {
         summary,
     });
 
-    const lifecycleMethod = (
-        name: "start" | "stop",
-        summary: string,
-        run: (
-            proc: ReturnType<typeof createProcessTransport>,
-            signal: AbortSignal,
-        ) => Promise<JsonValue>,
-    ): NsMethod => ({
-        audiences: ["native"],
-        example: `await devshell.instance.${name}({ name: "demo-local" })`,
-        handler: async (input, ctx) =>
-            await run(
-                createProcessTransport(options.endpoint, requireStr(input, "name")),
-                ctx.signal,
-            ),
-        inputSchema: NAME_SCHEMA,
-        name,
-        ownerOnly: true,
-        summary,
-    });
-
-    const adminTargetMethod = (
+    const adminTarget = (
         op: Exclude<ControlInstanceAdminOperation, "create">,
         summary: string,
-    ): NsMethod => ({
+    ): ControlMethodEntry => ({
         audiences: ["native", "model"],
         describe: (p) => (isManualModel(p) ? { inputSchema: MANUAL_HANDLE_SCHEMA } : undefined),
         handler: async (input, ctx) => {
@@ -358,7 +302,7 @@ export function createControlCodeObjectProvider(options: {
                 targetName = (await targets.resolveObservedInstance({ [key]: rawTarget }, ctx))
                     .name;
             }
-            return await invokeInstanceAdmin(ctx, op, { instanceName: targetName });
+            return await invokeControl(ctx, "/instances", op, { instanceName: targetName });
         },
         inputSchema: NAME_SCHEMA,
         name: op,
@@ -366,76 +310,19 @@ export function createControlCodeObjectProvider(options: {
         visible: (p) => p.audience === "native" || checkDelegatedAdmin(p, op).allowed,
     });
 
-    const nativeMethod = (
-        name: string,
-        summary: string,
-        handler: NsMethod["handler"],
-        opts: Partial<Pick<NsMethod, "example" | "inputSchema" | "ownerOnly">> = {},
-    ): NsMethod => ({
-        audiences: ["native"],
-        handler,
-        inputSchema: opts.inputSchema ?? ID_SCHEMA,
-        name,
-        summary,
-        ...Input.compact({ example: opts.example, ownerOnly: opts.ownerOnly }),
-    });
-
-    const extAction = (
-        name: string,
-        summary: string,
-        run: (id: string, input: Record<string, JsonValue>) => Promise<JsonValue>,
-        inputSchema?: JsonValue,
-    ): NsMethod =>
-        nativeMethod(name, summary, (input) => run(requireStr(input, "id"), input), {
-            inputSchema,
-            ownerOnly: true,
-        });
-
-    const namespaces: NsDef[] = [
+    const namespaces: Array<{
+        readonly callable?: boolean;
+        readonly id: string;
+        readonly methods: readonly ControlMethodEntry[];
+        readonly summary: string;
+    }> = [
         {
             callable: true,
-            describeCallable: (p) => {
-                if (p.audience === "native") {
-                    return {
-                        callableExample:
-                            'const peer = devshell.instance({ name: "demo-remote", workspace: "/srv/app" }); await peer.bash.run({ command: "uname -a" });',
-                        callableSignature:
-                            "(target: { name?: string; workspace: string }): InstanceHandle",
-                    };
-                }
-                return p.autoRemote === true
-                    ? {
-                          callableExample:
-                              'const peer = devshell.instance("demo-remote"); await peer.bash.run({ command: "uname -a" });',
-                          callableSignature:
-                              "(target: string | { name?: string; workspace?: string }): InstanceHandle",
-                      }
-                    : {
-                          callableExample:
-                              'const peer = devshell.instance({ handle: "<ih-... from devshell.instance.list()>", workspace: "/srv/app" }); await peer.file.glob({ patterns: ["**/*"] });',
-                          callableSignature:
-                              "(target: { handle?: string; workspace?: string }): InstanceHandle",
-                      };
-            },
             id: "instance",
+            summary: "Instance lifecycle management and InstanceHandle factory.",
             methods: [
                 {
                     audiences: ["native", "model"],
-                    describe: (p) =>
-                        p.audience !== "model"
-                            ? undefined
-                            : p.autoRemote === true
-                              ? {
-                                    outputSchema: MODEL_AUTO_LIST_SCHEMA,
-                                    summary:
-                                        "List ACL-allowed DevShell instances (optionally filtered by tag; current has current: true; peer instances can be targeted via devshell.instance({ name, workspace? })).",
-                                }
-                              : {
-                                    outputSchema: MODEL_MANUAL_LIST_SCHEMA,
-                                    summary:
-                                        "List visible DevShell instances (current has current: true; peer instances expose opaque handle values for devshell.instance({ handle, workspace })).",
-                                },
-                    example: 'await devshell.instance.list() // or { tag: "prod" }',
                     handler: async (input, ctx) => {
                         const tag = typeof input.tag === "string" ? input.tag.trim() : "";
                         const configured = options.config?.().instances;
@@ -452,60 +339,59 @@ export function createControlCodeObjectProvider(options: {
                                 active: configured
                                     ? options.instances.get(i.name) !== undefined
                                     : true,
-                                ...metaFields(i),
+                                ...(i.description === undefined
+                                    ? {}
+                                    : { description: i.description }),
                                 enabled: i.enabled,
                                 mcpEnabled: i.mcp.enabled,
                                 name: i.name,
                                 provider: i.provider,
+                                ...(i.tags?.length ? { tags: [...i.tags] } : {}),
                             }));
                         if (ctx.audience !== "model") return raw as unknown as JsonValue;
                         const entry = ctx.entryInstance ?? ctx.instance;
                         const allowed = entry
                             ? raw.filter((i) => targets.isRemoteAllowed(entry, i.name))
                             : raw;
-                        const row = (
+                        const toRow = (
                             i: (typeof raw)[number],
                             current: boolean,
                             extra?: Record<string, JsonValue>,
                         ): JsonValue => ({
                             current,
-                            ...metaFields(i),
+                            ...(i.description === undefined ? {} : { description: i.description }),
                             enabled: i.enabled,
                             provider: i.provider,
+                            ...(i.tags?.length ? { tags: i.tags } : {}),
                             ...extra,
                         });
                         const reg =
                             ctx.ctxId !== undefined ? options.contexts?.registry : undefined;
                         if (!reg) {
                             return ctx.autoRemote === true
-                                ? allowed.map((i) => row(i, i.name === entry, { name: i.name }))
-                                : allowed.filter((i) => i.name === entry).map((i) => row(i, true));
+                                ? allowed.map((i) => toRow(i, i.name === entry, { name: i.name }))
+                                : allowed
+                                      .filter((i) => i.name === entry)
+                                      .map((i) => toRow(i, true));
                         }
                         const out: JsonValue[] = [];
                         for (const item of allowed) {
                             const isEntry = item.name === entry;
-                            let handle: string | undefined;
-                            if (isEntry) {
-                                const ok = await reg
-                                    .assertInstanceAvailable(ctx.ctxId!, item.name)
-                                    .then(
-                                        () => true,
-                                        () => false,
-                                    );
-                                if (!ok) continue;
-                            } else {
-                                const ref = await reg.referenceInstance(ctx.ctxId!, item.name);
-                                if (!ref) continue;
-                                handle = ref.handle;
-                            }
+                            const ref = isEntry
+                                ? await reg.assertInstanceAvailable(ctx.ctxId!, item.name).then(
+                                      () => ({ handle: undefined as string | undefined }),
+                                      () => undefined,
+                                  )
+                                : await reg.referenceInstance(ctx.ctxId!, item.name);
+                            if (!ref) continue;
                             out.push(
-                                row(
+                                toRow(
                                     item,
                                     isEntry,
                                     ctx.autoRemote === true
                                         ? { name: item.name }
-                                        : handle
-                                          ? { handle }
+                                        : ref.handle
+                                          ? { handle: ref.handle }
                                           : undefined,
                                 ),
                             );
@@ -514,52 +400,54 @@ export function createControlCodeObjectProvider(options: {
                     },
                     inputSchema: objSchema({ tag: STR }),
                     name: "list",
-                    outputSchema: NATIVE_LIST_SCHEMA,
-                    summary:
-                        "List configured and active DevShell instances (optionally filtered by tag).",
+                    summary: "List visible DevShell instances (optionally filtered by tag).",
                 },
-                observedMethod(
+                observed(
                     "status",
-                    "Read runtime status for an instance (pass name in native mode, or handle/current name in model mode).",
-                    "Read runtime status for the current instance (omit handle) or a peer instance by opaque handle.",
-                    'await devshell.instance.status({ name: "demo-local" })',
-                    'await devshell.instance.status() // or { handle: "<ih-...>" }',
-                    async (proc, _input, signal) =>
-                        (await proc.snapshot(signal)).snapshot as unknown as JsonValue,
+                    "Read runtime status for an instance.",
+                    async (p, _i, s) => (await p.snapshot(s)).snapshot as unknown as JsonValue,
                 ),
-                lifecycleMethod(
+                native(
                     "start",
                     "Start the worker daemon for an instance.",
-                    async (p, s) =>
+                    async (i, ctx) =>
                         (await (
-                            await p.start({ signal: s })
+                            await createProcessTransport(
+                                options.endpoint,
+                                requireStr(i, "name"),
+                            ).start({ signal: ctx.signal })
                         ).snapshot) as unknown as JsonValue,
+                    NAME_SCHEMA,
+                    true,
                 ),
-                lifecycleMethod(
+                native(
                     "stop",
                     "Stop the worker daemon for an instance.",
-                    async (p, s) => (await p.stop(s)) as unknown as JsonValue,
+                    async (i, ctx) =>
+                        (await createProcessTransport(options.endpoint, requireStr(i, "name")).stop(
+                            ctx.signal,
+                        )) as unknown as JsonValue,
+                    NAME_SCHEMA,
+                    true,
                 ),
-                observedMethod(
+                observed(
                     "logs",
                     "Read recent worker logs for an instance.",
-                    "Read recent worker logs for the current instance (omit handle) or a peer instance by opaque handle.",
-                    'await devshell.instance.logs({ name: "demo-local", limit: 50 })',
-                    'await devshell.instance.logs({ limit: 50 }) // or { handle: "<ih-...>", limit: 50 }',
-                    async (proc, input, signal) =>
-                        (await proc.readLogs(
-                            typeof input.limit === "number" ? { limit: input.limit } : undefined,
-                            signal,
+                    async (p, i, s) =>
+                        (await p.readLogs(
+                            typeof i.limit === "number" ? { limit: i.limit } : undefined,
+                            s,
                         )) as unknown as JsonValue,
                     { limit: { type: "integer" } },
                 ),
-                adminTargetMethod("enable", "Enable a disabled instance."),
-                adminTargetMethod("disable", "Disable an enabled instance."),
-                adminTargetMethod("delete", "Delete an instance configuration."),
+                adminTarget("enable", "Enable a disabled instance."),
+                adminTarget("disable", "Disable an enabled instance."),
+                adminTarget("delete", "Delete an instance configuration."),
                 {
                     audiences: ["native", "model"],
                     handler: async (input, ctx) => {
                         const policy = assertAdminOp(ctx, "create");
+                        let effectiveInput: JsonValue = input;
                         if (policy) {
                             const v = validateDelegatedInstanceCreate(
                                 input,
@@ -575,8 +463,9 @@ export function createControlCodeObjectProvider(options: {
                                     { entryInstance: policy.entryName, field: v.field },
                                 );
                             }
+                            effectiveInput = applyDelegatedCreateDefaults(input, policy);
                         }
-                        return await invokeInstanceAdmin(ctx, "create", input);
+                        return await invokeControl(ctx, "/instances", "create", effectiveInput);
                     },
                     inputSchema: { additionalProperties: true, type: "object" },
                     name: "create",
@@ -585,134 +474,146 @@ export function createControlCodeObjectProvider(options: {
                         p.audience === "native" || checkDelegatedAdmin(p, "create").allowed,
                 },
             ],
-            summary: "Instance lifecycle management and InstanceHandle factory.",
         },
         ...(options.config
             ? [
                   {
                       id: "config",
+                      summary: "Control configuration inspection.",
                       methods: [
-                          nativeMethod(
+                          native(
                               "get",
                               "Read the redacted Control configuration view.",
                               () => toConfigView(options.config!()) as unknown as JsonValue,
-                              { example: "await devshell.config.get()", inputSchema: EMPTY_SCHEMA },
+                              EMPTY_SCHEMA,
                           ),
                       ],
-                      summary: "Control configuration inspection.",
                   },
               ]
             : []),
         ...(options.extensionControl
-            ? [
-                  {
-                      id: "extension",
-                      methods: [
-                          nativeMethod(
-                              "list",
-                              "List installed Control extensions and their runtime state.",
-                              async () =>
-                                  (await options.extensionControl!.list()) as unknown as JsonValue,
-                              {
-                                  example: "await devshell.extension.list()",
-                                  inputSchema: EMPTY_SCHEMA,
-                              },
-                          ),
-                          nativeMethod(
-                              "inspect",
-                              "Inspect one installed extension by id.",
-                              async (input) => {
-                                  const id = requireStr(input, "id");
-                                  const found = (await options.extensionControl!.list()).find(
-                                      (e) => e.id === id,
-                                  );
-                                  if (!found) throw new Error(`Extension ${id} is not installed.`);
-                                  return found as unknown as JsonValue;
-                              },
-                              { example: 'await devshell.extension.inspect({ id: "artifact" })' },
-                          ),
-                          extAction("enable", "Enable an installed extension.", async (id) => {
-                              await options.extensionControl!.enable(id);
-                              return { enabled: true, id };
-                          }),
-                          extAction(
-                              "disable",
-                              "Disable an installed extension.",
-                              async (id, i) => {
-                                  await options.extensionControl!.disable(
-                                      id,
-                                      i.cascade === true ? { cascade: true } : undefined,
-                                  );
-                                  return { enabled: false, id };
-                              },
-                              objSchema({ cascade: BOOL, id: STR }, ["id"]),
-                          ),
-                          extAction(
-                              "reload",
-                              "Reload an active extension generation.",
-                              async (id) => {
-                                  await options.extensionControl!.reload(id);
-                                  return { id, reloaded: true };
-                              },
-                          ),
-                      ],
-                      summary: "Control extension lifecycle management.",
-                  },
-              ]
+            ? (() => {
+                  const ext = options.extensionControl;
+                  const extAction = (
+                      name: "enable" | "reload",
+                      summary: string,
+                      out: Record<string, JsonValue>,
+                  ) =>
+                      native(
+                          name,
+                          summary,
+                          async (i) => {
+                              const id = requireStr(i, "id");
+                              await ext[name](id);
+                              return { id, ...out };
+                          },
+                          ID_SCHEMA,
+                          true,
+                      );
+                  return [
+                      {
+                          id: "extension",
+                          summary: "Control extension lifecycle management.",
+                          methods: [
+                              native(
+                                  "list",
+                                  "List installed Control extensions.",
+                                  async () => (await ext.list()) as unknown as JsonValue,
+                                  EMPTY_SCHEMA,
+                              ),
+                              native(
+                                  "inspect",
+                                  "Inspect one installed extension by id.",
+                                  async (i) => {
+                                      const id = requireStr(i, "id");
+                                      const found = (await ext.list()).find((e) => e.id === id);
+                                      if (!found)
+                                          throw new Error(`Extension ${id} is not installed.`);
+                                      return found as unknown as JsonValue;
+                                  },
+                              ),
+                              extAction("enable", "Enable an installed extension.", {
+                                  enabled: true,
+                              }),
+                              native(
+                                  "disable",
+                                  "Disable an installed extension.",
+                                  async (i) => {
+                                      const id = requireStr(i, "id");
+                                      await ext.disable(
+                                          id,
+                                          i.cascade === true ? { cascade: true } : undefined,
+                                      );
+                                      return { enabled: false, id };
+                                  },
+                                  objSchema({ cascade: BOOL, id: STR }, ["id"]),
+                                  true,
+                              ),
+                              extAction("reload", "Reload an active extension generation.", {
+                                  reloaded: true,
+                              }),
+                          ],
+                      },
+                  ];
+              })()
             : []),
         ...(options.contexts
             ? [
                   {
                       id: "context",
+                      summary: "Control Context observation.",
                       methods: [
-                          nativeMethod(
+                          native(
                               "list",
                               "List active and recent Agent contexts.",
-                              async (input) =>
+                              async (i) =>
                                   (await options.contexts!.registry.list(
                                       Input.compact({
                                           instance:
-                                              typeof input.instance === "string"
-                                                  ? input.instance
+                                              typeof i.instance === "string"
+                                                  ? i.instance
                                                   : undefined,
                                           status:
-                                              typeof input.status === "string"
-                                                  ? (input.status as never)
+                                              typeof i.status === "string"
+                                                  ? (i.status as never)
                                                   : undefined,
                                       }),
                                   )) as unknown as JsonValue,
-                              {
-                                  example: "await devshell.context.list()",
-                                  inputSchema: objSchema({ instance: STR, status: STR }),
-                              },
+                              objSchema({ instance: STR, status: STR }),
                           ),
                       ],
-                      summary: "Control Context observation.",
                   },
               ]
             : []),
     ];
 
-    const project = (ns: NsDef, p?: CodeExecutionPrincipal): CodeObjectDescriptor | undefined => {
+    const project = (
+        ns: (typeof namespaces)[number],
+        p?: CodeExecutionPrincipal,
+    ): CodeObjectDescriptor | undefined => {
         const methods = ns.methods
             .filter((m) => !p || (m.audiences.includes(p.audience) && (!m.visible || m.visible(p))))
             .map((m) => {
                 const ov = p ? m.describe?.(p) : undefined;
                 return Input.compact({
                     audiences: m.audiences,
-                    example: ov?.example ?? m.example,
                     inputSchema: ov?.inputSchema ?? m.inputSchema,
                     name: m.name,
-                    outputSchema: ov?.outputSchema ?? m.outputSchema,
                     summary: ov?.summary ?? m.summary,
                 }) as CodeMethodDescriptor;
             });
         if (p && methods.length === 0 && ns.callable !== true) return undefined;
-        const cov = p ? ns.describeCallable?.(p) : undefined;
+        const callableSignature =
+            ns.callable && p
+                ? p.audience === "native"
+                    ? "(target: { name?: string; workspace: string }): InstanceHandle"
+                    : p.autoRemote === true
+                      ? "(target: string | { name?: string; workspace?: string }): InstanceHandle"
+                      : "(target: { handle?: string; workspace?: string }): InstanceHandle"
+                : undefined;
         return Input.compact({
             callable: ns.callable,
-            callableExample: cov?.callableExample,
-            callableSignature: cov?.callableSignature,
+            callableSignature,
             id: ns.id,
             methods,
             scopeLevel: "control",
@@ -721,11 +622,7 @@ export function createControlCodeObjectProvider(options: {
     };
 
     return {
-        describe: (p) =>
-            namespaces.flatMap((ns) => {
-                const d = project(ns, p);
-                return d ? [d] : [];
-            }),
+        describe: (p) => namespaces.flatMap((ns) => (project(ns, p) ? [project(ns, p)!] : [])),
         describeGlobal: () => namespaces.map((ns) => project(ns)!),
         invoke: async (objectId, methodName, input, ctx) => {
             const ns = namespaces.find((entry) => entry.id === objectId);
