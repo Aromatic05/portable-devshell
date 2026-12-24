@@ -9,6 +9,7 @@ import {
     open,
     readFile,
     readdir,
+    realpath,
     rm,
     stat,
     writeFile,
@@ -89,6 +90,8 @@ export async function buildPiWebStandalone(webDirectory = defaultPiWebDirectory)
     }
     if (!existsSync(join(webDirectory, "node_modules"))) {
         runNpm(["ci", "--no-audit", "--no-fund"], webDirectory);
+    } else {
+        await assertNoCircularSymlinks(join(webDirectory, "node_modules"));
     }
     await rm(join(webDirectory, ".next", "standalone"), {
         force: true,
@@ -121,6 +124,7 @@ export async function stagePiWebStandalone(
     const stagedStandaloneDir = join(tempStagingRoot, "standalone");
 
     try {
+        await assertNoCircularSymlinks(sourceStandaloneDir);
         await cp(sourceStandaloneDir, stagedStandaloneDir, {
             dereference: true,
             recursive: true,
@@ -583,6 +587,59 @@ async function rewriteDeploymentPackage(root, options) {
     delete manifest.publishConfig;
     delete manifest.scripts;
     await writeFile(path, `${JSON.stringify(manifest, null, 4)}\n`, "utf8");
+}
+
+export async function assertNoCircularSymlinks(root) {
+    const rootReal = await realpath(root);
+    const visit = async (directory, prefix, ancestors) => {
+        const names = await readdir(directory);
+        names.sort();
+        for (const name of names) {
+            const fullPath = join(directory, name);
+            const relativePath = prefix.length === 0 ? name : `${prefix}/${name}`;
+            const metadata = await lstat(fullPath);
+            if (metadata.isSymbolicLink()) {
+                let targetReal;
+                try {
+                    targetReal = await realpath(fullPath);
+                } catch (error) {
+                    if (error?.code === "ELOOP") {
+                        throw new Error(
+                            `Circular symbolic link detected while staging Pi Web standalone runtime: ${relativePath}. Remove stale symlinks or reinstall extensions/agent/web/node_modules.`,
+                        );
+                    }
+                    continue;
+                }
+                const targetMeta = await stat(targetReal);
+                if (!targetMeta.isDirectory()) continue;
+                if (ancestors.has(targetReal)) {
+                    throw new Error(
+                        `Circular symbolic link detected while staging Pi Web standalone runtime: ${relativePath} -> ${targetReal}. Remove stale symlinks or reinstall extensions/agent/web/node_modules.`,
+                    );
+                }
+                ancestors.add(targetReal);
+                try {
+                    await visit(targetReal, relativePath, ancestors);
+                } finally {
+                    ancestors.delete(targetReal);
+                }
+            } else if (metadata.isDirectory()) {
+                const dirReal = await realpath(fullPath);
+                if (ancestors.has(dirReal)) {
+                    throw new Error(
+                        `Circular directory link detected while staging Pi Web standalone runtime: ${relativePath} -> ${dirReal}.`,
+                    );
+                }
+                ancestors.add(dirReal);
+                try {
+                    await visit(fullPath, relativePath, ancestors);
+                } finally {
+                    ancestors.delete(dirReal);
+                }
+            }
+        }
+    };
+    await visit(root, "", new Set([rootReal]));
 }
 
 async function walk(root, visit) {
