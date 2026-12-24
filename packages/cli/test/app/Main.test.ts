@@ -611,7 +611,10 @@ test("CliMain keeps Extension management separate from cli.commands dispatch", a
                 },
                 async cliCommand(commandId: string, argv: readonly string[]) {
                     calls.push(`command:${commandId}:${argv.join("|")}`);
-                    if (commandId === "agent" && argv.length === 1 && argv[0] === "help") {
+                    if (
+                        commandId === "agent" &&
+                        ((argv.length === 1 && argv[0] === "help") || argv.at(-1) === "--help")
+                    ) {
                         return {
                             kind: "text",
                             text: [
@@ -708,7 +711,7 @@ test("CliMain keeps Extension management separate from cli.commands dispatch", a
             "disable:agent",
             "reload:agent",
             "command:agent:help",
-            "command:agent:help",
+            "command:agent:provider|list|--help",
             "command:agent:json",
         ],
     );

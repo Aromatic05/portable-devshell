@@ -366,11 +366,13 @@ export async function executeExtensionCommand(
                     return true;
                 }
             }
+            const terminator = command.args.indexOf("--");
+            const argsBeforeTerminator =
+                terminator === -1 ? command.args : command.args.slice(0, terminator);
             const isHelpInvocation =
-                command.args.length === 1 &&
-                (command.args[0] === "help" ||
-                    command.args[0] === "--help" ||
-                    command.args[0] === "-h");
+                argsBeforeTerminator[0] === "help" ||
+                argsBeforeTerminator.includes("--help") ||
+                argsBeforeTerminator.includes("-h");
             const forwardedArgs =
                 command.instance !== undefined && !isHelpInvocation
                     ? ["--instance", command.instance, ...command.args]
@@ -399,7 +401,9 @@ export async function executeExtensionCommand(
                                 context.outputFormat === "text" ? context.stdout : context.stderr,
                             ),
                         },
-                        workingDirectory: process.cwd(),
+                        ...(context.remoteControl === true
+                            ? {}
+                            : { workingDirectory: process.cwd() }),
                     });
                 },
             );
@@ -539,7 +543,7 @@ async function installRuntimeIntoControl(
                     ...(targetInstance === undefined && envDefaultInstance
                         ? { defaultInstance: envDefaultInstance }
                         : {}),
-                    workingDirectory: process.cwd(),
+                    ...(context.remoteControl === true ? {} : { workingDirectory: process.cwd() }),
                 }),
         );
         return {
@@ -658,7 +662,7 @@ async function executeBrowserRuntimePrepare(
                     ...(targetInstance === undefined && envDefaultInstance
                         ? { defaultInstance: envDefaultInstance }
                         : {}),
-                    workingDirectory: process.cwd(),
+                    ...(context.remoteControl === true ? {} : { workingDirectory: process.cwd() }),
                 }),
         );
         return {

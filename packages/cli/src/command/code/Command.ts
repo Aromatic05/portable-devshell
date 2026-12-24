@@ -71,7 +71,7 @@ export async function executeCodeCommand(
                 ...(targetInstance === undefined ? {} : { instance: targetInstance }),
                 source: resolved.source,
                 ...(command.timeoutMs === undefined ? {} : { timeoutMs: command.timeoutMs }),
-                workingDirectory: process.cwd(),
+                ...(context.remoteControl === true ? {} : { workingDirectory: process.cwd() }),
                 ...(command.workspace === undefined ? {} : { workspace: command.workspace }),
             },
             {

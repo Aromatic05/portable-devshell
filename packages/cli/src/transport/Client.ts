@@ -14,7 +14,6 @@ import {
     createMessageTransport,
     createOverviewTransport,
     createConnectionTransport,
-    createPeerTransport,
     createProcessTransport,
     createServerTransport,
     createTerminalTransport,
@@ -31,7 +30,6 @@ import {
     type MessageTransport,
     type OverviewTransport,
     type ConnectionTransport,
-    type PeerTransport,
     type ProcessTransport,
     type ServerTransport,
     type TerminalTransport,
@@ -64,7 +62,6 @@ export interface CliClients {
     instance: InstanceTransport;
     mcp: AuthTransport;
     overview: OverviewTransport;
-    peer?: PeerTransport;
     reverse: ConnectionTransport;
     runtime(instance: string): CliClientRuntime;
     server: ServerTransport;
@@ -90,7 +87,6 @@ export function createCliClients(options: CliClientOptions = {}): CliClients {
         instance: createInstanceTransport(endpoint),
         mcp: createAuthTransport(endpoint),
         overview: createOverviewTransport(endpoint),
-        peer: createPeerTransport(endpoint),
         reverse: createConnectionTransport(endpoint),
         runtime: (instance) => {
             const runtime: ProcessTransport = createProcessTransport(endpoint, instance);
