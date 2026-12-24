@@ -1,12 +1,15 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
+use std::ops::ControlFlow;
 use std::path::Path;
 
 use crate::ToolError;
 use crate::unix_time_millis;
 
 pub const FULL_SNAPSHOT_LIMIT: usize = 4 * 1024 * 1024;
+pub const MAX_SCANNED_LINE_BYTES: usize = FULL_SNAPSHOT_LIMIT;
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 #[derive(Clone)]
 pub struct TextFile {
@@ -208,54 +211,181 @@ impl ContextSnapshotStore {
     }
 }
 
+#[derive(Default)]
+struct Utf8StreamValidator {
+    pending: [u8; 4],
+    pending_len: usize,
+}
+
+impl Utf8StreamValidator {
+    fn push(&mut self, mut bytes: &[u8]) -> Result<(), ToolError> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        if self.pending_len > 0 {
+            let need = 4 - self.pending_len;
+            let take = need.min(bytes.len());
+            self.pending[self.pending_len..self.pending_len + take].copy_from_slice(&bytes[..take]);
+            let combined_len = self.pending_len + take;
+            match std::str::from_utf8(&self.pending[..combined_len]) {
+                Ok(_) => {
+                    bytes = &bytes[take..];
+                    self.pending_len = 0;
+                }
+                Err(error) => {
+                    if error.valid_up_to() >= self.pending_len {
+                        let consumed_from_bytes = error.valid_up_to() - self.pending_len;
+                        bytes = &bytes[consumed_from_bytes..];
+                        self.pending_len = 0;
+                    } else if error.error_len().is_some() {
+                        return Err(ToolError::new("file.notText", "file is not valid UTF-8"));
+                    } else {
+                        self.pending_len = combined_len;
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        match std::str::from_utf8(bytes) {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                if error.error_len().is_some() {
+                    return Err(ToolError::new("file.notText", "file is not valid UTF-8"));
+                }
+                let rem = &bytes[error.valid_up_to()..];
+                self.pending[..rem.len()].copy_from_slice(rem);
+                self.pending_len = rem.len();
+                Ok(())
+            }
+        }
+    }
+
+    fn finish(&self) -> Result<(), ToolError> {
+        if self.pending_len != 0 {
+            return Err(ToolError::new("file.notText", "file is not valid UTF-8"));
+        }
+        Ok(())
+    }
+}
+
+struct BomFilter {
+    buf: [u8; 3],
+    len: usize,
+    done: bool,
+    bom: bool,
+}
+
+impl BomFilter {
+    fn new() -> Self {
+        Self {
+            buf: [0; 3],
+            len: 0,
+            done: false,
+            bom: false,
+        }
+    }
+
+    fn feed<'a>(&mut self, chunk: &'a [u8]) -> (Option<[u8; 3]>, usize, &'a [u8]) {
+        if self.done {
+            return (None, 0, chunk);
+        }
+        let need = 3 - self.len;
+        let take = need.min(chunk.len());
+        self.buf[self.len..self.len + take].copy_from_slice(&chunk[..take]);
+        self.len += take;
+        if self.len < 3 {
+            return (None, 0, &[]);
+        }
+        self.done = true;
+        if self.buf == [0xEF, 0xBB, 0xBF] {
+            self.bom = true;
+            (None, 0, &chunk[take..])
+        } else {
+            (Some(self.buf), 3, &chunk[take..])
+        }
+    }
+
+    fn finish(&mut self) -> Option<([u8; 3], usize)> {
+        if self.done || self.len == 0 {
+            self.done = true;
+            return None;
+        }
+        self.done = true;
+        Some((self.buf, self.len))
+    }
+}
+
+fn stream_text_chunks(
+    mut file: fs::File,
+    cancellation: &crate::ToolCancellation,
+    mut on_event: impl FnMut(Option<&[u8]>) -> Result<ControlFlow<()>, ToolError>,
+) -> Result<(String, usize, bool), ToolError> {
+    let mut hasher = blake3::Hasher::new();
+    let mut utf8 = Utf8StreamValidator::default();
+    let mut bom_filter = BomFilter::new();
+    let mut total_bytes = 0usize;
+    let mut chunk = [0u8; STREAM_CHUNK_BYTES];
+    let mut stopped_early = false;
+
+    loop {
+        cancellation.check()?;
+        let count = file
+            .read(&mut chunk)
+            .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
+        if count == 0 {
+            break;
+        }
+        let raw = &chunk[..count];
+        hasher.update(raw);
+        total_bytes = total_bytes.saturating_add(count);
+        if raw.contains(&0) {
+            return Err(ToolError::new("file.notText", "file contains NUL bytes"));
+        }
+        let (prefix, prefix_len, rest) = bom_filter.feed(raw);
+        if let Some(prefix) = prefix {
+            let slice = &prefix[..prefix_len];
+            utf8.push(slice)?;
+            if matches!(on_event(Some(slice))?, ControlFlow::Break(())) {
+                stopped_early = true;
+                break;
+            }
+        }
+        if !rest.is_empty() {
+            utf8.push(rest)?;
+            if matches!(on_event(Some(rest))?, ControlFlow::Break(())) {
+                stopped_early = true;
+                break;
+            }
+        }
+    }
+
+    if !stopped_early {
+        if let Some((prefix, prefix_len)) = bom_filter.finish() {
+            let slice = &prefix[..prefix_len];
+            utf8.push(slice)?;
+            if matches!(on_event(Some(slice))?, ControlFlow::Break(())) {
+                stopped_early = true;
+            }
+        }
+        if !stopped_early {
+            utf8.finish()?;
+            let _ = on_event(None)?;
+        }
+    }
+
+    Ok((
+        hasher.finalize().to_hex().to_string(),
+        total_bytes,
+        bom_filter.bom,
+    ))
+}
+
 impl TextMetadata {
     pub fn inspect_file(
         file: fs::File,
         cancellation: &crate::ToolCancellation,
     ) -> Result<Self, ToolError> {
-        let mut reader = BufReader::new(file);
-        let mut hasher = blake3::Hasher::new();
-        let mut buffer = Vec::new();
-        let mut total_bytes = 0usize;
-        let mut total_lines = 0usize;
-        let mut first = true;
-        let mut scanned_lines = 0usize;
-        loop {
-            if scanned_lines.is_multiple_of(256) {
-                cancellation.check()?;
-            }
-            buffer.clear();
-            let count = reader
-                .read_until(b'\n', &mut buffer)
-                .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
-            if count == 0 {
-                break;
-            }
-            scanned_lines = scanned_lines.saturating_add(1);
-            hasher.update(&buffer);
-            total_bytes += count;
-            if buffer.contains(&0) {
-                return Err(ToolError::new("file.notText", "file contains NUL bytes"));
-            }
-            let had_newline = buffer.last() == Some(&b'\n');
-            let mut content = buffer.as_slice();
-            if first && content.starts_with(&[0xEF, 0xBB, 0xBF]) {
-                content = &content[3..];
-            }
-            first = false;
-            let without_lf = content.strip_suffix(b"\n").unwrap_or(content);
-            let without_eol = without_lf.strip_suffix(b"\r").unwrap_or(without_lf);
-            std::str::from_utf8(without_eol)
-                .map_err(|_| ToolError::new("file.notText", "file is not valid UTF-8"))?;
-            if had_newline || !without_eol.is_empty() {
-                total_lines += 1;
-            }
-        }
-        Ok(Self {
-            revision: hasher.finalize().to_hex().to_string(),
-            total_bytes,
-            total_lines,
-        })
+        Ok(TextInspection::inspect_file(file, cancellation)?.metadata)
     }
 
     pub fn read_selected_file(
@@ -264,78 +394,170 @@ impl TextMetadata {
         max_rendered_bytes: usize,
         cancellation: &crate::ToolCancellation,
     ) -> Result<SelectedLines, ToolError> {
-        let mut reader = BufReader::new(file);
-        let mut hasher = blake3::Hasher::new();
-        let mut buffer = Vec::new();
-        let mut line_no = 0usize;
+        let mut line_buf = Vec::<u8>::new();
         let mut range_index = 0usize;
         let mut rendered_bytes = 0usize;
-        let mut lines = Vec::new();
-        let mut next_line = None;
-        let mut total_bytes = 0usize;
+        let mut lines = Vec::<(usize, String)>::new();
+        let mut next_line: Option<usize> = None;
         let mut total_lines = 0usize;
-        let mut first = true;
-        loop {
-            if line_no.is_multiple_of(256) {
-                cancellation.check()?;
-            }
-            buffer.clear();
-            let count = reader
-                .read_until(b'\n', &mut buffer)
-                .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
-            if count == 0 {
-                break;
-            }
-            hasher.update(&buffer);
-            total_bytes += count;
-            if buffer.contains(&0) {
-                return Err(ToolError::new("file.notText", "file contains NUL bytes"));
-            }
-            line_no += 1;
-            let had_newline = buffer.last() == Some(&b'\n');
-            let mut content = buffer.as_slice();
-            if first && content.starts_with(&[0xEF, 0xBB, 0xBF]) {
-                content = &content[3..];
-            }
-            first = false;
-            let without_lf = content.strip_suffix(b"\n").unwrap_or(content);
-            let without_eol = without_lf.strip_suffix(b"\r").unwrap_or(without_lf);
-            let text = std::str::from_utf8(without_eol)
-                .map_err(|_| ToolError::new("file.notText", "file is not valid UTF-8"))?;
-            if had_newline || !without_eol.is_empty() {
-                total_lines += 1;
-            }
+        let mut pending_cr = false;
+        let mut line_has_content = false;
+        let mut line_overflowed = false;
 
-            while range_index < ranges.len() && line_no > ranges[range_index].1 {
-                range_index += 1;
+        let is_selected = |line_no: usize, range_index: &mut usize, next_line: Option<usize>| {
+            while *range_index < ranges.len() && line_no > ranges[*range_index].1 {
+                *range_index += 1;
             }
-            if next_line.is_some() || range_index >= ranges.len() {
-                continue;
+            if next_line.is_some() || *range_index >= ranges.len() {
+                return false;
             }
-            let (start, end) = ranges[range_index];
-            if line_no < start || line_no > end {
-                continue;
-            }
-            let line_bytes =
-                line_no.to_string().len() + 1 + text.len() + usize::from(!lines.is_empty());
-            if rendered_bytes + line_bytes > max_rendered_bytes {
-                if lines.is_empty() {
-                    return Err(ToolError::new(
-                        "file.lineTooLarge",
-                        "one selected line exceeds the file_read output byte limit",
-                    ));
+            let (start, end) = ranges[*range_index];
+            line_no >= start && line_no <= end
+        };
+
+        let finish_line = |line_buf: &mut Vec<u8>,
+                           line_has_content: &mut bool,
+                           line_overflowed: &mut bool,
+                           total_lines: &mut usize,
+                           range_index: &mut usize,
+                           rendered_bytes: &mut usize,
+                           lines: &mut Vec<(usize, String)>,
+                           next_line: &mut Option<usize>|
+         -> Result<(), ToolError> {
+            *total_lines += 1;
+            let line_no = *total_lines;
+            let selected = is_selected(line_no, range_index, *next_line);
+            if selected {
+                if *line_overflowed {
+                    if lines.is_empty() {
+                        return Err(ToolError::new(
+                            "file.lineTooLarge",
+                            "one selected line exceeds the file_read output byte limit",
+                        ));
+                    }
+                    *next_line = Some(line_no);
+                } else {
+                    let text = std::str::from_utf8(line_buf)
+                        .map_err(|_| ToolError::new("file.notText", "file is not valid UTF-8"))?;
+                    let line_bytes =
+                        line_no.to_string().len() + 1 + text.len() + usize::from(!lines.is_empty());
+                    if *rendered_bytes + line_bytes > max_rendered_bytes {
+                        if lines.is_empty() {
+                            return Err(ToolError::new(
+                                "file.lineTooLarge",
+                                "one selected line exceeds the file_read output byte limit",
+                            ));
+                        }
+                        *next_line = Some(line_no);
+                    } else {
+                        *rendered_bytes += line_bytes;
+                        lines.push((line_no, text.to_string()));
+                    }
                 }
-                next_line = Some(line_no);
-                continue;
             }
-            rendered_bytes += line_bytes;
-            lines.push((line_no, text.to_string()));
-        }
+            line_buf.clear();
+            *line_has_content = false;
+            *line_overflowed = false;
+            Ok(())
+        };
+
+        let (revision, total_bytes, _) = stream_text_chunks(file, cancellation, |event| {
+            let Some(bytes) = event else {
+                if pending_cr || line_has_content {
+                    pending_cr = false;
+                    finish_line(
+                        &mut line_buf,
+                        &mut line_has_content,
+                        &mut line_overflowed,
+                        &mut total_lines,
+                        &mut range_index,
+                        &mut rendered_bytes,
+                        &mut lines,
+                        &mut next_line,
+                    )?;
+                }
+                return Ok(ControlFlow::Continue(()));
+            };
+            let mut offset = 0usize;
+            while offset < bytes.len() {
+                if pending_cr {
+                    pending_cr = false;
+                    if bytes[offset] == b'\n' {
+                        offset += 1;
+                        finish_line(
+                            &mut line_buf,
+                            &mut line_has_content,
+                            &mut line_overflowed,
+                            &mut total_lines,
+                            &mut range_index,
+                            &mut rendered_bytes,
+                            &mut lines,
+                            &mut next_line,
+                        )?;
+                        continue;
+                    }
+                    finish_line(
+                        &mut line_buf,
+                        &mut line_has_content,
+                        &mut line_overflowed,
+                        &mut total_lines,
+                        &mut range_index,
+                        &mut rendered_bytes,
+                        &mut lines,
+                        &mut next_line,
+                    )?;
+                }
+                let rest = &bytes[offset..];
+                let eol_pos = rest.iter().position(|b| *b == b'\n' || *b == b'\r');
+                let segment_end = eol_pos.unwrap_or(rest.len());
+                if segment_end > 0 {
+                    let segment = &rest[..segment_end];
+                    line_has_content = true;
+                    let current_line_no = total_lines + 1;
+                    if is_selected(current_line_no, &mut range_index, next_line) && !line_overflowed
+                    {
+                        if line_buf.len().saturating_add(segment.len()) > max_rendered_bytes {
+                            line_buf.clear();
+                            line_overflowed = true;
+                            if lines.is_empty() {
+                                return Err(ToolError::new(
+                                    "file.lineTooLarge",
+                                    "one selected line exceeds the file_read output byte limit",
+                                ));
+                            }
+                        } else {
+                            line_buf.extend_from_slice(segment);
+                        }
+                    }
+                    offset += segment_end;
+                }
+                if let Some(pos) = eol_pos {
+                    let delim = rest[pos];
+                    offset += 1;
+                    if delim == b'\r' {
+                        pending_cr = true;
+                    } else {
+                        finish_line(
+                            &mut line_buf,
+                            &mut line_has_content,
+                            &mut line_overflowed,
+                            &mut total_lines,
+                            &mut range_index,
+                            &mut rendered_bytes,
+                            &mut lines,
+                            &mut next_line,
+                        )?;
+                    }
+                }
+            }
+            Ok(ControlFlow::Continue(()))
+        })?;
+
         Ok(SelectedLines {
             lines,
             next_line,
             metadata: TextMetadata {
-                revision: hasher.finalize().to_hex().to_string(),
+                revision,
                 total_bytes,
                 total_lines,
             },
@@ -348,8 +570,181 @@ impl TextInspection {
         file: fs::File,
         cancellation: &crate::ToolCancellation,
     ) -> Result<Self, ToolError> {
-        scan_text_lines(file, cancellation, |_, _| Ok(()))
+        let mut total_lines = 0usize;
+        let mut line_ending: Option<&'static str> = None;
+        let mut pending_cr = false;
+        let mut line_has_content = false;
+        let mut final_newline = false;
+
+        let (revision, total_bytes, bom) = stream_text_chunks(file, cancellation, |event| {
+            let Some(bytes) = event else {
+                if pending_cr {
+                    total_lines += 1;
+                    final_newline = true;
+                } else if line_has_content {
+                    total_lines += 1;
+                    final_newline = false;
+                } else {
+                    final_newline = total_lines > 0;
+                }
+                return Ok(ControlFlow::Continue(()));
+            };
+            for &byte in bytes {
+                match byte {
+                    b'\r' => {
+                        if pending_cr {
+                            total_lines += 1;
+                            line_has_content = false;
+                        }
+                        pending_cr = true;
+                    }
+                    b'\n' => {
+                        if pending_cr {
+                            if line_ending.is_none() {
+                                line_ending = Some("\r\n");
+                            }
+                            pending_cr = false;
+                        } else if line_ending.is_none() {
+                            line_ending = Some("\n");
+                        }
+                        total_lines += 1;
+                        line_has_content = false;
+                    }
+                    _ => {
+                        if pending_cr {
+                            pending_cr = false;
+                            total_lines += 1;
+                        }
+                        line_has_content = true;
+                    }
+                }
+            }
+            Ok(ControlFlow::Continue(()))
+        })?;
+
+        Ok(Self {
+            metadata: TextMetadata {
+                revision,
+                total_bytes,
+                total_lines,
+            },
+            format: TextFormat {
+                bom,
+                final_newline,
+                line_ending: line_ending.unwrap_or("\n"),
+            },
+        })
     }
+}
+
+pub fn scan_text_lines_with_limit(
+    file: fs::File,
+    max_line_bytes: usize,
+    cancellation: &crate::ToolCancellation,
+    mut visit: impl FnMut(usize, &str) -> Result<ControlFlow<()>, ToolError>,
+) -> Result<TextInspection, ToolError> {
+    let mut line_buf = Vec::<u8>::new();
+    let mut total_lines = 0usize;
+    let mut line_ending: Option<&'static str> = None;
+    let mut pending_cr = false;
+    let mut line_has_content = false;
+    let mut final_newline = false;
+
+    let mut emit_line = |line_buf: &mut Vec<u8>,
+                         line_has_content: &mut bool,
+                         total_lines: &mut usize|
+     -> Result<ControlFlow<()>, ToolError> {
+        *total_lines += 1;
+        let text = std::str::from_utf8(line_buf)
+            .map_err(|_| ToolError::new("file.notText", "file is not valid UTF-8"))?;
+        let flow = visit(*total_lines, text)?;
+        line_buf.clear();
+        *line_has_content = false;
+        Ok(flow)
+    };
+
+    let (revision, total_bytes, bom) = stream_text_chunks(file, cancellation, |event| {
+        let Some(bytes) = event else {
+            if pending_cr {
+                pending_cr = false;
+                final_newline = true;
+                let _ = emit_line(&mut line_buf, &mut line_has_content, &mut total_lines)?;
+            } else if line_has_content {
+                final_newline = false;
+                let _ = emit_line(&mut line_buf, &mut line_has_content, &mut total_lines)?;
+            } else {
+                final_newline = total_lines > 0;
+            }
+            return Ok(ControlFlow::Continue(()));
+        };
+        let mut offset = 0usize;
+        while offset < bytes.len() {
+            if pending_cr {
+                pending_cr = false;
+                if bytes[offset] == b'\n' {
+                    if line_ending.is_none() {
+                        line_ending = Some("\r\n");
+                    }
+                    offset += 1;
+                }
+                if matches!(
+                    emit_line(&mut line_buf, &mut line_has_content, &mut total_lines)?,
+                    ControlFlow::Break(())
+                ) {
+                    return Ok(ControlFlow::Break(()));
+                }
+                continue;
+            }
+            let rest = &bytes[offset..];
+            let eol_pos = rest.iter().position(|b| *b == b'\n' || *b == b'\r');
+            let segment_end = eol_pos.unwrap_or(rest.len());
+            if segment_end > 0 {
+                let segment = &rest[..segment_end];
+                line_has_content = true;
+                if line_buf.len().saturating_add(segment.len()) > max_line_bytes {
+                    return Err(ToolError::new(
+                        "file.lineTooLarge",
+                        format!(
+                            "file contains a line exceeding the maximum scanned line size of {max_line_bytes} bytes"
+                        ),
+                    ));
+                }
+                line_buf.extend_from_slice(segment);
+                offset += segment_end;
+            }
+            if let Some(pos) = eol_pos {
+                let delim = rest[pos];
+                offset += 1;
+                if delim == b'\r' {
+                    pending_cr = true;
+                } else {
+                    if line_ending.is_none() {
+                        line_ending = Some("\n");
+                    }
+                    if matches!(
+                        emit_line(&mut line_buf, &mut line_has_content, &mut total_lines)?,
+                        ControlFlow::Break(())
+                    ) {
+                        return Ok(ControlFlow::Break(()));
+                    }
+                }
+            }
+        }
+        Ok(ControlFlow::Continue(()))
+    })?;
+
+    Ok(TextInspection {
+        metadata: TextMetadata {
+            revision,
+            total_bytes,
+            total_lines,
+        },
+        format: TextFormat {
+            bom,
+            final_newline,
+            line_ending: line_ending.unwrap_or("\n"),
+        },
+    })
 }
 
 pub fn scan_text_lines(
@@ -357,71 +752,15 @@ pub fn scan_text_lines(
     cancellation: &crate::ToolCancellation,
     mut visit: impl FnMut(usize, &str) -> Result<(), ToolError>,
 ) -> Result<TextInspection, ToolError> {
-    let mut reader = BufReader::new(file);
-    let mut hasher = blake3::Hasher::new();
-    let mut buffer = Vec::new();
-    let mut total_bytes = 0usize;
-    let mut total_lines = 0usize;
-    let mut first = true;
-    let mut scanned_lines = 0usize;
-    let mut bom = false;
-    let mut line_ending = None;
-    let mut last_byte = None;
-    loop {
-        if scanned_lines.is_multiple_of(256) {
-            cancellation.check()?;
-        }
-        buffer.clear();
-        let count = reader
-            .read_until(b'\n', &mut buffer)
-            .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
-        if count == 0 {
-            break;
-        }
-        last_byte = buffer.last().copied();
-        scanned_lines = scanned_lines.saturating_add(1);
-        hasher.update(&buffer);
-        total_bytes += count;
-        if buffer.contains(&0) {
-            return Err(ToolError::new("file.notText", "file contains NUL bytes"));
-        }
-        let had_newline = buffer.last() == Some(&b'\n');
-        let mut content = buffer.as_slice();
-        if first && content.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            bom = true;
-            content = &content[3..];
-        }
-        first = false;
-        if had_newline && line_ending.is_none() {
-            line_ending = Some(
-                if content.len() >= 2 && content[content.len() - 2] == b'\r' {
-                    "\r\n"
-                } else {
-                    "\n"
-                },
-            );
-        }
-        let without_lf = content.strip_suffix(b"\n").unwrap_or(content);
-        let without_eol = without_lf.strip_suffix(b"\r").unwrap_or(without_lf);
-        let text = std::str::from_utf8(without_eol)
-            .map_err(|_| ToolError::new("file.notText", "file is not valid UTF-8"))?;
-        if had_newline || !without_eol.is_empty() {
-            total_lines += 1;
-            visit(total_lines, text)?;
-        }
-    }
-    Ok(TextInspection {
-        metadata: TextMetadata {
-            revision: hasher.finalize().to_hex().to_string(),
-            total_bytes,
-            total_lines,
+    scan_text_lines_with_limit(
+        file,
+        MAX_SCANNED_LINE_BYTES,
+        cancellation,
+        |line_no, text| {
+            visit(line_no, text)?;
+            Ok(ControlFlow::Continue(()))
         },
-        format: TextFormat {
-            bom,
-            final_newline: matches!(last_byte, Some(b'\n' | b'\r')),
-            line_ending: line_ending.unwrap_or("\n"),
-        },
-    })
+    )
 }
 
 impl TextFile {

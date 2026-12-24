@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -12,7 +12,9 @@ use crate::file::model::{
 };
 use crate::file::resolve_existing;
 use crate::file::search::DiscoveryCursor;
-use crate::file::state::{FULL_SNAPSHOT_LIMIT, TextFile, TextMetadata};
+use crate::file::state::{
+    FULL_SNAPSHOT_LIMIT, MAX_SCANNED_LINE_BYTES, TextFile, TextMetadata, scan_text_lines_with_limit,
+};
 use crate::{ToolCall, ToolCapability, ToolCatalogEntry, ToolError, ToolHandler, ToolName};
 use devshell_worker_core::instance::sandbox::path::ResolvedPath;
 
@@ -592,50 +594,28 @@ fn search_stream_count(
     stop_after_first: bool,
     cancellation: &crate::ToolCancellation,
 ) -> Result<usize, ToolError> {
-    let mut reader = BufReader::new(file);
-    let mut buffer = Vec::new();
-    let mut line_no = 0usize;
     let mut match_count = 0usize;
-    let mut first = true;
-    loop {
-        cancellation.check()?;
-        buffer.clear();
-        let count = reader
-            .read_until(b'\n', &mut buffer)
-            .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
-        if count == 0 {
-            break;
-        }
-        if buffer.contains(&0) {
-            return Err(ToolError::new("file.notText", "file contains NUL bytes"));
-        }
-        let mut content = buffer.as_slice();
-        if first && content.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            content = &content[3..];
-        }
-        first = false;
-        if content.is_empty() {
-            continue;
-        }
-        line_no += 1;
-        let without_lf = content.strip_suffix(b"\n").unwrap_or(content);
-        let without_eol = without_lf.strip_suffix(b"\r").unwrap_or(without_lf);
-        let line = std::str::from_utf8(without_eol)
-            .map_err(|_| ToolError::new("file.notText", "file is not valid UTF-8"))?;
-        if line_no >= start_line && matcher.is_match(line) {
-            match_count += 1;
-            if stop_after_first {
-                break;
+    scan_text_lines_with_limit(
+        file,
+        MAX_SCANNED_LINE_BYTES,
+        cancellation,
+        |line_no, line| {
+            if line_no >= start_line && matcher.is_match(line) {
+                match_count += 1;
+                if stop_after_first {
+                    return Ok(ControlFlow::Break(()));
+                }
             }
-        }
-    }
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
     Ok(match_count)
 }
 
 type SearchStreamResult = (
     TextMetadata,
     Vec<usize>,
-    BTreeMap<usize, String>,
+    BTreeMap<usize, (String, bool)>,
     Option<usize>,
 );
 
@@ -647,107 +627,75 @@ fn search_stream(
     start_line: usize,
     cancellation: &crate::ToolCancellation,
 ) -> Result<SearchStreamResult, ToolError> {
-    let mut reader = BufReader::new(file);
     let (before, after) = context.map_or((1usize, 3usize), |value| (value, value));
-    let mut previous = VecDeque::<(usize, String)>::new();
+    let mut previous = VecDeque::<(usize, (String, bool))>::new();
     let mut shown = BTreeMap::new();
     let mut matches = Vec::new();
     let mut next_line = None;
     let mut pending_after = 0usize;
-    let mut buffer = Vec::new();
-    let mut line_no = 0usize;
-    let mut hasher = blake3::Hasher::new();
-    let mut total_bytes = 0usize;
-    let mut total_lines = 0usize;
-    let mut first = true;
-    loop {
-        cancellation.check()?;
-        buffer.clear();
-        let count = reader
-            .read_until(b'\n', &mut buffer)
-            .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
-        if count == 0 {
-            break;
-        }
-        hasher.update(&buffer);
-        total_bytes += count;
-        if buffer.contains(&0) {
-            return Err(ToolError::new("file.notText", "file contains NUL bytes"));
-        }
-        let had_newline = buffer.last() == Some(&b'\n');
-        let mut content = buffer.as_slice();
-        if first && content.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            content = &content[3..];
-        }
-        first = false;
-        if content.is_empty() {
-            continue;
-        }
-        line_no += 1;
-        let without_lf = content.strip_suffix(b"\n").unwrap_or(content);
-        let without_eol = without_lf.strip_suffix(b"\r").unwrap_or(without_lf);
-        let line = std::str::from_utf8(without_eol)
-            .map_err(|_| ToolError::new("file.notText", "file is not valid UTF-8"))?
-            .to_string();
-        if had_newline || !without_eol.is_empty() {
-            total_lines += 1;
-        }
-        if matches.len() < limit {
-            let is_match = line_no >= start_line && matcher.is_match(&line);
-            if is_match {
-                for (number, value) in &previous {
-                    shown.entry(*number).or_insert_with(|| value.clone());
+
+    let inspection = scan_text_lines_with_limit(
+        file,
+        MAX_SCANNED_LINE_BYTES,
+        cancellation,
+        |line_no, line| {
+            if matches.len() < limit {
+                let is_match = line_no >= start_line && matcher.is_match(line);
+                let rendered = truncate(line);
+                if is_match {
+                    for (number, value) in &previous {
+                        shown.entry(*number).or_insert_with(|| value.clone());
+                    }
+                    shown.insert(line_no, rendered.clone());
+                    matches.push(line_no);
+                    pending_after = after;
+                } else if pending_after > 0 {
+                    shown.insert(line_no, rendered.clone());
+                    pending_after -= 1;
                 }
-                shown.insert(line_no, line.clone());
-                matches.push(line_no);
-                pending_after = after;
-            } else if pending_after > 0 {
-                shown.insert(line_no, line.clone());
-                pending_after -= 1;
-            }
-            previous.push_back((line_no, line));
-            while previous.len() > before {
-                previous.pop_front();
-            }
-        } else {
-            if line_no >= start_line && matcher.is_match(&line) {
+                if before > 0 {
+                    previous.push_back((line_no, rendered));
+                    while previous.len() > before {
+                        previous.pop_front();
+                    }
+                }
+            } else if line_no >= start_line && matcher.is_match(line) {
                 next_line.get_or_insert(line_no);
                 pending_after = 0;
             } else if pending_after > 0 {
-                shown.insert(line_no, line);
+                shown.insert(line_no, truncate(line));
                 pending_after -= 1;
             }
-        }
-    }
-    let metadata = TextMetadata {
-        revision: hasher.finalize().to_hex().to_string(),
-        total_bytes,
-        total_lines,
-    };
-    Ok((metadata, matches, shown, next_line))
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
+
+    Ok((inspection.metadata, matches, shown, next_line))
 }
 
 fn skippable_search_error(error: &ToolError) -> bool {
-    matches!(error.code.as_str(), "file.notText" | "file.readFailed")
+    matches!(
+        error.code.as_str(),
+        "file.notText" | "file.readFailed" | "file.lineTooLarge"
+    )
 }
 
 fn format_streamed_content(
     matches: &[usize],
-    shown: &BTreeMap<usize, String>,
+    shown: &BTreeMap<usize, (String, bool)>,
 ) -> (String, Vec<usize>) {
     let mut output = Vec::new();
     let mut seen = Vec::new();
     let mut previous = 0usize;
-    for (line, raw) in shown {
+    for (line, (rendered, full)) in shown {
         if previous > 0 && *line > previous + 1 {
             output.push("...".to_string());
         }
-        let (rendered, full) = truncate(raw);
         output.push(format!(
             "{}{line}:{rendered}",
             if matches.contains(line) { '*' } else { ' ' }
         ));
-        if full {
+        if *full {
             seen.push(*line);
         }
         previous = *line;
