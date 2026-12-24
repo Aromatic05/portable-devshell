@@ -18,7 +18,6 @@ android/
 extensions/agent/web/
 extensions/computer/runtime/
 packages/core/assets/workers/
-packages/shared/src/transport/envelope/Schema.ts
 pnpm-lock.yaml
 package-lock.json
 Cargo.lock
