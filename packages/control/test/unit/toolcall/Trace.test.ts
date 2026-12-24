@@ -19,6 +19,49 @@ import { ToolCallTraceHub, createToolCallControlObjects } from "../../../src/too
 
 const OWNER = ownerPrincipalFromControlSubject({ id: "uid:1000", kind: "local-owner" })!;
 
+const makeRecord = (
+    callId: string,
+    toolName: string,
+    status: ToolCallRecord["status"],
+    error?: string,
+    completedAt = "2026-01-01T00:00:01.000Z",
+    startedAt = "2026-01-01T00:00:00.000Z",
+): ToolCallRecord => ({
+    callId,
+    completedAt,
+    ...(error ? { error } : {}),
+    input: {},
+    inputSummary: "{}",
+    instance: asInstanceName("box-a"),
+    source: "mcp",
+    startedAt,
+    status,
+    toolName,
+});
+
+async function collectSeedIds(
+    subscribe: (stream: unknown, signal: AbortSignal) => void | Promise<void>,
+): Promise<string[]> {
+    const received: Array<{ name: string; payload: unknown }> = [];
+    const ac = new AbortController();
+    const stream = {
+        close: async () => undefined,
+        onCancel: () => () => undefined,
+        onClose: () => () => undefined,
+        send: async (msg: { name: string; payload: unknown }) => {
+            received.push(msg);
+        },
+    };
+    const pending = subscribe(stream, ac.signal);
+    await new Promise((r) => setTimeout(r, 20));
+    ac.abort();
+    await pending;
+    assert.equal(received[0]?.name, "seed");
+    return (received[0]?.payload as { events: Array<{ data: { callId: string } }> }).events.map(
+        (e) => e.data.callId,
+    );
+}
+
 test("ToolCallRuntime describePipeline matches runtime order, records review/rewrite steps, and NEVER leaks secret values", async (t) => {
     const executionOrder: string[] = [];
     const traces: ToolCallExecutionTrace[] = [];
@@ -26,9 +69,7 @@ test("ToolCallRuntime describePipeline matches runtime order, records review/rew
         onTrace: (trace) => traces.push(trace),
         resolveTarget: () => ({
             dispatch: async (req) => {
-                if (req.rejection !== undefined) {
-                    throw new Error(req.rejection.message);
-                }
+                if (req.rejection !== undefined) throw new Error(req.rejection.message);
                 const out = await req.hooks.rewrite({
                     callId: req.callId,
                     direction: "outbound",
@@ -41,11 +82,7 @@ test("ToolCallRuntime describePipeline matches runtime order, records review/rew
                         toolName: req.value.toolName,
                     },
                 });
-                await req.hooks.review({
-                    callId: req.callId,
-                    direction: "outbound",
-                    value: out,
-                });
+                await req.hooks.review({ callId: req.callId, direction: "outbound", value: out });
                 return out.payload;
             },
         }),
@@ -60,10 +97,9 @@ test("ToolCallRuntime describePipeline matches runtime order, records review/rew
         review: ({ direction, value }) => {
             executionOrder.push(`${direction}:review:20-policy:block-rm`);
             const cmd = (value.payload as Record<string, unknown>).command;
-            if (direction === "inbound" && cmd === "rm -rf /") {
-                return { decision: "reject", reason: "destructive command blocked" };
-            }
-            return { decision: "continue" };
+            return direction === "inbound" && cmd === "rm -rf /"
+                ? { decision: "reject", reason: "destructive command blocked" }
+                : { decision: "continue" };
         },
     });
     runtime.hooks.registerReview({
@@ -75,62 +111,46 @@ test("ToolCallRuntime describePipeline matches runtime order, records review/rew
             return { decision: "continue" };
         },
     });
+    const rwMeta = [
+        { hook: "30-secret", id: "secret-expand", owner: "secret" },
+        { hook: "10-defaults", id: "inject-comment", owner: "comment" },
+    ];
     runtime.hooks.registerContributor(
         () => ({
             release() {},
             rewrites: [
                 {
-                    hook: "30-secret",
-                    id: "secret-expand",
-                    owner: "secret",
+                    ...rwMeta[0]!,
                     rewrite: ({ direction, value }) => {
                         executionOrder.push(`${direction}:rewrite:30-secret:secret-expand`);
-                        if (direction === "inbound") {
-                            const payload = value.payload as Record<string, JsonValue>;
-                            return {
-                                ...value,
-                                payload: {
-                                    ...payload,
-                                    command: "SUPER_SECRET_VALUE_99999",
-                                    waitMs: 1500,
-                                } as JsonValue,
-                            };
-                        }
-                        return {
-                            ...value,
-                            payload: { echo: "[redacted]" } as JsonValue,
-                        };
+                        const payload =
+                            direction === "inbound"
+                                ? {
+                                      ...(value.payload as Record<string, JsonValue>),
+                                      command: "SUPER_SECRET_VALUE_99999",
+                                      waitMs: 1500,
+                                  }
+                                : { echo: "[redacted]" };
+                        return { ...value, payload: payload as JsonValue };
                     },
                 },
                 {
-                    hook: "10-defaults",
-                    id: "inject-comment",
-                    owner: "comment",
+                    ...rwMeta[1]!,
                     rewrite: ({ direction, value }) => {
                         executionOrder.push(`${direction}:rewrite:10-defaults:inject-comment`);
-                        if (direction === "inbound") {
-                            return {
-                                ...value,
-                                context: {
-                                    ...value.context,
-                                    instance: asInstanceName("box-a"),
-                                },
-                            };
-                        }
-                        return value;
+                        return direction === "inbound"
+                            ? {
+                                  ...value,
+                                  context: { ...value.context, instance: asInstanceName("box-a") },
+                              }
+                            : value;
                     },
                 },
             ],
         }),
-        {
-            rewrites: [
-                { hook: "30-secret", id: "secret-expand", owner: "secret" },
-                { hook: "10-defaults", id: "inject-comment", owner: "comment" },
-            ],
-        },
+        { rewrites: rwMeta },
     );
 
-    // 1. Pipeline order matches exact sorted execution order
     const pipeline = runtime.describePipeline();
     assert.deepEqual(pipeline.executors, ["alpha_exec"]);
     assert.deepEqual(
@@ -142,7 +162,6 @@ test("ToolCallRuntime describePipeline matches runtime order, records review/rew
         ["10-defaults:inject-comment:comment", "30-secret:secret-expand:secret"],
     );
 
-    // 2. Successful call with secret expansion records only changedPaths and NEVER leaks plaintext secret
     const res = await runtime.api.call(
         "box-entry",
         "bash_run",
@@ -163,47 +182,46 @@ test("ToolCallRuntime describePipeline matches runtime order, records review/rew
 
     assert.equal(traces.length, 1);
     const okTrace = traces[0]!;
-    assert.equal(okTrace.status, "completed");
-    assert.equal(okTrace.toolName, "bash_run");
-    assert.equal(okTrace.ctxId, "ctx-1");
-    assert.equal(okTrace.source, "mcp");
-    assert.equal(okTrace.steps.length, 8);
-    // Verify changedPaths on rewrites
-    const rewrite1 = okTrace.steps[2]!;
-    assert.equal(rewrite1.stage, "inbound-rewrite");
-    assert.equal(rewrite1.changed, true);
-    assert.deepEqual(rewrite1.changedPaths, ["context.instance"]);
-    const rewrite2 = okTrace.steps[3]!;
-    assert.equal(rewrite2.stage, "inbound-rewrite");
-    assert.equal(rewrite2.changed, true);
-    assert.deepEqual(rewrite2.changedPaths, ["payload.command", "payload.waitMs"]);
-    // CRITICAL SECURITY ASSERTION: secret value NEVER appears anywhere in trace JSON!
+    assert.deepEqual(
+        [okTrace.status, okTrace.toolName, okTrace.ctxId, okTrace.source, okTrace.steps.length],
+        ["completed", "bash_run", "ctx-1", "mcp", 8],
+    );
+    for (const [idx, paths] of [
+        [2, ["context.instance"]],
+        [3, ["payload.command", "payload.waitMs"]],
+    ] as const) {
+        const step = okTrace.steps[idx]!;
+        assert.equal(step.stage, "inbound-rewrite");
+        assert.equal(step.changed, true);
+        assert.deepEqual(step.changedPaths, [...paths]);
+    }
     const serialized = JSON.stringify(okTrace);
     assert.equal(serialized.includes("SUPER_SECRET_VALUE_99999"), false);
     assert.equal(serialized.includes("{{secret:API_KEY}}"), false);
 
-    // 3. Rejected call records rejection reason and stops before rewrites
     await assert.rejects(
         () => runtime.api.call("box-a", "bash_run", { command: "rm -rf /" }, { source: "cli" }),
         /destructive command blocked/u,
     );
     assert.equal(traces.length, 2);
-    const rejectedTrace = traces[1]!;
-    assert.equal(rejectedTrace.status, "rejected");
-    assert.equal(rejectedTrace.steps.length, 2);
-    assert.equal(rejectedTrace.steps[1]?.stage, "inbound-review");
-    if (rejectedTrace.steps[1]?.stage === "inbound-review") {
-        assert.equal(rejectedTrace.steps[1].decision, "reject");
-        assert.equal(rejectedTrace.steps[1].reason, "destructive command blocked");
+    const rej = traces[1]!;
+    assert.deepEqual(
+        [rej.status, rej.steps.length, rej.steps[1]?.stage],
+        ["rejected", 2, "inbound-review"],
+    );
+    if (rej.steps[1]?.stage === "inbound-review") {
+        assert.deepEqual(
+            [rej.steps[1].decision, rej.steps[1].reason],
+            ["reject", "destructive command blocked"],
+        );
     }
 });
 
 test("/control/toolcalls and /instances/<name>/toolcalls expose pipeline, traces, history, failureSummary, and live stream", async (t) => {
-    const objectCore = createObjectCore();
-    t.after(() => objectCore.dispose());
-    const openStream = registerEventStreams(objectCore);
-    const traceStream = openStream("/control/toolcalls/events");
-    const hub = new ToolCallTraceHub({ limit: 3, stream: traceStream });
+    const core = createObjectCore();
+    t.after(() => core.dispose());
+    const openStream = registerEventStreams(core);
+    const hub = new ToolCallTraceHub({ limit: 3, stream: openStream("/control/toolcalls/events") });
     const registry = new ToolCallRegistryState();
     registry.registerReview({
         hook: "10-guard",
@@ -213,32 +231,18 @@ test("/control/toolcalls and /instances/<name>/toolcalls expose pipeline, traces
     });
     registry.registerExecute("custom_op", async () => ({ ok: true }));
 
-    const history: ToolCallRecord[] = [
-        {
-            callId: "h-1",
-            completedAt: "2026-01-01T00:00:01.000Z",
-            input: {},
-            inputSummary: "{}",
-            instance: asInstanceName("box-a"),
-            source: "mcp",
-            startedAt: "2026-01-01T00:00:00.000Z",
-            status: "completed",
-            toolName: "file_read",
-        },
-        {
-            callId: "h-2",
-            completedAt: "2026-01-01T00:00:02.000Z",
-            error: "tool.timeout",
-            input: {},
-            inputSummary: "{}",
-            instance: asInstanceName("box-a"),
-            source: "mcp",
-            startedAt: "2026-01-01T00:00:01.000Z",
-            status: "failed",
-            toolName: "bash_run",
-        },
+    const history = [
+        makeRecord("h-1", "file_read", "completed"),
+        makeRecord(
+            "h-2",
+            "bash_run",
+            "failed",
+            "tool.timeout",
+            "2026-01-01T00:00:02.000Z",
+            "2026-01-01T00:00:01.000Z",
+        ),
     ];
-    const registered = registerControlObjects(objectCore, [
+    const registered = registerControlObjects(core, [
         createToolCallControlObjects({
             describePipeline: (inst) => registry.describePipeline(inst),
             hub,
@@ -246,7 +250,7 @@ test("/control/toolcalls and /instances/<name>/toolcalls expose pipeline, traces
         }),
     ]);
     t.after(() => registered.dispose());
-    objectCore.registry.upsertControlObject(
+    core.registry.upsertControlObject(
         "/instances/box-a/toolcalls",
         "instance.toolcalls",
         "active",
@@ -265,122 +269,80 @@ test("/control/toolcalls and /instances/<name>/toolcalls expose pipeline, traces
         });
     }
 
-    // Ring buffer bounded at limit 3 (call-1 evicted)
-    const recent = (await objectCore.dispatcher.invoke(
-        OWNER,
-        "/control/toolcalls",
-        "recent",
-        {},
-    )) as unknown as { traces: ToolCallExecutionTrace[] };
+    const inv = <T>(path: string, method: string, input: JsonValue = {}) =>
+        core.dispatcher.invoke(OWNER, path, method, input) as Promise<T>;
+
+    const recent = await inv<{ traces: ToolCallExecutionTrace[] }>("/control/toolcalls", "recent");
     assert.deepEqual(
         recent.traces.map((tr) => tr.callId),
         ["call-4", "call-3", "call-2"],
     );
-    assert.deepEqual(
-        await objectCore.dispatcher.invoke(OWNER, "/control/toolcalls", "getTrace", {
-            callId: "call-1",
-        }),
-        { trace: null },
+    assert.deepEqual(await inv("/control/toolcalls", "getTrace", { callId: "call-1" }), {
+        trace: null,
+    });
+    assert.equal(
+        (
+            await inv<{ trace: ToolCallExecutionTrace | null }>("/control/toolcalls", "getTrace", {
+                callId: "call-3",
+            })
+        ).trace?.instance,
+        "box-a",
     );
-    const single = (await objectCore.dispatcher.invoke(OWNER, "/control/toolcalls", "getTrace", {
-        callId: "call-3",
-    })) as { trace: ToolCallExecutionTrace | null };
-    assert.equal(single.trace?.instance, "box-a");
 
-    const pipe = (await objectCore.dispatcher.invoke(
-        OWNER,
+    const pipe = await inv<{ executors: string[]; inboundReview: Array<{ id: string }> }>(
         "/control/toolcalls",
         "pipeline",
-        {},
-    )) as { executors: string[]; inboundReview: Array<{ id: string }> };
+    );
     assert.deepEqual(pipe.executors, ["custom_op"]);
     assert.deepEqual(
         pipe.inboundReview.map((r) => r.id),
         ["guard-a"],
     );
 
-    // Per-instance /instances/box-a/toolcalls
-    const listRes = (await objectCore.dispatcher.invoke(
-        OWNER,
-        "/instances/box-a/toolcalls",
-        "list",
-        {},
-    )) as unknown as { instance: string; records: ToolCallRecord[] };
+    const listRes = await inv<{ records: ToolCallRecord[] }>("/instances/box-a/toolcalls", "list");
     assert.equal(listRes.records.length, 2);
-    const summary = (await objectCore.dispatcher.invoke(
-        OWNER,
-        "/instances/box-a/toolcalls",
-        "failureSummary",
-        {},
-    )) as {
+    const summary = await inv<{
         byErrorCode: Record<string, number>;
         byTool: Record<string, number>;
         failed: number;
         total: number;
-    };
-    assert.equal(summary.total, 2);
-    assert.equal(summary.failed, 1);
-    assert.deepEqual(summary.byTool, { bash_run: 1 });
-    assert.deepEqual(summary.byErrorCode, { "tool.timeout": 1 });
-    const instTraces = (await objectCore.dispatcher.invoke(
-        OWNER,
+    }>("/instances/box-a/toolcalls", "failureSummary");
+    assert.deepEqual(
+        {
+            byErrorCode: summary.byErrorCode,
+            byTool: summary.byTool,
+            failed: summary.failed,
+            total: summary.total,
+        },
+        { byErrorCode: { "tool.timeout": 1 }, byTool: { bash_run: 1 }, failed: 1, total: 2 },
+    );
+    const instTraces = await inv<{ traces: ToolCallExecutionTrace[] }>(
         "/instances/box-a/toolcalls",
         "recentTraces",
-        {},
-    )) as unknown as { traces: ToolCallExecutionTrace[] };
+    );
     assert.deepEqual(
         instTraces.traces.map((tr) => tr.callId),
         ["call-3"],
     );
 
-    // Unified StreamNode subscription on both /control/toolcalls and /instances/box-a/toolcalls
-    const receivedAll: Array<{ name: string; payload: unknown }> = [];
-    const receivedInst: Array<{ name: string; payload: unknown }> = [];
-    const makeStream = (sink: Array<{ name: string; payload: unknown }>) => {
-        const ac = new AbortController();
-        const stream = {
-            close: async () => undefined,
-            onCancel: () => () => undefined,
-            onClose: () => () => undefined,
-            send: async (msg: { name: string; payload: unknown }) => {
-                sink.push(msg);
-            },
-        };
-        return { ac, stream };
-    };
     const subAll = registered.subscriptions["/control/toolcalls"]!;
-    const sAll = makeStream(receivedAll);
-    const pAll = subAll(
-        sAll.stream as never,
-        { id: "r1", name: "subscribe", payload: { fromSeq: 2 } },
-        { signal: sAll.ac.signal } as never,
-    );
-    await new Promise((r) => setTimeout(r, 20));
-    sAll.ac.abort();
-    await pAll;
-    assert.equal(receivedAll[0]?.name, "seed");
     assert.deepEqual(
-        (receivedAll[0]?.payload as { events: Array<{ data: { callId: string } }> }).events.map(
-            (e) => e.data.callId,
+        await collectSeedIds((stream, signal) =>
+            subAll(stream as never, { id: "r1", name: "subscribe", payload: { fromSeq: 2 } }, {
+                signal,
+            } as never),
         ),
         ["call-2", "call-3", "call-4"],
     );
-
-    const sInst = makeStream(receivedInst);
-    const pInst = objectCore.dispatcher.subscribe(
-        OWNER,
-        "/instances/box-a/toolcalls",
-        sInst.stream as never,
-        { fromSeq: 1 },
-        { signal: sInst.ac.signal },
-    );
-    await new Promise((r) => setTimeout(r, 20));
-    sInst.ac.abort();
-    await pInst;
-    assert.equal(receivedInst[0]?.name, "seed");
     assert.deepEqual(
-        (receivedInst[0]?.payload as { events: Array<{ data: { callId: string } }> }).events.map(
-            (e) => e.data.callId,
+        await collectSeedIds((stream, signal) =>
+            core.dispatcher.subscribe(
+                OWNER,
+                "/instances/box-a/toolcalls",
+                stream as never,
+                { fromSeq: 1 },
+                { signal },
+            ),
         ),
         ["call-1", "call-3"],
     );
@@ -405,17 +367,13 @@ test("ToolCallRuntime records failing review/rewrite hook steps and hook acquisi
         () => runtime.api.call("box-a", "bash_run", {}, { source: "mcp" }),
         /review timed out/u,
     );
-    assert.equal(traces.length, 1);
-    assert.equal(traces[0]?.status, "failed");
-    assert.equal(traces[0]?.steps.length, 1);
-    assert.equal(traces[0]?.steps[0]?.stage, "inbound-review");
+    assert.deepEqual([traces.length, traces[0]?.status, traces[0]?.steps.length], [1, "failed", 1]);
     if (traces[0]?.steps[0]?.stage === "inbound-review") {
         assert.equal(traces[0].steps[0].decision, "error");
         assert.match(traces[0].steps[0].error ?? "", /review timed out/u);
     }
     offReview();
 
-    // Hook acquisition failure still emits a failed trace
     const offContrib = runtime.hooks.registerContributor(() => {
         throw new Error("acquire failed");
     });
@@ -423,51 +381,32 @@ test("ToolCallRuntime records failing review/rewrite hook steps and hook acquisi
         () => runtime.api.call("box-a", "bash_run", {}, { source: "mcp" }),
         /acquire failed/u,
     );
-    assert.equal(traces.length, 2);
-    assert.equal(traces[1]?.status, "failed");
+    assert.deepEqual([traces.length, traces[1]?.status], [2, "failed"]);
     offContrib();
 
-    // summarizeFailures safely handles prototype keys and collapses unbounded messages
     const core = createObjectCore();
     t.after(() => core.dispose());
-    const hub = new ToolCallTraceHub();
-    const spec = createToolCallControlObjects({
-        describePipeline: () => ({
-            executors: [],
-            inboundReview: [],
-            inboundRewrite: [],
-            outboundReview: [],
-            outboundRewrite: [],
+    const reg = registerControlObjects(core, [
+        createToolCallControlObjects({
+            describePipeline: () => ({
+                executors: [],
+                inboundReview: [],
+                inboundRewrite: [],
+                outboundReview: [],
+                outboundRewrite: [],
+            }),
+            hub: new ToolCallTraceHub(),
+            readToolCalls: async () => [
+                makeRecord("c1", "toString", "failed", "constructor"),
+                makeRecord(
+                    "c2",
+                    "bash_run",
+                    "failed",
+                    "Very long unbounded message with spaces and unique id 12345",
+                ),
+            ],
         }),
-        hub,
-        readToolCalls: async () => [
-            {
-                callId: "c1",
-                completedAt: "2026-01-01T00:00:00Z",
-                error: "constructor",
-                input: {},
-                inputSummary: "{}",
-                instance: asInstanceName("box-a"),
-                source: "mcp",
-                startedAt: "2026-01-01T00:00:00Z",
-                status: "failed",
-                toolName: "toString",
-            },
-            {
-                callId: "c2",
-                completedAt: "2026-01-01T00:00:00Z",
-                error: "Very long unbounded message with spaces and unique id 12345",
-                input: {},
-                inputSummary: "{}",
-                instance: asInstanceName("box-a"),
-                source: "mcp",
-                startedAt: "2026-01-01T00:00:00Z",
-                status: "failed",
-                toolName: "bash_run",
-            },
-        ],
-    });
-    const reg = registerControlObjects(core, [spec]);
+    ]);
     t.after(() => reg.dispose());
     core.registry.upsertControlObject(
         "/instances/box-a/toolcalls",
@@ -481,8 +420,13 @@ test("ToolCallRuntime records failing review/rewrite hook steps and hook acquisi
         "failureSummary",
         {},
     )) as { byErrorCode: Record<string, number>; byTool: Record<string, number>; failed: number };
-    assert.equal(summary.failed, 2);
-    assert.equal(summary.byTool.toString, 1);
-    assert.equal(summary.byErrorCode.constructor, 1);
-    assert.equal(summary.byErrorCode["error.other"], 1);
+    assert.deepEqual(
+        [
+            summary.failed,
+            summary.byTool.toString,
+            summary.byErrorCode.constructor,
+            summary.byErrorCode["error.other"],
+        ],
+        [2, 1, 1, 1],
+    );
 });

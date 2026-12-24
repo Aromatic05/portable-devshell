@@ -19,6 +19,40 @@ afterEach(async () => {
     }
 });
 
+async function runRoute(handler, { url, method = "GET", reqHeaders = {}, responses }) {
+    let aborted = false,
+        fulfilled = false,
+        disposed = 0;
+    const hops = [];
+    await handler({
+        abort: async () => {
+            aborted = true;
+        },
+        continue: async () => {},
+        fetch: async (opts) => {
+            hops.push(opts);
+            const r = responses[Math.min(hops.length - 1, responses.length - 1)];
+            return {
+                dispose: async () => {
+                    disposed += 1;
+                },
+                headers: () => r.headers,
+                status: () => r.status,
+            };
+        },
+        fulfill: async () => {
+            fulfilled = true;
+        },
+        request: () => ({
+            headers: () => reqHeaders,
+            isNavigationRequest: () => true,
+            method: () => method,
+            url: () => url,
+        }),
+    });
+    return { aborted, disposed, fulfilled, hops };
+}
+
 describe("Browser runtime UrlGuard and isolation", () => {
     it("blocks private IPv4/IPv6 transition ranges, metadata hostnames, and non-http schemes", async () => {
         for (const ip of [
@@ -45,64 +79,60 @@ describe("Browser runtime UrlGuard and isolation", () => {
         assert.equal(isPrivateOrReservedIp("93.184.216.34"), false);
         assert.equal(isPrivateOrReservedIp("2606:2800:220:1:248:1893:25c8:1946"), false);
 
-        await assert.rejects(() => assertSafeUrl("file:///etc/passwd"), /http\(s\) URL/u);
-        await assert.rejects(() => assertSafeUrl("chrome://version"), /http\(s\) URL/u);
-        await assert.rejects(() => assertSafeUrl("javascript:alert(1)"), /http\(s\) URL/u);
-        await assert.rejects(() => assertSafeUrl("http://metadata.google.internal/"), /metadata/u);
-        await assert.rejects(() => assertSafeUrl("http://metadata.google.internal./"), /metadata/u);
-        await assert.rejects(() => assertSafeUrl("http://localhost./"), /localhost/u);
-        await assert.rejects(() => assertSafeUrl("http://sub.localhost./"), /localhost/u);
-        await assert.rejects(
-            () => assertSafeWebSocketUrl("ws://127.0.0.1:9222/"),
-            /private or reserved/u,
-        );
-        await assert.rejects(
-            () => assertSafeWebSocketUrl("ws://metadata.google.internal./"),
-            /metadata/u,
-        );
-        await assert.rejects(() => assertSafeWebSocketUrl("ws://localhost./"), /localhost/u);
+        for (const [fn, url, re] of [
+            [assertSafeUrl, "file:///etc/passwd", /http\(s\) URL/u],
+            [assertSafeUrl, "chrome://version", /http\(s\) URL/u],
+            [assertSafeUrl, "javascript:alert(1)", /http\(s\) URL/u],
+            [assertSafeUrl, "http://metadata.google.internal/", /metadata/u],
+            [assertSafeUrl, "http://metadata.google.internal./", /metadata/u],
+            [assertSafeUrl, "http://localhost./", /localhost/u],
+            [assertSafeUrl, "http://sub.localhost./", /localhost/u],
+            [assertSafeWebSocketUrl, "ws://127.0.0.1:9222/", /private or reserved/u],
+            [assertSafeWebSocketUrl, "ws://metadata.google.internal./", /metadata/u],
+            [assertSafeWebSocketUrl, "ws://localhost./", /localhost/u],
+        ]) {
+            await assert.rejects(() => fn(url), re);
+        }
     });
 
     it("isolates renderExtract in an ephemeral context, intercepts private redirects, and cleans up", async () => {
         const profile = await mkdtemp(join(tmpdir(), "devshell-browser-rt-"));
         tempDirs.push(profile);
 
-        let persistentNewPageCalls = 0;
-        let persistentRouteHandler;
-        let persistentWsHandler;
-        let ephemeralNewContextOpts;
-        let ephemeralContextClosed = false;
-        let ephemeralBrowserClosed = false;
-        let routeHandler;
-        let ephemeralWsHandler;
+        let persistentNewPageCalls = 0,
+            persistentRouteHandler,
+            persistentWsHandler,
+            ephemeralNewContextOpts,
+            ephemeralContextClosed = false,
+            ephemeralBrowserClosed = false,
+            routeHandler,
+            ephemeralWsHandler,
+            nextGotoBehavior = "ok";
 
-        const persistentPage = {
-            isClosed: () => false,
-            on() {},
-            title: async () => "User Tab",
-            url: () => "https://user-logged-in.example/",
-        };
         const persistentContext = {
-            browser: () => ({
-                bind: async () => ({ endpoint: "ws://127.0.0.1:9999" }),
-                on() {},
-            }),
+            browser: () => ({ bind: async () => ({ endpoint: "ws://127.0.0.1:9999" }), on() {} }),
             close: async () => {},
             newPage: async () => {
                 persistentNewPageCalls += 1;
                 throw new Error("renderExtract must never call persistentContext.newPage()");
             },
             on() {},
-            pages: () => [persistentPage],
-            route: async (_pattern, handler) => {
-                persistentRouteHandler = handler;
+            pages: () => [
+                {
+                    isClosed: () => false,
+                    on() {},
+                    title: async () => "User Tab",
+                    url: () => "https://user-logged-in.example/",
+                },
+            ],
+            route: async (_p, h) => {
+                persistentRouteHandler = h;
             },
-            routeWebSocket: async (_pattern, handler) => {
-                persistentWsHandler = handler;
+            routeWebSocket: async (_p, h) => {
+                persistentWsHandler = h;
             },
         };
 
-        let nextGotoBehavior = "ok";
         const chromium = {
             launch: async () => ({
                 close: async () => {
@@ -120,156 +150,102 @@ describe("Browser runtime UrlGuard and isolation", () => {
                             evaluate: async () => "Safe",
                             goto: async (url) => {
                                 if (nextGotoBehavior === "redirect-private" && routeHandler) {
-                                    let aborted = false;
-                                    let fulfilled = false;
-                                    let fetchOpts;
-                                    await routeHandler({
-                                        abort: async () => {
-                                            aborted = true;
-                                        },
-                                        continue: async () => {},
-                                        fetch: async (opts) => {
-                                            fetchOpts = opts;
-                                            return {
-                                                dispose: async () => {},
-                                                headers: () => ({
+                                    const r = await runRoute(routeHandler, {
+                                        responses: [
+                                            {
+                                                headers: {
                                                     location:
                                                         "http://169.254.169.254/latest/meta-data/",
-                                                }),
-                                                status: () => 302,
-                                            };
-                                        },
-                                        fulfill: async () => {
-                                            fulfilled = true;
-                                        },
-                                        request: () => ({
-                                            headers: () => ({}),
-                                            isNavigationRequest: () => true,
-                                            method: () => "GET",
-                                            url: () => url,
-                                        }),
+                                                },
+                                                status: 302,
+                                            },
+                                        ],
+                                        url,
                                     });
-                                    assert.deepEqual(fetchOpts, { maxRedirects: 0 });
-                                    assert.equal(aborted, true);
-                                    assert.equal(fulfilled, false);
+                                    assert.deepEqual(
+                                        [r.hops[0], r.aborted, r.fulfilled],
+                                        [{ maxRedirects: 0 }, true, false],
+                                    );
                                     throw new Error("net::ERR_BLOCKED_BY_CLIENT");
                                 }
                                 if (nextGotoBehavior === "multi-hop-private" && routeHandler) {
-                                    let aborted = false;
-                                    let fulfilled = false;
-                                    let disposed = 0;
-                                    const hops = [];
-                                    await routeHandler({
-                                        abort: async () => {
-                                            aborted = true;
+                                    const r = await runRoute(routeHandler, {
+                                        method: "POST",
+                                        reqHeaders: {
+                                            authorization: "Bearer top-secret",
+                                            "x-keep": "yes",
                                         },
-                                        continue: async () => {},
-                                        fetch: async (opts) => {
-                                            hops.push(opts);
-                                            if (hops.length === 1) {
-                                                return {
-                                                    dispose: async () => {
-                                                        disposed += 1;
-                                                    },
-                                                    headers: () => ({
-                                                        location: "https://hop2.example.org/next",
-                                                    }),
-                                                    status: () => 302,
-                                                };
-                                            }
-                                            return {
-                                                dispose: async () => {
-                                                    disposed += 1;
+                                        responses: [
+                                            {
+                                                headers: {
+                                                    location: "https://hop2.example.org/next",
                                                 },
-                                                headers: () => ({
+                                                status: 302,
+                                            },
+                                            {
+                                                headers: {
                                                     location:
                                                         "http://169.254.169.254/latest/meta-data/",
-                                                }),
-                                                status: () => 302,
-                                            };
-                                        },
-                                        fulfill: async () => {
-                                            fulfilled = true;
-                                        },
-                                        request: () => ({
-                                            headers: () => ({
-                                                authorization: "Bearer top-secret",
-                                                "x-keep": "yes",
-                                            }),
-                                            isNavigationRequest: () => true,
-                                            method: () => "POST",
-                                            url: () => url,
-                                        }),
+                                                },
+                                                status: 302,
+                                            },
+                                        ],
+                                        url,
                                     });
-                                    assert.equal(hops.length, 2);
-                                    assert.equal(hops[1].url, "https://hop2.example.org/next");
-                                    assert.equal(hops[1].method, "GET");
-                                    assert.equal(hops[1].headers.authorization, undefined);
-                                    assert.equal(hops[1].headers["x-keep"], "yes");
-                                    assert.equal(disposed, 2);
-                                    assert.equal(aborted, true);
-                                    assert.equal(fulfilled, false);
+                                    assert.deepEqual(
+                                        [
+                                            r.hops.length,
+                                            r.hops[1].url,
+                                            r.hops[1].method,
+                                            r.hops[1].headers.authorization,
+                                            r.hops[1].headers["x-keep"],
+                                            r.disposed,
+                                            r.aborted,
+                                            r.fulfilled,
+                                        ],
+                                        [
+                                            2,
+                                            "https://hop2.example.org/next",
+                                            "GET",
+                                            undefined,
+                                            "yes",
+                                            2,
+                                            true,
+                                            false,
+                                        ],
+                                    );
                                     throw new Error("net::ERR_BLOCKED_BY_CLIENT");
                                 }
                                 if (nextGotoBehavior === "multi-hop-public" && routeHandler) {
-                                    let fulfilled = false;
-                                    const hops = [];
-                                    await routeHandler({
-                                        abort: async () => {},
-                                        continue: async () => {},
-                                        fetch: async (opts) => {
-                                            hops.push(opts);
-                                            if (hops.length === 1) {
-                                                return {
-                                                    dispose: async () => {},
-                                                    headers: () => ({
-                                                        location:
-                                                            "https://final.example.org/article",
-                                                    }),
-                                                    status: () => 302,
-                                                };
-                                            }
-                                            return {
-                                                dispose: async () => {},
-                                                headers: () => ({ "content-type": "text/html" }),
-                                                status: () => 200,
-                                            };
-                                        },
-                                        fulfill: async () => {
-                                            fulfilled = true;
-                                        },
-                                        request: () => ({
-                                            headers: () => ({}),
-                                            isNavigationRequest: () => true,
-                                            method: () => "GET",
-                                            url: () => url,
-                                        }),
+                                    const r = await runRoute(routeHandler, {
+                                        responses: [
+                                            {
+                                                headers: {
+                                                    location: "https://final.example.org/article",
+                                                },
+                                                status: 302,
+                                            },
+                                            {
+                                                headers: { "content-type": "text/html" },
+                                                status: 200,
+                                            },
+                                        ],
+                                        url,
                                     });
-                                    assert.equal(hops.length, 2);
-                                    assert.equal(fulfilled, true);
+                                    assert.deepEqual([r.hops.length, r.fulfilled], [2, true]);
                                     return { status: () => 200 };
                                 }
                                 if (routeHandler) {
-                                    let fulfilled = false;
-                                    await routeHandler({
-                                        abort: async () => {},
-                                        continue: async () => {},
-                                        fetch: async () => ({
-                                            dispose: async () => {},
-                                            headers: () => ({ "content-type": "text/html" }),
-                                            status: () => 200,
-                                        }),
-                                        fulfill: async () => {
-                                            fulfilled = true;
-                                        },
-                                        request: () => ({
-                                            headers: () => ({}),
-                                            isNavigationRequest: () => true,
-                                            method: () => "GET",
-                                            url: () => url,
-                                        }),
+                                    const r = await runRoute(routeHandler, {
+                                        responses: [
+                                            {
+                                                headers: { "content-type": "text/html" },
+                                                status: 200,
+                                            },
+                                        ],
+                                        url,
                                     });
-                                    assert.equal(fulfilled, true);
+                                    assert.equal(r.fulfilled, true);
                                 }
                                 return { status: () => 200 };
                             },
@@ -277,11 +253,11 @@ describe("Browser runtime UrlGuard and isolation", () => {
                             url: () => "https://example.com/",
                             waitForLoadState: async () => {},
                         }),
-                        route: async (_pattern, handler) => {
-                            routeHandler = handler;
+                        route: async (_p, h) => {
+                            routeHandler = h;
                         },
-                        routeWebSocket: async (_pattern, handler) => {
-                            ephemeralWsHandler = handler;
+                        routeWebSocket: async (_p, h) => {
+                            ephemeralWsHandler = h;
                         },
                     };
                 },
@@ -291,123 +267,93 @@ describe("Browser runtime UrlGuard and isolation", () => {
 
         const killedChildren = [];
         let holdChild = false;
-        const fakeExecFile = (_file, args, _opts, cb) => {
-            const child = Object.assign(new EventEmitter(), {
-                kill(sig) {
-                    killedChildren.push(sig);
-                    cb(new Error("killed"));
-                    return true;
-                },
-            });
-            if (holdChild && args.includes("snapshot")) {
-                return child;
-            }
-            setImmediate(() => cb(null, "", ""));
-            return child;
-        };
-
         const browser = new Browser(
             profile,
             profile,
             { disconnected() {}, frame() {}, message() {} },
             {
-                execFile: fakeExecFile,
+                execFile: (_file, args, _opts, cb) => {
+                    const child = Object.assign(new EventEmitter(), {
+                        kill(sig) {
+                            killedChildren.push(sig);
+                            cb(new Error("killed"));
+                            return true;
+                        },
+                    });
+                    if (holdChild && args.includes("snapshot")) return child;
+                    setImmediate(() => cb(null, "", ""));
+                    return child;
+                },
                 loadChromium: async () => chromium,
                 lookup: async () => [{ address: "93.184.216.34", family: 4 }],
             },
         );
-
         await browser.open({});
 
-        // 0. Managed persistentContext installs both HTTP 3xx and WebSocket SSRF guards
-        assert.equal(typeof persistentRouteHandler, "function");
-        assert.equal(typeof persistentWsHandler, "function");
-        {
-            let aborted = false;
-            let fulfilled = false;
-            await persistentRouteHandler({
-                abort: async () => {
-                    aborted = true;
+        // 0. Managed persistentContext installs HTTP 3xx and WebSocket SSRF guards
+        assert.deepEqual(
+            [typeof persistentRouteHandler, typeof persistentWsHandler],
+            ["function", "function"],
+        );
+        const pRoute = await runRoute(persistentRouteHandler, {
+            responses: [
+                {
+                    headers: { location: "http://metadata.google.internal./computeMetadata" },
+                    status: 302,
                 },
-                continue: async () => {},
-                fetch: async () => ({
-                    headers: () => ({
-                        location: "http://metadata.google.internal./computeMetadata",
-                    }),
-                    status: () => 302,
-                }),
-                fulfill: async () => {
-                    fulfilled = true;
-                },
-                request: () => ({
-                    isNavigationRequest: () => true,
-                    url: () => "https://example.com/bounce",
-                }),
-            });
-            assert.equal(aborted, true);
-            assert.equal(fulfilled, false);
+            ],
+            url: "https://example.com/bounce",
+        });
+        assert.deepEqual([pRoute.aborted, pRoute.fulfilled], [true, false]);
 
-            let wsClosed = false;
-            let wsConnected = false;
+        const checkWs = async (url) => {
+            let closed = false,
+                connected = false;
             persistentWsHandler({
                 close: async () => {
-                    wsClosed = true;
+                    closed = true;
                 },
                 connectToServer: () => {
-                    wsConnected = true;
+                    connected = true;
                 },
-                url: () => "ws://127.0.0.1:9222/devtools/browser",
+                url: () => url,
             });
-            await new Promise((resolve) => setImmediate(resolve));
-            assert.equal(wsClosed, true);
-            assert.equal(wsConnected, false);
+            await new Promise((r) => setImmediate(r));
+            return [closed, connected];
+        };
+        assert.deepEqual(await checkWs("ws://127.0.0.1:9222/devtools/browser"), [true, false]);
+        assert.deepEqual(await checkWs("wss://example.com/socket"), [false, true]);
 
-            let publicWsConnected = false;
-            persistentWsHandler({
-                close: async () => {},
-                connectToServer: () => {
-                    publicWsConnected = true;
-                },
-                url: () => "wss://example.com/socket",
-            });
-            await new Promise((resolve) => setImmediate(resolve));
-            assert.equal(publicWsConnected, true);
-        }
-
-        // 1. Successful isolated renderExtract (with WebSocket route installed too)
-        const extracted = await browser.renderExtract({
-            url: "https://example.com/",
-            waitMs: 0,
-        });
-        assert.equal(typeof ephemeralWsHandler, "function");
-        assert.equal(extracted.title, "Safe Page");
-        assert.equal(persistentNewPageCalls, 0);
+        // 1. Successful isolated renderExtract
+        const extracted = await browser.renderExtract({ url: "https://example.com/", waitMs: 0 });
+        assert.deepEqual(
+            [
+                typeof ephemeralWsHandler,
+                extracted.title,
+                persistentNewPageCalls,
+                ephemeralContextClosed,
+                ephemeralBrowserClosed,
+            ],
+            ["function", "Safe Page", 0, true, true],
+        );
         assert.deepEqual(ephemeralNewContextOpts, {
             acceptDownloads: false,
-            viewport: { width: 1280, height: 800 },
+            viewport: { height: 800, width: 1280 },
         });
-        assert.equal(ephemeralContextClosed, true);
-        assert.equal(ephemeralBrowserClosed, true);
 
-        // 2. 302 redirect to private IP inside renderExtract is aborted via route.fetch({ maxRedirects: 0 })
-        nextGotoBehavior = "redirect-private";
-        ephemeralContextClosed = false;
-        ephemeralBrowserClosed = false;
-        await assert.rejects(
-            () => browser.renderExtract({ url: "https://example.com/redir", waitMs: 0 }),
-            /Blocked private or reserved IP address: 169\.254\.169\.254/u,
-        );
-        assert.equal(ephemeralContextClosed, true);
-        assert.equal(ephemeralBrowserClosed, true);
-
-        // 2a. Multi-hop redirect (public -> public -> private) is blocked at hop 2, strips cross-origin auth, and disposes intermediate responses
-        nextGotoBehavior = "multi-hop-private";
-        await assert.rejects(
-            () => browser.renderExtract({ url: "https://example.com/hop1", waitMs: 0 }),
-            /Blocked private or reserved IP address: 169\.254\.169\.254/u,
-        );
-
-        // 2b. Multi-hop redirect (public -> public 200) updates renderExtract finalUrl to the resolved target
+        // 2. Redirect SSRF blocking & multi-hop public finalUrl
+        for (const [mode, url] of [
+            ["redirect-private", "https://example.com/redir"],
+            ["multi-hop-private", "https://example.com/hop1"],
+        ]) {
+            nextGotoBehavior = mode;
+            ephemeralContextClosed = ephemeralBrowserClosed = false;
+            await assert.rejects(
+                () => browser.renderExtract({ url, waitMs: 0 }),
+                /Blocked private or reserved IP address: 169\.254\.169\.254/u,
+            );
+            assert.deepEqual([ephemeralContextClosed, ephemeralBrowserClosed], [true, true]);
+        }
         nextGotoBehavior = "multi-hop-public";
         const redirected = await browser.renderExtract({
             url: "https://example.com/start",
@@ -415,34 +361,24 @@ describe("Browser runtime UrlGuard and isolation", () => {
         });
         assert.equal(redirected.finalUrl, "https://final.example.org/article");
 
-        // 2c. CLI arg validation blocks --config and unsafe -f flags
-        await assert.rejects(
-            () => browser.cli(["screenshot", "--config=/tmp/evil.json"]),
-            /not permitted/u,
-        );
-        await assert.rejects(
-            () => browser.cli(["screenshot", "-f", "/tmp/evil.png"]),
-            /safe file name/u,
-        );
-        await assert.rejects(
-            () => browser.cli(["screenshot", "-f=../evil.png"]),
-            /safe file name/u,
-        );
-
-        // 3. Invalid tab indices rejected in input()
-        await assert.rejects(
-            () => browser.input({ index: -1, type: "tab" }),
-            /non-negative integer/u,
-        );
-        await assert.rejects(
-            () => browser.input({ index: 1.5, type: "closeTab" }),
-            /non-negative integer/u,
-        );
+        // 2c & 3. CLI arg validation and invalid tab indices
+        for (const [args, re] of [
+            [["screenshot", "--config=/tmp/evil.json"], /not permitted/u],
+            [["screenshot", "-f", "/tmp/evil.png"], /safe file name/u],
+            [["screenshot", "-f=../evil.png"], /safe file name/u],
+        ]) {
+            await assert.rejects(() => browser.cli(args), re);
+        }
+        for (const ev of [
+            { index: -1, type: "tab" },
+            { index: 1.5, type: "closeTab" },
+        ]) {
+            await assert.rejects(() => browser.input(ev), /non-negative integer/u);
+        }
 
         // 4. Active in-flight CLI child is killed on close()
         holdChild = true;
-        const pendingCli = browser.cli(["snapshot"]);
-        const rejection = assert.rejects(pendingCli, /Playwright CLI failed/u);
+        const rejection = assert.rejects(browser.cli(["snapshot"]), /Playwright CLI failed/u);
         await browser.close();
         await rejection;
         assert.deepEqual(killedChildren, ["SIGTERM"]);
@@ -462,21 +398,24 @@ describe("Browser runtime UrlGuard and isolation", () => {
                     "sess-1",
                     async (argv) => {
                         calls.push(argv);
-                        if (argv[0] === "list") {
-                            return {
-                                stdout: JSON.stringify({
-                                    servers: [{ endpoint: "ws://127.0.0.1:1234", title: "sess-1" }],
-                                }),
-                            };
-                        }
-                        return { stdout: "" };
+                        return {
+                            stdout:
+                                argv[0] === "list"
+                                    ? JSON.stringify({
+                                          servers: [
+                                              { endpoint: "ws://127.0.0.1:1234", title: "sess-1" },
+                                          ],
+                                      })
+                                    : "",
+                        };
                     },
                     {},
                 ),
             /connect failed/u,
         );
-        assert.equal(calls[0]?.[0], "attach");
-        assert.equal(calls[1]?.[0], "list");
-        assert.equal(calls[2]?.[0], "detach");
+        assert.deepEqual(
+            calls.map((c) => c[0]),
+            ["attach", "list", "detach"],
+        );
     });
 });
