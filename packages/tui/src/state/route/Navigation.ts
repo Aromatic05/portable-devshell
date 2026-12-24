@@ -13,9 +13,9 @@ export const tuiPageEntries: readonly TuiPageEntry[] = [
     { id: "messages", label: "messages" },
     { id: "audit", label: "audit" },
     { id: "goals", label: "goals" },
-    { id: "help", label: "help" },
     { id: "terminal", label: "terminal" },
     { id: "extensions", label: "extensions" },
+    { id: "help", label: "help" },
 ];
 
 export const tuiPageOrder: readonly TuiPageId[] = tuiPageEntries.map((entry) => entry.id);
@@ -27,9 +27,9 @@ export const tuiShortcutPages: readonly TuiPageId[] = [
     "messages",
     "audit",
     "goals",
-    "help",
     "terminal",
     "extensions",
+    "help",
 ];
 
 const searchablePages = new Set<TuiPageId>([

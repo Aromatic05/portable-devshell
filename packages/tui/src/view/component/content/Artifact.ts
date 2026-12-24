@@ -67,8 +67,6 @@ export function buildArtifactActivityView(
         if (share.state === "active") {
             if (
                 share.expiresAtMs > nowMs &&
-                share.url.length > 0 &&
-                share.url !== "[redacted]" &&
                 (share.maxDownloads === undefined ||
                     (share.downloadCount ?? 0) < share.maxDownloads)
             ) {

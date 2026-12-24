@@ -86,7 +86,7 @@ import { TuiDomainHarness, type TuiDomainHarnessOptions } from "../support/Domai
             assert.match(terminal.output, /instances 0 \| live 0/u);
             assert.match(terminal.output, /Create Instance/u);
 
-            terminal.write("7");
+            terminal.write("9");
             await waitUntil(() => runtime.store.getState().ui.selectedPage === "help");
             await waitUntil(() => terminal.output.includes("Navigation"));
 
@@ -526,7 +526,7 @@ import { TuiDomainHarness, type TuiDomainHarnessOptions } from "../support/Domai
             await waitUntil(() => runtime.store.getState().connection.status === "error");
             await waitUntil(() => terminal.output.includes("control server is not running."));
 
-            terminal.write("7");
+            terminal.write("9");
             await waitUntil(() => runtime.store.getState().ui.selectedPage === "help");
             terminal.write("\u0004");
             await running;
@@ -560,7 +560,7 @@ import { TuiDomainHarness, type TuiDomainHarnessOptions } from "../support/Domai
 
             terminal.write(mouseSequence(64, helpRegion.x, helpRegion.y, "press"));
             await waitUntil(
-                () => runtime.store.getState().interaction.sidebarCursor?.id === "messages",
+                () => runtime.store.getState().interaction.sidebarCursor?.id === "goals",
             );
             assert.equal(runtime.store.getState().ui.selectedPage, "overview");
             runtime.store.setSidebarCursor({ id: "help", kind: "context" });
@@ -789,7 +789,7 @@ import { TuiDomainHarness, type TuiDomainHarnessOptions } from "../support/Domai
 
         try {
             await waitUntil(() => runtime.store.getState().connection.status === "connected");
-            terminal.write("7");
+            terminal.write("9");
             await waitUntil(() => runtime.store.getState().ui.selectedPage === "help");
 
             const navigation = selectMainScreenModel(
@@ -978,10 +978,10 @@ import { TuiDomainHarness, type TuiDomainHarnessOptions } from "../support/Domai
                 assert.equal(runtime.rows, terminalOptions.rows);
                 if (terminalOptions.columns === 80) {
                     const beforeTerminal = terminal.output.length;
-                    terminal.write("8");
+                    terminal.write("7");
                     await waitUntil(() => runtime.store.getState().ui.selectedPage === "terminal");
                     await waitUntil(() =>
-                        terminal.output.slice(beforeTerminal).includes("▶8:terminal"),
+                        terminal.output.slice(beforeTerminal).includes("▶7:terminal"),
                     );
                     assert.match(terminal.output.slice(beforeTerminal), /S\d+:/u);
                 }
@@ -1047,8 +1047,9 @@ import { TuiDomainHarness, type TuiDomainHarnessOptions } from "../support/Domai
                 "messages",
                 "audit",
                 "goals",
-                "help",
                 "terminal",
+                "extensions",
+                "help",
             ] as const;
             for (let index = 0; index < pages.length; index += 1) {
                 terminal.write(String(index + 1));
@@ -1286,7 +1287,7 @@ import { TuiDomainHarness, type TuiDomainHarnessOptions } from "../support/Domai
             runtime.store.setSelectedInstance("alpha");
             runtime.store.setSelectedPage("instances");
 
-            host.write("8");
+            host.write("7");
             await waitUntil(() => runtime.store.getState().ui.selectedPage === "terminal");
             await waitUntil(() => embedded.getSnapshot().status === "running");
             host.write("\t");
@@ -1442,7 +1443,7 @@ import { TuiDomainHarness, type TuiDomainHarnessOptions } from "../support/Domai
             await waitUntil(() => runtime.reader.instances.instances.length === 1);
             runtime.store.setSelectedInstance("alpha");
 
-            host.write("8");
+            host.write("7");
             await waitUntil(() => runtime.store.getState().ui.selectedPage === "terminal");
             host.write("\tx");
             await waitUntil(() => runtime.store.getState().interaction.focusScope === "terminal");

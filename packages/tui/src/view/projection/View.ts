@@ -293,11 +293,19 @@ export function selectFooterShortcuts(state: TuiAppState): string[] {
                       "→ main",
                       ...(state.ui.selectedPage === "instances" ? ["i invites", "g migrate"] : []),
                       "? help",
+                      "q/Ctrl+D quit",
                       "0-9 pages",
                       "shift+1-9 instances",
                   ];
         case "sidebarInstances":
-            return ["↑↓ move", "enter select", "→ main", "? help", "shift+1-9 instances"];
+            return [
+                "↑↓ move",
+                "enter select",
+                "→ main",
+                "? help",
+                "q/Ctrl+D quit",
+                "shift+1-9 instances",
+            ];
         case "mainBoxes":
             if (state.ui.selectedPage === "overview") {
                 return ["← sidebar", "enter instance", "r", "/", "esc back"];
@@ -347,7 +355,7 @@ export function selectFooterShortcuts(state: TuiAppState): string[] {
             return ["type", "←→ cursor", "enter send", "pgup/pgdn", "esc"];
         case "form":
         case "wizard":
-            return ["tab next", "enter edit", "ctrl+s save", "esc discard"];
+            return ["tab next", "enter edit", "ctrl+s save", "ctrl+d/esc discard"];
         case "textDetail": {
             const overlay = topTuiOverlay(state.interaction.overlays);
             const multiImage =

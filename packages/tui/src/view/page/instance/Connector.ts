@@ -265,11 +265,11 @@ export function buildConnectorPageBoxes(
         }),
         makeBox(state, "connections", instanceName, {
             detailLines: [
-                choiceLine("mcp.auth", "mcp.auth", authMode),
+                choiceLine("instance.mcp.auth", "mcp.auth", authMode),
                 ...(authMode === "token"
                     ? [
                           secretFieldLine(
-                              "mcp.token",
+                              "instance.mcp.token",
                               "mcp.token",
                               instanceDraft === undefined
                                   ? undefined
@@ -280,14 +280,14 @@ export function buildConnectorPageBoxes(
                 ...(authMode === "oauth2"
                     ? [
                           fieldLine(
-                              "mcp.oauth2.resourceName",
+                              "instance.mcp.oauth2.resourceName",
                               "resource",
                               instanceDraft === undefined
                                   ? undefined
                                   : readPath(instanceDraft, "mcp.oauth2.resourceName"),
                           ),
                           fieldLine(
-                              "mcp.oauth2.requiredScopes",
+                              "instance.mcp.oauth2.requiredScopes",
                               "scopes",
                               instanceDraft === undefined
                                   ? undefined

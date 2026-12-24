@@ -1,4 +1,4 @@
-import { Errors } from "@portable-devshell/shared";
+import { Errors, Input } from "@portable-devshell/shared";
 import { PassThrough } from "node:stream";
 import type { ReadStream, WriteStream } from "node:tty";
 
@@ -333,6 +333,14 @@ export class TuiRuntime {
             },
             onArtifactRevokeShare: async (shareId) => {
                 await this.#operations.revokeArtifactShare(shareId);
+            },
+            onArtifactShareUrl: async (shareId) => {
+                const res = await domains.objects.invoke("/extensions/artifact", "shareUrl", {
+                    shareId,
+                });
+                const url = Input.asRecord(res)?.url;
+                if (typeof url === "string" && url.length > 0) return url;
+                throw new Error(`Download URL for share ${shareId} is unavailable.`);
             },
             onArtifactViewImage: async (instance, input) => {
                 if ("imageRef" in input) {
