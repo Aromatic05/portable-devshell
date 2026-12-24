@@ -17,6 +17,7 @@ use crate::capability::rpc::router::RpcRouter;
 use crate::capability::terminal::TerminalStreamFactory;
 use crate::daemon::log::append_log;
 use crate::daemon::process;
+use crate::daemon::process::signal::{TerminationSignalGuard, received_termination_signal};
 use crate::daemon::tools::builtin_registry;
 use crate::instance::storage::InstancePaths;
 use crate::instance::storage::{ensure_dir, ensure_file_mode};
@@ -143,57 +144,28 @@ pub fn serve(instance: InstanceName) -> Result<(), String> {
             return Err("forced accept loop failure for testing".to_string());
         }
         let mut accepted = false;
-        match rpc_listener.accept() {
-            Ok(stream) => {
-                accepted = true;
-                stream
-                    .set_nonblocking(false)
-                    .map_err(|error| format!("failed to set accepted stream blocking: {error}"))?;
-                let router = Arc::clone(&router);
-                let instance_paths = instance_paths.clone();
-                thread::spawn(move || {
-                    if let Err(error) = handle_connection(stream, router) {
-                        let _ = append_log(&instance_paths, &format!("connection error: {error}"));
-                    }
-                });
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-                ) => {}
-            Err(error) => {
-                return Err(format!("failed to accept RPC connection: {error}"));
-            }
-        }
-        match transport_listener.accept() {
-            Ok(stream) => {
-                accepted = true;
-                stream.set_nonblocking(false).map_err(|error| {
-                    format!("failed to set accepted transport stream blocking: {error}")
-                })?;
-                let endpoint_context = endpoint_context.clone();
-                let instance_paths = instance_paths.clone();
-                thread::spawn(move || {
-                    if let Err(error) =
-                        crate::transport::endpoint::serve_ipc(stream, endpoint_context)
-                    {
-                        let _ = append_log(
-                            &instance_paths,
-                            &format!("transport connection error: {error}"),
-                        );
-                    }
-                });
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-                ) => {}
-            Err(error) => {
-                return Err(format!("failed to accept transport connection: {error}"));
-            }
-        }
+        accepted |= accept_nonblocking(&rpc_listener, "RPC", |stream| {
+            let router = Arc::clone(&router);
+            let instance_paths = instance_paths.clone();
+            thread::spawn(move || {
+                if let Err(error) = handle_connection(stream, router) {
+                    let _ = append_log(&instance_paths, &format!("connection error: {error}"));
+                }
+            });
+        })?;
+        accepted |= accept_nonblocking(&transport_listener, "transport", |stream| {
+            let endpoint_context = endpoint_context.clone();
+            let instance_paths = instance_paths.clone();
+            thread::spawn(move || {
+                if let Err(error) = crate::transport::endpoint::serve_ipc(stream, endpoint_context)
+                {
+                    let _ = append_log(
+                        &instance_paths,
+                        &format!("transport connection error: {error}"),
+                    );
+                }
+            });
+        })?;
         if !accepted {
             thread::sleep(Duration::from_millis(50));
         }
@@ -209,8 +181,7 @@ pub fn serve(instance: InstanceName) -> Result<(), String> {
     }
     runtime_guard.disarm();
     process::clear_runtime_files(&instance_paths, &socket_paths)?;
-    remove_model_cli_dir(&socket_paths.instance_runtime_dir);
-    remove_empty_runtime_dir(&socket_paths.instance_runtime_dir);
+    cleanup_runtime_dirs(&socket_paths.instance_runtime_dir);
     Ok(())
 }
 
@@ -360,20 +331,34 @@ fn write_serialized_response(
     write_response(&mut *stream, response)
 }
 
-fn remove_empty_runtime_dir(path: &std::path::Path) {
-    match fs::remove_dir(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => {}
+fn accept_nonblocking(
+    listener: &LocalIpcListener,
+    label: &str,
+    on_stream: impl FnOnce(LocalIpcStream),
+) -> Result<bool, String> {
+    match listener.accept() {
+        Ok(stream) => {
+            stream.set_nonblocking(false).map_err(|error| {
+                format!("failed to set accepted {label} stream blocking: {error}")
+            })?;
+            on_stream(stream);
+            Ok(true)
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(format!("failed to accept {label} connection: {error}")),
     }
 }
 
-fn remove_model_cli_dir(runtime_dir: &std::path::Path) {
-    match fs::remove_dir_all(runtime_dir.join("model-cli")) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => {}
-    }
+fn cleanup_runtime_dirs(runtime_dir: &std::path::Path) {
+    let _ = fs::remove_dir_all(runtime_dir.join("model-cli"));
+    let _ = fs::remove_dir(runtime_dir);
 }
 
 struct RuntimeFilesGuard {
@@ -400,8 +385,7 @@ impl Drop for RuntimeFilesGuard {
     fn drop(&mut self) {
         if self.armed {
             let _ = process::clear_runtime_files(&self.instance_paths, &self.socket_paths);
-            remove_model_cli_dir(&self.socket_paths.instance_runtime_dir);
-            remove_empty_runtime_dir(&self.socket_paths.instance_runtime_dir);
+            cleanup_runtime_dirs(&self.socket_paths.instance_runtime_dir);
         }
     }
 }
@@ -409,76 +393,3 @@ impl Drop for RuntimeFilesGuard {
 fn test_flag_enabled(name: &str) -> bool {
     std::env::var_os(name).is_some()
 }
-
-#[cfg(unix)]
-mod termination_signal {
-    use std::sync::atomic::{AtomicI32, Ordering};
-
-    use nix::libc;
-    use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
-
-    static RECEIVED_SIGNAL: AtomicI32 = AtomicI32::new(0);
-
-    extern "C" fn handle_termination_signal(signal: libc::c_int) {
-        let _ = RECEIVED_SIGNAL.compare_exchange(0, signal, Ordering::SeqCst, Ordering::SeqCst);
-    }
-
-    pub(super) struct TerminationSignalGuard {
-        previous_sigterm: Option<SigAction>,
-        previous_sigint: Option<SigAction>,
-    }
-
-    impl TerminationSignalGuard {
-        pub(super) fn install() -> Self {
-            RECEIVED_SIGNAL.store(0, Ordering::SeqCst);
-            let action = SigAction::new(
-                SigHandler::Handler(handle_termination_signal),
-                SaFlags::empty(),
-                SigSet::empty(),
-            );
-            let previous_sigterm = unsafe { sigaction(Signal::SIGTERM, &action) }.ok();
-            let previous_sigint = unsafe { sigaction(Signal::SIGINT, &action) }.ok();
-            Self {
-                previous_sigterm,
-                previous_sigint,
-            }
-        }
-    }
-
-    impl Drop for TerminationSignalGuard {
-        fn drop(&mut self) {
-            if let Some(previous) = self.previous_sigterm {
-                let _ = unsafe { sigaction(Signal::SIGTERM, &previous) };
-            }
-            if let Some(previous) = self.previous_sigint {
-                let _ = unsafe { sigaction(Signal::SIGINT, &previous) };
-            }
-        }
-    }
-
-    pub(super) fn received_termination_signal() -> Option<&'static str> {
-        match RECEIVED_SIGNAL.load(Ordering::SeqCst) {
-            0 => None,
-            libc::SIGTERM => Some("SIGTERM"),
-            libc::SIGINT => Some("SIGINT"),
-            _ => Some("signal"),
-        }
-    }
-}
-
-#[cfg(not(unix))]
-mod termination_signal {
-    pub(super) struct TerminationSignalGuard;
-
-    impl TerminationSignalGuard {
-        pub(super) fn install() -> Self {
-            Self
-        }
-    }
-
-    pub(super) fn received_termination_signal() -> Option<&'static str> {
-        None
-    }
-}
-
-use self::termination_signal::{TerminationSignalGuard, received_termination_signal};
