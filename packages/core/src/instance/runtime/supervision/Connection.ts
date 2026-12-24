@@ -34,7 +34,7 @@ import {
     type ReverseWorkerUpdateTarget,
 } from "./Update.js";
 
-const reconnectRetryDelayMs = 250;
+const DEFAULT_RECONNECT_BACKOFF_MS: readonly number[] = [250, 500, 1_000, 2_000, 5_000];
 const reverseUpgradeTimeoutMs = 120_000;
 
 interface PendingReverseUpdate {
@@ -61,10 +61,12 @@ interface WorkerInstanceConnectionOptions {
         update: InstanceStateUpdate,
         isCurrent?: () => boolean,
     ): Promise<InstanceSnapshot>;
+    checkDaemonLiveness?: (isCurrent: () => boolean) => Promise<boolean>;
     config: ResolvedWorkerInstanceConfig;
     protocolClient: WorkerProtocolClient;
     endpoint: Endpoint;
     metadataChanged(): void;
+    reconnectBackoffMs?: readonly number[];
     snapshot(): InstanceSnapshot;
     transportConnection: TransportConnection;
     tunnel: WorkerTunnel;
@@ -73,10 +75,12 @@ interface WorkerInstanceConnectionOptions {
 export class WorkerInstanceConnection {
     readonly #appendEvent: WorkerInstanceConnectionOptions["appendEvent"];
     readonly #applyStateUpdate: WorkerInstanceConnectionOptions["applyStateUpdate"];
+    readonly #checkDaemonLiveness?: WorkerInstanceConnectionOptions["checkDaemonLiveness"];
     readonly #config: ResolvedWorkerInstanceConfig;
     readonly #protocolClient: WorkerProtocolClient;
     readonly #endpoint: Endpoint;
     readonly #metadataChanged: WorkerInstanceConnectionOptions["metadataChanged"];
+    readonly #reconnectBackoffMs: readonly number[];
     readonly #snapshot: WorkerInstanceConnectionOptions["snapshot"];
     readonly #transportConnection: TransportConnection;
     readonly #tunnel: WorkerTunnel;
@@ -94,6 +98,7 @@ export class WorkerInstanceConnection {
     #connectionOwner = {};
     #disconnectLinkOwner?: { current: object; superseded: object };
     #reconnectLoopOwner?: object;
+    #reconnectDelayCancel?: () => void;
     #refreshOwner?: object;
     #reverseReadyIdentity?: object;
     #reverseUpdate?: PendingReverseUpdate;
@@ -103,10 +108,15 @@ export class WorkerInstanceConnection {
         this.#appendEvent = options.appendEvent;
         this.#reverseHistory = options.reverseHistory;
         this.#applyStateUpdate = options.applyStateUpdate;
+        this.#checkDaemonLiveness = options.checkDaemonLiveness;
         this.#config = options.config;
         this.#protocolClient = options.protocolClient;
         this.#endpoint = options.endpoint;
         this.#metadataChanged = options.metadataChanged;
+        this.#reconnectBackoffMs =
+            options.reconnectBackoffMs !== undefined && options.reconnectBackoffMs.length > 0
+                ? options.reconnectBackoffMs
+                : DEFAULT_RECONNECT_BACKOFF_MS;
         this.#snapshot = options.snapshot;
         this.#transportConnection = options.transportConnection;
         this.#tunnel = options.tunnel;
@@ -250,6 +260,7 @@ export class WorkerInstanceConnection {
 
     async close(): Promise<void> {
         this.#closed = true;
+        this.#cancelReconnectDelay();
         if (this.#reverseUpdate !== undefined) clearTimeout(this.#reverseUpdate.timer);
         this.#reverseUpdate = undefined;
         this.#unsubscribeAttach();
@@ -933,6 +944,7 @@ export class WorkerInstanceConnection {
         }
 
         this.#reconnectLoopOwner = owner;
+        let attempt = 0;
         try {
             while (isCurrent() && this.#snapshot().daemonState === "running") {
                 try {
@@ -942,15 +954,49 @@ export class WorkerInstanceConnection {
                     }
                 } catch {
                     if (!isCurrent() || this.#snapshot().daemonState !== "running") return;
+                    if (this.#checkDaemonLiveness !== undefined) {
+                        const alive = await this.#checkDaemonLiveness(isCurrent).catch(() => false);
+                        if (!alive || !isCurrent() || this.#snapshot().daemonState !== "running") {
+                            return;
+                        }
+                    }
                 }
                 if (!isCurrent() || this.#snapshot().daemonState !== "running") return;
-                await delay(reconnectRetryDelayMs);
+                const backoffIndex = Math.min(attempt, this.#reconnectBackoffMs.length - 1);
+                const retryDelayMs = this.#reconnectBackoffMs[backoffIndex]!;
+                attempt += 1;
+                await this.#waitReconnectBackoff(retryDelayMs, owner);
             }
         } finally {
             if (this.#reconnectLoopOwner === owner) {
                 this.#reconnectLoopOwner = undefined;
             }
         }
+    }
+
+    #cancelReconnectDelay(): void {
+        const cancel = this.#reconnectDelayCancel;
+        this.#reconnectDelayCancel = undefined;
+        cancel?.();
+    }
+
+    async #waitReconnectBackoff(ms: number, owner: object): Promise<void> {
+        if (this.#closed || this.#connectionOwner !== owner) return;
+        await new Promise<void>((resolve) => {
+            let done = false;
+            const finish = () => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                if (this.#reconnectDelayCancel === finish) {
+                    this.#reconnectDelayCancel = undefined;
+                }
+                resolve();
+            };
+            const timer = setTimeout(finish, ms);
+            timer.unref();
+            this.#reconnectDelayCancel = finish;
+        });
     }
 
     closeTransport(): void {
@@ -962,6 +1008,7 @@ export class WorkerInstanceConnection {
             this.#connectionOwner = {};
             this.#disconnectLinkOwner = undefined;
             this.#reconnectLoopOwner = undefined;
+            this.#cancelReconnectDelay();
         }
         this.#refreshOwner = undefined;
         this.#reverseReadyIdentity = undefined;
@@ -996,7 +1043,4 @@ export class WorkerInstanceConnection {
             details: { instance: this.#config.name },
         });
     }
-}
-async function delay(ms: number): Promise<void> {
-    await new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
