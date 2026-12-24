@@ -401,33 +401,13 @@ impl ArtifactPayloadStore {
                 format!("maxBytes must be between 1 and {MAX_READ_BYTES}"),
             ));
         }
-        let _guard = self.lock()?;
-        let metadata = self.load_metadata(payload_id)?;
-        if metadata.expires_at_ms <= unix_time_millis() {
-            return Err(ToolError::new(
-                "artifact.payloadExpired",
-                "artifact payload has expired",
-            ));
-        }
-        let total_bytes = metadata.descriptor.payload_bytes;
-        if offset_bytes > total_bytes as u64 {
-            return Err(ToolError::new(
-                "artifact.invalidOffset",
-                "offsetBytes exceeds payload size",
-            ));
-        }
-        let data_path = self.resolve_data_path(&metadata)?;
-        let mut file = File::open(data_path)
+        let mut reader = self.open_reader(payload_id, offset_bytes, max_bytes)?;
+        let mut bytes = vec![0; reader.remaining_bytes];
+        reader
+            .file
+            .read_exact(&mut bytes)
             .map_err(|error| ToolError::new("artifact.readFailed", error.to_string()))?;
-        file.seek(SeekFrom::Start(offset_bytes))
-            .map_err(|error| ToolError::new("artifact.readFailed", error.to_string()))?;
-        let requested = total_bytes
-            .saturating_sub(offset_bytes as usize)
-            .min(max_bytes);
-        let mut bytes = vec![0; requested];
-        file.read_exact(&mut bytes)
-            .map_err(|error| ToolError::new("artifact.readFailed", error.to_string()))?;
-        Ok((bytes, total_bytes))
+        Ok((bytes, reader.total_bytes))
     }
 
     pub(crate) fn open_reader(
@@ -657,22 +637,18 @@ impl ArtifactPayloadStore {
             {
                 self.remove_payload_locked(&mut state, &metadata)
             }
-            Some(metadata) => {
+            other => {
                 storage::remove_file_if_exists(&metadata_path)?;
                 storage::remove_file_if_exists(&self.data_path(payload_id))?;
                 if had_metadata && let Some(count) = state.payload_count.as_mut() {
                     *count = count.saturating_sub(1);
                 }
-                if let ArtifactPayloadBacking::ArtifactLease { lease_id } = metadata.backing {
+                if let Some(ArtifactPayloadMetadata {
+                    backing: ArtifactPayloadBacking::ArtifactLease { lease_id },
+                    ..
+                }) = other
+                {
                     let _ = self.artifacts.release_lease(&lease_id);
-                }
-                Ok(())
-            }
-            None => {
-                storage::remove_file_if_exists(&metadata_path)?;
-                storage::remove_file_if_exists(&self.data_path(payload_id))?;
-                if had_metadata && let Some(count) = state.payload_count.as_mut() {
-                    *count = count.saturating_sub(1);
                 }
                 Ok(())
             }

@@ -103,19 +103,11 @@ pub fn read_pdf_file(
     if page_count == 0 {
         return Ok((
             FileReadOutput {
-                view: FileReadResolvedView::Content,
                 content: Some("PDF contains 0 pages.".to_string()),
-                metadata: None,
-                truncated: None,
-                next_selector: None,
-                raw_window_selector: None,
-                language: None,
-                parse_status: None,
                 media_type: Some("application/pdf".to_string()),
-                images: None,
                 page_count: Some(0),
-                pages: None,
                 has_text_layer: Some(false),
+                ..FileReadOutput::with_view(FileReadResolvedView::Content)
             },
             Vec::new(),
         ));
@@ -272,19 +264,14 @@ pub fn read_pdf_file(
                 Ok((attachments, presented)) if !attachments.is_empty() => {
                     return Ok((
                         FileReadOutput {
-                            view: FileReadResolvedView::Image,
-                            content: None,
-                            metadata: None,
                             truncated: next_after_raster.is_some().then_some(true),
                             next_selector: next_after_raster,
-                            raw_window_selector: None,
-                            language: None,
-                            parse_status: None,
                             media_type: Some("application/pdf".to_string()),
                             images: Some(attachments),
                             page_count: Some(page_count),
                             pages: Some(format_page_list(&raster_pages)),
                             has_text_layer: Some(false),
+                            ..FileReadOutput::with_view(FileReadResolvedView::Image)
                         },
                         presented,
                     ));
@@ -307,19 +294,12 @@ pub fn read_pdf_file(
     );
     Ok((
         FileReadOutput {
-            view: FileReadResolvedView::Content,
             content: Some(hint),
-            metadata: None,
-            truncated: None,
-            next_selector: None,
-            raw_window_selector: None,
-            language: None,
-            parse_status: None,
             media_type: Some("application/pdf".to_string()),
-            images: None,
             page_count: Some(page_count),
             pages: Some(pages_label),
             has_text_layer: Some(false),
+            ..FileReadOutput::with_view(FileReadResolvedView::Content)
         },
         Vec::new(),
     ))
@@ -408,19 +388,15 @@ fn read_pdf_visual_pages(
 
     Ok((
         FileReadOutput {
-            view: FileReadResolvedView::Image,
             content,
-            metadata: None,
             truncated: next_selector.is_some().then_some(true),
             next_selector,
-            raw_window_selector: None,
-            language: None,
-            parse_status: None,
             media_type: Some("application/pdf".to_string()),
             images: Some(attachments),
             page_count: Some(page_count),
             pages: Some(format_page_list(&raster_pages)),
             has_text_layer: Some(any_text),
+            ..FileReadOutput::with_view(FileReadResolvedView::Image)
         },
         presented,
     ))
@@ -502,19 +478,14 @@ fn render_text_pages(
     }
 
     FileReadOutput {
-        view: FileReadResolvedView::Content,
         content: Some(content),
-        metadata: None,
         truncated: truncated.then_some(true),
         next_selector,
-        raw_window_selector: None,
-        language: None,
-        parse_status: None,
         media_type: Some("application/pdf".to_string()),
-        images: None,
         page_count: Some(page_count),
         pages: (!included_pages.is_empty()).then(|| format_page_list(&included_pages)),
         has_text_layer: Some(true),
+        ..FileReadOutput::with_view(FileReadResolvedView::Content)
     }
 }
 
@@ -560,19 +531,11 @@ fn read_pdf_outline(doc: &Document, page_count: u32) -> FileReadOutput {
     }
 
     FileReadOutput {
-        view: FileReadResolvedView::Outline,
         content: Some(lines.join("\n")),
-        metadata: None,
         truncated: truncated.then_some(true),
-        next_selector: None,
-        raw_window_selector: None,
-        language: None,
-        parse_status: None,
         media_type: Some("application/pdf".to_string()),
-        images: None,
         page_count: Some(page_count),
-        pages: None,
-        has_text_layer: None,
+        ..FileReadOutput::with_view(FileReadResolvedView::Outline)
     }
 }
 

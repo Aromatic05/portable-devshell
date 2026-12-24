@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::daemon::log::append_log;
 use crate::daemon::process::lifecycle::shutdown;
+use crate::daemon::process::signal::{TerminationSignalGuard, received_termination_signal};
 use crate::daemon::process::{self, DaemonState};
 use crate::host::lifecycle::{start, stop};
 use crate::instance::storage::{InstancePaths, ensure_dir};
@@ -74,7 +75,7 @@ pub fn run(instance_raw: &str, home_override: Option<&str>) -> Result<String, St
         }
     };
 
-    let _signal_guard = termination_signal::TerminationSignalGuard::install();
+    let _signal_guard = TerminationSignalGuard::install();
     let poll_interval = std::env::var("DEVSHELL_WORKER_SUPERVISOR_POLL_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
@@ -272,7 +273,7 @@ fn restart_backoff(consecutive_failures: u32) -> Duration {
 fn sleep_interruptible(duration: Duration) -> bool {
     let deadline = Instant::now() + duration;
     loop {
-        if termination_signal::received_termination_signal().is_some() {
+        if received_termination_signal().is_some() {
             return true;
         }
         let now = Instant::now();
@@ -299,76 +300,5 @@ fn try_acquire_supervisor_lock(paths: &InstancePaths) -> Result<Option<File>, St
         Err(std::fs::TryLockError::Error(error)) => {
             Err(format!("failed to lock {}: {error}", lock_path.display()))
         }
-    }
-}
-
-#[cfg(unix)]
-mod termination_signal {
-    use std::sync::atomic::{AtomicI32, Ordering};
-
-    use nix::libc;
-    use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
-
-    static RECEIVED_SIGNAL: AtomicI32 = AtomicI32::new(0);
-
-    extern "C" fn handle_termination_signal(signal: libc::c_int) {
-        let _ = RECEIVED_SIGNAL.compare_exchange(0, signal, Ordering::SeqCst, Ordering::SeqCst);
-    }
-
-    pub(super) struct TerminationSignalGuard {
-        previous_sigterm: Option<SigAction>,
-        previous_sigint: Option<SigAction>,
-    }
-
-    impl TerminationSignalGuard {
-        pub(super) fn install() -> Self {
-            RECEIVED_SIGNAL.store(0, Ordering::SeqCst);
-            let action = SigAction::new(
-                SigHandler::Handler(handle_termination_signal),
-                SaFlags::empty(),
-                SigSet::empty(),
-            );
-            let previous_sigterm = unsafe { sigaction(Signal::SIGTERM, &action) }.ok();
-            let previous_sigint = unsafe { sigaction(Signal::SIGINT, &action) }.ok();
-            Self {
-                previous_sigterm,
-                previous_sigint,
-            }
-        }
-    }
-
-    impl Drop for TerminationSignalGuard {
-        fn drop(&mut self) {
-            if let Some(previous) = self.previous_sigterm {
-                let _ = unsafe { sigaction(Signal::SIGTERM, &previous) };
-            }
-            if let Some(previous) = self.previous_sigint {
-                let _ = unsafe { sigaction(Signal::SIGINT, &previous) };
-            }
-        }
-    }
-
-    pub(super) fn received_termination_signal() -> Option<&'static str> {
-        match RECEIVED_SIGNAL.load(Ordering::SeqCst) {
-            0 => None,
-            libc::SIGTERM => Some("SIGTERM"),
-            libc::SIGINT => Some("SIGINT"),
-            _ => Some("signal"),
-        }
-    }
-}
-
-#[cfg(not(unix))]
-mod termination_signal {
-    pub(super) struct TerminationSignalGuard;
-
-    impl TerminationSignalGuard {
-        pub(super) fn install() -> Self {
-            Self
-        }
-    }
-
-    pub(super) fn received_termination_signal() -> Option<&'static str> {
-        None
     }
 }

@@ -1,5 +1,6 @@
 pub mod lifecycle;
 pub(crate) mod platform;
+pub(crate) mod signal;
 #[cfg(windows)]
 use std::ffi::OsStr;
 use std::fs;

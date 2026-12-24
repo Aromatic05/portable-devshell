@@ -43,32 +43,19 @@ fn full_duplex_large_payload_over_local_udp_webrtc_bridge() {
         Arc::new(Mutex::new(BridgeSessionTable::default()));
 
     // Client dials -> offer SDP
+    let net = SessionNetConfig::default();
     sessions.lock().unwrap().reserve("client-1", 1).unwrap();
-    let offer_sdp = start_dial_session(
-        "client-1".to_string(),
-        1,
-        &[],
-        &[],
-        &[],
-        None,
-        &[],
-        &sessions,
-        &writer,
-    )
-    .expect("dial offer")
-    .expect("client session registered");
+    let offer_sdp = start_bridge_session("client-1".to_string(), 1, None, &net, &sessions, &writer)
+        .expect("dial offer")
+        .expect("client session registered");
 
     // Server accepts offer -> answer SDP
     sessions.lock().unwrap().reserve("server-1", 2).unwrap();
-    let answer_sdp = start_offer_session(
+    let answer_sdp = start_bridge_session(
         "server-1".to_string(),
         2,
-        &offer_sdp,
-        &[],
-        &[],
-        &[],
-        None,
-        &[],
+        Some(&offer_sdp),
+        &net,
         &sessions,
         &writer,
     )
@@ -385,20 +372,11 @@ fn close_or_eof_while_setup_in_flight_prevents_orphaned_session() {
         Arc::new(Mutex::new(BridgeSessionTable::default()));
 
     // Reserve session and cancel it via Close before register_and_spawn_session runs.
+    let net = SessionNetConfig::default();
     sessions.lock().unwrap().reserve("s-close", 1).unwrap();
     assert!(sessions.lock().unwrap().close_session("s-close").is_none());
-    let dial_res = start_dial_session(
-        "s-close".to_string(),
-        1,
-        &[],
-        &[],
-        &[],
-        None,
-        &[],
-        &sessions,
-        &writer,
-    )
-    .unwrap();
+    let dial_res =
+        start_bridge_session("s-close".to_string(), 1, None, &net, &sessions, &writer).unwrap();
     assert!(
         dial_res.is_none(),
         "session closed while in flight must not be registered"
@@ -409,18 +387,8 @@ fn close_or_eof_while_setup_in_flight_prevents_orphaned_session() {
     // Reserve another session and simulate stdin EOF (close_all) before registration.
     sessions.lock().unwrap().reserve("s-eof", 2).unwrap();
     assert!(sessions.lock().unwrap().close_all().is_empty());
-    let eof_res = start_dial_session(
-        "s-eof".to_string(),
-        2,
-        &[],
-        &[],
-        &[],
-        None,
-        &[],
-        &sessions,
-        &writer,
-    )
-    .unwrap();
+    let eof_res =
+        start_bridge_session("s-eof".to_string(), 2, None, &net, &sessions, &writer).unwrap();
     assert!(
         eof_res.is_none(),
         "session after stdin EOF must not be registered"

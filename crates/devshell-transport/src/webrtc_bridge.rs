@@ -34,6 +34,20 @@ const ICE_DISCONNECT_GRACE: Duration = Duration::from_secs(6);
 
 static UDP_PORT_CURSOR: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Debug, Default, Deserialize)]
+struct SessionNetConfig {
+    #[serde(rename = "stunServers", default)]
+    stun_servers: Vec<String>,
+    #[serde(rename = "includeInterfaces", default)]
+    include_interfaces: Vec<String>,
+    #[serde(rename = "excludeInterfaces", default)]
+    exclude_interfaces: Vec<String>,
+    #[serde(rename = "udpPortRange", default)]
+    udp_port_range: Option<(u16, u16)>,
+    #[serde(rename = "iceCandidates", default)]
+    ice_candidates: Vec<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum BridgeCommand {
@@ -41,30 +55,14 @@ enum BridgeCommand {
         #[serde(rename = "sessionId")]
         session_id: String,
         sdp: String,
-        #[serde(rename = "stunServers", default)]
-        stun_servers: Vec<String>,
-        #[serde(rename = "includeInterfaces", default)]
-        include_interfaces: Vec<String>,
-        #[serde(rename = "excludeInterfaces", default)]
-        exclude_interfaces: Vec<String>,
-        #[serde(rename = "udpPortRange", default)]
-        udp_port_range: Option<(u16, u16)>,
-        #[serde(rename = "iceCandidates", default)]
-        ice_candidates: Vec<String>,
+        #[serde(flatten)]
+        net: SessionNetConfig,
     },
     Dial {
         #[serde(rename = "sessionId")]
         session_id: String,
-        #[serde(rename = "stunServers", default)]
-        stun_servers: Vec<String>,
-        #[serde(rename = "includeInterfaces", default)]
-        include_interfaces: Vec<String>,
-        #[serde(rename = "excludeInterfaces", default)]
-        exclude_interfaces: Vec<String>,
-        #[serde(rename = "udpPortRange", default)]
-        udp_port_range: Option<(u16, u16)>,
-        #[serde(rename = "iceCandidates", default)]
-        ice_candidates: Vec<String>,
+        #[serde(flatten)]
+        net: SessionNetConfig,
     },
     Answer {
         #[serde(rename = "sessionId")]
@@ -532,104 +530,17 @@ fn handle_command(
         BridgeCommand::Offer {
             session_id,
             sdp,
-            stun_servers,
-            include_interfaces,
-            exclude_interfaces,
-            udp_port_range,
-            ice_candidates,
-        } => {
-            let generation = next_generation.fetch_add(1, Ordering::Relaxed);
-            {
-                let mut guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
-                if let Err(message) = guard.reserve(&session_id, generation) {
-                    writer.send_event(&BridgeEvent::Error {
-                        session_id,
-                        message,
-                    });
-                    return;
-                }
-            }
-            let sessions = Arc::clone(sessions);
-            let writer = Arc::clone(writer);
-            // Run socket binding + STUN discovery off the stdin loop so concurrent
-            // sessions never block each other.
-            thread::spawn(move || {
-                match start_offer_session(
-                    session_id.clone(),
-                    generation,
-                    &sdp,
-                    &stun_servers,
-                    &include_interfaces,
-                    &exclude_interfaces,
-                    udp_port_range,
-                    &ice_candidates,
-                    &sessions,
-                    &writer,
-                ) {
-                    Ok(Some(answer_sdp)) => {
-                        writer.send_event(&BridgeEvent::Answer {
-                            session_id,
-                            sdp: answer_sdp,
-                        });
-                    }
-                    Ok(None) => {}
-                    Err(message) => {
-                        writer.send_event(&BridgeEvent::Error {
-                            session_id,
-                            message,
-                        });
-                    }
-                }
-            });
-        }
-        BridgeCommand::Dial {
+            net,
+        } => spawn_bridge_session(
             session_id,
-            stun_servers,
-            include_interfaces,
-            exclude_interfaces,
-            udp_port_range,
-            ice_candidates,
-        } => {
-            let generation = next_generation.fetch_add(1, Ordering::Relaxed);
-            {
-                let mut guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
-                if let Err(message) = guard.reserve(&session_id, generation) {
-                    writer.send_event(&BridgeEvent::Error {
-                        session_id,
-                        message,
-                    });
-                    return;
-                }
-            }
-            let sessions = Arc::clone(sessions);
-            let writer = Arc::clone(writer);
-            thread::spawn(move || {
-                match start_dial_session(
-                    session_id.clone(),
-                    generation,
-                    &stun_servers,
-                    &include_interfaces,
-                    &exclude_interfaces,
-                    udp_port_range,
-                    &ice_candidates,
-                    &sessions,
-                    &writer,
-                ) {
-                    Ok(Some(offer_sdp)) => {
-                        writer.send_event(&BridgeEvent::Offer {
-                            session_id,
-                            sdp: offer_sdp,
-                        });
-                    }
-                    Ok(None) => {}
-                    Err(message) => {
-                        writer.send_event(&BridgeEvent::Error {
-                            session_id,
-                            message,
-                        });
-                    }
-                }
-            });
+            Some(sdp),
+            net,
+            sessions,
+            next_generation,
+            writer,
+        ),
+        BridgeCommand::Dial { session_id, net } => {
+            spawn_bridge_session(session_id, None, net, sessions, next_generation, writer);
         }
         BridgeCommand::Answer { session_id, sdp } => {
             let tx = {
@@ -655,6 +566,53 @@ fn handle_command(
             }
         }
     }
+}
+
+fn spawn_bridge_session(
+    session_id: String,
+    remote_offer_sdp: Option<String>,
+    net: SessionNetConfig,
+    sessions: &Arc<Mutex<BridgeSessionTable>>,
+    next_generation: &Arc<AtomicU64>,
+    writer: &Arc<FrameWriter>,
+) {
+    let generation = next_generation.fetch_add(1, Ordering::Relaxed);
+    {
+        let mut guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(message) = guard.reserve(&session_id, generation) {
+            writer.send_event(&BridgeEvent::Error {
+                session_id,
+                message,
+            });
+            return;
+        }
+    }
+    let sessions = Arc::clone(sessions);
+    let writer = Arc::clone(writer);
+    // Run socket binding + STUN discovery off the stdin loop so concurrent
+    // sessions never block each other.
+    thread::spawn(move || {
+        let is_offer = remote_offer_sdp.is_some();
+        match start_bridge_session(
+            session_id.clone(),
+            generation,
+            remote_offer_sdp.as_deref(),
+            &net,
+            &sessions,
+            &writer,
+        ) {
+            Ok(Some(sdp)) => writer.send_event(&if is_offer {
+                BridgeEvent::Answer { session_id, sdp }
+            } else {
+                BridgeEvent::Offer { session_id, sdp }
+            }),
+            Ok(None) => {}
+            Err(message) => writer.send_event(&BridgeEvent::Error {
+                session_id,
+                message,
+            }),
+        }
+    });
 }
 
 fn prepare_rtc_with_candidates(
@@ -717,16 +675,11 @@ fn prepare_rtc_with_candidates(
     Ok((rtc, bound_sockets))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn start_offer_session(
+fn start_bridge_session(
     session_id: String,
     generation: u64,
-    offer_sdp: &str,
-    stun_servers: &[String],
-    include_interfaces: &[String],
-    exclude_interfaces: &[String],
-    udp_port_range: Option<(u16, u16)>,
-    ice_candidates: &[String],
+    remote_offer_sdp: Option<&str>,
+    net: &SessionNetConfig,
     sessions: &Arc<Mutex<BridgeSessionTable>>,
     writer: &Arc<FrameWriter>,
 ) -> Result<Option<String>, String> {
@@ -738,73 +691,36 @@ fn start_offer_session(
     };
 
     let (mut rtc, bound_sockets) = prepare_rtc_with_candidates(
-        stun_servers,
-        include_interfaces,
-        exclude_interfaces,
-        udp_port_range,
-        ice_candidates,
+        &net.stun_servers,
+        &net.include_interfaces,
+        &net.exclude_interfaces,
+        net.udp_port_range,
+        &net.ice_candidates,
     )?;
-    let answer_sdp = accept_sdp_offer(&mut rtc, offer_sdp)?;
-
-    let registered = register_and_spawn_session(
-        session_id,
-        generation,
-        rtc,
-        bound_sockets,
-        None,
-        None,
-        sessions,
-        writer,
-    )?;
-    in_flight_guard.committed = true;
-    Ok(registered.then_some(answer_sdp))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn start_dial_session(
-    session_id: String,
-    generation: u64,
-    stun_servers: &[String],
-    include_interfaces: &[String],
-    exclude_interfaces: &[String],
-    udp_port_range: Option<(u16, u16)>,
-    ice_candidates: &[String],
-    sessions: &Arc<Mutex<BridgeSessionTable>>,
-    writer: &Arc<FrameWriter>,
-) -> Result<Option<String>, String> {
-    let mut in_flight_guard = InFlightSessionGuard {
-        sessions: Arc::clone(sessions),
-        session_id: session_id.clone(),
-        generation,
-        committed: false,
+    let (local_sdp, pending_offer, expected_cid) = match remote_offer_sdp {
+        Some(offer_sdp) => (accept_sdp_offer(&mut rtc, offer_sdp)?, None, None),
+        None => {
+            let mut change = rtc.sdp_api();
+            let cid = change.add_channel(RPC_CHANNEL_LABEL.to_string());
+            let (offer, pending) = change
+                .apply()
+                .ok_or_else(|| "failed to create WebRTC SDP offer".to_string())?;
+            (offer.to_sdp_string(), Some(pending), Some(cid))
+        }
     };
 
-    let (mut rtc, bound_sockets) = prepare_rtc_with_candidates(
-        stun_servers,
-        include_interfaces,
-        exclude_interfaces,
-        udp_port_range,
-        ice_candidates,
-    )?;
-    let mut change = rtc.sdp_api();
-    let cid = change.add_channel(RPC_CHANNEL_LABEL.to_string());
-    let (offer, pending) = change
-        .apply()
-        .ok_or_else(|| "failed to create WebRTC SDP offer".to_string())?;
-    let offer_sdp = offer.to_sdp_string();
-
     let registered = register_and_spawn_session(
         session_id,
         generation,
         rtc,
         bound_sockets,
-        Some(pending),
-        Some(cid),
+        pending_offer,
+        expected_cid,
         sessions,
         writer,
     )?;
     in_flight_guard.committed = true;
-    Ok(registered.then_some(offer_sdp))
+    Ok(registered.then_some(local_sdp))
 }
 
 #[allow(clippy::too_many_arguments)]
