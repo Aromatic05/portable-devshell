@@ -1,4 +1,4 @@
-import { Format } from "@portable-devshell/shared";
+import { Format, isValidInstanceName } from "@portable-devshell/shared";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import type {
     InstanceCreateDraft,
@@ -104,20 +104,27 @@ export function InstanceCreate({
     if (schemaError !== undefined) {
         return (
             <article className="detail instance-create-panel">
-                <h3>Create an instance</h3>
+                <div className="instances-heading">
+                    <h3>Create an instance</h3>
+                    <button onClick={onCancel} type="button">
+                        Close
+                    </button>
+                </div>
                 <p className="error" role="alert">
                     {schemaError}
                 </p>
-                <button onClick={onCancel} type="button">
-                    Back to instances
-                </button>
             </article>
         );
     }
     if (schema === undefined) {
         return (
             <article className="detail instance-create-panel">
-                <h3>Create an instance</h3>
+                <div className="instances-heading">
+                    <h3>Create an instance</h3>
+                    <button onClick={onCancel} type="button">
+                        Close
+                    </button>
+                </div>
                 <p className="hint" role="status">
                     Loading…
                 </p>
@@ -129,13 +136,17 @@ export function InstanceCreate({
         (provider) => provider === "docker" || provider === "podman",
     );
     const isContainer = form.provider === "docker" || form.provider === "podman";
+    const trimmedName = form.name.trim();
+    const nameInvalid = trimmedName.length > 0 && !isValidInstanceName(trimmedName);
 
     return (
         <article className="detail instance-create-panel">
-            <button className="back" onClick={onCancel} type="button">
-                Back to instances
-            </button>
-            <h3>Create an instance</h3>
+            <div className="instances-heading">
+                <h3>Create an instance</h3>
+                <button className="back" onClick={onCancel} type="button">
+                    Close
+                </button>
+            </div>
             <form
                 aria-busy={busy}
                 className="instance-create-form"
@@ -144,11 +155,18 @@ export function InstanceCreate({
                 <fieldset disabled={disabled || busy}>
                     <Field label="Name">
                         <input
+                            aria-invalid={nameInvalid || undefined}
                             autoFocus
                             onChange={(event) => update("name", event.target.value)}
+                            placeholder="e.g. my-server"
                             required
                             value={form.name}
                         />
+                        <small className={nameInvalid ? "error" : "hint"}>
+                            {nameInvalid
+                                ? "Instance name must contain at least one hyphen (-) and only letters, digits, and '-' (e.g. my-server)."
+                                : "Use letters, digits, and at least one hyphen (e.g. my-server)."}
+                        </small>
                     </Field>
                 </fieldset>
 
@@ -429,6 +447,11 @@ function buildDraft(
 ): InstanceCreateDraft {
     if (schema === undefined) throw new Error("Create schema is unavailable.");
     const name = required(form.name, "Instance name");
+    if (!isValidInstanceName(name)) {
+        throw new Error(
+            "Instance name must contain at least one '-' and only letters, digits, and '-' (e.g. my-server).",
+        );
+    }
     const draft: Record<string, unknown> = {
         name,
         provider: form.provider,

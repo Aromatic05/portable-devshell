@@ -228,7 +228,10 @@ function TreeBranch({
             <div
                 aria-label={node.path === "/" ? "Object root" : node.path}
                 className={`explorer-tree-row${isSelected ? " selected" : ""}${status === "error" ? " is-error" : ""}`}
-                onClick={() => onSelect(node.path)}
+                onClick={() => {
+                    if (hasChildren && !isOpen) onToggle(node.path);
+                    onSelect(node.path);
+                }}
                 onDoubleClick={hasChildren ? () => onToggle(node.path) : undefined}
                 onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
@@ -258,17 +261,17 @@ function TreeBranch({
                 title={node.path}
             >
                 {hasChildren ? (
-                    <button
-                        aria-label={isOpen ? `Collapse ${node.name}` : `Expand ${node.name}`}
+                    <span
+                        aria-hidden="true"
                         className="explorer-tree-chevron"
                         onClick={(e) => {
                             e.stopPropagation();
                             onToggle(node.path);
                         }}
-                        type="button"
+                        title={isOpen ? `Collapse ${node.name}` : `Expand ${node.name}`}
                     >
                         <ChevronIcon open={isOpen} />
-                    </button>
+                    </span>
                 ) : (
                     <span className="explorer-tree-chevron placeholder" />
                 )}

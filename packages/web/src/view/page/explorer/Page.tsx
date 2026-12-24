@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
     createObjectClient,
     Format,
@@ -158,7 +158,10 @@ export function ExplorerPage({
     const [creating, setCreating] = useState(false);
     const [connectingDevice, setConnectingDevice] = useState(false);
     const [createNotice, setCreateNotice] = useState<string>();
+    const [inspectorOpen, setInspectorOpen] = useState(false);
+    const [mobilePane, setMobilePane] = useState<"overview" | "tree">("overview");
     const searchInputRef = useRef<HTMLInputElement>(null);
+    const connectCloseRef = useRef<(() => void) | undefined>(undefined);
     const now = useNow(30_000);
 
     useEffect(() => {
@@ -387,6 +390,7 @@ export function ExplorerPage({
               }))
         : [];
 
+    const showDiagnostics = inspectorOpen || state.space.kind !== "root" || diffOpen;
     const pageHeading = state.space.kind === "root" ? "Explorer" : state.space.label;
     const treeRoot = state.filteredRoot;
     const nodeStatuses = useMemo(() => {
@@ -459,16 +463,25 @@ export function ExplorerPage({
         (ov?.instances ?? []).map((instance) => [String(instance.name), instance.pendingApprovals]),
     );
 
+    const canonicalNodePath = selectedNode ? (header?.path ?? selectedNode.path) : undefined;
+    const nodeHeading = selectedNode
+        ? formatNodeHeading(selectedNode.path, selectedNode.name, header?.path)
+        : undefined;
+
     return (
-        <div className={`explorer-page${selectedNode ? " has-selection" : ""}`}>
+        <div
+            className={`explorer-page${selectedNode ? " has-selection" : ""}${!selectedNode && mobilePane === "tree" ? " mobile-show-tree" : ""}`}
+        >
             <div className="explorer-perspective-bar">
                 <div className="explorer-perspective-primary">
                     <h1 className="explorer-page-title">{pageHeading}</h1>
-                    <SpaceCombobox
-                        active={state.space}
-                        onChange={(as) => selectPath(undefined, as)}
-                        spaces={state.spaces}
-                    />
+                    {showDiagnostics ? (
+                        <SpaceCombobox
+                            active={state.space}
+                            onChange={(as) => selectPath(undefined, as)}
+                            spaces={state.spaces}
+                        />
+                    ) : null}
                     <input
                         aria-label="Filter objects"
                         className="explorer-search-input"
@@ -493,7 +506,7 @@ export function ExplorerPage({
                             </button>
                         ))}
                     </div>
-                    {state.revision !== undefined ? (
+                    {showDiagnostics && state.revision !== undefined ? (
                         <span
                             className="explorer-rev-pill"
                             title={`Object tree revision ${state.revision} · policyEpoch=${state.policyEpoch ?? 0}`}
@@ -501,22 +514,39 @@ export function ExplorerPage({
                             rev {state.revision}
                         </span>
                     ) : null}
+                    {showDiagnostics ? (
+                        <button
+                            className={`explorer-toggle-chip${diffOpen ? " active" : ""}`}
+                            onClick={() => {
+                                setDiffOpen((prev) => {
+                                    const next = !prev;
+                                    if (next && diffLeft === diffRight && state.spaces.length > 1) {
+                                        setDiffLeft(state.spaces[0]?.as ?? "");
+                                        setDiffRight(state.spaces[1]?.as ?? "");
+                                    }
+                                    return next;
+                                });
+                            }}
+                            title="Compare visible objects across two spaces"
+                            type="button"
+                        >
+                            Compare Spaces
+                        </button>
+                    ) : null}
                     <button
-                        className={`explorer-toggle-chip${diffOpen ? " active" : ""}`}
+                        aria-pressed={showDiagnostics}
+                        className={`explorer-toggle-chip${showDiagnostics ? " active" : ""}`}
                         onClick={() => {
-                            setDiffOpen((prev) => {
+                            setInspectorOpen((prev) => {
                                 const next = !prev;
-                                if (next && diffLeft === diffRight && state.spaces.length > 1) {
-                                    setDiffLeft(state.spaces[0]?.as ?? "");
-                                    setDiffRight(state.spaces[1]?.as ?? "");
-                                }
+                                if (!next) setDiffOpen(false);
                                 return next;
                             });
                         }}
-                        title="Compare visible objects across two spaces"
+                        title="Toggle space selector, revision, diff, and object UUID diagnostics"
                         type="button"
                     >
-                        Compare Spaces
+                        Inspector
                     </button>
                     <button
                         className="explorer-tonal-btn"
@@ -529,23 +559,55 @@ export function ExplorerPage({
                 </div>
             </div>
 
+            {!selectedNode ? (
+                <div aria-label="Mobile view switcher" className="explorer-mobile-switcher">
+                    <button
+                        aria-pressed={mobilePane === "overview"}
+                        className={`explorer-toggle-chip${mobilePane === "overview" ? " active" : ""}`}
+                        onClick={() => setMobilePane("overview")}
+                        type="button"
+                    >
+                        Overview
+                    </button>
+                    <button
+                        aria-pressed={mobilePane === "tree"}
+                        className={`explorer-toggle-chip${mobilePane === "tree" ? " active" : ""}`}
+                        onClick={() => setMobilePane("tree")}
+                        type="button"
+                    >
+                        Object Tree ({state.root.totalCount})
+                    </button>
+                </div>
+            ) : null}
+
             {connectingDevice ? (
-                <ConnectDevicePanel
-                    disabled={Boolean(disabled)}
-                    onClose={() => setConnectingDevice(false)}
-                    store={store}
-                />
+                <ExplorerModal
+                    label="Connect a device"
+                    onClose={() => {
+                        if (connectCloseRef.current) connectCloseRef.current();
+                        else setConnectingDevice(false);
+                    }}
+                >
+                    <ConnectDevicePanel
+                        closeRequestRef={connectCloseRef}
+                        disabled={Boolean(disabled)}
+                        onClose={() => setConnectingDevice(false)}
+                        store={store}
+                    />
+                </ExplorerModal>
             ) : null}
             {creating ? (
-                <InstanceCreate
-                    disabled={Boolean(disabled)}
-                    onCancel={() => setCreating(false)}
-                    onCreated={(enrollment) => {
-                        setCreating(false);
-                        setCreateNotice(enrollment ?? "Instance created successfully.");
-                    }}
-                    store={store}
-                />
+                <ExplorerModal label="Create an instance" onClose={() => setCreating(false)}>
+                    <InstanceCreate
+                        disabled={Boolean(disabled)}
+                        onCancel={() => setCreating(false)}
+                        onCreated={(enrollment) => {
+                            setCreating(false);
+                            setCreateNotice(enrollment ?? "Instance created successfully.");
+                        }}
+                        store={store}
+                    />
+                </ExplorerModal>
             ) : null}
             {createNotice !== undefined ? (
                 <div className="card notice explorer-enrollment-notice" role="status">
@@ -645,9 +707,23 @@ export function ExplorerPage({
                 <aside className="explorer-sidebar" style={{ width: `${treeWidth}px` }}>
                     <div className="explorer-sidebar-header">
                         <span>Objects</span>
-                        <span className="explorer-sidebar-space" title={state.space.label}>
-                            {state.space.label}
-                        </span>
+                        <div className="explorer-sidebar-header-actions">
+                            {selectedNode ? (
+                                <button
+                                    className="explorer-link-btn"
+                                    onClick={() => {
+                                        setMobilePane("overview");
+                                        selectPath(undefined);
+                                    }}
+                                    type="button"
+                                >
+                                    Overview
+                                </button>
+                            ) : null}
+                            <span className="explorer-sidebar-space" title={state.space.label}>
+                                {state.space.label}
+                            </span>
+                        </div>
                     </div>
                     <div className="explorer-tree-scroll">
                         <ExplorerTree
@@ -940,12 +1016,31 @@ export function ExplorerPage({
                             <div className="explorer-inspector-body">
                                 <Breadcrumbs
                                     crumbs={breadcrumbs}
-                                    onBack={() => selectPath(undefined)}
+                                    onBack={() => {
+                                        setMobilePane("tree");
+                                        selectPath(undefined);
+                                    }}
+                                    onHome={() => {
+                                        setMobilePane("overview");
+                                        selectPath(undefined);
+                                    }}
                                     onSelect={(p) => selectPath(p)}
                                     rootLabel={state.space.label}
                                 />
                                 <div className="explorer-inspector-title-bar">
-                                    <div className="explorer-object-path">{selectedNode.path}</div>
+                                    <div>
+                                        <h2 className="explorer-object-path">{nodeHeading}</h2>
+                                        {nodeHeading !== selectedNode.path ? (
+                                            <code className="explorer-object-path-sub">
+                                                {selectedNode.path}
+                                            </code>
+                                        ) : null}
+                                        {describeExplorerNode(selectedNode.path) ? (
+                                            <p className="explorer-object-desc">
+                                                {describeExplorerNode(selectedNode.path)}
+                                            </p>
+                                        ) : null}
+                                    </div>
                                     <span className="explorer-tag neutral">
                                         {selectedNode.totalCount} objects
                                     </span>
@@ -961,32 +1056,45 @@ export function ExplorerPage({
                                     <div className="explorer-head-top-row">
                                         <Breadcrumbs
                                             crumbs={breadcrumbs}
-                                            onBack={() => selectPath(undefined)}
+                                            onBack={() => {
+                                                setMobilePane("tree");
+                                                selectPath(undefined);
+                                            }}
+                                            onHome={() => {
+                                                setMobilePane("overview");
+                                                selectPath(undefined);
+                                            }}
                                             onSelect={(p) => selectPath(p)}
                                             rootLabel={state.space.label}
                                         />
                                         <div className="explorer-inspector-meta">
-                                            {header ? (
-                                                <>
-                                                    <span title={header.definitionId}>
-                                                        {formatDefinitionId(header.definitionId)}
+                                            {showDiagnostics ? (
+                                                header ? (
+                                                    <>
+                                                        <span title={header.definitionId}>
+                                                            {formatDefinitionId(
+                                                                header.definitionId,
+                                                            )}
+                                                        </span>
+                                                        <span>·</span>
+                                                        <span>rev {header.revision}</span>
+                                                        <CopyButton
+                                                            className="explorer-meta-copy explorer-mono"
+                                                            label={header.uuid.slice(0, 8)}
+                                                            title={`Copy UUID: ${header.uuid}`}
+                                                            value={header.uuid}
+                                                        />
+                                                    </>
+                                                ) : (
+                                                    <span>
+                                                        {selectedNode.path.startsWith(
+                                                            "/extensions/",
+                                                        )
+                                                            ? "extension"
+                                                            : "instance-bundle"}
                                                     </span>
-                                                    <span>·</span>
-                                                    <span>rev {header.revision}</span>
-                                                    <CopyButton
-                                                        className="explorer-meta-copy explorer-mono"
-                                                        label={header.uuid.slice(0, 8)}
-                                                        title={`Copy UUID: ${header.uuid}`}
-                                                        value={header.uuid}
-                                                    />
-                                                </>
-                                            ) : (
-                                                <span>
-                                                    {selectedNode.path.startsWith("/extensions/")
-                                                        ? "extension"
-                                                        : "instance-bundle"}
-                                                </span>
-                                            )}
+                                                )
+                                            ) : null}
                                             {related.map((link) => (
                                                 <button
                                                     className="explorer-tonal-btn sm"
@@ -1005,13 +1113,17 @@ export function ExplorerPage({
                                                 className={`explorer-dot lg ${header?.status ?? (selectedNode.errorCount > 0 ? "error" : "active")}`}
                                             />
                                             <div>
-                                                <h2 className="explorer-object-path">
-                                                    {formatNodeHeading(
-                                                        selectedNode.path,
-                                                        selectedNode.name,
-                                                        header?.path,
-                                                    )}
-                                                </h2>
+                                                <div className="explorer-object-heading-row">
+                                                    <h2 className="explorer-object-path">
+                                                        {nodeHeading}
+                                                    </h2>
+                                                    {canonicalNodePath &&
+                                                    nodeHeading !== canonicalNodePath ? (
+                                                        <code className="explorer-object-path-sub">
+                                                            {canonicalNodePath}
+                                                        </code>
+                                                    ) : null}
+                                                </div>
                                                 {describeExplorerNode(selectedNode.path) ? (
                                                     <p className="explorer-object-desc">
                                                         {describeExplorerNode(selectedNode.path)}
@@ -1288,6 +1400,43 @@ export function ExplorerPage({
     );
 }
 
+function ExplorerModal({
+    children,
+    label,
+    onClose,
+}: {
+    children: ReactNode;
+    label: string;
+    onClose(): void;
+}) {
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
+
+    useEffect(() => {
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            onCloseRef.current();
+        };
+        document.addEventListener("keydown", onKey);
+        return () => document.removeEventListener("keydown", onKey);
+    }, []);
+
+    return (
+        <div
+            aria-label={label}
+            aria-modal="true"
+            className="explorer-modal-backdrop"
+            onMouseDown={(event) => {
+                if (event.target === event.currentTarget) onClose();
+            }}
+            role="dialog"
+        >
+            <div className="explorer-modal-dialog">{children}</div>
+        </div>
+    );
+}
+
 function SpaceCombobox({
     active,
     onChange,
@@ -1299,52 +1448,113 @@ function SpaceCombobox({
 }) {
     const [open, setOpen] = useState(false);
     const [query, setQuery] = useState("");
+    const [activeIndex, setActiveIndex] = useState(0);
     const ref = useRef<HTMLDivElement>(null);
+    const triggerRef = useRef<HTMLButtonElement>(null);
+
+    const filtered = query.trim()
+        ? spaces.filter((s) => s.label.toLowerCase().includes(query.trim().toLowerCase()))
+        : spaces;
+
+    useEffect(() => {
+        if (!open) return;
+        const idx = filtered.findIndex((s) => s.id === active.id);
+        setActiveIndex(idx >= 0 ? idx : 0);
+    }, [active.id, filtered.length, open]);
 
     useEffect(() => {
         if (!open) return;
         const onPointer = (e: PointerEvent) => {
             if (e.target instanceof Node && !ref.current?.contains(e.target)) setOpen(false);
         };
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") setOpen(false);
-        };
         document.addEventListener("pointerdown", onPointer);
-        document.addEventListener("keydown", onKey);
         return () => {
             document.removeEventListener("pointerdown", onPointer);
-            document.removeEventListener("keydown", onKey);
         };
     }, [open]);
 
-    const filtered = query.trim()
-        ? spaces.filter((s) => s.label.toLowerCase().includes(query.trim().toLowerCase()))
-        : spaces;
+    const commitSelection = (option: ExplorerSpaceOption | undefined) => {
+        if (!option) return;
+        onChange(option.as);
+        setOpen(false);
+        setQuery("");
+        triggerRef.current?.focus();
+    };
+
+    const handleListKeyDown = (e: React.KeyboardEvent) => {
+        if (e.key === "Escape") {
+            e.preventDefault();
+            setOpen(false);
+            triggerRef.current?.focus();
+            return;
+        }
+        if (filtered.length === 0) return;
+        if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setActiveIndex((prev) => (prev + 1) % filtered.length);
+        } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setActiveIndex((prev) => (prev - 1 + filtered.length) % filtered.length);
+        } else if (e.key === "Home") {
+            e.preventDefault();
+            setActiveIndex(0);
+        } else if (e.key === "End") {
+            e.preventDefault();
+            setActiveIndex(filtered.length - 1);
+        } else if (e.key === "Enter") {
+            e.preventDefault();
+            commitSelection(filtered[activeIndex]);
+        }
+    };
 
     return (
-        <div className="explorer-combobox" ref={ref}>
+        <div
+            className="explorer-combobox"
+            onKeyDown={open ? handleListKeyDown : undefined}
+            ref={ref}
+        >
             <button
                 aria-expanded={open}
                 aria-haspopup="listbox"
                 aria-label="Object space"
                 className="explorer-space-trigger"
                 onClick={() => setOpen((v) => !v)}
+                onKeyDown={(e) => {
+                    if (open) return;
+                    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setOpen(true);
+                    }
+                }}
+                ref={triggerRef}
                 type="button"
             >
                 <span className={`explorer-space-badge ${active.kind}`}>
                     {active.kind === "context" ? "ctx" : active.kind}
                 </span>
                 <span className="explorer-space-name">{active.label}</span>
-                <ChevronIcon open />
+                <ChevronIcon open={open} />
             </button>
             {open ? (
-                <div className="explorer-combobox-popover" role="listbox">
+                <div
+                    aria-activedescendant={
+                        filtered[activeIndex]
+                            ? `explorer-space-opt-${filtered[activeIndex]!.id}`
+                            : undefined
+                    }
+                    className="explorer-combobox-popover"
+                    role="listbox"
+                    tabIndex={spaces.length > 5 ? undefined : -1}
+                >
                     {spaces.length > 5 ? (
                         <div className="explorer-combobox-search">
                             <input
                                 autoFocus
                                 className="explorer-combobox-search-input"
-                                onChange={(e) => setQuery(e.target.value)}
+                                onChange={(e) => {
+                                    setQuery(e.target.value);
+                                    setActiveIndex(0);
+                                }}
                                 placeholder="Search spaces…"
                                 type="search"
                                 value={query}
@@ -1352,25 +1562,29 @@ function SpaceCombobox({
                         </div>
                     ) : null}
                     <div className="explorer-combobox-list">
-                        {filtered.map((s) => (
-                            <button
-                                aria-selected={s.id === active.id}
-                                className={`explorer-combobox-item${s.id === active.id ? " active" : ""}`}
-                                key={s.id}
-                                onClick={() => {
-                                    onChange(s.as);
-                                    setOpen(false);
-                                    setQuery("");
-                                }}
-                                role="option"
-                                type="button"
-                            >
-                                <span className={`explorer-space-badge ${s.kind}`}>
-                                    {s.kind === "context" ? "ctx" : s.kind}
-                                </span>
-                                <span className="explorer-space-name">{s.label}</span>
-                            </button>
-                        ))}
+                        {filtered.length === 0 ? (
+                            <span className="explorer-muted explorer-combobox-empty">
+                                No matching spaces
+                            </span>
+                        ) : (
+                            filtered.map((s, idx) => (
+                                <button
+                                    aria-selected={s.id === active.id}
+                                    className={`explorer-combobox-item${s.id === active.id ? " active" : ""}${idx === activeIndex ? " focused" : ""}`}
+                                    id={`explorer-space-opt-${s.id}`}
+                                    key={s.id}
+                                    onClick={() => commitSelection(s)}
+                                    onMouseEnter={() => setActiveIndex(idx)}
+                                    role="option"
+                                    type="button"
+                                >
+                                    <span className={`explorer-space-badge ${s.kind}`}>
+                                        {s.kind === "context" ? "ctx" : s.kind}
+                                    </span>
+                                    <span className="explorer-space-name">{s.label}</span>
+                                </button>
+                            ))
+                        )}
                     </div>
                 </div>
             ) : null}
@@ -1381,11 +1595,13 @@ function SpaceCombobox({
 function Breadcrumbs({
     crumbs,
     onBack,
+    onHome,
     onSelect,
     rootLabel,
 }: {
     crumbs: readonly { label: string; path: string }[];
     onBack(): void;
+    onHome(): void;
     onSelect(path: string): void;
     rootLabel: string;
 }) {
@@ -1394,7 +1610,7 @@ function Breadcrumbs({
             <button className="explorer-back-btn" onClick={onBack} type="button">
                 ← Tree
             </button>
-            <button className="explorer-crumb-btn" onClick={onBack} type="button">
+            <button className="explorer-crumb-btn" onClick={onHome} type="button">
                 {rootLabel}
             </button>
             {crumbs.map((c) => (
@@ -1413,6 +1629,39 @@ function Breadcrumbs({
     );
 }
 
+const PARTITION_HEADINGS: Readonly<Record<string, string>> = {
+    "/config": "Configuration",
+    "/config/control": "Control Configuration",
+    "/config/extensions": "Extension Configuration",
+    "/config/instances": "Instance Configuration",
+    "/config/mcp": "MCP Configuration",
+    "/config/network": "Network Configuration",
+    "/config/web": "Web Configuration",
+    "/contexts": "Contexts",
+    "/control": "Control",
+    "/control/auth": "Authentication & Sessions",
+    "/control/overview": "System Overview",
+    "/control/secret": "Secret Vault",
+    "/control/server": "Control Server",
+    "/control/skills": "Skills",
+    "/control/toolcalls": "Tool Calls",
+    "/debug": "Diagnostics",
+    "/debug/audit": "Audit Stream",
+    "/debug/leases": "Capability Leases",
+    "/debug/patches": "Runtime Patches",
+    "/debug/projection": "Object Projection",
+    "/debug/runtime": "Runtime Metrics",
+    "/extensions": "Extensions",
+    "/extensions/access": "Access Tunnels",
+    "/extensions/artifact": "Artifacts & Shares",
+    "/instances": "Instances",
+    "/instances/workspace-envs": "Workspace Envs",
+    "/network": "Network",
+    "/network/direct": "Direct Transport",
+    "/network/peers": "Peers",
+    "/network/reverse": "Reverse Invites",
+};
+
 const PARTITION_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "/config": "Controller, instance, extension, network, and web settings",
     "/config/control": "Core controller daemon settings and runtime defaults",
@@ -1422,14 +1671,17 @@ const PARTITION_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "/config/network": "Reverse tunnel, direct transport, and peer networking",
     "/config/web": "Web UI listener, CORS, and session settings",
     "/contexts": "Persistent workspaces and multi-turn execution contexts",
-    "/control": "Controller health overview, server lifecycle, auth, and secrets",
-    "/control/auth": "Access tokens, session credentials, and authentication policy",
+    "/control":
+        "Controller health overview, server lifecycle, auth, skills, tool calls, and secrets",
+    "/control/auth": "Access tokens, OAuth approvals, web sessions, and mobile pairing",
     "/control/overview": "Live system summary, instance status, and active alerts",
     "/control/secret": "Encrypted secret vault and credential bindings",
     "/control/server": "Control daemon status, memory usage, restart, and shutdown",
+    "/control/skills": "Reusable skill catalog and per-instance projection status",
+    "/control/toolcalls": "Cross-instance tool call history, failure summaries, and traces",
     "/debug": "Runtime memory diagnostics, audit trail, leases, and projections",
     "/debug/audit": "Security and tool-call audit log stream",
-    "/debug/leases": "Active capability revocation leases",
+    "/debug/leases": "Active capability and MCP App revocation leases",
     "/debug/patches": "Loaded runtime hot-patches",
     "/debug/projection": "Object graph projection state and sync diagnostics",
     "/debug/runtime": "Process PID, uptime, and V8/RSS memory breakdown",
@@ -1438,6 +1690,8 @@ const PARTITION_DESCRIPTIONS: Readonly<Record<string, string>> = {
         "Managed remote access tunnels (Cloudflare, FRP, SSH reverse) and public endpoints",
     "/extensions/artifact": "Shared files, artifact transfers, and on-demand download links",
     "/instances": "Managed worker instances, terminals, and process lifecycle",
+    "/instances/workspace-envs":
+        "Reusable workspace environment presets, validation, and instance bindings",
     "/network": "Reverse invites, peer nodes, and direct transport endpoints",
     "/network/direct": "Direct transport listener, port, and SPKI fingerprint",
     "/network/peers": "Registered peer nodes and mesh connectivity",
@@ -1448,7 +1702,7 @@ function describeExplorerNode(path: string): string | undefined {
     if (PARTITION_DESCRIPTIONS[path]) return PARTITION_DESCRIPTIONS[path];
     const inst = /^\/instances\/([^/]+)$/u.exec(path);
     if (inst) {
-        return `Worker runtime status, configuration, connections, capabilities, and logs for ${inst[1]}.`;
+        return `Worker runtime status, configuration, capabilities, and logs for ${inst[1]}.`;
     }
     const instCap = /^\/instances\/([^/]+)\/([^/]+)$/u.exec(path);
     if (instCap) {
@@ -1472,9 +1726,8 @@ function describeExplorerNode(path: string): string | undefined {
 }
 
 function formatNodeHeading(path: string, name: string, headerPath?: string): string {
-    if (path === "/instances") return "Instances";
-    if (path === "/extensions") return "Extensions";
-    if (/^\/instances\/[^/]+$/u.test(path)) return name;
+    if (PARTITION_HEADINGS[path]) return PARTITION_HEADINGS[path]!;
+    if (path !== "/instances/workspace-envs" && /^\/instances\/[^/]+$/u.test(path)) return name;
     return headerPath ?? path;
 }
 

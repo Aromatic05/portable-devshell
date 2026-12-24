@@ -591,11 +591,11 @@ main {
     z-index: 40;
     width: min(320px, calc(100vw - 4.5rem));
     padding: 0.75rem;
-    border-radius: var(--md-sys-shape-corner-medium);
+    border-radius: var(--md-sys-shape-corner-md);
     background: var(--md-sys-color-surface-container-high);
     color: var(--md-sys-color-on-surface);
     border: 1px solid var(--md-sys-color-outline-variant);
-    box-shadow: 0 8px 24px color-mix(in srgb, var(--md-sys-color-shadow) 24%, transparent);
+    box-shadow: var(--md-sys-elevation-3);
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
