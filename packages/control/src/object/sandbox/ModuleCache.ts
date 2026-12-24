@@ -1,4 +1,3 @@
-import { inspect } from "node:util";
 import { controlErrorCodes, createRemoteError, type JsonValue } from "@portable-devshell/shared";
 import type { QuickJSContext, QuickJSHandle, QuickJSWASMModule } from "quickjs-emscripten";
 
@@ -100,23 +99,63 @@ export function serializeFinalValue(
     return { hasValue: true, truncated: true, value };
 }
 
-export function formatQuickJsError(vm: QuickJSContext, handle: QuickJSHandle): string {
-    const dumped = vm.dump(handle);
-    if (typeof dumped === "object" && dumped !== null) {
-        const record = dumped as {
-            message?: unknown;
-            name?: unknown;
-            stack?: unknown;
-        };
-        const name = typeof record.name === "string" ? record.name : "Error";
-        const message = typeof record.message === "string" ? record.message : inspect(dumped);
-        const stack =
-            typeof record.stack === "string" && record.stack.trim().length > 0
-                ? `\n${record.stack.trim()}`
-                : "";
-        return `${name}: ${message}${stack}`;
+const MAX_FORMATTED_ERROR_CHARS = 8_192;
+
+export function formatQuickJsError(
+    vm: QuickJSContext,
+    handle: QuickJSHandle,
+    guestFormatter?: QuickJSHandle,
+): string {
+    if (guestFormatter !== undefined && guestFormatter.alive) {
+        const formatted = vm.callFunction(guestFormatter, vm.undefined, handle);
+        if (formatted.error === undefined) {
+            try {
+                if (vm.typeof(formatted.value) === "string") {
+                    return vm.getString(formatted.value).slice(0, MAX_FORMATTED_ERROR_CHARS);
+                }
+            } finally {
+                formatted.value.dispose();
+            }
+        } else {
+            formatted.error.dispose();
+        }
     }
-    return String(dumped);
+    const kind = vm.typeof(handle);
+    if (kind === "string") return vm.getString(handle).slice(0, MAX_FORMATTED_ERROR_CHARS);
+    if (kind === "number" || kind === "boolean" || kind === "undefined" || kind === "bigint") {
+        try {
+            return vm.getString(handle).slice(0, MAX_FORMATTED_ERROR_CHARS);
+        } catch {
+            return kind;
+        }
+    }
+    if (kind === "object") {
+        const readStrProp = (prop: string): string | undefined => {
+            try {
+                const h = vm.getProp(handle, prop);
+                try {
+                    return vm.typeof(h) === "string"
+                        ? vm.getString(h).slice(0, MAX_FORMATTED_ERROR_CHARS)
+                        : undefined;
+                } finally {
+                    h.dispose();
+                }
+            } catch {
+                return undefined;
+            }
+        };
+        const name = readStrProp("name") ?? "Error";
+        const message = readStrProp("message");
+        const stack = readStrProp("stack")?.trim();
+        if (message !== undefined || stack !== undefined) {
+            return `${name}: ${message ?? "(no message)"}${stack ? `\n${stack}` : ""}`.slice(
+                0,
+                MAX_FORMATTED_ERROR_CHARS,
+            );
+        }
+        return "[object]";
+    }
+    return `[${kind}]`;
 }
 
 export interface QuickJsModuleLease {

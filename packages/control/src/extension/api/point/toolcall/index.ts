@@ -205,8 +205,12 @@ function hookValue(
 ): ToolCallHookValue {
     const {
         autoRemote: _autoRemote,
+        ctxId: _ctxId,
         entryInstance: _entryInstance,
+        instance: _instance,
         principal: _principal,
+        source: _source,
+        workspace: _workspace,
         externalBindings: _externalBindings,
         contextMode: _contextMode,
         extensionId: _extensionId,
@@ -219,10 +223,14 @@ function hookValue(
         context: {
             ...context,
             ...(original.autoRemote === undefined ? {} : { autoRemote: original.autoRemote }),
+            ...(original.ctxId === undefined ? {} : { ctxId: original.ctxId }),
             ...(originalEntryInstance === undefined
                 ? {}
                 : { entryInstance: originalEntryInstance }),
+            instance: original.instance,
             ...(original.principal === undefined ? {} : { principal: original.principal }),
+            source: original.source,
+            ...(original.workspace === undefined ? {} : { workspace: original.workspace }),
             ...(original.externalBindings === undefined
                 ? {}
                 : { externalBindings: original.externalBindings }),

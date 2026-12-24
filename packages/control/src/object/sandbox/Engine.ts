@@ -1,4 +1,3 @@
-import { inspect } from "node:util";
 import { tokenizer, tokTypes } from "acorn";
 import {
     Errors,
@@ -236,7 +235,8 @@ function installHostPrimitives(
     vm: QuickJSContext,
     opts: {
         readonly bridge: QuickJsHostBridge;
-        readonly emitLog: (level: CodeLogLevel, text: string) => void;
+        readonly emitLog: (level: CodeLogLevel, text: string) => boolean;
+        readonly isLogsTruncated: () => boolean;
         readonly limits: Pick<QuickJsEngineLimits, "maxTimeoutMs">;
         readonly scheduler: AsyncScheduler;
         readonly signal: AbortSignal;
@@ -252,17 +252,13 @@ function installHostPrimitives(
         h === undefined || vm.typeof(h) === "undefined" ? undefined : vm.getString(h);
     const parseJson = <T>(h: QuickJSHandle): T => JSON.parse(vm.getString(h)) as T;
 
-    bind("log", (levelH, argsH) => {
-        const dumped = vm.dump(argsH!);
-        const parts = Array.isArray(dumped) ? dumped : [dumped];
-        opts.emitLog(
+    bind("log", (levelH, textH) => {
+        if (opts.isLogsTruncated()) return vm.false;
+        const ok = opts.emitLog(
             vm.getString(levelH!) as CodeLogLevel,
-            parts
-                .map((p) =>
-                    typeof p === "string" ? p : inspect(p, { breakLength: 100, depth: 6 }),
-                )
-                .join(" "),
+            textH === undefined ? "" : vm.getString(textH),
         );
+        return ok ? vm.true : vm.false;
     });
     bind("help", (t, f, l, id) =>
         vm.newString(opts.bridge.help(optStr(t), optStr(f), optStr(l), optStr(id))),
@@ -310,7 +306,7 @@ function installHostPrimitives(
     bindAsync(
         "ready",
         false,
-        (p) => vm.dump(p!) as { instance?: string; workspace?: string },
+        (p) => parseJson<{ instance?: string; workspace?: string }>(p!),
         (payload) => opts.bridge.ready({ ...payload, signal: opts.signal }),
     );
     bind("sleep", (msH) => {
@@ -429,17 +425,18 @@ export class QuickJsEngine {
         const logs: CodeLogEntry[] = [];
         let logBytes = 2;
         let truncatedLogs = false;
-        const emitLog = (level: CodeLogLevel, text: string) => {
-            if (truncatedLogs) return;
+        const emitLog = (level: CodeLogLevel, text: string): boolean => {
+            if (truncatedLogs) return false;
             const entry: CodeLogEntry = { level, text, timestampMs: Date.now() };
             const bytes = Buffer.byteLength(JSON.stringify(entry)) + (logs.length === 0 ? 0 : 1);
             if (logBytes + bytes > limits.maxLogBytes) {
                 truncatedLogs = true;
-                return;
+                return false;
             }
             logBytes += bytes;
             logs.push(entry);
             input.onLog?.(entry);
+            return true;
         };
 
         const errorDetails = (): Record<string, JsonValue> | undefined => {
@@ -473,6 +470,7 @@ export class QuickJsEngine {
         let lease: QuickJsModuleLease | undefined;
         let runtime: QuickJSRuntime | undefined;
         let vm: QuickJSContext | undefined;
+        let formatErrorHandle: QuickJSHandle | undefined;
         let serializeHandle: QuickJSHandle | undefined;
         let jsonParseHandle: QuickJSHandle | undefined;
         let scheduler: AsyncScheduler | undefined;
@@ -506,6 +504,7 @@ export class QuickJsEngine {
             installHostPrimitives(vm, {
                 bridge: input.bridge,
                 emitLog,
+                isLogsTruncated: () => truncatedLogs,
                 limits,
                 scheduler,
                 signal: execCtrl.signal,
@@ -523,14 +522,19 @@ export class QuickJsEngine {
                 bootRes.error.dispose();
                 throw new Error(`DevShell runtime bootstrap failed: ${detail}`);
             }
-            serializeHandle = bootRes.value;
+            try {
+                serializeHandle = vm.getProp(bootRes.value, "serialize");
+                formatErrorHandle = vm.getProp(bootRes.value, "formatError");
+            } finally {
+                bootRes.value.dispose();
+            }
             const dump = (handle: QuickJSHandle) =>
                 runSyncSlice(() => {
                     if (vm!.typeof(handle) === "undefined") return undefined;
                     const res = vm!.callFunction(serializeHandle!, vm!.undefined, handle);
                     if (res.error !== undefined) {
                         try {
-                            const msg = formatQuickJsError(vm!, res.error);
+                            const msg = formatQuickJsError(vm!, res.error, formatErrorHandle);
                             checkExecution();
                             throw evalFailed(msg);
                         } finally {
@@ -546,7 +550,9 @@ export class QuickJsEngine {
 
             const evaluated = runSyncSlice(() => evaluateUserSource(vm!, input.source, filename));
             if (evaluated.error !== undefined) {
-                const msg = runSyncSlice(() => formatQuickJsError(vm!, evaluated.error!));
+                const msg = runSyncSlice(() =>
+                    formatQuickJsError(vm!, evaluated.error!, formatErrorHandle),
+                );
                 evaluated.error.dispose();
                 checkExecution();
                 throw evalFailed(msg);
@@ -611,7 +617,9 @@ export class QuickJsEngine {
                     if (state.type === "rejected") {
                         let msg: string;
                         try {
-                            msg = runSyncSlice(() => formatQuickJsError(vm!, state.error));
+                            msg = runSyncSlice(() =>
+                                formatQuickJsError(vm!, state.error, formatErrorHandle),
+                            );
                         } finally {
                             if (state.error.alive) state.error.dispose();
                         }
@@ -640,6 +648,7 @@ export class QuickJsEngine {
             };
             safeDispose(() => scheduler?.dispose());
             safeDispose(() => {
+                if (formatErrorHandle?.alive) formatErrorHandle.dispose();
                 if (serializeHandle?.alive) serializeHandle.dispose();
                 if (jsonParseHandle?.alive) jsonParseHandle.dispose();
             });

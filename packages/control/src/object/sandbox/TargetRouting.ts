@@ -291,20 +291,33 @@ export function createCodeTargetRouting(
             if (
                 o.principal.audience === "model" &&
                 o.resolvedInstance &&
-                attached &&
-                selected &&
-                securityMode(o.resolvedInstance) === "workspace" &&
-                normalizeWorkspacePath(selected) !== normalizeWorkspacePath(attached)
+                securityMode(o.resolvedInstance) === "workspace"
             ) {
-                throw invalidTarget(
-                    `Instance ${o.resolvedInstance} enforces security.mode="workspace"; Code Mode cannot switch workspace outside its attached root (${attached}). Use paths or cwd relative to the attached workspace instead.`,
-                    {
-                        attachedWorkspace: attached,
-                        instance: o.resolvedInstance,
-                        requestedWorkspace: selected,
-                        securityMode: "workspace",
-                    },
-                );
+                if (!attached) {
+                    if (selected !== undefined) {
+                        throw invalidTarget(
+                            `Instance ${o.resolvedInstance} enforces security.mode="workspace" and has no attached workspace in this Context.`,
+                            {
+                                instance: o.resolvedInstance,
+                                requestedWorkspace: selected,
+                                securityMode: "workspace",
+                            },
+                        );
+                    }
+                } else if (
+                    selected &&
+                    normalizeWorkspacePath(selected) !== normalizeWorkspacePath(attached)
+                ) {
+                    throw invalidTarget(
+                        `Instance ${o.resolvedInstance} enforces security.mode="workspace"; Code Mode cannot switch workspace outside its attached root (${attached}). Use paths or cwd relative to the attached workspace instead.`,
+                        {
+                            attachedWorkspace: attached,
+                            instance: o.resolvedInstance,
+                            requestedWorkspace: selected,
+                            securityMode: "workspace",
+                        },
+                    );
+                }
             }
             return selected;
         },

@@ -156,14 +156,15 @@ test("Extension sandbox enforces invocationToken authority, preserves entryInsta
         /not accessible from entry-box/u,
     );
 
-    // 2. Allowed remote hop preserves immutable entryInstance="entry-box" and strips forged authority.
+    // 2. Allowed remote hop preserves immutable entryInstance="entry-box", strips forged authority,
+    // and does NOT forward entry-box's workspace or accept forged workspace hints on a different instance.
     assert.deepEqual(await invoke("forge-service-same-entry"), {
         allowedExtensions: ["probe"],
         ctxId: "ctx-real",
         entryInstance: "entry-box",
         instance: "worker-a",
         localOwner: false,
-        workspace: "/real-workspace",
+        workspace: null,
     });
     assert.equal(observedServiceCalls.at(-1)?.context?.localOwner, false);
 

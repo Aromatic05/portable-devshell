@@ -4,6 +4,7 @@ import test from "node:test";
 import type { Instance } from "@portable-devshell/core";
 import { Endpoint, Rpc, statelessMcpContextId } from "@portable-devshell/shared";
 import { ModelCommandBroker } from "../../../../src/extension/api/point/cli/command/Broker.ts";
+import { createObjectCore } from "../../../../src/object/Public.ts";
 
 const request = {
     argv: ["memory"],
@@ -274,6 +275,28 @@ test("Model command broker supports stateless bash_run shim with ACL filtering a
         config: { modelExtensions: ["instance"], name: "worker-c", remoteAcl: ["*"] },
     } as unknown as Instance;
 
+    const objectCore = createObjectCore();
+    objectCore.registry.registerDefinition({
+        extensionId: "comment",
+        id: "memory",
+        kind: "capability",
+        methods: [{ name: "status", visibility: "context" }],
+        scope: "instance",
+    });
+    objectCore.registry.upsertInstance({
+        enabled: true,
+        id: "11111111-1111-4111-8111-111111111111",
+        name: "worker-a",
+        provider: "local",
+        remoteAcl: ["worker-b"],
+        status: "active",
+    });
+    objectCore.registry.upsertCapability({
+        capabilityId: "memory",
+        definitionId: "memory",
+        instanceId: "11111111-1111-4111-8111-111111111111",
+        status: "active",
+    });
     let seenRefs: Record<string, unknown> = {};
     let seenResolved: Record<string, unknown> = {};
     const broker = new ModelCommandBroker({
@@ -317,6 +340,7 @@ test("Model command broker supports stateless bash_run shim with ACL filtering a
         } as never,
         endpoint,
         instances: { list: () => [workerA, workerB, workerC] },
+        objectCore,
     });
 
     // memory is unavailable in stateless mode
@@ -352,6 +376,7 @@ test("Model command broker supports stateless bash_run shim with ACL filtering a
     });
 
     broker.close();
+    objectCore.dispose();
     rpc.close();
 });
 

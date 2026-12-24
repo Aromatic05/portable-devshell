@@ -30,6 +30,7 @@ import type { ObjectAuthAuditEvent, ObjectDefinition } from "./Types.js";
 export {
     CONTROL_ROOT_UUID,
     ObjectError,
+    buildInvocationPrincipal,
     downgradeOwnerPrincipal,
     hasOwnerRootAuthority,
     isOwnerPrincipal,

@@ -39,6 +39,7 @@ import type {
     Principal,
 } from "../Api.js";
 import { evaluateCapabilityMethodAccess } from "../core/Dispatcher.js";
+import { buildInvocationPrincipal } from "../Types.js";
 import { createCodeTargetRouting, type CodeTargetRouting } from "../sandbox/TargetRouting.js";
 import { formatMethodSignature } from "../schema/Emit.js";
 
@@ -139,44 +140,20 @@ const metaFields = (item: { description?: string; tags?: readonly string[] }) =>
     ...(item.tags?.length ? { tags: [...item.tags] } : {}),
 });
 
-function buildObjectCorePrincipal(
+const buildObjectCorePrincipal = (
     objectCore: ObjectCoreRuntime,
     ctx: CtxLike,
-): Principal | undefined {
-    const reqId = ctx.requestId ?? "code";
-    const owner = (): Principal => ({
-        actor: { channel: "local-socket", kind: "owner", subjectId: reqId },
-        audience: ctx.audience === "model" ? "model" : "human",
-        effectiveSpace: { kind: "root" },
-        requestId: reqId,
+): Principal | undefined =>
+    buildInvocationPrincipal(objectCore.registry, {
+        audience: ctx.audience,
+        ...(ctx.ctxId === undefined ? {} : { ctxId: ctx.ctxId }),
+        ensureStateless: true,
+        ...(ctx.entryInstance === undefined ? {} : { entryInstance: ctx.entryInstance }),
+        ...(ctx.instance === undefined ? {} : { instance: ctx.instance }),
+        localOwner: ctx.localOwner,
+        requestId: ctx.requestId ?? "code",
+        requireRegisteredContext: true,
     });
-    if (ctx.audience === "native" && ctx.localOwner) return owner();
-    const entryName = ctx.entryInstance ?? ctx.instance;
-    const entry = entryName ? objectCore.registry.getInstanceByName(entryName) : undefined;
-    const ctxRecord = entry
-        ? ctx.ctxId !== undefined
-            ? objectCore.registry.getContext(ctx.ctxId)
-            : objectCore.registry.ensureStatelessContext(entry.id)
-        : undefined;
-    if (!entry || !ctxRecord) return undefined;
-    return {
-        actor: {
-            entryInstanceId: entry.id,
-            entryInstanceName: entry.name,
-            kind: "mcp-client",
-            subjectId: `code:${ctxRecord.ctxId}`,
-        },
-        audience: ctx.audience === "model" ? "model" : "human",
-        effectiveSpace: {
-            ctxId: ctxRecord.ctxId,
-            entryInstanceId: entry.id,
-            entryInstanceName: entry.name,
-            kind: "context",
-            ...(ctxRecord.stateless === true ? { stateless: true } : {}),
-        },
-        requestId: reqId,
-    };
-}
 
 function redactModelInstanceIdentity(value: JsonValue, rawName: string, label: string): JsonValue {
     if (Array.isArray(value)) {
@@ -1284,7 +1261,18 @@ export function createObjectCoreCapabilityProvider(
                 context,
             );
             const handle = objectCore.dispatcher.resolve(principal, path);
-            if (def.callable !== true || handle.disabledMaintenanceFacet) {
+            const isOwner = context.audience === "native" && context.localOwner === true;
+            const handleMethods = def.handleMethods;
+            const permittedHandleMethods = handleMethods?.filter(
+                (m) =>
+                    (m.audiences ?? ["native", "model"]).includes(context.audience) &&
+                    evaluateCapabilityMethodAccess({ enabled: true, isOwner, method: m }).allowed,
+            );
+            if (
+                def.callable !== true ||
+                handle.disabledMaintenanceFacet ||
+                (handleMethods !== undefined && (permittedHandleMethods?.length ?? 0) === 0)
+            ) {
                 throw remoteErr(
                     controlErrorCodes.invalidTarget,
                     `devshell.${objectId} is not callable in this space.`,
@@ -1299,7 +1287,22 @@ export function createObjectCoreCapabilityProvider(
                 reason: "Authorized.",
                 targetUuid: handle.uuid,
             });
-            return open(target, context);
+            const opened = await open(target, context);
+            if (handleMethods === undefined) return opened;
+            const allowedNames = new Set(permittedHandleMethods!.map((m) => m.name));
+            return {
+                close: () => opened.close(),
+                invoke: async (method, input, invCtx) => {
+                    if (!allowedNames.has(method)) {
+                        throw remoteErr(
+                            controlErrorCodes.ownerAccessDenied,
+                            `Method "${objectId}().${method}" is not available for audience "${invCtx.audience}".`,
+                            { method, objectId },
+                        );
+                    }
+                    return await opened.invoke(method, input, invCtx);
+                },
+            };
         },
     };
 }
