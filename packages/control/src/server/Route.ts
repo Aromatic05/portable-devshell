@@ -443,6 +443,7 @@ export class ControlRouteRegistry {
                 }),
                 objectRegistry: objectCore.registry,
                 registry: options.instances,
+                resolveHost: (name) => this.#hosts.find((host) => host.host === name),
             }),
             options.contextAdmin === undefined
                 ? undefined

@@ -1,9 +1,10 @@
+import { randomUUID } from "node:crypto";
 import type {
-    ApprovalTransport,
+    ControlHostDefinition,
     ControlInstanceAdminOperation,
+    ControlPortContext,
+    ControlStreamMessage,
     Endpoint,
-    InstanceEventRecord,
-    InstanceEventStreamPort,
     InstanceListEntry,
     JsonValue,
     MessageStream,
@@ -13,9 +14,7 @@ import type {
     WorkspaceEnvTarget,
 } from "@portable-devshell/shared";
 import {
-    createApprovalTransport,
-    createTaskTransport,
-    createTerminalTransport,
+    createPortClient,
     listDisabledInstanceExtensions,
     asInstanceName,
     controlErrorCodes,
@@ -44,6 +43,7 @@ export function createInstanceConfigControlObject(
     options: InstanceConfigControlObjectOptions & {
         endpoint?: Endpoint;
         process?: (name: string) => ProcessTransport;
+        resolveHost?: (name: string) => ControlHostDefinition | undefined;
     },
 ): ControlObjectSpec {
     const endpoint = () =>
@@ -54,6 +54,139 @@ export function createInstanceConfigControlObject(
     const editor = () => requirePort(options.editor, "Config editing is not available.");
     const envStore = () =>
         requirePort(options.envStore, "Workspace environment store is not available.");
+    const toPortContext = (
+        inst: string,
+        context: ControlObjectInvocationContext,
+    ): ControlPortContext => {
+        const base = context.portContext;
+        if (base !== undefined) return { ...base, host: inst };
+        return {
+            afterReply: () => undefined,
+            connectionId: "control-internal",
+            host: inst,
+            peer: "web",
+            requestId: randomUUID(),
+            signal: context.signal ?? new AbortController().signal,
+            sourceHost: "@control",
+        };
+    };
+    const callInstancePort = async (
+        inst: string,
+        portName: string,
+        opName: string,
+        payload: JsonValue | undefined,
+        context: ControlObjectInvocationContext,
+    ): Promise<JsonValue> => {
+        const host = options.resolveHost?.(inst);
+        const op = host?.ports
+            .find((p) => p.name === portName)
+            ?.operations.find((o) => o.name === opName);
+        if (op !== undefined) {
+            const portCtx = toPortContext(inst, context);
+            const result = await op.handle(
+                {
+                    id: portCtx.requestId,
+                    name: opName,
+                    ...(payload === undefined ? {} : { payload }),
+                },
+                portCtx,
+            );
+            return (result ?? null) as JsonValue;
+        }
+        return await createPortClient(
+            endpoint(),
+            asInstanceName(inst),
+            portName,
+        ).request<JsonValue>(opName, payload, context.signal);
+    };
+    const forwardEnvelope = async (
+        stream: MessageStream,
+        env: ControlStreamMessage,
+    ): Promise<void> => {
+        if (env.name === "seed") {
+            const events =
+                Input.isRecord(env.payload) && Array.isArray(env.payload.events)
+                    ? env.payload.events
+                    : [];
+            for (const event of events) {
+                await stream.send({
+                    kind: "event",
+                    name: "event",
+                    payload: { event, kind: "event" },
+                });
+            }
+            return;
+        }
+        if (env.name === "event" || env.name === "gap") {
+            await stream.send({
+                kind: "event",
+                name: env.name,
+                payload:
+                    env.name === "event"
+                        ? { event: env.payload ?? null, kind: "event" }
+                        : { gap: env.payload ?? null, kind: "gap" },
+            });
+        }
+    };
+    const streamInstancePort = async (
+        inst: string,
+        portName: string,
+        stream: MessageStream,
+        input: JsonValue,
+        context: ControlObjectInvocationContext,
+    ): Promise<void> => {
+        const rec = Input.isRecord(input) ? input : {};
+        const fromSeq =
+            typeof rec.fromSeq === "number" && Number.isSafeInteger(rec.fromSeq) && rec.fromSeq >= 0
+                ? rec.fromSeq
+                : 0;
+        const streamOp = options
+            .resolveHost?.(inst)
+            ?.ports.find((p) => p.name === portName)
+            ?.streams?.find((s) => s.name === "subscribe");
+        if (streamOp !== undefined) {
+            const portCtx = toPortContext(inst, context);
+            const relay = new Proxy(stream, {
+                get(target, prop) {
+                    if (prop === "send") {
+                        return (message: unknown) =>
+                            forwardEnvelope(target, message as ControlStreamMessage);
+                    }
+                    const value = Reflect.get(target, prop, target);
+                    return typeof value === "function" ? value.bind(target) : value;
+                },
+            });
+            await streamOp.handle(
+                relay,
+                { id: portCtx.requestId, name: "subscribe", payload: { fromSeq } },
+                portCtx,
+            );
+            return;
+        }
+        const upstream = await createPortClient(endpoint(), asInstanceName(inst), portName).open(
+            "subscribe",
+            { fromSeq },
+        );
+        const stop = () => {
+            void upstream.close().catch(() => undefined);
+            void stream.close().catch(() => undefined);
+        };
+        const offCancel = stream.onCancel(stop);
+        const offClose = stream.onClose(stop);
+        context.signal?.addEventListener("abort", stop, { once: true });
+        try {
+            while (true) {
+                const msg = await upstream.readMessage();
+                if (msg.type !== "data") break;
+                await forwardEnvelope(stream, msg.message as ControlStreamMessage);
+            }
+        } finally {
+            offCancel();
+            offClose();
+            context.signal?.removeEventListener("abort", stop);
+            stop();
+        }
+    };
     const knownInstanceNames = (): Set<string> => {
         const names = new Set<string>(
             (options.configuredInstances?.() ?? []).map((item) => item.name),
@@ -241,16 +374,18 @@ export function createInstanceConfigControlObject(
                     methods: [{ name: "read", visibility: "owner" }],
                     scope: "instance",
                 },
-                handler: async (handle, method, input, { signal }) => {
+                handler: async (handle, method, input, context) => {
                     if (method !== "read")
                         throw Errors.invalidTarget(`Unknown instance logs method: ${method}`);
-                    const match = /^\/instances\/([^/]+)\/logs$/u.exec(handle.path);
-                    if (!match)
-                        throw Errors.invalidTarget(`Invalid instance logs path: ${handle.path}`);
-                    const query = Input.isRecord(input)
-                        ? (input as Parameters<ProcessTransport["readLogs"]>[0])
-                        : undefined;
-                    return (await processFor(match[1]!).readLogs(query, signal)) as never;
+                    const inst = parseInstanceChildPath(handle.path, "logs");
+                    const query = Input.isRecord(input) ? input : undefined;
+                    if (options.resolveHost?.(inst) !== undefined) {
+                        return await callInstancePort(inst, "process", "readLogs", query, context);
+                    }
+                    return (await processFor(inst).readLogs(
+                        query as Parameters<ProcessTransport["readLogs"]>[0],
+                        context.signal,
+                    )) as never;
                 },
             },
             {
@@ -265,57 +400,59 @@ export function createInstanceConfigControlObject(
                     ],
                     scope: "control",
                 },
-                handler: async (handle, method, input, { signal }) => {
+                handler: async (handle, method, input, context) => {
                     const inst = parseInstanceChildPath(handle.path, "approvals");
-                    const approvals = createApprovalTransport(endpoint(), inst);
                     const rec = Input.isRecord(input) ? input : {};
                     if (method === "list") {
-                        const pendingOnly = rec.pendingOnly === true ? true : undefined;
-                        return (await approvals.list(
-                            pendingOnly === undefined ? undefined : { pendingOnly },
-                        )) as unknown as JsonValue;
+                        const payload =
+                            rec.pendingOnly === true ? { pendingOnly: true } : undefined;
+                        return await callInstancePort(inst, "approval", "list", payload, context);
                     }
                     if (method === "get") {
                         const approvalId = Input.string(rec.approvalId ?? rec.id, "approvalId", {
                             trim: true,
                         });
-                        return (await approvals.get(approvalId)) as unknown as JsonValue;
+                        return await callInstancePort(
+                            inst,
+                            "approval",
+                            "get",
+                            { approvalId },
+                            context,
+                        );
                     }
                     if (method === "decide") {
                         const approvalId = Input.string(rec.approvalId ?? rec.id, "approvalId", {
                             trim: true,
                         });
-                        const decision = Input.string(rec.decision, "decision", {
-                            trim: true,
-                        }) as Parameters<ApprovalTransport["decide"]>[1];
-                        const opts: NonNullable<Parameters<ApprovalTransport["decide"]>[2]> = {
-                            ...(rec.policyPatch === undefined
-                                ? {}
-                                : { policyPatch: rec.policyPatch }),
-                            ...(typeof rec.reason === "string" ? { reason: rec.reason } : {}),
-                            ...(typeof rec.remember === "boolean"
-                                ? { remember: rec.remember }
-                                : {}),
-                        };
-                        return (await approvals.decide(
-                            approvalId,
-                            decision,
-                            opts,
-                            signal,
-                        )) as unknown as JsonValue;
+                        const decision = Input.string(rec.decision, "decision", { trim: true });
+                        return await callInstancePort(
+                            inst,
+                            "approval",
+                            "decide",
+                            {
+                                approvalId,
+                                decision,
+                                ...(rec.policyPatch === undefined
+                                    ? {}
+                                    : { policyPatch: rec.policyPatch }),
+                                ...(typeof rec.reason === "string" ? { reason: rec.reason } : {}),
+                                ...(typeof rec.remember === "boolean"
+                                    ? { remember: rec.remember }
+                                    : {}),
+                            },
+                            context,
+                        );
                     }
                     throw Errors.invalidTarget(`Unknown instance.approvals method: ${method}`);
                 },
-                streamHandler: (handle, stream, input, { signal }) => {
-                    const inst = parseInstanceChildPath(handle.path, "approvals");
-                    const approvals = createApprovalTransport(endpoint(), inst);
-                    return relayInstanceEventStream(
-                        (fromSeq) => approvals.subscribe(fromSeq),
+                streamHandler: (handle, stream, input, context) =>
+                    streamInstancePort(
+                        parseInstanceChildPath(handle.path, "approvals"),
+                        "approval",
                         stream,
                         input,
-                        signal,
-                    );
-                },
+                        context,
+                    ),
             },
             {
                 definition: {
@@ -329,29 +466,45 @@ export function createInstanceConfigControlObject(
                     ],
                     scope: "control",
                 },
-                handler: async (handle, method, input, { signal }) => {
+                handler: async (handle, method, input, context) => {
                     const inst = parseInstanceChildPath(handle.path, "tasks");
-                    const tasks = createTaskTransport(endpoint(), inst);
                     const rec = Input.isRecord(input) ? input : {};
                     if (method === "list" || method === "getGoals") {
-                        return (await tasks.getGoals(signal)) as unknown as JsonValue;
+                        const result = await callInstancePort(
+                            inst,
+                            "task",
+                            "getGoals",
+                            undefined,
+                            context,
+                        );
+                        if (Input.isRecord(result) && Array.isArray(result.goals)) {
+                            return {
+                                ...result,
+                                goals: result.goals.map((goal) =>
+                                    Input.isRecord(goal) &&
+                                    typeof goal.ctxId !== "string" &&
+                                    typeof goal.createdByCtxId === "string"
+                                        ? { ...goal, ctxId: goal.createdByCtxId }
+                                        : goal,
+                                ),
+                            };
+                        }
+                        return result;
                     }
                     if (method === "getWaits") {
                         const ctxId = Input.string(rec.ctxId, "ctxId", { trim: true });
-                        return (await tasks.getWaits(ctxId)) as unknown as JsonValue;
+                        return await callInstancePort(inst, "task", "getWaits", { ctxId }, context);
                     }
                     throw Errors.invalidTarget(`Unknown instance.tasks method: ${method}`);
                 },
-                streamHandler: (handle, stream, input, { signal }) => {
-                    const inst = parseInstanceChildPath(handle.path, "tasks");
-                    const tasks = createTaskTransport(endpoint(), inst);
-                    return relayInstanceEventStream(
-                        (fromSeq) => tasks.subscribe(fromSeq),
+                streamHandler: (handle, stream, input, context) =>
+                    streamInstancePort(
+                        parseInstanceChildPath(handle.path, "tasks"),
+                        "task",
                         stream,
                         input,
-                        signal,
-                    );
-                },
+                        context,
+                    ),
             },
             {
                 definition: {
@@ -364,12 +517,11 @@ export function createInstanceConfigControlObject(
                     ],
                     scope: "control",
                 },
-                handler: async (handle, method, input) => {
+                handler: async (handle, method, input, context) => {
                     const inst = parseInstanceChildPath(handle.path, "terminals");
-                    const terminals = createTerminalTransport(endpoint(), inst);
                     const rec = Input.isRecord(input) ? input : {};
                     if (method === "list") {
-                        return (await terminals.list()) as unknown as JsonValue;
+                        return await callInstancePort(inst, "terminal", "list", undefined, context);
                     }
                     if (method === "get") {
                         const terminalId = Input.string(rec.terminalId ?? rec.id, "terminalId", {
@@ -380,10 +532,13 @@ export function createInstanceConfigControlObject(
                             Number.isSafeInteger(rec.generation)
                                 ? rec.generation
                                 : 0;
-                        return (await terminals.get({
-                            generation,
-                            terminalId,
-                        })) as unknown as JsonValue;
+                        return await callInstancePort(
+                            inst,
+                            "terminal",
+                            "get",
+                            { generation, terminalId },
+                            context,
+                        );
                     }
                     if (method === "kill") {
                         const terminalId = Input.string(rec.terminalId ?? rec.id, "terminalId", {
@@ -398,11 +553,13 @@ export function createInstanceConfigControlObject(
                             typeof rec.version === "number" && Number.isSafeInteger(rec.version)
                                 ? rec.version
                                 : 0;
-                        return (await terminals.kill({
-                            generation,
-                            terminalId,
-                            version,
-                        })) as unknown as JsonValue;
+                        return await callInstancePort(
+                            inst,
+                            "terminal",
+                            "kill",
+                            { generation, terminalId, version },
+                            context,
+                        );
                     }
                     throw Errors.invalidTarget(`Unknown instance.terminals method: ${method}`);
                 },
@@ -658,48 +815,4 @@ function parseInstanceChildPath(path: string, suffix: string): string {
         throw Errors.invalidTarget(`Invalid instance ${suffix} path: ${path}`);
     }
     return inst;
-}
-
-async function relayInstanceEventStream<T extends InstanceEventRecord<string>>(
-    open: (fromSeq: number) => Promise<InstanceEventStreamPort<T>>,
-    stream: MessageStream,
-    input: JsonValue,
-    signal?: AbortSignal,
-): Promise<void> {
-    const rec = Input.isRecord(input) ? input : {};
-    const fromSeq =
-        typeof rec.fromSeq === "number" && Number.isSafeInteger(rec.fromSeq) && rec.fromSeq >= 0
-            ? rec.fromSeq
-            : 0;
-    const source = await open(fromSeq);
-    let closed = false;
-    const stop = () => {
-        if (closed) return;
-        closed = true;
-        offCancel();
-        offClose();
-        signal?.removeEventListener("abort", stop);
-        source.close();
-        void stream.close().catch(() => undefined);
-    };
-    const offCancel = stream.onCancel(stop);
-    const offClose = stream.onClose(stop);
-    signal?.addEventListener("abort", stop, { once: true });
-    if (signal?.aborted) {
-        stop();
-        return;
-    }
-    try {
-        while (!closed) {
-            const event = await source.next();
-            if (closed || event.kind === "closed") break;
-            await stream.send({
-                kind: "event",
-                name: event.kind,
-                payload: event as unknown as JsonValue,
-            });
-        }
-    } finally {
-        stop();
-    }
 }

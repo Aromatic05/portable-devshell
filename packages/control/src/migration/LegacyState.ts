@@ -31,6 +31,7 @@ import type { ObjectRegistry } from "../object/Api.js";
 import { openRegistryState } from "../object/Public.js";
 
 /**
+ * @compat legacy-control-file-state-v1
  * One-way, idempotent startup migration from pre-1.4 file stores under
  * `~/.devshell/control/` into `ObjectRegistry` (`control.sqlite3`).
  * Existing SQLite entries always take precedence; migrated legacy files are
@@ -40,66 +41,115 @@ export async function migrateLegacyControlState(
     controlHomeDir: string,
     registry: ObjectRegistry,
 ): Promise<void> {
-    await migrateReverseCredentials(join(controlHomeDir, "reverse"), registry);
-    await migrateReverseInvites(join(controlHomeDir, "reverse", "invites"), registry);
+    await migrateDirMap<ReverseCredentialRecord>(
+        join(controlHomeDir, "reverse"),
+        ".json",
+        registry,
+        "/network/reverse/credentials",
+        "network.reverse.credentials",
+        (file, name) => {
+            if (name === "migration.json") return undefined;
+            const parsed = readJsonFile(file);
+            return isReverseCredentialRecord(parsed) ? [parsed.instance, parsed] : undefined;
+        },
+    );
+    await migrateDirMap<Record<string, JsonValue>>(
+        join(controlHomeDir, "reverse", "invites"),
+        ".json",
+        registry,
+        "/network/reverse/invites",
+        "network.reverse.invites",
+        (file) => {
+            const parsed = readJsonFile(file);
+            return isReverseInviteRecord(parsed) ? [parsed.inviteId, parsed] : undefined;
+        },
+    );
     await migrateReverseMigration(join(controlHomeDir, "reverse", "migration.json"), registry);
     await migrateExtensionRegistry(join(controlHomeDir, "extensions", "registry.json"), registry);
     await migrateExtensionConfigs(join(controlHomeDir, "extensions", "state"), registry);
     await migrateArtifactRecords(join(controlHomeDir, "artifacts"), registry);
     await migrateContexts(join(controlHomeDir, "contexts.json"), registry);
-    await migrateWorkspaceEnvs(join(controlHomeDir, "environments"), registry);
+    await migrateDirMap<WorkspaceEnvDocument>(
+        join(controlHomeDir, "environments"),
+        ".toml",
+        registry,
+        "/instances/workspace-envs",
+        "instances.workspaceEnvs",
+        (file, name) => {
+            try {
+                return [
+                    name.slice(0, -".toml".length),
+                    parseWorkspaceEnvDocument(parseToml(readFileSync(file, "utf8"))),
+                ];
+            } catch {
+                return undefined;
+            }
+        },
+    );
     await migrateCleanupDebt(join(controlHomeDir, "lifecycle-cleanup.json"), registry);
 }
 
-async function migrateReverseCredentials(
-    reverseDir: string,
+async function migrateDirMap<T>(
+    dir: string,
+    suffix: string,
     registry: ObjectRegistry,
+    path: string,
+    definitionId: string,
+    parse: (filePath: string, fileName: string) => readonly [string, T] | undefined,
 ): Promise<void> {
-    const entries = readDirOrEmpty(reverseDir);
-    const records: Record<string, ReverseCredentialRecord> = {};
+    const records: Record<string, T> = {};
     const files: string[] = [];
-    for (const name of entries) {
-        if (!name.endsWith(".json") || name === "migration.json") continue;
-        const filePath = join(reverseDir, name);
-        try {
-            const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
-            if (isReverseCredentialRecord(parsed)) {
-                records[parsed.instance] = parsed;
-                files.push(filePath);
-            }
-        } catch {
-            // Skip malformed legacy credential files.
-        }
+    for (const name of readDirOrEmpty(dir)) {
+        if (!name.endsWith(suffix)) continue;
+        const filePath = join(dir, name);
+        const entry = parse(filePath, name);
+        if (entry === undefined) continue;
+        records[entry[0]] = entry[1];
+        files.push(filePath);
     }
     if (files.length === 0) return;
-    const state = openRegistryState<Record<string, ReverseCredentialRecord>>(
-        registry,
-        "/network/reverse/credentials",
-        "network.reverse.credentials",
-        {},
-    );
-    await state.update((current) => {
-        let changed = false;
-        const next = { ...current };
-        for (const [instance, record] of Object.entries(records)) {
-            if (!(instance in next)) {
-                next[instance] = record;
-                changed = true;
-            }
-        }
-        return changed ? next : current;
-    });
+    await mergeMissingMap(registry, path, definitionId, records);
     removeFiles(files);
+}
+
+async function mergeMissingMap<T>(
+    registry: ObjectRegistry,
+    path: string,
+    definitionId: string,
+    incoming: Record<string, T>,
+): Promise<void> {
+    const state = openRegistryState<Record<string, T>>(registry, path, definitionId, {});
+    await state.update((current) => {
+        const merged = mergeRecord(current, incoming);
+        return merged.changed ? merged.next : current;
+    });
+}
+
+function mergeRecord<T>(
+    current: Record<string, T>,
+    incoming: Record<string, T>,
+    skip?: (key: string) => boolean,
+): { changed: boolean; next: Record<string, T> } {
+    let changed = false;
+    const next = { ...current };
+    for (const [key, value] of Object.entries(incoming)) {
+        if (!(key in next) && !skip?.(key)) {
+            next[key] = value;
+            changed = true;
+        }
+    }
+    return { changed, next };
 }
 
 async function migrateExtensionRegistry(
     registryFile: string,
     registry: ObjectRegistry,
 ): Promise<void> {
-    if (!existsSync(registryFile)) return;
+    const raw = readJsonFile(registryFile);
+    if (raw === undefined) return;
     let legacy: ExtensionRegistrySnapshot;
     try {
-        legacy = parseExtensionRegistry(JSON.parse(readFileSync(registryFile, "utf8")) as unknown);
+        legacy = parseExtensionRegistry(raw);
     } catch {
         return;
     }
@@ -110,15 +160,8 @@ async function migrateExtensionRegistry(
         emptyExtensionRegistry(),
     );
     await state.update((current) => {
-        let changed = false;
-        const extensions = { ...current.extensions };
-        for (const [id, entry] of Object.entries(legacy.extensions)) {
-            if (!(id in extensions)) {
-                extensions[id] = entry;
-                changed = true;
-            }
-        }
-        return changed ? { ...current, extensions } : current;
+        const merged = mergeRecord(current.extensions, legacy.extensions);
+        return merged.changed ? { ...current, extensions: merged.next } : current;
     });
     removeFiles([registryFile]);
 }
@@ -133,31 +176,19 @@ async function migrateArtifactRecords(
     for (const name of readDirOrEmpty(join(artifactsDir, "shares"))) {
         if (!name.endsWith(".json")) continue;
         const filePath = join(artifactsDir, "shares", name);
-        try {
-            const parsed = JSON.parse(
-                readFileSync(filePath, "utf8"),
-            ) as Partial<StoredArtifactShare>;
-            if (parsed.version === ARTIFACT_RECORD_VERSION && parsed.result?.shareId) {
-                shares[parsed.result.shareId] = parsed as StoredArtifactShare;
-                files.push(filePath);
-            }
-        } catch {
-            // Skip malformed legacy artifact share files.
+        const parsed = readJsonFile(filePath) as Partial<StoredArtifactShare> | undefined;
+        if (parsed?.version === ARTIFACT_RECORD_VERSION && parsed.result?.shareId) {
+            shares[parsed.result.shareId] = parsed as StoredArtifactShare;
+            files.push(filePath);
         }
     }
     for (const name of readDirOrEmpty(join(artifactsDir, "transfers"))) {
         if (!name.endsWith(".json")) continue;
         const filePath = join(artifactsDir, "transfers", name);
-        try {
-            const parsed = JSON.parse(
-                readFileSync(filePath, "utf8"),
-            ) as Partial<StoredArtifactTransfer>;
-            if (parsed.version === ARTIFACT_RECORD_VERSION && parsed.record?.transferId) {
-                transfers[parsed.record.transferId] = parsed as StoredArtifactTransfer;
-                files.push(filePath);
-            }
-        } catch {
-            // Skip malformed legacy artifact transfer files.
+        const parsed = readJsonFile(filePath) as Partial<StoredArtifactTransfer> | undefined;
+        if (parsed?.version === ARTIFACT_RECORD_VERSION && parsed.record?.transferId) {
+            transfers[parsed.record.transferId] = parsed as StoredArtifactTransfer;
+            files.push(filePath);
         }
     }
     if (files.length === 0) return;
@@ -166,52 +197,31 @@ async function migrateArtifactRecords(
         transfers: Record<string, StoredArtifactTransfer>;
     }>(registry, "/artifacts/state", "artifacts.state", { shares: {}, transfers: {} });
     await state.update((current) => {
-        let changed = false;
-        const nextShares = { ...current.shares };
-        const nextTransfers = { ...current.transfers };
-        for (const [id, share] of Object.entries(shares)) {
-            if (!(id in nextShares)) {
-                nextShares[id] = share;
-                changed = true;
-            }
-        }
-        for (const [id, transfer] of Object.entries(transfers)) {
-            if (!(id in nextTransfers)) {
-                nextTransfers[id] = transfer;
-                changed = true;
-            }
-        }
-        return changed ? { shares: nextShares, transfers: nextTransfers } : current;
+        const nextShares = mergeRecord(current.shares, shares);
+        const nextTransfers = mergeRecord(current.transfers, transfers);
+        return nextShares.changed || nextTransfers.changed
+            ? { shares: nextShares.next, transfers: nextTransfers.next }
+            : current;
     });
     removeFiles(files);
 }
 
 async function migrateContexts(contextsFile: string, registry: ObjectRegistry): Promise<void> {
     const archivePath = `${contextsFile}.identity.sqlite3`;
-    const hasMain = existsSync(contextsFile);
-    const hasArchive = existsSync(archivePath);
-    if (!hasMain && !hasArchive) return;
-
     const live: Record<string, ContextStoredRecord> = {};
     const archived: Record<string, ContextStoredRecord> = {};
     const cleanupFiles: string[] = [];
 
-    if (hasMain) {
-        try {
-            const parsed = JSON.parse(readFileSync(contextsFile, "utf8")) as unknown;
-            if (Input.isRecord(parsed) && parsed.version === 2 && Array.isArray(parsed.contexts)) {
-                for (const item of parsed.contexts) {
-                    const record = parseContextRecord(item);
-                    if (record !== undefined) live[record.ctxId] = record;
-                }
-                cleanupFiles.push(contextsFile);
-            }
-        } catch {
-            // Skip malformed legacy contexts file.
+    const parsed = readJsonFile(contextsFile);
+    if (Input.isRecord(parsed) && parsed.version === 2 && Array.isArray(parsed.contexts)) {
+        for (const item of parsed.contexts) {
+            const record = parseContextRecord(item);
+            if (record !== undefined) live[record.ctxId] = record;
         }
+        cleanupFiles.push(contextsFile);
     }
 
-    if (hasArchive) {
+    if (existsSync(archivePath)) {
         try {
             const db = new DatabaseSync(archivePath, { readOnly: true });
             try {
@@ -240,123 +250,28 @@ async function migrateContexts(contextsFile: string, registry: ObjectRegistry): 
         live: Record<string, ContextStoredRecord>;
     }>(registry, "/contexts/state", "contexts.state", { archived: {}, live: {} });
     await state.update((current) => {
-        let changed = false;
-        const nextLive = { ...current.live };
-        const nextArchived = { ...current.archived };
-        for (const [id, record] of Object.entries(live)) {
-            if (!(id in nextLive)) {
-                nextLive[id] = record;
-                changed = true;
-            }
-        }
-        for (const [id, record] of Object.entries(archived)) {
-            if (!(id in nextLive) && !(id in nextArchived)) {
-                nextArchived[id] = record;
-                changed = true;
-            }
-        }
-        return changed ? { archived: nextArchived, live: nextLive } : current;
+        const nextLive = mergeRecord(current.live, live);
+        const nextArchived = mergeRecord(current.archived, archived, (id) => id in nextLive.next);
+        return nextLive.changed || nextArchived.changed
+            ? { archived: nextArchived.next, live: nextLive.next }
+            : current;
     });
     removeFiles(cleanupFiles);
-}
-
-async function migrateWorkspaceEnvs(
-    environmentsDir: string,
-    registry: ObjectRegistry,
-): Promise<void> {
-    const entries = readDirOrEmpty(environmentsDir);
-    const docs: Record<string, WorkspaceEnvDocument> = {};
-    const files: string[] = [];
-    for (const name of entries) {
-        if (!name.endsWith(".toml")) continue;
-        const filePath = join(environmentsDir, name);
-        const key = name.slice(0, -".toml".length);
-        try {
-            docs[key] = parseWorkspaceEnvDocument(parseToml(readFileSync(filePath, "utf8")));
-            files.push(filePath);
-        } catch {
-            // Skip malformed legacy workspace env files.
-        }
-    }
-    if (files.length === 0) return;
-    const state = openRegistryState<Record<string, WorkspaceEnvDocument>>(
-        registry,
-        "/instances/workspace-envs",
-        "instances.workspaceEnvs",
-        {},
-    );
-    await state.update((current) => {
-        let changed = false;
-        const next = { ...current };
-        for (const [key, doc] of Object.entries(docs)) {
-            if (!(key in next)) {
-                next[key] = doc;
-                changed = true;
-            }
-        }
-        return changed ? next : current;
-    });
-    removeFiles(files);
-}
-
-async function migrateReverseInvites(invitesDir: string, registry: ObjectRegistry): Promise<void> {
-    const entries = readDirOrEmpty(invitesDir);
-    const records: Record<string, Record<string, JsonValue>> = {};
-    const files: string[] = [];
-    for (const name of entries) {
-        if (!name.endsWith(".json")) continue;
-        const filePath = join(invitesDir, name);
-        try {
-            const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
-            if (isReverseInviteRecord(parsed)) {
-                records[parsed.inviteId] = parsed;
-                files.push(filePath);
-            }
-        } catch {
-            // Skip malformed legacy invite files.
-        }
-    }
-    if (files.length === 0) return;
-    const state = openRegistryState<Record<string, Record<string, JsonValue>>>(
-        registry,
-        "/network/reverse/invites",
-        "network.reverse.invites",
-        {},
-    );
-    await state.update((current) => {
-        let changed = false;
-        const next = { ...current };
-        for (const [inviteId, record] of Object.entries(records)) {
-            if (!(inviteId in next)) {
-                next[inviteId] = record;
-                changed = true;
-            }
-        }
-        return changed ? next : current;
-    });
-    removeFiles(files);
 }
 
 async function migrateReverseMigration(
     migrationFile: string,
     registry: ObjectRegistry,
 ): Promise<void> {
-    if (!existsSync(migrationFile)) return;
-    let directive: ReverseMigrationDirective | undefined;
-    try {
-        const parsed = JSON.parse(readFileSync(migrationFile, "utf8")) as unknown;
-        if (
-            Input.isRecord(parsed) &&
-            parsed.version === 1 &&
-            isReverseMigrationDirective(parsed.directive)
-        ) {
-            directive = parsed.directive;
-        } else if (isReverseMigrationDirective(parsed)) {
-            directive = parsed;
-        }
-    } catch {
-        return;
-    }
+    const parsed = readJsonFile(migrationFile);
+    const directive =
+        Input.isRecord(parsed) &&
+        parsed.version === 1 &&
+        isReverseMigrationDirective(parsed.directive)
+            ? parsed.directive
+            : isReverseMigrationDirective(parsed)
+              ? parsed
+              : undefined;
     if (directive === undefined) return;
     const state = openRegistryState<ReverseMigrationDirective | null>(
         registry,
@@ -375,13 +290,7 @@ async function migrateExtensionConfigs(
     for (const id of readDirOrEmpty(stateRootDir)) {
         if (!/^[a-z][a-z0-9-]*$/u.test(id)) continue;
         const configFile = join(stateRootDir, id, "config.json");
-        if (!existsSync(configFile)) continue;
-        let parsed: unknown;
-        try {
-            parsed = JSON.parse(readFileSync(configFile, "utf8")) as unknown;
-        } catch {
-            continue;
-        }
+        const parsed = readJsonFile(configFile);
         if (!Input.isRecord(parsed)) continue;
         const legacy = parsed as Readonly<Record<string, JsonValue>>;
         const state = openRegistryState<Readonly<Record<string, JsonValue>> | null>(
@@ -390,93 +299,62 @@ async function migrateExtensionConfigs(
             "config.extension",
             null,
         );
-        await state.update((current) => {
-            if (current === null) return legacy;
-            if (isEmptyExtensionConfig(current) && !isEmptyExtensionConfig(legacy)) {
-                return legacy;
-            }
-            return current;
-        });
+        await state.update((current) =>
+            current === null || (isEmptyExtensionConfig(current) && !isEmptyExtensionConfig(legacy))
+                ? legacy
+                : current,
+        );
         removeFiles([configFile]);
     }
 }
 
 async function migrateCleanupDebt(debtFile: string, registry: ObjectRegistry): Promise<void> {
-    if (!existsSync(debtFile)) return;
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(readFileSync(debtFile, "utf8")) as unknown;
-    } catch {
-        return;
-    }
+    const parsed = readJsonFile(debtFile);
     if (!Array.isArray(parsed)) return;
     const records: Record<string, Record<string, JsonValue>> = {};
     let invalidEntries = 0;
     for (const item of parsed) {
         const normalized = parseLegacyCleanupDebtRecord(item);
-        if (normalized !== undefined) {
-            records[normalized.generationId] = normalized.record;
-        } else {
-            invalidEntries += 1;
-        }
+        if (normalized !== undefined) records[normalized.generationId] = normalized.record;
+        else invalidEntries += 1;
     }
     if (Object.keys(records).length > 0) {
-        const state = openRegistryState<Record<string, Record<string, JsonValue>>>(
+        await mergeMissingMap(
             registry,
             "/instances/cleanup-debt",
             "instances.cleanupDebt",
-            {},
+            records,
         );
-        await state.update((current) => {
-            let changed = false;
-            const next = { ...current };
-            for (const [generationId, record] of Object.entries(records)) {
-                if (!(generationId in next)) {
-                    next[generationId] = record;
-                    changed = true;
-                }
-            }
-            return changed ? next : current;
-        });
     }
     if (invalidEntries === 0) removeFiles([debtFile]);
 }
 
-function isReverseCredentialRecord(value: unknown): value is ReverseCredentialRecord {
-    return (
-        Input.isRecord(value) &&
-        value.version === 1 &&
-        typeof value.instance === "string" &&
-        value.instance.length > 0 &&
-        (value.enrollmentState === "pending" ||
-            value.enrollmentState === "enrolled" ||
-            value.enrollmentState === "revoked")
-    );
-}
+const isReverseCredentialRecord = (value: unknown): value is ReverseCredentialRecord =>
+    Input.isRecord(value) &&
+    value.version === 1 &&
+    typeof value.instance === "string" &&
+    value.instance.length > 0 &&
+    (value.enrollmentState === "pending" ||
+        value.enrollmentState === "enrolled" ||
+        value.enrollmentState === "revoked");
 
-function isReverseInviteRecord(
+const isReverseInviteRecord = (
     value: unknown,
-): value is Record<string, JsonValue> & { inviteId: string } {
-    return (
-        Input.isRecord(value) &&
-        value.version === 1 &&
-        typeof value.inviteId === "string" &&
-        value.inviteId.length > 0 &&
-        typeof value.codeHash === "string" &&
-        value.codeHash.length > 0 &&
-        Array.isArray(value.enrolledInstances)
-    );
-}
+): value is Record<string, JsonValue> & { inviteId: string } =>
+    Input.isRecord(value) &&
+    value.version === 1 &&
+    typeof value.inviteId === "string" &&
+    value.inviteId.length > 0 &&
+    typeof value.codeHash === "string" &&
+    value.codeHash.length > 0 &&
+    Array.isArray(value.enrolledInstances);
 
-function isReverseMigrationDirective(value: unknown): value is ReverseMigrationDirective {
-    return (
-        Input.isRecord(value) &&
-        typeof value.migrationId === "string" &&
-        value.migrationId.length > 0 &&
-        typeof value.controllerUrl === "string" &&
-        value.controllerUrl.length > 0
-    );
-}
+const isReverseMigrationDirective = (value: unknown): value is ReverseMigrationDirective =>
+    Input.isRecord(value) &&
+    typeof value.migrationId === "string" &&
+    value.migrationId.length > 0 &&
+    typeof value.controllerUrl === "string" &&
+    value.controllerUrl.length > 0;
 
 function isEmptyExtensionConfig(value: unknown): boolean {
     if (value === null || value === undefined || value === "") return true;
@@ -488,11 +366,11 @@ function isEmptyExtensionConfig(value: unknown): boolean {
 function parseLegacyCleanupDebtRecord(
     value: unknown,
 ): { generationId: string; record: Record<string, JsonValue> } | undefined {
-    if (!Input.isRecord(value)) return undefined;
     if (
-        value.operation !== "delete" &&
-        value.operation !== "disable" &&
-        value.operation !== "rebuild"
+        !Input.isRecord(value) ||
+        (value.operation !== "delete" &&
+            value.operation !== "disable" &&
+            value.operation !== "rebuild")
     ) {
         return undefined;
     }
@@ -508,27 +386,17 @@ function parseLegacyCleanupDebtRecord(
         return undefined;
     }
     if (
-        value.skipRuntimeRetirement !== undefined &&
-        typeof value.skipRuntimeRetirement !== "boolean"
-    ) {
-        return undefined;
-    }
-    if (
-        value.generationId !== undefined &&
-        (typeof value.generationId !== "string" || value.generationId.length === 0)
-    ) {
-        return undefined;
-    }
-    if (value.remoteAbandoned !== undefined && typeof value.remoteAbandoned !== "boolean") {
-        return undefined;
-    }
-    if (value.orphaned !== undefined && typeof value.orphaned !== "boolean") return undefined;
-    if (value.createdAt !== undefined && typeof value.createdAt !== "string") return undefined;
-    if (value.lastFailure !== undefined && typeof value.lastFailure !== "string") return undefined;
-    if (
-        value.abandonedContextAlerts !== undefined &&
-        (!Array.isArray(value.abandonedContextAlerts) ||
-            !value.abandonedContextAlerts.every((workspace) => typeof workspace === "string"))
+        (value.skipRuntimeRetirement !== undefined &&
+            typeof value.skipRuntimeRetirement !== "boolean") ||
+        (value.generationId !== undefined &&
+            (typeof value.generationId !== "string" || value.generationId.length === 0)) ||
+        (value.remoteAbandoned !== undefined && typeof value.remoteAbandoned !== "boolean") ||
+        (value.orphaned !== undefined && typeof value.orphaned !== "boolean") ||
+        (value.createdAt !== undefined && typeof value.createdAt !== "string") ||
+        (value.lastFailure !== undefined && typeof value.lastFailure !== "string") ||
+        (value.abandonedContextAlerts !== undefined &&
+            (!Array.isArray(value.abandonedContextAlerts) ||
+                !value.abandonedContextAlerts.every((w) => typeof w === "string")))
     ) {
         return undefined;
     }
@@ -539,20 +407,25 @@ function parseLegacyCleanupDebtRecord(
             generationId,
             instance: serializedInstance,
             operation: value.operation,
-            ...(value.remoteAbandoned === undefined
-                ? {}
-                : { remoteAbandoned: value.remoteAbandoned }),
-            ...(value.orphaned === undefined ? {} : { orphaned: value.orphaned }),
-            ...(value.createdAt === undefined ? {} : { createdAt: value.createdAt }),
-            ...(value.lastFailure === undefined ? {} : { lastFailure: value.lastFailure }),
-            ...(value.abandonedContextAlerts === undefined
-                ? {}
-                : { abandonedContextAlerts: value.abandonedContextAlerts }),
-            ...(value.skipRuntimeRetirement === undefined
-                ? {}
-                : { skipRuntimeRetirement: value.skipRuntimeRetirement }),
+            ...Input.compact({
+                abandonedContextAlerts: value.abandonedContextAlerts as JsonValue | undefined,
+                createdAt: value.createdAt as JsonValue | undefined,
+                lastFailure: value.lastFailure as JsonValue | undefined,
+                orphaned: value.orphaned as JsonValue | undefined,
+                remoteAbandoned: value.remoteAbandoned as JsonValue | undefined,
+                skipRuntimeRetirement: value.skipRuntimeRetirement as JsonValue | undefined,
+            }),
         },
     };
+}
+
+function readJsonFile(path: string): unknown {
+    if (!existsSync(path)) return undefined;
+    try {
+        return JSON.parse(readFileSync(path, "utf8")) as unknown;
+    } catch {
+        return undefined;
+    }
 }
 
 function readDirOrEmpty(dir: string): string[] {
@@ -564,7 +437,5 @@ function readDirOrEmpty(dir: string): string[] {
 }
 
 function removeFiles(files: readonly string[]): void {
-    for (const file of files) {
-        rmSync(file, { force: true });
-    }
+    for (const file of files) rmSync(file, { force: true });
 }
