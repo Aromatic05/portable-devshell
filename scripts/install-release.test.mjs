@@ -1584,39 +1584,124 @@ for (const [label, bytes] of [
     );
 }
 
-test("Windows release installer blocks rollback before starting a migration child", async () => {
+test("Windows release installer snapshots persistent state before activation and rolls back on migration or restore failure", async () => {
     const source = await readFile(
         resolve(repositoryRoot, "scripts", "install-release.ps1"),
         "utf8",
     );
-    const started = source.indexOf("            $migrationStarted = $true");
-    const child = source.indexOf("& node $cliPath migrate", started);
-    const committed = source.indexOf("            $migrationCommitted = $true", child);
-    assert.ok(started > source.indexOf("        if ($migrationRequired) {"));
-    assert.ok(child > started);
-    assert.ok(committed > child);
-    assert.match(source, /if \(-not \$activated -and -not \$migrationStarted\) \{/u);
-    assert.doesNotMatch(
-        source.slice(started, committed),
-        /\$activated = \$true|\$runtimeWasStopped = \$false/u,
+    assert.match(source, /function Assert-SafePersistentRoot/u);
+    assert.match(source, /function Remove-DirectoryFailClosed/u);
+    assert.match(source, /function Backup-PersistentState/u);
+    assert.match(source, /function Restore-PersistentState/u);
+    assert.match(
+        source,
+        /function Remove-DirectoryFailClosed[\s\S]*?Remove-Item -Recurse -Force -ErrorAction Stop -LiteralPath \$Path[\s\S]*?if \(Test-Path -LiteralPath \$Path\) \{[\s\S]*?throw/u,
     );
+    const restoreFnStart = source.indexOf("function Restore-PersistentState");
+    const restoreFnEnd = source.indexOf("function Backup-WorkerAliases", restoreFnStart);
+    assert.ok(restoreFnStart >= 0 && restoreFnEnd > restoreFnStart);
+    assert.doesNotMatch(
+        source.slice(restoreFnStart, restoreFnEnd),
+        /ErrorAction SilentlyContinue/u,
+        "Restore-PersistentState must fail closed on locked directories instead of silently continuing",
+    );
+    assert.match(
+        source,
+        /\$workerBackupDirectory = Join-Path \$installRoot "\.worker-activation-backup-\$PID"/u,
+    );
+    assert.match(
+        source,
+        /\$persistentBackupDirectory = Join-Path \$installRoot "\.persistent-backup-\$version-\$PID"/u,
+    );
+    assert.match(
+        source,
+        /\$extensionDataDirectory = Join-Path \$localAppData "portable-devshell\\extension-data"/u,
+    );
+
+    const shutdown = source.indexOf("        Stop-InstalledControl $currentCli $devshellHome");
+    const snapshot = source.indexOf(
+        "            Backup-PersistentState $devshellHome $extensionDataDirectory $persistentBackupDirectory $homeDirectory",
+        shutdown,
+    );
+    const activateWorker = source.indexOf(
+        "            Activate-Worker $target $devshellHome",
+        snapshot,
+    );
+    const migrateBlock = source.indexOf("        if ($migrationRequired) {", activateWorker);
+    const armed = source.indexOf("            $persistentStateMutated = $true", migrateBlock);
+    const child = source.indexOf("& node $cliPath migrate", armed);
+    const controlRestore = source.indexOf(
+        "        Restore-InstalledControl $cliPath $runtimeState",
+        child,
+    );
+    const instanceRestore = source.indexOf(
+        "        Restore-InstalledInstances $cliPath $runtimeState",
+        controlRestore,
+    );
+    const activated = source.indexOf("        $activated = $true", instanceRestore);
+    const finallyBlock = source.indexOf("    } finally {", activated);
+    const stateRestore = source.indexOf(
+        "Restore-PersistentState $devshellHome $extensionDataDirectory $persistentBackupDirectory $persistentBackupReady $homeDirectory",
+        finallyBlock,
+    );
+    const workerRestore = source.indexOf(
+        "Restore-WorkerAliases $targets $devshellHome $workerBackupDirectory",
+        stateRestore,
+    );
+    const runtimeRestore = source.indexOf(
+        "Restore-InstalledRuntimeState $currentCli $runtimeState",
+        workerRestore,
+    );
+
+    assert.ok(shutdown >= 0);
+    assert.ok(snapshot > shutdown, "persistent-state snapshot must happen after stopping Control");
+    assert.ok(activateWorker > snapshot, "persistent-state snapshot must precede activation");
+    assert.ok(
+        armed > migrateBlock && child > armed,
+        "snapshot rollback must be armed before migrate",
+    );
+    assert.ok(
+        activated > instanceRestore && instanceRestore > controlRestore,
+        "Control and instance restore must complete inside the rollback scope before activation is marked done",
+    );
+    assert.ok(
+        stateRestore > finallyBlock &&
+            workerRestore > stateRestore &&
+            runtimeRestore > workerRestore,
+        "rollback must restore persistent state, worker aliases, and old runtime on failure",
+    );
+    const rollbackBody = source.slice(finallyBlock, stateRestore);
+    assert.match(rollbackBody, /Remove-DirectoryFailClosed \$currentDirectory/u);
+    assert.match(rollbackBody, /Remove-DirectoryFailClosed \$versionDirectory/u);
+    assert.doesNotMatch(
+        rollbackBody,
+        /Remove-Item -Recurse -Force -ErrorAction SilentlyContinue \$(?:currentDirectory|versionDirectory)/u,
+    );
+    assert.doesNotMatch(source, /-and -not \$migrationStarted/u);
+    assert.doesNotMatch(source, /elseif \(Test-Path -LiteralPath \$persistentBackupDirectory\)/u);
 });
 
 test(
-    "Windows release installer preserves candidate and aliases after a child dies following its first durable migration",
+    "Windows release installer rolls back app, aliases, and persistent state after a migration child dies",
     { skip: process.platform !== "win32" },
     async () => {
         await verifyWindowsMigrationFailure({
             crash: true,
-            expectedEvents: ["stop", "context-committed"],
-            expectedAudit: { version: 2, sentinel: "audit" },
-            expectedError: /migration 未成功完成/u,
+            expectedEvents: [
+                "stop",
+                "context-committed",
+                "start",
+                "instance:ready-local",
+                "instance:starting-ssh",
+                "instance:stale-local",
+            ],
+            expectedError: /migration 失败/u,
         });
     },
 );
 
 test(
-    "Windows release installer keeps committed migration when candidate Control restore fails",
+    "Windows release installer rolls back app, aliases, and persistent state when candidate Control restore fails",
     { skip: process.platform !== "win32" },
     async () => {
         await verifyWindowsMigrationFailure({
@@ -1627,36 +1712,37 @@ test(
                 "audit-committed",
                 "candidate-start-failed",
                 "stop",
+                "start",
+                "instance:ready-local",
+                "instance:starting-ssh",
+                "instance:stale-local",
             ],
-            expectedAudit: { version: 3, sentinel: "audit" },
-            expectedError: /persistent migration 已提交/u,
+            expectedError: /无法恢复安装前运行的 control/u,
         });
     },
 );
 
-async function verifyWindowsMigrationFailure({
-    crash,
-    expectedEvents,
-    expectedAudit,
-    expectedError,
-}) {
+async function verifyWindowsMigrationFailure({ crash, expectedEvents, expectedError }) {
     const root = await createTestTempDirectory("windows-release-migration-failure");
     const release = resolve(root, "release");
     const app = resolve(root, "app");
     const installRoot = resolve(root, "installed");
     const binDirectory = resolve(root, "bin");
     const devshellHome = resolve(root, "devshell-home");
+    const localAppData = resolve(root, "local-app-data");
+    const extensionData = resolve(localAppData, "portable-devshell", "extension-data");
     const runtimeLog = resolve(root, "runtime.log");
     const environment = {
         ...externalTerminalEnv(),
         HOME: resolve(root, "home"),
         USERPROFILE: resolve(root, "home"),
-        LOCALAPPDATA: resolve(root, "local-app-data"),
+        LOCALAPPDATA: localAppData,
         PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(release).href.replace(/\/$/u, ""),
         PORTABLE_DEVSHELL_INSTALL_ROOT: installRoot,
         PORTABLE_DEVSHELL_BIN_DIR: binDirectory,
         PORTABLE_DEVSHELL_HOME: devshellHome,
         PORTABLE_DEVSHELL_TEST_LIVE_HOME: devshellHome,
+        PORTABLE_DEVSHELL_TEST_EXTENSION_DATA: extensionData,
         PORTABLE_DEVSHELL_TEST_RUNTIME_LOG: runtimeLog,
     };
     let oldControl;
@@ -1678,6 +1764,8 @@ async function verifyWindowsMigrationFailure({
             resolve(devshellHome, "audit.json"),
             JSON.stringify({ version: 2, sentinel: "audit" }),
         );
+        await mkdir(extensionData, { recursive: true });
+        await writeFile(resolve(extensionData, "host.json"), "old-host");
 
         await writeTransactionalReleaseFixture({
             app,
@@ -1686,13 +1774,14 @@ async function verifyWindowsMigrationFailure({
             workerContent: "new-worker\n",
             failRuntimeRestore: true,
         });
-        // Simulate independently committed domains, with the child killed after the first.
+        // Simulate independently committed domains + Extension data writes, with the child killed after the first.
         const cli = resolve(app, "custom", "devshell-entry.js");
         const original = await readFile(cli, "utf8");
         const migration = [
             "import { openSync, writeFileSync, fsyncSync, closeSync, renameSync } from 'node:fs';",
             "if (process.argv[2] === 'migrate') {",
             "  const home = process.env.PORTABLE_DEVSHELL_HOME;",
+            "  const ext = process.env.PORTABLE_DEVSHELL_TEST_EXTENSION_DATA;",
             "  const commit = (domain, version) => {",
             "    const pending = `${home}/${domain}.pending`;",
             "    const fd = openSync(pending, 'w');",
@@ -1702,6 +1791,8 @@ async function verifyWindowsMigrationFailure({
             "    appendFileSync(process.env.PORTABLE_DEVSHELL_TEST_RUNTIME_LOG, `${domain}-committed\\n`);",
             "  };",
             "  commit('context', 2);",
+            "  writeFileSync(`${ext}/host.json`, 'new-host');",
+            "  writeFileSync(`${home}/new-domain.json`, 'partial-only');",
             ...(crash ? ["  process.kill(process.pid, 'SIGKILL');"] : []),
             "  commit('audit', 3);",
             "  process.exit(0);",
@@ -1729,69 +1820,41 @@ async function verifyWindowsMigrationFailure({
         assert.equal(failed.error, undefined);
         assert.notEqual(failed.status, 0, `${failed.stdout}${failed.stderr}`);
         assert.match(failed.stderr, expectedError);
-        assert.match(failed.stderr, /禁止自动降级/u);
-        assert.equal(failed.stdout.includes("Persistent migration 已提交"), !crash);
         assert.doesNotMatch(failed.stdout, /已安装 portable-devshell/u);
         assert.equal(
             JSON.parse(await readFile(resolve(installRoot, "current", "package.json"), "utf8"))
                 .version,
-            "9.8.8-new-windows",
-        );
-        assert.equal(
-            JSON.parse(
-                await readFile(
-                    resolve(installRoot, "versions", "9.8.8-new-windows", "package.json"),
-                    "utf8",
-                ),
-            ).version,
-            "9.8.8-new-windows",
+            "9.8.7-old-windows",
         );
         assert.equal(
             await readFile(resolve(devshellHome, "bin", workerAssetName()), "utf8"),
-            "new-worker\n",
+            "old-worker\n",
         );
         assert.equal(
             await readFile(resolve(devshellHome, "bin", "devshell-worker.exe"), "utf8"),
-            "new-worker\n",
-        );
-        const command = await readFile(resolve(binDirectory, "devshell.cmd"), "utf8");
-        assert.ok(
-            command.includes(
-                Buffer.from(
-                    resolve(installRoot, "current", "custom", "devshell-entry.js"),
-                    "utf8",
-                ).toString("base64"),
-            ),
+            "old-worker\n",
         );
         assert.deepEqual(
             JSON.parse(await readFile(resolve(devshellHome, "context.json"), "utf8")),
-            { version: 2, sentinel: "context" },
+            { version: 1, sentinel: "context" },
         );
-        assert.deepEqual(
-            JSON.parse(await readFile(resolve(devshellHome, "audit.json"), "utf8")),
-            expectedAudit,
-        );
-        assert.deepEqual((await readFile(runtimeLog, "utf8")).trim().split("\n"), expectedEvents);
-        const backups = (await readdir(installRoot)).filter((name) =>
-            name.startsWith(".current-backup-"),
-        );
-        assert.equal(backups.length, 1);
-        assert.equal(
-            JSON.parse(await readFile(resolve(installRoot, backups[0], "package.json"), "utf8"))
-                .version,
-            "9.8.7-old-windows",
-        );
-        const workerBackups = (await readdir(devshellHome)).filter((name) =>
-            name.startsWith(".install-worker-backup-"),
-        );
-        assert.equal(workerBackups.length, 1);
-        assert.equal(
-            await readFile(resolve(devshellHome, workerBackups[0], "devshell-worker.exe"), "utf8"),
-            "old-worker\n",
-        );
-        await assert.rejects(lstat(resolve(devshellHome, "control", "control.pid")), {
+        assert.deepEqual(JSON.parse(await readFile(resolve(devshellHome, "audit.json"), "utf8")), {
+            version: 2,
+            sentinel: "audit",
+        });
+        assert.equal(await readFile(resolve(extensionData, "host.json"), "utf8"), "old-host");
+        await assert.rejects(lstat(resolve(devshellHome, "new-domain.json")), {
             code: "ENOENT",
         });
+        assert.deepEqual((await readFile(runtimeLog, "utf8")).trim().split("\n"), expectedEvents);
+        const snapshots = (await readdir(installRoot)).filter((name) =>
+            name.startsWith(".persistent-backup-"),
+        );
+        assert.equal(snapshots.length, 0);
+        const workerBackups = (await readdir(installRoot)).filter((name) =>
+            name.startsWith(".worker-activation-backup-"),
+        );
+        assert.equal(workerBackups.length, 0);
     } finally {
         oldControl?.kill("SIGKILL");
         await rm(root, { force: true, recursive: true });
