@@ -86,4 +86,6 @@ Control 进程不直接执行 Patch JS。每个 Patch 在独立 Worker Thread �
 
 `devshell debug list` 返回 active 与最近 terminal Patch。每条记录包括 `loadedAt`、`unloadedAt`、`fault`、调用次数，以及最近一次 invocation 的开始/结束时间和 outcome。
 
+在 Web UI（Object Explorer）中，Owner 也可通过 **`/debug/runtime`** 查看当前运行时 Debug Patch 状态，并通过 **`/debug/leases`** 检查与排查活跃的撤权租约（`RevocationLease`）；安装/卸载 Patch 仍仅允许通过本机 owner Control socket 执行。
+
 对于 Host timeout 实验，先通过已有 audit/context metadata 确认目标 internal `ctxId`，再用 `--ctx <ctxId> --tool <toolName>` 加载 Patch。其他 Context，以及同一 Context 的其他工具，都会在 Manager scope gate 处直接绕过 Patch，连 invocation 统计和参数 projection 都不会发生。

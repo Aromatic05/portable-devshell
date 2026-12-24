@@ -49,7 +49,9 @@ devshell skill push <name|--all> --tag <tag> [--workspace <local-directory>]
 devshell skill get <name> <instance> [--workspace <local-directory>]
 ```
 
-以上 native 命令读取 Control 主机文件，因此只接受 local-owner CLI 调用。CLI 会把调用者真实工作目录作为 Extension invocation context 传给 Control；Skill Extension 不使用 Control daemon 自己的 `process.cwd()`。
+以上 native 命令读取 Control 主机文件，因此只接受 Owner CLI 调用。本机直连时 CLI 会把调用者真实工作目录作为 Extension invocation context 传给 Control（Skill Extension 不使用 Control daemon 自己的 `process.cwd()`）；当通过 `PORTABLE_DEVSHELL_CONTROL_URL` 连接远端 Control 时，CLI 不会发送本机 `workingDirectory`，需显式指定 `--workspace <dir>`。可用 `devshell skill <subcommand> --help` 或 `devshell help skill <subcommand>` 查看单个子命令参数。
+
+在 Web UI（Object Explorer）中也可通过 **`/control/skills`** 浏览当前 Skill 目录、检查各实例投影漂移（比对 `catalogHash` 与 `localHash`、`projectedAt`），并在二次确认后执行单个推送覆盖或批量 `Sync All`。
 
 `inspect` 当前与 `load` 使用同一完整加载语义；`get` 是单 Skill `push` 的兼容别名。
 

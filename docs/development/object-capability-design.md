@@ -22,12 +22,17 @@
 
 ```text
 Root Namespace（Owner，无遮蔽）
-├── /control/*                     控制面对象（instances / config / extensions / network / debug）
+├── /control/                      控制面枢纽（overview / server / auth / secret / toolcalls / skills）
 ├── /instances/                    持久化实例层（严格平级，不含 peers/ 或 contexts/）
+│   ├── workspace-envs             跨实例工作区环境映射（Workspace Envs）
 │   ├── local/                     实例 bundle（UUIDv4）
 │   │   ├── file, bash, ...        Worker 工具投影能力（uuidv5(instUuid, capId)）
-│   │   └── artifact, secret, ...  Extension 能力对象
+│   │   └── terminal, artifact, ... Extension 能力对象
 │   └── prod-gpu/
+├── /config/                       配置树（control / mcp / web / network / extensions / instances）
+├── /extensions/                   扩展注册表与全局扩展能力（含 access、artifact 等）
+├── /network/                      网络与连接拓扑（reverse / peers / direct）
+├── /debug/                        运行态诊断（leases / runtime / logs）
 └── /contexts/                     易失运行态层（类似 /proc）
     └── <ctxId>/
 
@@ -136,7 +141,7 @@ ObjectCore 只维护**轻量权威对象图与通用状态/流节点**，不吞�
 扩展能力通过 `packages/extension/src/domain/capability.ts` 中的声明式结构（`capability.objects` / `defineCapabilityObject`）注册一次 Canonical IR，无需 TS 装饰器或反射元数据，即可自动投影到四个消费面：
 
 1. **CLI**：自动映射命令树、参数校验与结构化输出。
-2. **Web UI（Explorer）**：通过 `/control`、`/instances`、`/contexts` 节点树与方法元数据驱动通用面板或专属功能渲染器（见 [Object & Space Explorer 设计](./object-explorer-design.md)）。
+2. **Web UI（Explorer）**：通过 `/control`、`/instances`、`/config`、`/extensions`、`/network`、`/debug`、`/contexts` 节点树与方法元数据驱动通用面板或专属功能渲染器（见 [Object & Space Explorer 设计](./object-explorer-design.md)）。
 3. **Code Mode**：由 `schema/Emit.ts` 按当前空间过滤生成 `.d.ts`，并在 QuickJS 沙箱挂载对应代理对象。
 4. **MCP 顶层工具**：在 `packages/control/src/extension/api/point/mcp/index.ts` 中，**仅当** `m.mcp?.enabled === true && m.audiences.includes("model")` 时暴露为顶层 MCP 工具；工具名默认为 `m.mcp?.toolName ?? "${id}_${splitCase(m.name, "_")}"`，单次结果上限 `7 MiB`。
 
@@ -147,7 +152,7 @@ ObjectCore 只维护**轻量权威对象图与通用状态/流节点**，不吞�
 Code Mode 在 `route/Providers.ts` 中通过三类 Provider 收敛所有对象：
 
 - **`ToolCallCodeObjectProvider`**：将 Worker 工具按前缀分组（如 `file_*` → `file`、`task_*` → `task`），`scopeLevel: "instance"`，要求活跃 `instance` + `workspace`，执行时经 `createToolTransport().callStreaming()` 走完完整 **Core ToolCall Pipeline**（含审批、Rewrite、Scheduler、Audit）。
-- **`createControlCodeObjectProvider`**：投影 `/control/*` 管理对象（仅在 Owner 或经 `[security.control].instances` 显式授权的 Context 中可见）。
+- **`createControlCodeObjectProvider`**：投影根空间管理对象（`/control/*`、`/instances`、`/config/*`、`/extensions*`、`/network/*`、`/debug/*`，仅在 Owner 或经 `[security.control].instances` 显式授权的 Context 中可见）。
 - **`createObjectCoreCapabilityProvider`**：将 Extension 能力对象统一路由到 `ObjectDispatcher.invoke()`。
 
 QuickJS 沙箱（`sandbox/Engine.ts` + `sandbox/Bootstrap.ts`）执行严格隔离：
