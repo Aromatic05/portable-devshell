@@ -1,8 +1,8 @@
 import { ControlObject, type ControlObjectSpec, type JsonValue } from "@portable-devshell/shared";
 import type { OperationalOverviewApi } from "./Api.js";
 
-export { OperationalOverviewInstanceCollector } from "./collector/Instance.js";
-export { OperationalOverviewSystemCollector } from "./collector/System.js";
+export { OperationalOverviewInstanceCollector } from "./Service.js";
+export { OperationalOverviewSystemCollector } from "./System.js";
 
 export function createOperationalOverviewControlObject(
     overview: OperationalOverviewApi,
