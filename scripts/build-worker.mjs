@@ -14,7 +14,7 @@ import { spawnSync } from "node:child_process";
 
 import { ensureAndroidNdkBuild, verifyElf16KbAlignment } from "./android-ndk.mjs";
 
-const CARGO_ZIGBUILD_VERSION = "0.23.0";
+const CARGO_ZIGBUILD_VERSION = "0.25.1";
 const ZIG_VERSION = "0.14.1";
 const CARGO_COMMAND = readCommandSpec("PORTABLE_DEVSHELL_BUILD_CARGO", "cargo");
 const ZIG_COMMAND = readCommandSpec("PORTABLE_DEVSHELL_BUILD_ZIG", "zig");

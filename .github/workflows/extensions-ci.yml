@@ -89,7 +89,7 @@ jobs:
                   echo "$zig_root" >> "$GITHUB_PATH"
             - name: 安装 cargo-zigbuild
               if: runner.os == 'Linux'
-              run: cargo install --locked cargo-zigbuild --version 0.23.0
+              run: cargo install --locked cargo-zigbuild --version 0.25.1
             - run: pnpm install --frozen-lockfile
             - name: 运行 Computer Extension TypeScript 测试
               if: matrix.target == 'linux-x64'
