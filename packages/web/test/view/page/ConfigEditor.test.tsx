@@ -482,4 +482,118 @@ describe("ConfigEditorView & ConfigRootView", () => {
             });
         });
     });
+
+    it("clears nullable strings to null, omits non-nullable nested numbers, unwraps nullable object/enum schemas, and supports embedded Validate + Restart Instance", async () => {
+        const domains = new WebTestDomains();
+        const stopSpy = vi.fn(async () => undefined);
+        const startSpy = vi.fn(async () => undefined);
+        const runtime = domains.domains.runtime("box-one");
+        vi.spyOn(runtime, "load").mockResolvedValue(undefined as never);
+        vi.spyOn(runtime, "stop").mockImplementation(stopSpy as never);
+        vi.spyOn(runtime, "start").mockImplementation(startSpy as never);
+        const invoke = vi.fn(async (_path: string, method: string) => {
+            if (method === "get") {
+                return {
+                    logs: { maxLines: 500 },
+                    name: "box-one",
+                    provider: "local",
+                    publicBaseUrl: "https://old.example",
+                    security: { mode: "restricted" },
+                } as unknown as JsonValue;
+            }
+            if (method === "schema") {
+                return {
+                    schema: {
+                        properties: {
+                            logs: {
+                                anyOf: [
+                                    {
+                                        properties: { maxLines: { type: "integer" } },
+                                        type: "object",
+                                    },
+                                    { type: "null" },
+                                ],
+                            },
+                            publicBaseUrl: {
+                                anyOf: [{ minLength: 1, type: "string" }, { type: "null" }],
+                            },
+                            security: {
+                                properties: {
+                                    mode: {
+                                        anyOf: [
+                                            {
+                                                enum: ["restricted", "unrestricted"],
+                                                type: "string",
+                                            },
+                                            { type: "null" },
+                                        ],
+                                    },
+                                },
+                                type: "object",
+                            },
+                        },
+                        type: "object",
+                    },
+                } as unknown as JsonValue;
+            }
+            if (method === "update") return { reloadRequired: true };
+            return { ok: true };
+        });
+
+        const ctx = makeCtx(
+            domains,
+            [
+                {
+                    definitionId: "instance-bundle",
+                    kind: "state",
+                    path: "/instances/box-one",
+                    revision: 1,
+                    status: "active",
+                    uuid: "inst-1",
+                },
+            ],
+            "/instances/box-one",
+            invoke,
+            { methods: ["get"] },
+        );
+
+        render(
+            <WebDomainProvider domains={domains.domains}>
+                <ConfigEditorView ctx={ctx} targetPath="/config/instances/box-one" />
+            </WebDomainProvider>,
+        );
+
+        // Embedded mode exposes Validate
+        expect(await screen.findByRole("button", { name: "Validate" })).toBeInTheDocument();
+
+        // Clear nullable string -> emits null (NOT "")
+        const urlInput = await screen.findByDisplayValue("https://old.example");
+        fireEvent.change(urlInput, { target: { value: "" } });
+
+        // Nullable object schema (`logs`) unwraps `.properties` and clearing non-nullable `maxLines` omits key
+        const maxLinesInput = await screen.findByDisplayValue("500");
+        fireEvent.change(maxLinesInput, { target: { value: "" } });
+
+        // Nullable enum `<select>` exposes "— Unset —" and emits null
+        const modeSelect = screen.getByDisplayValue("restricted");
+        expect(screen.getByRole("option", { name: "— Unset —" })).toBeInTheDocument();
+        fireEvent.change(modeSelect, { target: { value: "" } });
+
+        fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+        await waitFor(() => {
+            expect(invoke).toHaveBeenCalledWith("/config/instances/box-one", "update", {
+                logs: {},
+                publicBaseUrl: null,
+                security: { mode: null },
+            });
+        });
+
+        // reloadRequired on instance config surfaces Restart Instance CTA
+        fireEvent.click(await screen.findByRole("button", { name: "Restart Instance" }));
+        fireEvent.click(screen.getByRole("button", { name: "Confirm Restart" }));
+        await waitFor(() => {
+            expect(stopSpy).toHaveBeenCalledTimes(1);
+            expect(startSpy).toHaveBeenCalledTimes(1);
+        });
+    });
 });

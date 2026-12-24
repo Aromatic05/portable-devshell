@@ -31,7 +31,7 @@ export type WebRoute =
     | {
           page: "instances";
           instance?: string;
-          view?: "config" | "connections";
+          view?: "config";
       }
     | {
           page: "terminal";
@@ -112,7 +112,7 @@ export function readHashRoute(hash = window.location.hash): WebRoute {
         return {
             page,
             ...(first === undefined ? {} : { instance: first }),
-            ...(view === "config" || view === "connections" ? { view } : {}),
+            ...(view === "config" ? { view } : {}),
         };
     }
     if (page === "terminal") {

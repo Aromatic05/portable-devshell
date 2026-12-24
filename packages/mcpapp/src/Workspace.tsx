@@ -36,7 +36,13 @@ function taskTranscript(
     const ordered = [...reads].sort((a, b) => a.at.localeCompare(b.at));
     const latest = record(ordered.at(-1)?.output);
     const stream = (key: "stdout" | "stderr") => {
-        let text = retained?.[key] ?? (typeof base[key] === "string" ? base[key] : "");
+        const baseText = typeof base[key] === "string" ? base[key] : "";
+        const retainedText = retained?.[key];
+        let text = retainedText ?? baseText;
+        let retainedCursor =
+            retainedText !== undefined && retainedText.startsWith(baseText)
+                ? baseText.length
+                : undefined;
         let prevCursor = typeof base.cursor === "string" ? base.cursor : undefined;
         for (const entry of ordered) {
             const result = record(entry.output);
@@ -46,6 +52,20 @@ function taskTranscript(
             if (typeof fragment !== "string" || fragment === "") {
                 if (typeof next === "string") prevCursor = next;
                 continue;
+            }
+            if (retainedText !== undefined && retainedCursor !== undefined) {
+                if (retainedCursor >= retainedText.length) {
+                    retainedCursor = undefined;
+                } else {
+                    const existingIndex = retainedText.indexOf(fragment, retainedCursor);
+                    if (existingIndex !== -1) {
+                        retainedCursor = existingIndex + fragment.length;
+                        if (retainedCursor >= retainedText.length) retainedCursor = undefined;
+                        if (typeof next === "string") prevCursor = next;
+                        continue;
+                    }
+                    retainedCursor = undefined;
+                }
             }
             if (typeof start === "string") {
                 if (typeof next === "string" && next === prevCursor) continue;
@@ -102,10 +122,33 @@ function ActivityCard({
     const [imageSlots, setImageSlots] = useState<Record<string, ToolCallImageSlot>>({});
     const controller = useRef<AbortController>();
     const imageController = useRef<AbortController>();
+    useEffect(() => {
+        setTerminal(emptyTerminal);
+        setImage(undefined);
+        setImageLoading(false);
+        setImageError(undefined);
+        setImageSlots({});
+    }, [item.callId]);
     useEffect(
         () => () => {
             controller.current?.abort();
             imageController.current?.abort();
+            setTerminal((previous) =>
+                previous.loading ? { ...previous, loading: false } : previous,
+            );
+            setImageLoading(false);
+            setImageSlots((previous) => {
+                let changed = false;
+                const next: Record<string, ToolCallImageSlot> = {};
+                for (const [ref, slot] of Object.entries(previous)) {
+                    if (slot.status === "loading") {
+                        changed = true;
+                    } else {
+                        next[ref] = slot;
+                    }
+                }
+                return changed ? next : previous;
+            });
         },
         [session, item.callId],
     );
@@ -297,13 +340,20 @@ function ActivityCard({
                 }
             }}
             expandedFooter={
-                isImage && session && hasRetryableImageError ? (
+                isImage &&
+                session &&
+                (hasRetryableImageError ||
+                    (!anyImageLoading && !(isArtifactImage ? !!image : allSlotsLoaded))) ? (
                     <div className="tc-activity-actions">
                         <button type="button" disabled={anyImageLoading} onClick={loadImage}>
                             {anyImageLoading ? "Loading…" : "Retry image"}
                         </button>
                     </div>
-                ) : isShell && session && (terminal.nextSeq !== undefined || terminal.error) ? (
+                ) : isShell &&
+                  session &&
+                  (terminal.nextSeq !== undefined ||
+                      terminal.error ||
+                      (!terminal.loaded && !terminal.loading)) ? (
                     <div className="tc-activity-actions">
                         <button
                             type="button"
@@ -312,7 +362,7 @@ function ActivityCard({
                         >
                             {terminal.loading
                                 ? "Loading…"
-                                : terminal.error
+                                : terminal.error || !terminal.loaded
                                   ? "Retry output"
                                   : "Load more output"}
                         </button>

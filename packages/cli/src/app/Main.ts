@@ -84,6 +84,7 @@ export class CliMain {
                 followEventLimit: this.#options.followEventLimit,
                 homeDirectory: this.#options.homeDirectory,
                 outputFormat,
+                remoteControl: this.#hasRemoteControlTarget(),
                 stdin: this.#stdin,
                 stderr: this.#stderr,
                 stdout: this.#stdout,
@@ -186,6 +187,64 @@ export class CliMain {
             controlNegotiated,
         });
         const commandId = commandArgv[0];
+        if (commandId === "help" && commandArgv.length >= 2) {
+            const topic = commandArgv[1]!;
+            if (
+                topic === "help" ||
+                topic === "--help" ||
+                topic === "-h" ||
+                builtinCliCommands.has(topic) ||
+                !/^[a-z][a-z0-9-]*$/u.test(topic)
+            ) {
+                return parseFallback(false);
+            }
+            try {
+                await negotiateCliControl(this.#clients);
+                const commands = await this.#clients.cli.commands();
+                const overlay = commands.find((candidate) => candidate.id === topic);
+                if (overlay !== undefined) {
+                    return {
+                        command: applyCommandPrefixes(
+                            {
+                                args: ["help", ...commandArgv.slice(2)],
+                                commandId: topic,
+                                kind: "cli.command",
+                            },
+                            instance,
+                            asSpace,
+                        ),
+                        controlNegotiated: true,
+                    };
+                }
+                const suggestion = suggestCliCommand(
+                    topic,
+                    commands.map((candidate) => candidate.id),
+                );
+                if (suggestion !== undefined) {
+                    throw CliRenderError.usage(
+                        `Unknown help topic "${topic}". Did you mean "${suggestion}"?`,
+                    );
+                }
+                throw CliRenderError.usage(`Unknown help topic "${topic}".`);
+            } catch (error) {
+                const errorCode =
+                    typeof error === "object" && error !== null && "code" in error
+                        ? (error as { code?: unknown }).code
+                        : undefined;
+                if (errorCode === "control.notRunning") {
+                    const suggestion = suggestCliCommand(topic, []);
+                    if (suggestion !== undefined) {
+                        throw CliRenderError.usage(
+                            `Unknown help topic "${topic}". Did you mean "${suggestion}"?`,
+                        );
+                    }
+                    throw CliRenderError.usage(
+                        `Unknown help topic "${topic}" (start Control to inspect installed extension commands).`,
+                    );
+                }
+                throw error;
+            }
+        }
         if (
             commandId === undefined ||
             !/^[a-z][a-z0-9-]*$/u.test(commandId) ||
@@ -235,7 +294,15 @@ export class CliMain {
                 typeof error === "object" && error !== null && "code" in error
                     ? (error as { code?: unknown }).code
                     : undefined;
-            if (errorCode === "control.notRunning") return parseFallback(false);
+            if (errorCode === "control.notRunning") {
+                const suggestion = suggestCliCommand(commandId, []);
+                if (suggestion !== undefined) {
+                    throw CliRenderError.usage(
+                        `Unknown command "${commandId}". Did you mean "${suggestion}"?`,
+                    );
+                }
+                return parseFallback(false);
+            }
             throw error;
         }
     }
@@ -421,8 +488,8 @@ function editDistance(left: string, right: string): number {
 }
 
 function normalizeExtensionCommandArgs(args: readonly string[]): string[] {
-    const trailing = args.at(-1);
-    return trailing === "--help" || trailing === "-h" ? ["help"] : [...args];
+    if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) return ["help"];
+    return [...args];
 }
 
 function splitGlobalFlags(argv: readonly string[]): {

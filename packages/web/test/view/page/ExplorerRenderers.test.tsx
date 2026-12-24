@@ -894,4 +894,186 @@ describe("Explorer renderers aligned with unified object tree", () => {
             }),
         );
     });
+
+    it("AccessEndpointsView hydrates all edit fields, preserves cloudflared token when hasToken=true, and omits arguments on ssh", async () => {
+        const domains = new WebTestDomains();
+        const endpoints = [
+            {
+                arguments: ["--protocol", "http2"],
+                binary: "/usr/local/bin/cloudflared",
+                enabled: true,
+                hasToken: true,
+                id: "cf-existing",
+                provider: "cloudflared",
+                publicUrl: "https://mcp.example.test",
+                state: "running",
+                target: "mcp",
+            },
+            {
+                binary: "/usr/bin/ssh",
+                enabled: true,
+                host: "bastion.example.test",
+                id: "ssh-existing",
+                identityFile: "~/.ssh/id_ed25519",
+                options: ["ServerAliveInterval=30"],
+                port: 2222,
+                provider: "ssh",
+                remoteBindHost: "0.0.0.0",
+                remotePort: 9443,
+                state: "running",
+                target: "web",
+                user: "tunnel",
+            },
+        ];
+        const invoke = vi.fn(async (_path: string, method: string, input?: JsonValue) => {
+            if (method === "list") return endpoints as unknown as JsonValue;
+            return { input, method, ok: true } as unknown as JsonValue;
+        });
+        const headers = [
+            {
+                definitionId: "control.extensions.access",
+                kind: "capability" as const,
+                path: "/extensions/access",
+                revision: 1,
+                status: "active" as const,
+                uuid: "ext-access",
+            },
+        ];
+        const ctx = makeContext(domains, headers, "/extensions/access", invoke);
+        render(
+            <WebDomainProvider domains={domains.domains}>
+                {resolveExplorerOverviewRenderer(ctx.node)(ctx)}
+            </WebDomainProvider>,
+        );
+
+        // Edit cloudflared without re-entering token -> Save Endpoint is enabled and omits token!
+        const cfRow = (await screen.findByText("cf-existing")).closest("tr")!;
+        fireEvent.click(within(cfRow).getByRole("button", { name: "Edit" }));
+        expect(screen.getByDisplayValue("--protocol http2")).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Save Endpoint" })).toBeEnabled();
+        fireEvent.click(screen.getByRole("button", { name: "Save Endpoint" }));
+        await screen.findByText(/Saved access endpoint "cf-existing"/u);
+        const cfCall = invoke.mock.calls.find(
+            (call) =>
+                call[1] === "set" && (call[2] as Record<string, unknown>)?.id === "cf-existing",
+        );
+        expect(cfCall?.[2]).toEqual({
+            arguments: ["--protocol", "http2"],
+            binary: "/usr/local/bin/cloudflared",
+            enabled: true,
+            id: "cf-existing",
+            provider: "cloudflared",
+            publicUrl: "https://mcp.example.test",
+            target: "mcp",
+        });
+
+        // Edit ssh -> hydrates host/user/port/remotePort/identityFile/options and NEVER sends arguments
+        const sshRow = screen.getByText("ssh-existing").closest("tr")!;
+        fireEvent.click(within(sshRow).getByRole("button", { name: "Edit" }));
+        expect(screen.getByDisplayValue("bastion.example.test")).toBeInTheDocument();
+        expect(screen.getByDisplayValue("tunnel")).toBeInTheDocument();
+        expect(screen.getByDisplayValue("2222")).toBeInTheDocument();
+        expect(screen.getByDisplayValue("9443")).toBeInTheDocument();
+        expect(screen.getByDisplayValue("~/.ssh/id_ed25519")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "Save Endpoint" }));
+        await screen.findByText(/Saved access endpoint "ssh-existing"/u);
+        const sshCall = invoke.mock.calls.find(
+            (call) =>
+                call[1] === "set" && (call[2] as Record<string, unknown>)?.id === "ssh-existing",
+        );
+        expect(sshCall?.[2]).toEqual({
+            binary: "/usr/bin/ssh",
+            enabled: true,
+            host: "bastion.example.test",
+            id: "ssh-existing",
+            identityFile: "~/.ssh/id_ed25519",
+            options: ["ServerAliveInterval=30"],
+            port: 2222,
+            provider: "ssh",
+            remoteBindHost: "0.0.0.0",
+            remotePort: 9443,
+            target: "web",
+            user: "tunnel",
+        });
+        expect((sshCall?.[2] as Record<string, unknown>).arguments).toBeUndefined();
+
+        // ExtensionDetailView wrapper preserves lifecycle controls + Extension & Runtime sub-tab
+        expect(screen.getByRole("button", { name: "Reload Extension" })).toBeInTheDocument();
+        expect(screen.getByRole("tab", { name: "Extension & Runtime" })).toBeInTheDocument();
+    });
+
+    it("preserves configured OAuth2 approval token on /control/auth, avoids false current session badge, and formats IPv6/wildcard MCP host", async () => {
+        const domains = new WebTestDomains();
+        domains.setConfig({
+            instances: [
+                {
+                    enabled: true,
+                    mcp: { auth: "oauth2", enabled: true, path: "/local-pc/mcp" },
+                    name: "local-pc",
+                    provider: "local",
+                },
+            ],
+            mcp: {
+                enabled: true,
+                listenHost: "::1",
+                listenPort: 17890,
+                oauth2: { approval: "token", token: "********" },
+            },
+            web: { auth: "token", enabled: true },
+        } as never);
+        const invoke = vi.fn(async (_path: string, method: string) => {
+            if (method === "status") return { authMode: "oauth2", oauthReady: true, running: true };
+            if (method === "listSessions")
+                return [{ expiresAt: "2027-01-01T00:00:00Z", id: "sess-remote-1" }];
+            return [];
+        });
+        const headers = [
+            {
+                definitionId: "control.auth",
+                kind: "control" as const,
+                path: "/control/auth",
+                revision: 1,
+                status: "active" as const,
+                uuid: "ctrl-auth",
+            },
+            {
+                definitionId: "instance.bundle",
+                kind: "instance-bundle" as const,
+                path: "/instances/local-pc",
+                revision: 1,
+                status: "active" as const,
+                uuid: "inst-local-pc",
+            },
+        ];
+        const authCtx = makeContext(domains, headers, "/control/auth", invoke);
+        const updateConfig = vi.fn(async () => true);
+        (authCtx.store as unknown as { updateConfig: typeof updateConfig }).updateConfig =
+            updateConfig;
+
+        const { unmount } = render(
+            <WebDomainProvider domains={domains.domains}>
+                {resolveExplorerOverviewRenderer(authCtx.node)(authCtx)}
+            </WebDomainProvider>,
+        );
+
+        // Already in token mode -> Approval Token chip is disabled and clicking does NOT call updateConfig
+        const tokenBtn = await screen.findByRole("button", { name: "Approval Token" });
+        expect(tokenBtn).toBeDisabled();
+        fireEvent.click(tokenBtn);
+        expect(updateConfig).not.toHaveBeenCalled();
+
+        // Single web session without backend current:true must NOT show a false "current" badge
+        const sessRow = (await screen.findByText("sess-remote-1")).closest("tr")!;
+        expect(within(sessRow).queryByText("current")).toBeNull();
+        unmount();
+
+        // Instance overview formats IPv6 listenHost with brackets
+        const instCtx = makeContext(domains, headers, "/instances/local-pc", invoke);
+        render(
+            <WebDomainProvider domains={domains.domains}>
+                {resolveExplorerOverviewRenderer(instCtx.node)(instCtx)}
+            </WebDomainProvider>,
+        );
+        expect(screen.getByText("http://[::1]:17890/local-pc/mcp")).toBeInTheDocument();
+    });
 });

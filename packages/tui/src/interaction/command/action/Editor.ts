@@ -170,6 +170,14 @@ export class TuiCommandDispatcherEditor {
                     return this.changeStep("previous");
                 case "next":
                     return this.changeStep("next");
+                case "restart-control":
+                    return await this.#options.dispatch({
+                        body: "Restart the control runtime now? TUI will reconnect automatically.",
+                        confirmIntent: { type: "control.restart" },
+                        confirmLabel: "Restart Control",
+                        title: "Restart Control",
+                        type: "overlay.openConfirm",
+                    });
                 case "delete": {
                     const instance = state.ui.selectedInstance;
                     if (instance === undefined) {
@@ -268,7 +276,9 @@ export class TuiCommandDispatcherEditor {
                         (field === "provider" || field === "container.mode")
                       ? applyCreateChoice(draft, field, choice, undefined)
                       : editor.kind === "connector" &&
-                          (field === "web.auth" || field === "mcp.auth")
+                          (field === "web.auth" ||
+                              field === "instance.mcp.auth" ||
+                              field === "mcp.auth")
                         ? applyAuthModeChoice(draft, target.path, choice)
                         : setPath(draft, target.path, choice);
             this.#setEditorDraft(target, nextDraft);
@@ -322,7 +332,7 @@ export class TuiCommandDispatcherEditor {
             return undefined;
         }
         if (editor.kind === "connector") {
-            if (field === "web.auth" || field === "mcp.auth") {
+            if (field === "web.auth" || field === "instance.mcp.auth" || field === "mcp.auth") {
                 return ["none", "token", "oauth2"];
             }
             if (field === "instance.mcp.enabled" || field === "web.enabled") {

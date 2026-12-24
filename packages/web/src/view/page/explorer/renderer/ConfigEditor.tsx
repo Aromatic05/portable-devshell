@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Errors, Input, type JsonValue } from "@portable-devshell/shared";
+import { Errors, Input, runInstanceProcess, type JsonValue } from "@portable-devshell/shared";
 
 import { useWebDomains } from "../../../../app/domain/Context.js";
 import { useUnsavedChangesGuard } from "../../../../app/UnsavedChanges.js";
@@ -13,6 +13,7 @@ interface SchemaProp {
     readonly description?: string;
     readonly enum?: readonly JsonValue[];
     readonly items?: SchemaProp;
+    readonly minLength?: number;
     readonly oneOf?: readonly SchemaProp[];
     readonly properties?: Readonly<Record<string, SchemaProp>>;
     readonly readOnly?: boolean;
@@ -178,6 +179,13 @@ function humanizeKey(key: string): string {
         .join(" ");
 }
 
+function isNullableSchema(prop?: SchemaProp): boolean {
+    if (!prop) return false;
+    if (Array.isArray(prop.type) && prop.type.includes("null")) return true;
+    const variants = prop.anyOf ?? prop.oneOf;
+    return Array.isArray(variants) && variants.some((v) => v.type === "null");
+}
+
 function unwrapNullableSchema(prop?: SchemaProp): SchemaProp | undefined {
     if (!prop) return undefined;
     const variants = prop.anyOf ?? prop.oneOf;
@@ -308,14 +316,22 @@ function computePatch(
     base: Readonly<Record<string, JsonValue>>,
     draft: Readonly<Record<string, JsonValue>>,
     configPath?: string,
+    schemaProps?: Readonly<Record<string, SchemaProp>>,
+    includeDeletedOptional = false,
 ): Record<string, JsonValue> {
     const patch: Record<string, JsonValue> = {};
     const keys = new Set([...Object.keys(base), ...Object.keys(draft)]);
     for (const k of keys) {
         const hasNext = Object.prototype.hasOwnProperty.call(draft, k);
         const prevVal = base[k];
+        const prop = schemaProps?.[k];
         if (!hasNext) {
-            if (prevVal !== undefined) patch[k] = null;
+            if (
+                prevVal !== undefined &&
+                (includeDeletedOptional || prop === undefined || isNullableSchema(prop))
+            ) {
+                patch[k] = null;
+            }
             continue;
         }
         const nextVal = draft[k]!;
@@ -324,7 +340,14 @@ function computePatch(
             if (WHOLE_OBJECT_PATCH_KEYS.has(k)) {
                 patch[k] = nextVal;
             } else {
-                const sub = computePatch(prevVal, nextVal);
+                const subProps = unwrapNullableSchema(prop)?.properties;
+                const sub = computePatch(
+                    prevVal,
+                    nextVal,
+                    undefined,
+                    subProps,
+                    includeDeletedOptional,
+                );
                 if (Object.keys(sub).length > 0) patch[k] = sub;
             }
         } else {
@@ -456,9 +479,10 @@ function isNestedGroup(name: string, val: JsonValue | undefined, prop?: SchemaPr
 }
 
 function countNestedFields(val: JsonValue | undefined, prop?: SchemaProp): number {
+    const unwrapped = unwrapNullableSchema(prop);
     return new Set([
         ...(Input.isRecord(val) ? Object.keys(val) : []),
-        ...(prop?.properties ? Object.keys(prop.properties) : []),
+        ...(unwrapped?.properties ? Object.keys(unwrapped.properties) : []),
     ]).size;
 }
 
@@ -485,11 +509,15 @@ export function ConfigEditorView({
     const [jsonErrors, setJsonErrors] = useState<Readonly<Record<string, string>>>({});
     const [saving, setSaving] = useState(false);
     const [restartingControl, setRestartingControl] = useState(false);
+    const [restartingInstance, setRestartingInstance] = useState(false);
     const [saveError, setSaveError] = useState<string | undefined>(undefined);
     const [saveNotice, setSaveNotice] = useState<string | undefined>(undefined);
     const [restartRequired, setRestartRequired] = useState(false);
+    const [instanceReloadRequired, setInstanceReloadRequired] = useState(false);
     const [extensionConfigDomains, setExtensionConfigDomains] = useState<readonly string[]>([]);
-    const [openedSections, setOpenedSections] = useState<ReadonlySet<string>>(() => new Set());
+    const [sectionOpenOverrides, setSectionOpenOverrides] = useState<
+        Readonly<Record<string, boolean>>
+    >({});
     const syncedPathRef = useRef(configPath);
     const baseRef = useRef<Record<string, JsonValue>>(cloneRecord(effectiveSnapshot));
     const draftRef = useRef(draft);
@@ -499,8 +527,11 @@ export function ConfigEditorView({
         embedded || Boolean(ctx.detail?.methods.some((m) => m.name === name && m.allowed));
     const hasSchemaMethod = hasMethod("schema");
     const hasUpdateMethod = hasMethod("update");
-    const hasValidateMethod = !embedded && hasMethod("validate");
+    const hasValidateMethod = hasMethod("validate");
     const isInstanceConfig = /^\/config\/instances\/[^/]+$/u.test(configPath);
+    const instanceConfigName = isInstanceConfig
+        ? configPath.slice("/config/instances/".length)
+        : undefined;
     const isExtensionConfig = /^\/config\/extensions\/[^/]+$/u.test(configPath);
     const provider =
         isInstanceConfig && typeof draft.provider === "string" ? draft.provider : undefined;
@@ -558,6 +589,8 @@ export function ConfigEditorView({
             setSaveError(undefined);
             setSaveNotice(undefined);
             setRestartRequired(false);
+            setInstanceReloadRequired(false);
+            setSectionOpenOverrides({});
             return;
         }
         const prevBase = baseRef.current;
@@ -582,9 +615,19 @@ export function ConfigEditorView({
     }, [configPath, hasSchemaMethod]);
 
     const base = useMemo(() => cloneRecord(effectiveSnapshot), [effectiveSnapshot]);
-    const patch = useMemo(() => computePatch(base, draft, configPath), [base, configPath, draft]);
+    const patch = useMemo(
+        () => computePatch(base, draft, configPath, schemaProps, isExtensionConfig),
+        [base, configPath, draft, isExtensionConfig, schemaProps],
+    );
     const dirtyCount = useMemo(() => countDiffKeys(patch), [patch]);
     const hasJsonErrors = Object.keys(jsonErrors).length > 0;
+    const effectiveRestartRequired =
+        restartRequired ||
+        ((configPath === "/config/network" ||
+            configPath === "/config/mcp" ||
+            configPath === "/config/web") &&
+            Input.isRecord(effectiveSnapshot) &&
+            effectiveSnapshot.restartControlRequired === true);
     useUnsavedChangesGuard(dirtyCount > 0, "Discard unsaved configuration changes?");
 
     const handleSave = useCallback(async () => {
@@ -600,17 +643,20 @@ export function ConfigEditorView({
         setSaveError(undefined);
         setSaveNotice(undefined);
         setRestartRequired(false);
+        setInstanceReloadRequired(false);
+        const submittedDraft = cloneRecord(draftRef.current);
         try {
-            const payload = isExtensionConfig ? draftRef.current : patch;
+            const payload = isExtensionConfig ? submittedDraft : patch;
             const result = await ctxRef.current.invoke(configPath, "update", payload);
-            baseRef.current = cloneRecord(draftRef.current);
+            baseRef.current = submittedDraft;
             const restartNeeded = Input.isRecord(result) && result.restartControlRequired === true;
             const reloadNeeded = Input.isRecord(result) && result.reloadRequired === true;
             setRestartRequired(restartNeeded);
+            setInstanceReloadRequired(Boolean(isInstanceConfig && reloadNeeded));
             const suffix = restartNeeded
                 ? " Restart Control to apply listener/network changes."
                 : reloadNeeded
-                  ? " Affected instances will reload to pick up changes."
+                  ? " Restart the instance to apply changes."
                   : "";
             setSaveNotice(
                 `Saved ${dirtyCount} changed field${dirtyCount === 1 ? "" : "s"}.${suffix}`,
@@ -631,6 +677,7 @@ export function ConfigEditorView({
         hasJsonErrors,
         hasUpdateMethod,
         isExtensionConfig,
+        isInstanceConfig,
         loadEmbeddedSnapshot,
         patch,
         saving,
@@ -649,6 +696,23 @@ export function ConfigEditorView({
             setRestartingControl(false);
         }
     }, []);
+
+    const handleRestartInstance = useCallback(async () => {
+        if (!instanceConfigName) return;
+        setRestartingInstance(true);
+        setSaveError(undefined);
+        try {
+            await runInstanceProcess(domains, instanceConfigName, "restart");
+            setInstanceReloadRequired(false);
+            setSaveNotice(`Instance "${instanceConfigName}" restarted.`);
+            await domains.instances.refresh();
+            await ctxRef.current.refresh();
+        } catch (err) {
+            setSaveError(Errors.message(err));
+        } finally {
+            setRestartingInstance(false);
+        }
+    }, [domains, instanceConfigName]);
 
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
@@ -671,7 +735,9 @@ export function ConfigEditorView({
     }, [ctx.disabled, dirtyCount, handleSave, hasJsonErrors, hasUpdateMethod, saving]);
 
     const allTopKeys = useMemo(() => {
-        const raw = Array.from(new Set([...Object.keys(draft), ...Object.keys(schemaProps)]));
+        const raw = Array.from(
+            new Set([...Object.keys(draft), ...Object.keys(schemaProps)]),
+        ).filter((k) => k !== "restartControlRequired");
         return isInstanceConfig ? raw.filter((k) => isFieldVisibleForProvider(k, provider)) : raw;
     }, [draft, isInstanceConfig, provider, schemaProps]);
 
@@ -849,6 +915,21 @@ export function ConfigEditorView({
         setSaveNotice(undefined);
     };
 
+    const deleteAtPath = (path: readonly string[]) => {
+        setDraft((prev) => {
+            const next = cloneRecord(prev);
+            let cursor: Record<string, JsonValue> = next;
+            for (let i = 0; i < path.length - 1; i++) {
+                const seg = path[i]!;
+                if (!Input.isRecord(cursor[seg])) return prev;
+                cursor = cursor[seg] as Record<string, JsonValue>;
+            }
+            delete cursor[path[path.length - 1]!];
+            return next;
+        });
+        setSaveNotice(undefined);
+    };
+
     const setFieldJsonError = (fieldKey: string, err?: string) => {
         setJsonErrors((prev) => {
             if (!err && !(fieldKey in prev)) return prev;
@@ -882,7 +963,7 @@ export function ConfigEditorView({
         }
     };
 
-    const readOnly = !hasUpdateMethod || Boolean(ctx.disabled);
+    const readOnly = !hasUpdateMethod || saving || Boolean(ctx.disabled);
 
     const renderScalarControl = (
         name: string,
@@ -1000,6 +1081,8 @@ export function ConfigEditorView({
             );
         }
 
+        const nullable = isNullableSchema(prop);
+
         return (
             <label
                 className={`explorer-config-field${kind === "array" || kind === "object" ? " wide" : ""}${dirtyClass}`}
@@ -1010,9 +1093,19 @@ export function ConfigEditorView({
                     <select
                         className="explorer-compact-input"
                         disabled={readOnly}
-                        onChange={(e) => setAtPath(fieldPath, e.target.value)}
+                        onChange={(e) => {
+                            if (e.target.value === "") {
+                                if (nullable) setAtPath(fieldPath, null);
+                                else deleteAtPath(fieldPath);
+                            } else {
+                                setAtPath(fieldPath, e.target.value);
+                            }
+                        }}
                         value={val === undefined || val === null ? "" : String(val)}
                     >
+                        {nullable || val === undefined || val === null ? (
+                            <option value="">— Unset —</option>
+                        ) : null}
                         {enumVals.map((opt) => (
                             <option key={String(opt)} value={String(opt)}>
                                 {String(opt)}
@@ -1025,8 +1118,12 @@ export function ConfigEditorView({
                         disabled={readOnly}
                         onChange={(e) => {
                             const n = Number(e.target.value);
-                            if (e.target.value === "") setAtPath(fieldPath, null);
-                            else if (Number.isFinite(n)) setAtPath(fieldPath, n);
+                            if (e.target.value === "") {
+                                if (nullable) setAtPath(fieldPath, null);
+                                else deleteAtPath(fieldPath);
+                            } else if (Number.isFinite(n)) {
+                                setAtPath(fieldPath, n);
+                            }
                         }}
                         type="number"
                         value={typeof val === "number" ? String(val) : ""}
@@ -1047,7 +1144,21 @@ export function ConfigEditorView({
                     <input
                         className="explorer-compact-input"
                         disabled={readOnly}
-                        onChange={(e) => setAtPath(fieldPath, e.target.value)}
+                        onChange={(e) => {
+                            if (e.target.value === "") {
+                                if (nullable) setAtPath(fieldPath, null);
+                                else if (
+                                    unwrappedProp?.minLength !== undefined &&
+                                    unwrappedProp.minLength > 0
+                                ) {
+                                    deleteAtPath(fieldPath);
+                                } else {
+                                    setAtPath(fieldPath, "");
+                                }
+                            } else {
+                                setAtPath(fieldPath, e.target.value);
+                            }
+                        }}
                         placeholder={
                             name === "description" ? "Short human-readable note…" : undefined
                         }
@@ -1083,7 +1194,8 @@ export function ConfigEditorView({
                 ) : null}
                 {groups.map((name) => {
                     const subObj = Input.isRecord(obj[name]) ? obj[name] : {};
-                    const subProps = props[name]?.properties ?? {};
+                    const unwrappedGroup = unwrapNullableSchema(props[name]);
+                    const subProps = unwrappedGroup?.properties ?? {};
                     const subPath = [...prefix, name];
                     const subKeys = Array.from(
                         new Set([...Object.keys(subObj), ...Object.keys(subProps)]),
@@ -1208,7 +1320,7 @@ export function ConfigEditorView({
                     {saveNotice}
                 </div>
             ) : null}
-            {restartRequired ? (
+            {effectiveRestartRequired ? (
                 <div className="explorer-banner warn explorer-banner-row" role="status">
                     <span>
                         Control server restart is required for these configuration changes to take
@@ -1224,6 +1336,22 @@ export function ConfigEditorView({
                     />
                 </div>
             ) : null}
+            {instanceReloadRequired && instanceConfigName ? (
+                <div className="explorer-banner warn explorer-banner-row" role="status">
+                    <span>
+                        Restart instance <code>{instanceConfigName}</code> to apply these
+                        configuration changes.
+                    </span>
+                    <InlineConfirmButton
+                        busyLabel="Restarting…"
+                        confirmLabel="Confirm Restart"
+                        disabled={restartingInstance || Boolean(ctx.disabled)}
+                        isBusy={restartingInstance}
+                        label="Restart Instance"
+                        onConfirm={() => void handleRestartInstance()}
+                    />
+                </div>
+            ) : null}
             {categorizedSections.length > 1 ? (
                 <div aria-label="Config sections" className="explorer-config-jump-bar">
                     {categorizedSections.map(({ def }) => (
@@ -1232,7 +1360,10 @@ export function ConfigEditorView({
                             key={def.id}
                             onClick={() => {
                                 if (def.tier !== "primary") {
-                                    setOpenedSections((prev) => new Set(prev).add(def.id));
+                                    setSectionOpenOverrides((prev) => ({
+                                        ...prev,
+                                        [def.id]: true,
+                                    }));
                                 }
                                 document
                                     .getElementById(`cfg-sec-${def.id}`)
@@ -1272,7 +1403,7 @@ export function ConfigEditorView({
                             </section>
                         );
                     }
-                    const isOpen = def.defaultOpen || openedSections.has(def.id);
+                    const isOpen = sectionOpenOverrides[def.id] ?? def.defaultOpen;
                     return (
                         <details
                             className={`explorer-config-tier ${def.tier}`}
@@ -1280,12 +1411,9 @@ export function ConfigEditorView({
                             key={def.id}
                             onToggle={(e) => {
                                 const open = (e.currentTarget as HTMLDetailsElement).open;
-                                setOpenedSections((prev) => {
-                                    const next = new Set(prev);
-                                    if (open) next.add(def.id);
-                                    else next.delete(def.id);
-                                    return next;
-                                });
+                                setSectionOpenOverrides((prev) =>
+                                    prev[def.id] === open ? prev : { ...prev, [def.id]: open },
+                                );
                             }}
                             open={isOpen}
                         >
@@ -1497,23 +1625,40 @@ function JsonFieldInput({
 }) {
     const serialized = JSON.stringify(value ?? null, null, 2);
     const [text, setText] = useState(serialized);
+    const focusedRef = useRef(false);
+    const lastEmittedRef = useRef(serialized);
+
     useEffect(() => {
-        setText(serialized);
+        if (serialized === lastEmittedRef.current) return;
+        lastEmittedRef.current = serialized;
+        if (!focusedRef.current) setText(serialized);
     }, [serialized]);
+
     return (
         <div className="explorer-json-field">
             <textarea
                 aria-label={ariaLabel}
                 className="explorer-try-textarea"
                 disabled={disabled}
+                onBlur={() => {
+                    focusedRef.current = false;
+                    if (!error && text !== serialized) {
+                        setText(serialized);
+                    }
+                }}
                 onChange={(e) => {
                     const next = e.target.value;
                     setText(next);
                     try {
-                        onChange(JSON.parse(next) as JsonValue);
+                        const parsed = JSON.parse(next) as JsonValue;
+                        lastEmittedRef.current = JSON.stringify(parsed ?? null, null, 2);
+                        onChange(parsed);
                     } catch (err) {
                         onError(Errors.message(err));
                     }
+                }}
+                onFocus={() => {
+                    focusedRef.current = true;
                 }}
                 rows={Math.min(8, Math.max(3, text.split("\n").length))}
                 spellCheck={false}

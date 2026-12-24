@@ -1,6 +1,6 @@
 import type { CliParsedCommand } from "../../Parse.js";
 import type { CliDispatchContext } from "../../Dispatch.js";
-import { CliRenderError } from "../../../app/Failure.js";
+import { cliExitCodes, CliRenderError } from "../../../app/Failure.js";
 import type { WorkspaceEnvRecord } from "@portable-devshell/shared";
 import { renderInstanceList, renderInstanceSnapshot } from "./Render.js";
 import {
@@ -91,6 +91,9 @@ export async function executeInstanceLifecycle(
                 ? [`ok: ${result.record?.filePath ?? ""}`]
                 : result.issues.map((issue) => `${issue.code}: ${issue.message}`);
             context.writeValue(result, `${lines.join("\n")}\n`);
+            if (!result.ok) {
+                context.setExitCode?.(cliExitCodes.failure);
+            }
             return true;
         }
         case "instance.delete":

@@ -65,6 +65,17 @@ describe("ExplorerTree and tree helpers", () => {
         // Subsidiary instance.logs node is folded by default.
         expect(screen.queryByLabelText("/instances/demo/logs")).not.toBeInTheDocument();
         expect(attachedLogsPath(root, "/instances/demo")).toBe("/instances/demo/logs");
+
+        // Chevron is not a nested focusable button in Tab order.
+        expect(screen.queryByRole("button", { name: /Collapse|Expand/i })).not.toBeInTheDocument();
+
+        // Clicking a collapsed folder expands and selects it cleanly.
+        const chevron = instancesRow.querySelector(".explorer-tree-chevron")!;
+        fireEvent.click(chevron); // collapse /instances
+        expect(screen.queryByLabelText("/instances/demo")).not.toBeInTheDocument();
+        fireEvent.click(instancesRow); // click collapsed folder -> expands & selects
+        expect(screen.getByLabelText("/instances/demo")).toBeInTheDocument();
+        expect(onSelect).toHaveBeenCalledWith("/instances");
     });
 
     it("discovers extension capabilities via header.extensionId and unified paths", () => {

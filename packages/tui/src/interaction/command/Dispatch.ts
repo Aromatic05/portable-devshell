@@ -39,6 +39,7 @@ export interface TuiCommandDispatcherOptions {
         decision: "approve" | "deny",
     ): Promise<void>;
     onArtifactRevokeShare?(shareId: string): Promise<void>;
+    onArtifactShareUrl?(shareId: string): Promise<string>;
     onArtifactCancelTransfer?(transferId: string): Promise<void>;
     onArtifactViewImage?(
         instance: string,
@@ -145,6 +146,7 @@ export class TuiCommandDispatcher {
             dispatch: (intent) => this.dispatch(intent),
             editor: this.#editor,
             focus: this.#focus,
+            onArtifactShareUrl: options.onArtifactShareUrl,
             onCreateReverseCode: options.onCreateReverseCode,
             projection: options.projection,
             store: this.#store,

@@ -228,7 +228,9 @@ async function request(
     });
     if (!response.ok)
         throw new McpAppReadError(
-            response.status === 401 || response.status === 403 ? "expired" : "unavailable",
+            response.status === 401 || response.status === 403 || response.status === 410
+                ? "expired"
+                : "unavailable",
             `MCP App HTTP ${response.status}`,
         );
     try {

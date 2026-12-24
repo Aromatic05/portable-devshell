@@ -398,7 +398,7 @@ export class WebStore {
                             `--controller ${code.controllerUrl}`,
                             `--device-code ${code.deviceCode}`,
                         ].join(" ");
-                        enrollment += `\nCode expires: ${code.expiresAt}\nIf pairing fails, open this instance's Connections page to create a new code. Do not recreate the instance.`;
+                        enrollment += `\nCode expires: ${code.expiresAt}\nIf pairing fails, open Network → Reverse Invites to create a new code. Do not recreate the instance.`;
                     } catch (error) {
                         enrollment = [
                             `Reverse instance ${result.name} was created, but device code generation failed:`,

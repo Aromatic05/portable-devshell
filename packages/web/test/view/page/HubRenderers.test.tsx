@@ -508,4 +508,186 @@ describe("Hub & operational Explorer renderers", () => {
             });
         });
     });
+
+    it("closes UX loops: Skill drift inspector + failedCount error, WorkspaceEnvs ok=false issues, Approval context fields, Goal ctxId Inspect Waits", async () => {
+        const domains = new WebTestDomains();
+        const invoke = vi.fn(async (path: string, method: string) => {
+            if (path === "/control/skills" && method === "catalog") {
+                return {
+                    skills: [
+                        {
+                            description: "Ops",
+                            files: ["SKILL.md"],
+                            hash: "cat-hash-1",
+                            name: "ops",
+                            source: "builtin:ops",
+                        },
+                    ],
+                };
+            }
+            if (path === "/control/skills" && method === "projections") {
+                return {
+                    instances: [
+                        {
+                            enabled: true,
+                            instance: "prod",
+                            provider: "ssh",
+                            skills: [
+                                {
+                                    hash: "cat-hash-1",
+                                    inSync: false,
+                                    localHash: "local-old-9",
+                                    name: "ops",
+                                    projectedAt: "2026-12-20T00:00:00Z",
+                                    source: "builtin:ops",
+                                },
+                            ],
+                            tags: [],
+                        },
+                    ],
+                };
+            }
+            if (path === "/control/skills" && method === "push") {
+                return {
+                    count: 0,
+                    failedCount: 1,
+                    results: [
+                        { error: "worker offline", instance: "prod", name: "ops", ok: false },
+                    ],
+                };
+            }
+            if (path === "/instances/workspace-envs" && method === "list") {
+                return [
+                    {
+                        environments: [{ instance: "box-b", workspace: "/srv/b" }],
+                        instance: "box-a",
+                        workspace: "/srv/a",
+                    },
+                ];
+            }
+            if (path === "/instances/workspace-envs" && method === "validate") {
+                return { issues: ["Target workspace /srv/b not found"], ok: false };
+            }
+            if (path === "/instances/demo/approvals" && method === "list") {
+                return [
+                    {
+                        id: "apr-ctx",
+                        inputSummary: "rm -rf /tmp/cache",
+                        reason: "destructive shell command",
+                        riskLevel: "high",
+                        source: "mcp",
+                        status: "pending",
+                        toolName: "bash_run",
+                    },
+                ];
+            }
+            if (path === "/instances/demo/tasks" && method === "getGoals") {
+                return {
+                    goals: [
+                        {
+                            ctxId: "ctx-goal-9",
+                            goalId: "goal-9",
+                            objective: "ship release",
+                            status: "active",
+                        },
+                    ],
+                };
+            }
+            if (path === "/instances/demo/tasks" && method === "getWaits") {
+                return { waits: [{ ctxId: "ctx-goal-9", status: "waiting", waitId: "wait-9" }] };
+            }
+            return {};
+        });
+
+        const headers = [
+            {
+                definitionId: "control.skills",
+                kind: "state" as const,
+                path: "/control/skills",
+                revision: 1,
+                status: "active" as const,
+                uuid: "sk",
+            },
+            {
+                definitionId: "instances.workspaceEnvs",
+                kind: "collection" as const,
+                path: "/instances/workspace-envs",
+                revision: 1,
+                status: "active" as const,
+                uuid: "ws",
+            },
+            {
+                definitionId: "instance.approvals",
+                kind: "state" as const,
+                path: "/instances/demo/approvals",
+                revision: 1,
+                status: "active" as const,
+                uuid: "ap",
+            },
+            {
+                definitionId: "instance.tasks",
+                kind: "state" as const,
+                path: "/instances/demo/tasks",
+                revision: 1,
+                status: "active" as const,
+                uuid: "tk",
+            },
+        ];
+
+        // 1. SkillHubView projection pill opens drift inspector instead of unconfirmed push, and surfaces failedCount > 0
+        const skillCtx = makeCtx(domains, headers, "/control/skills", invoke);
+        const skillView = render(
+            <WebDomainProvider domains={domains.domains}>
+                {resolveExplorerOverviewRenderer(skillCtx.node)(skillCtx)}
+            </WebDomainProvider>,
+        );
+        const pill = await screen.findByTitle(/Inspect projection drift for ops on prod/i);
+        fireEvent.click(pill);
+        expect(invoke).not.toHaveBeenCalledWith("/control/skills", "push", expect.anything());
+        expect(screen.getByText("cat-hash-1")).toBeInTheDocument();
+        expect(screen.getByText("local-old-9")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "Push / Overwrite" }));
+        fireEvent.click(screen.getByRole("button", { name: "Confirm Push" }));
+        expect(await screen.findByRole("alert")).toHaveTextContent(/worker offline/i);
+        skillView.unmount();
+
+        // 2. WorkspaceEnvsView validate surfaces real issues when ok=false
+        const wsCtx = makeCtx(domains, headers, "/instances/workspace-envs", invoke);
+        const wsView = render(
+            <WebDomainProvider domains={domains.domains}>
+                {resolveExplorerOverviewRenderer(wsCtx.node)(wsCtx)}
+            </WebDomainProvider>,
+        );
+        fireEvent.click(await screen.findByRole("button", { name: "Validate" }));
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+            /Target workspace \/srv\/b not found/i,
+        );
+        wsView.unmount();
+
+        // 3. InstanceApprovalsView shows inputSummary, reason, riskLevel, source
+        const aprCtx = makeCtx(domains, headers, "/instances/demo/approvals", invoke);
+        const aprView = render(
+            <WebDomainProvider domains={domains.domains}>
+                {resolveExplorerOverviewRenderer(aprCtx.node)(aprCtx)}
+            </WebDomainProvider>,
+        );
+        expect(await screen.findByText("rm -rf /tmp/cache")).toBeInTheDocument();
+        expect(screen.getByText(/destructive shell command/i)).toBeInTheDocument();
+        expect(screen.getByText(/risk: high/i)).toBeInTheDocument();
+        expect(screen.getByText(/source: mcp/i)).toBeInTheDocument();
+        aprView.unmount();
+
+        // 4. InstanceTasksView wires GoalSnapshot.ctxId to Inspect Waits
+        const taskCtx = makeCtx(domains, headers, "/instances/demo/tasks", invoke);
+        render(
+            <WebDomainProvider domains={domains.domains}>
+                {resolveExplorerOverviewRenderer(taskCtx.node)(taskCtx)}
+            </WebDomainProvider>,
+        );
+        fireEvent.click(await screen.findByRole("button", { name: "Inspect Waits" }));
+        expect(await screen.findByText("wait-9")).toBeInTheDocument();
+        expect(invoke).toHaveBeenCalledWith("/instances/demo/tasks", "getWaits", {
+            ctxId: "ctx-goal-9",
+        });
+    });
 });

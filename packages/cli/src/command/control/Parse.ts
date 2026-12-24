@@ -30,6 +30,8 @@ export function parseConfigCommand(argv: readonly string[]): CliParsedCommand {
             return parsePatch(argv.slice(1), "instance");
         case "mcp":
             return parsePatch(argv.slice(1), "mcp");
+        case "network":
+            return parsePatch(argv.slice(1), "network");
         case "web":
             return parsePatch(argv.slice(1), "web");
         default:
@@ -41,7 +43,7 @@ export function parseConfigCommand(argv: readonly string[]): CliParsedCommand {
 
 function parsePatch(
     argv: readonly string[],
-    target: "control" | "instance" | "mcp" | "web",
+    target: "control" | "instance" | "mcp" | "network" | "web",
 ): CliParsedCommand {
     if (target === "instance") {
         if (argv[0] === "set") {

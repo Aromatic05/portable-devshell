@@ -23,13 +23,15 @@ describe("MethodsPanel", () => {
             />,
         );
 
-        // Open schema-less method with arguments
+        // Open schema-less mutating method -> requires confirmation before running
         fireEvent.click(screen.getByRole("button", { name: /disable/i }));
         const disableInput = screen.getByLabelText("disable JSON input");
         fireEvent.change(disableInput, {
             target: { value: '{"extensionId":"web","cascade":true}' },
         });
         fireEvent.click(screen.getByRole("button", { name: "Run disable" }));
+        expect(onInvoke).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole("button", { name: "Confirm Run disable" }));
 
         await waitFor(() => {
             expect(onInvoke).toHaveBeenCalledWith(
@@ -39,7 +41,7 @@ describe("MethodsPanel", () => {
             );
         });
 
-        // Open schema-less zero-arg method and run with empty textarea
+        // Open schema-less zero-arg read-only method and run immediately with empty textarea
         fireEvent.click(screen.getByRole("button", { name: /ping/i }));
         expect(screen.getByLabelText("ping JSON input")).toBeInTheDocument();
         fireEvent.click(screen.getByRole("button", { name: "Run ping" }));
@@ -88,6 +90,7 @@ describe("MethodsPanel", () => {
 
         expect(screen.getByDisplayValue("alpha")).toBeInTheDocument();
         fireEvent.click(screen.getByRole("button", { name: "Run updateItem" }));
+        fireEvent.click(screen.getByRole("button", { name: "Confirm Run updateItem" }));
 
         await waitFor(() => {
             expect(onInvoke).toHaveBeenCalledWith(
@@ -96,5 +99,56 @@ describe("MethodsPanel", () => {
                 undefined,
             );
         });
+    });
+
+    it("warns instead of discarding invalid Raw JSON on Form switch, pre-seeds schema skeleton, and keeps dirty config edits across snapshot updates", async () => {
+        const onInvoke = vi.fn(async () => ({ ok: true }));
+        const method = {
+            allowed: true,
+            inputSchema: {
+                properties: {
+                    count: { type: "number" },
+                    mode: { enum: ["fast", "safe"], type: "string" },
+                },
+                required: ["count"],
+                type: "object",
+            },
+            mutating: true,
+            name: "update",
+            visibility: "owner",
+        };
+        const { rerender } = render(
+            <MethodsPanel
+                allowWorkspace={false}
+                methods={[method]}
+                mode="config"
+                onInvoke={onInvoke}
+                path="/instances/demo"
+                stateSnapshot={{ count: 5, mode: "fast" }}
+            />,
+        );
+
+        // Clearing required number emits undefined (not 0), and background stateSnapshot refresh does NOT wipe dirty edit
+        const countInput = screen.getByDisplayValue("5");
+        fireEvent.change(countInput, { target: { value: "" } });
+        rerender(
+            <MethodsPanel
+                allowWorkspace={false}
+                methods={[method]}
+                mode="config"
+                onInvoke={onInvoke}
+                path="/instances/demo"
+                stateSnapshot={{ count: 99, mode: "safe" }}
+            />,
+        );
+        expect(screen.queryByDisplayValue("99")).not.toBeInTheDocument();
+
+        // Invalid Raw JSON refuses switch to Form view and displays error
+        fireEvent.click(screen.getByRole("button", { name: "Raw JSON" }));
+        const textarea = screen.getByLabelText("update JSON input") as HTMLTextAreaElement;
+        fireEvent.change(textarea, { target: { value: "{bad json" } });
+        fireEvent.click(screen.getByRole("button", { name: "Form view" }));
+        expect(screen.getByRole("alert")).toHaveTextContent(/Fix invalid JSON/i);
+        expect(textarea.value).toBe("{bad json");
     });
 });

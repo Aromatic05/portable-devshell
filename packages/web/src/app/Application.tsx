@@ -98,14 +98,7 @@ function ApplicationBody({
     const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
     const [copiedDiagnostics, setCopiedDiagnostics] = useState(false);
 
-    const needsOverviewPolling =
-        route.page === "overview" ||
-        route.page === "instances" ||
-        (route.page === "explorer" &&
-            (route.path === undefined ||
-                route.path === "/instances" ||
-                (route.path !== "/instances/workspace-envs" &&
-                    /^\/instances\/[^/]+$/u.test(route.path))));
+    const needsOverviewPolling = server.status === "online";
 
     useEffect(() => {
         if (needsOverviewPolling) {
@@ -138,12 +131,16 @@ function ApplicationBody({
     const extensionsFailed = extension.extensions.filter(
         (record) => record.failure !== undefined || record.state === "failed",
     ).length;
+    const oauthPending =
+        overview?.alerts.filter((alert) => alert.kind === "approval.oauthPending").length ?? 0;
     const counts = {
         extensionsFailed,
         instances:
             overview === undefined
                 ? 0
                 : overview.counts.instancesAttention + overview.counts.instancesCritical,
+        oauthPending,
+        pendingApprovals: overview?.counts.pendingApprovals ?? 0,
     };
     const failures: Record<string, string> = {};
     if (config.failure !== undefined) failures.config = config.failure.message;
@@ -454,7 +451,6 @@ function ApplicationBody({
                     <ExplorerPage
                         disabled={interactionDisabled}
                         navigate={navigate}
-                        instanceView={route.page === "instances" ? route.view : undefined}
                         route={explorerRoute}
                         store={store}
                     />

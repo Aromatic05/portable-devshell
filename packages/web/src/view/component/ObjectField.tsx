@@ -47,8 +47,11 @@ export function ObjectField({
                 <select
                     value={text}
                     disabled={locked}
-                    onChange={(event) => change(event.target.value)}
+                    onChange={(event) =>
+                        change(event.target.value === "" ? undefined : event.target.value)
+                    }
                 >
+                    {!spec.required || text === "" ? <option value="">— Select —</option> : null}
                     {options.map((option) => (
                         <option key={option} value={option}>
                             {option}
@@ -64,8 +67,16 @@ export function ObjectField({
                     maxLength={spec.maxLength}
                     placeholder={spec.placeholder}
                     onChange={({ target }) => {
+                        if (type === "number") {
+                            if (target.value.trim() === "") change(undefined);
+                            else {
+                                const parsed = Number(target.value);
+                                if (Number.isFinite(parsed)) change(parsed);
+                            }
+                            return;
+                        }
                         if (!target.value.trim() && !spec.required) change(undefined);
-                        else change(type === "number" ? Number(target.value) : target.value);
+                        else change(target.value);
                     }}
                 />
             )}

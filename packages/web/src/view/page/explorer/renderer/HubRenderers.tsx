@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
     Errors,
     Input,
@@ -70,11 +70,23 @@ export function ToolCallHubView({
     const { instances } = useDomainSnapshot(domains.instances);
     const [selectedInstance, setSelectedInstance] = useState(fixedInstance ?? "");
     const [toolFilter, setToolFilter] = useState("");
+    const [debouncedToolFilter, setDebouncedToolFilter] = useState("");
+    const [statusFilter, setStatusFilter] = useState<"all" | "completed" | "failed" | "rejected">(
+        "all",
+    );
     const [expandedCallId, setExpandedCallId] = useState<string | undefined>(undefined);
     const [expandedTrace, setExpandedTrace] = useState<ToolCallExecutionTrace | undefined>(
         undefined,
     );
+    const traceReqRef = useRef(0);
+    const expandedCallIdRef = useRef<string | undefined>(undefined);
+    expandedCallIdRef.current = expandedCallId;
     const effectiveInstance = fixedInstance ?? (selectedInstance.trim() || undefined);
+
+    useEffect(() => {
+        const timer = window.setTimeout(() => setDebouncedToolFilter(toolFilter.trim()), 250);
+        return () => window.clearTimeout(timer);
+    }, [toolFilter]);
 
     const pipelineQuery = useRpcQuery(async () => {
         const res = await ctx.invoke(
@@ -89,15 +101,15 @@ export function ToolCallHubView({
         const res = fixedInstance
             ? await ctx.invoke(`/instances/${fixedInstance}/toolcalls`, "recentTraces", {
                   limit: 50,
-                  ...(toolFilter.trim() ? { toolName: toolFilter.trim() } : {}),
+                  ...(debouncedToolFilter ? { toolName: debouncedToolFilter } : {}),
               })
             : await ctx.invoke("/control/toolcalls", "recent", {
                   limit: 50,
                   ...(effectiveInstance ? { instance: effectiveInstance } : {}),
-                  ...(toolFilter.trim() ? { toolName: toolFilter.trim() } : {}),
+                  ...(debouncedToolFilter ? { toolName: debouncedToolFilter } : {}),
               });
         return parseTraces(res);
-    }, [ctx.activeSpace.id, effectiveInstance, fixedInstance, toolFilter]);
+    }, [ctx.activeSpace.id, debouncedToolFilter, effectiveInstance, fixedInstance]);
 
     const failureQuery = useRpcQuery(
         async () => {
@@ -115,6 +127,20 @@ export function ToolCallHubView({
 
     const pipeline = pipelineQuery.data;
     const traces = tracesQuery.data ?? [];
+    const filteredTraces = useMemo(() => {
+        if (statusFilter === "all") return traces;
+        return traces.filter((t) => {
+            const st = String(t.status ?? "").toLowerCase();
+            if (statusFilter === "rejected") {
+                return st === "rejected" || st === "denied" || st === "blocked";
+            }
+            if (statusFilter === "failed") return st === "failed" || st === "error";
+            if (statusFilter === "completed") {
+                return st === "completed" || st === "succeeded" || st === "ok";
+            }
+            return true;
+        });
+    }, [statusFilter, traces]);
     const stages: readonly {
         readonly items: readonly ToolCallPipelineHookDescriptor[];
         readonly key: string;
@@ -139,10 +165,12 @@ export function ToolCallHubView({
 
     const toggleTrace = async (trace: ToolCallExecutionTrace) => {
         if (expandedCallId === trace.callId) {
+            traceReqRef.current += 1;
             setExpandedCallId(undefined);
             setExpandedTrace(undefined);
             return;
         }
+        const reqId = ++traceReqRef.current;
         setExpandedCallId(trace.callId);
         setExpandedTrace(trace);
         if (!Array.isArray(trace.steps) || trace.steps.length === 0) {
@@ -150,6 +178,9 @@ export function ToolCallHubView({
                 const detail = await ctx.invoke("/control/toolcalls", "getTrace", {
                     callId: trace.callId,
                 });
+                if (reqId !== traceReqRef.current || expandedCallIdRef.current !== trace.callId) {
+                    return;
+                }
                 if (Input.isRecord(detail) && Input.isRecord(detail.trace)) {
                     setExpandedTrace(detail.trace as unknown as ToolCallExecutionTrace);
                 }
@@ -255,20 +286,31 @@ export function ToolCallHubView({
                                             <span className="explorer-muted">None</span>
                                         ) : (
                                             <div className="explorer-cap-pills">
-                                                {stage.items.map((item, idx) => (
-                                                    <span
-                                                        className="explorer-tag neutral explorer-mono"
-                                                        key={`${stage.key}:${item.id}:${idx}`}
-                                                        title={
-                                                            item.owner
-                                                                ? `id=${item.id} · owner=${item.owner}`
-                                                                : `id=${item.id}`
-                                                        }
-                                                    >
-                                                        {item.hook}
-                                                        {item.owner ? ` (${item.owner})` : ""}
-                                                    </span>
-                                                ))}
+                                                {stage.items.map((item, idx) =>
+                                                    item.owner ? (
+                                                        <button
+                                                            className="explorer-cap-pill explorer-mono"
+                                                            key={`${stage.key}:${item.id}:${idx}`}
+                                                            onClick={() =>
+                                                                ctx.navigate(
+                                                                    `/extensions/${item.owner}`,
+                                                                )
+                                                            }
+                                                            title={`Open extension ${item.owner} (id=${item.id})`}
+                                                            type="button"
+                                                        >
+                                                            {item.hook} ({item.owner})
+                                                        </button>
+                                                    ) : (
+                                                        <span
+                                                            className="explorer-tag neutral explorer-mono"
+                                                            key={`${stage.key}:${item.id}:${idx}`}
+                                                            title={`id=${item.id}`}
+                                                        >
+                                                            {item.hook}
+                                                        </span>
+                                                    ),
+                                                )}
                                             </div>
                                         )}
                                     </td>
@@ -281,10 +323,30 @@ export function ToolCallHubView({
 
             <section className="explorer-section">
                 <div className="explorer-section-head">
-                    <h3>Recent Call Traces ({traces.length})</h3>
+                    <h3>Recent Call Traces ({filteredTraces.length})</h3>
+                    <div
+                        aria-label="Filter traces by status"
+                        className="explorer-chips"
+                        role="group"
+                    >
+                        {(["all", "rejected", "failed", "completed"] as const).map((st) => (
+                            <button
+                                className={`explorer-toggle-chip${statusFilter === st ? " active" : ""}`}
+                                key={st}
+                                onClick={() => setStatusFilter(st)}
+                                type="button"
+                            >
+                                {st}
+                            </button>
+                        ))}
+                    </div>
                 </div>
-                {traces.length === 0 ? (
-                    <p className="explorer-empty-hint">No recent tool call traces recorded yet.</p>
+                {filteredTraces.length === 0 ? (
+                    <p className="explorer-empty-hint">
+                        {traces.length === 0
+                            ? "No recent tool call traces recorded yet."
+                            : `No ${statusFilter} traces match the current filter.`}
+                    </p>
                 ) : (
                     <table className="explorer-table">
                         <thead>
@@ -297,30 +359,77 @@ export function ToolCallHubView({
                             </tr>
                         </thead>
                         <tbody>
-                            {traces.map((trace) => {
+                            {filteredTraces.map((trace) => {
                                 const isOpen = expandedCallId === trace.callId;
                                 const activeTrace =
                                     isOpen && expandedTrace?.callId === trace.callId
                                         ? expandedTrace
                                         : trace;
                                 const started = formatLocalTime(trace.startedAtMs, true);
+                                const auditHref = webRouteHref({
+                                    callId: trace.callId,
+                                    instance: trace.instance,
+                                    page: "audit",
+                                    view: "call",
+                                });
                                 return (
-                                    <tr key={trace.callId}>
-                                        <td>
-                                            <div className="explorer-cell-stack">
-                                                <button
-                                                    className="explorer-link-btn explorer-mono"
-                                                    onClick={() => void toggleTrace(trace)}
-                                                    type="button"
-                                                >
-                                                    {isOpen ? "▾ " : "▸ "}
-                                                    {trace.toolName}
-                                                </button>
-                                                <span className="explorer-muted explorer-mono">
-                                                    {trace.callId}
-                                                </span>
-                                                {isOpen ? (
+                                    <Fragment key={trace.callId}>
+                                        <tr>
+                                            <td>
+                                                <div className="explorer-cell-stack">
+                                                    <button
+                                                        className="explorer-link-btn explorer-mono"
+                                                        onClick={() => void toggleTrace(trace)}
+                                                        type="button"
+                                                    >
+                                                        {isOpen ? "▾ " : "▸ "}
+                                                        {trace.toolName}
+                                                    </button>
+                                                    <span className="explorer-muted explorer-mono">
+                                                        {trace.callId}
+                                                    </span>
+                                                </div>
+                                            </td>
+                                            <td className="explorer-mono">{trace.instance}</td>
+                                            <td className="explorer-muted">
+                                                {Array.isArray(trace.steps)
+                                                    ? trace.steps.length
+                                                    : 0}
+                                            </td>
+                                            <td>
+                                                <StatusTag status={trace.status} />
+                                            </td>
+                                            <td
+                                                className="explorer-mono explorer-muted"
+                                                title={started.full}
+                                            >
+                                                <div className="explorer-cell-stack">
+                                                    <span>{started.short}</span>
+                                                    <a
+                                                        className="explorer-link-btn"
+                                                        href={auditHref}
+                                                    >
+                                                        Audit →
+                                                    </a>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                        {isOpen ? (
+                                            <tr className="explorer-trace-detail-row">
+                                                <td colSpan={5}>
                                                     <div className="explorer-card-panel">
+                                                        <div className="explorer-section-bar">
+                                                            <span className="explorer-mono explorer-muted">
+                                                                Trace for {trace.toolName} (
+                                                                {trace.callId})
+                                                            </span>
+                                                            <a
+                                                                className="explorer-link-btn"
+                                                                href={auditHref}
+                                                            >
+                                                                Open in Audit →
+                                                            </a>
+                                                        </div>
                                                         {activeTrace.steps.length === 0 ? (
                                                             <span className="explorer-muted">
                                                                 No hook steps recorded.
@@ -345,10 +454,41 @@ export function ToolCallHubView({
                                                                                     {step.stage}
                                                                                 </td>
                                                                                 <td className="explorer-mono">
-                                                                                    {step.hook}
-                                                                                    {step.owner
-                                                                                        ? ` (${step.owner})`
-                                                                                        : ""}
+                                                                                    <span>
+                                                                                        {step.hook}
+                                                                                    </span>
+                                                                                    {step.owner ? (
+                                                                                        <>
+                                                                                            {" "}
+                                                                                            <button
+                                                                                                className="explorer-link-btn explorer-mono"
+                                                                                                onClick={() =>
+                                                                                                    ctx.navigate(
+                                                                                                        `/extensions/${step.owner}`,
+                                                                                                    )
+                                                                                                }
+                                                                                                type="button"
+                                                                                            >
+                                                                                                (
+                                                                                                {
+                                                                                                    step.owner
+                                                                                                }
+                                                                                                )
+                                                                                            </button>{" "}
+                                                                                            <button
+                                                                                                className="explorer-link-btn"
+                                                                                                onClick={() =>
+                                                                                                    ctx.navigate(
+                                                                                                        `/config/extensions/${step.owner}`,
+                                                                                                    )
+                                                                                                }
+                                                                                                title={`Open /config/extensions/${step.owner}`}
+                                                                                                type="button"
+                                                                                            >
+                                                                                                Config
+                                                                                            </button>
+                                                                                        </>
+                                                                                    ) : null}
                                                                                 </td>
                                                                                 <td className="explorer-muted">
                                                                                     {"decision" in
@@ -402,23 +542,10 @@ export function ToolCallHubView({
                                                             </table>
                                                         )}
                                                     </div>
-                                                ) : null}
-                                            </div>
-                                        </td>
-                                        <td className="explorer-mono">{trace.instance}</td>
-                                        <td className="explorer-muted">
-                                            {Array.isArray(trace.steps) ? trace.steps.length : 0}
-                                        </td>
-                                        <td>
-                                            <StatusTag status={trace.status} />
-                                        </td>
-                                        <td
-                                            className="explorer-mono explorer-muted"
-                                            title={started.full}
-                                        >
-                                            {started.short}
-                                        </td>
-                                    </tr>
+                                                </td>
+                                            </tr>
+                                        ) : null}
+                                    </Fragment>
                                 );
                             })}
                         </tbody>
@@ -463,6 +590,19 @@ export function SkillHubView({ ctx }: { ctx: ExplorerNodeContext }) {
     const [previewContent, setPreviewContent] = useState<string | undefined>(undefined);
     const [previewLoading, setPreviewLoading] = useState(false);
     const [previewError, setPreviewError] = useState<string | undefined>(undefined);
+    const [selectedProjection, setSelectedProjection] = useState<
+        | {
+              readonly catalogHash: string;
+              readonly enabled: boolean;
+              readonly inSync: boolean;
+              readonly instance: string;
+              readonly localHash: string | null;
+              readonly projectedAt?: string;
+              readonly skillName: string;
+          }
+        | undefined
+    >(undefined);
+    const openFileReqRef = useRef(0);
 
     const catalogQuery = useRpcQuery(async () => {
         const res = await ctx.invoke("/control/skills", "catalog", {});
@@ -494,28 +634,65 @@ export function SkillHubView({ ctx }: { ctx: ExplorerNodeContext }) {
     }, [search, skills]);
 
     const openFile = async (name: string, path: string, files: readonly string[]) => {
+        const reqId = ++openFileReqRef.current;
         setPreviewSkill({ files, name, path });
         setPreviewLoading(true);
         setPreviewError(undefined);
         try {
             const res = await ctx.invoke("/control/skills", "read", { name, path });
+            if (reqId !== openFileReqRef.current) return;
             setPreviewContent(
                 Input.isRecord(res) && typeof res.content === "string" ? res.content : "",
             );
         } catch (err) {
+            if (reqId !== openFileReqRef.current) return;
             setPreviewError(Errors.message(err));
             setPreviewContent(undefined);
         } finally {
-            setPreviewLoading(false);
+            if (reqId === openFileReqRef.current) setPreviewLoading(false);
         }
     };
 
-    const pushSkills = (key: string, payload: Record<string, JsonValue>, notice: string) =>
+    const pushSkills = (
+        key: string,
+        payload: Record<string, JsonValue>,
+        notice: string,
+        onSuccess?: () => void,
+    ) =>
         action.run(
             key,
             async () => {
-                await ctx.invoke("/control/skills", "push", payload);
+                const res = await ctx.invoke("/control/skills", "push", payload);
                 await projectionsQuery.reload();
+                if (
+                    Input.isRecord(res) &&
+                    typeof res.failedCount === "number" &&
+                    res.failedCount > 0
+                ) {
+                    const failedItems = Array.isArray(res.results)
+                        ? res.results
+                              .filter(
+                                  (r): r is Record<string, JsonValue> =>
+                                      Input.isRecord(r) &&
+                                      (r.ok === false || typeof r.error === "string"),
+                              )
+                              .map((r) => {
+                                  const target = [r.instance, r.name]
+                                      .filter((x): x is string => typeof x === "string")
+                                      .join("/");
+                                  const reason = str(r.error ?? r.message, "push failed");
+                                  return target ? `${target}: ${reason}` : reason;
+                              })
+                        : [];
+                    const detail =
+                        failedItems.length > 0 ? ` (${failedItems.slice(0, 3).join("; ")})` : "";
+                    const succeeded =
+                        typeof res.count === "number" ? `${res.count} succeeded, ` : "";
+                    throw new Error(
+                        `Skill push completed with errors: ${succeeded}${res.failedCount} failed${detail}.`,
+                    );
+                }
+                onSuccess?.();
             },
             notice,
         );
@@ -541,20 +718,26 @@ export function SkillHubView({ ctx }: { ctx: ExplorerNodeContext }) {
                         value={search}
                     />
                     {enabledInstances.length > 0 && skills.length > 0 ? (
-                        <button
+                        <InlineConfirmButton
+                            armedContent={
+                                <span className="explorer-muted">
+                                    Targets: {enabledInstances.join(", ")}
+                                </span>
+                            }
+                            busyLabel="Syncing…"
                             className="explorer-exec-btn sm"
+                            confirmLabel={`Confirm Sync (${enabledInstances.length})`}
                             disabled={action.busyKey !== undefined || ctx.disabled}
-                            onClick={() =>
+                            isBusy={action.busyKey === "sync-all"}
+                            label="Sync All"
+                            onConfirm={() =>
                                 void pushSkills(
                                     "sync-all",
                                     { all: true, instances: enabledInstances },
                                     `Synced all skills to ${enabledInstances.length} instance(s).`,
                                 )
                             }
-                            type="button"
-                        >
-                            {action.busyKey === "sync-all" ? "Syncing…" : "Sync All"}
-                        </button>
+                        />
                     ) : null}
                     <button
                         className="explorer-tonal-btn sm"
@@ -721,23 +904,20 @@ export function SkillHubView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                     return (
                                                         <button
                                                             className="explorer-cap-pill"
-                                                            disabled={
-                                                                !inst.enabled ||
-                                                                action.busyKey !== undefined ||
-                                                                ctx.disabled
-                                                            }
                                                             key={skill.name}
                                                             onClick={() =>
-                                                                void pushSkills(
-                                                                    `push:${inst.instance}:${skill.name}`,
-                                                                    {
-                                                                        instance: inst.instance,
-                                                                        name: skill.name,
-                                                                    },
-                                                                    `Pushed "${skill.name}" to ${inst.instance}.`,
-                                                                )
+                                                                setSelectedProjection({
+                                                                    catalogHash: skill.hash,
+                                                                    enabled: inst.enabled,
+                                                                    inSync: proj?.inSync === true,
+                                                                    instance: inst.instance,
+                                                                    localHash:
+                                                                        proj?.localHash ?? null,
+                                                                    projectedAt: proj?.projectedAt,
+                                                                    skillName: skill.name,
+                                                                })
                                                             }
-                                                            title={`Click to push ${skill.name} to ${inst.instance}`}
+                                                            title={`Inspect projection drift for ${skill.name} on ${inst.instance}`}
                                                             type="button"
                                                         >
                                                             <span className="explorer-mono">
@@ -781,6 +961,96 @@ export function SkillHubView({ ctx }: { ctx: ExplorerNodeContext }) {
                         </tbody>
                     </table>
                 )}
+                {selectedProjection ? (
+                    <div
+                        aria-label="Skill projection inspector"
+                        className="explorer-card-panel"
+                        role="region"
+                    >
+                        <div className="explorer-section-bar">
+                            <strong>
+                                Projection: <code>{selectedProjection.skillName}</code> →{" "}
+                                <code>{selectedProjection.instance}</code>
+                            </strong>
+                            <button
+                                className="explorer-tonal-btn sm"
+                                onClick={() => setSelectedProjection(undefined)}
+                                type="button"
+                            >
+                                Close
+                            </button>
+                        </div>
+                        <div className="explorer-kv-grid">
+                            <div className="explorer-kv-item">
+                                <span className="explorer-muted">Status</span>
+                                <StatusTag
+                                    label={
+                                        selectedProjection.localHash === null
+                                            ? "not pushed"
+                                            : selectedProjection.inSync
+                                              ? "in sync"
+                                              : "out of sync"
+                                    }
+                                    status={
+                                        selectedProjection.localHash === null
+                                            ? "neutral"
+                                            : selectedProjection.inSync
+                                              ? "active"
+                                              : "warn"
+                                    }
+                                />
+                            </div>
+                            <div className="explorer-kv-item">
+                                <span className="explorer-muted">Catalog hash</span>
+                                <code className="explorer-mono">
+                                    {selectedProjection.catalogHash}
+                                </code>
+                            </div>
+                            <div className="explorer-kv-item">
+                                <span className="explorer-muted">Local hash</span>
+                                <code className="explorer-mono">
+                                    {selectedProjection.localHash ?? "not pushed"}
+                                </code>
+                            </div>
+                            <div className="explorer-kv-item">
+                                <span className="explorer-muted">Projected at</span>
+                                <span className="explorer-mono">
+                                    {selectedProjection.projectedAt
+                                        ? formatLocalTime(selectedProjection.projectedAt).short
+                                        : "—"}
+                                </span>
+                            </div>
+                        </div>
+                        <div className="explorer-action-row">
+                            <InlineConfirmButton
+                                busyLabel="Pushing…"
+                                className="explorer-exec-btn sm"
+                                confirmLabel="Confirm Push"
+                                disabled={
+                                    !selectedProjection.enabled ||
+                                    action.busyKey !== undefined ||
+                                    ctx.disabled
+                                }
+                                isBusy={
+                                    action.busyKey ===
+                                    `push:${selectedProjection.instance}:${selectedProjection.skillName}`
+                                }
+                                label="Push / Overwrite"
+                                onConfirm={() =>
+                                    void pushSkills(
+                                        `push:${selectedProjection.instance}:${selectedProjection.skillName}`,
+                                        {
+                                            instance: selectedProjection.instance,
+                                            name: selectedProjection.skillName,
+                                        },
+                                        `Pushed "${selectedProjection.skillName}" to ${selectedProjection.instance}.`,
+                                        () => setSelectedProjection(undefined),
+                                    )
+                                }
+                            />
+                        </div>
+                    </div>
+                ) : null}
             </section>
         </div>
     );
@@ -1306,12 +1576,46 @@ export function WorkspaceEnvsView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                 onClick={() =>
                                                     void action.run(
                                                         `val:${rowKey}`,
-                                                        () =>
-                                                            ctx.invoke(
+                                                        async () => {
+                                                            const res = await ctx.invoke(
                                                                 "/instances/workspace-envs",
                                                                 "validate",
                                                                 { instance: inst, workspace: ws },
-                                                            ),
+                                                            );
+                                                            if (
+                                                                Input.isRecord(res) &&
+                                                                res.ok === false
+                                                            ) {
+                                                                const issues = Array.isArray(
+                                                                    res.issues,
+                                                                )
+                                                                    ? res.issues
+                                                                          .map((iss) =>
+                                                                              typeof iss ===
+                                                                              "string"
+                                                                                  ? iss
+                                                                                  : Input.isRecord(
+                                                                                          iss,
+                                                                                      )
+                                                                                    ? str(
+                                                                                          iss.message ??
+                                                                                              iss.reason ??
+                                                                                              iss.code,
+                                                                                          JSON.stringify(
+                                                                                              iss,
+                                                                                          ),
+                                                                                      )
+                                                                                    : String(iss),
+                                                                          )
+                                                                          .filter(Boolean)
+                                                                    : [];
+                                                                throw new Error(
+                                                                    issues.length > 0
+                                                                        ? `Validation failed: ${issues.join("; ")}`
+                                                                        : "Workspace env binding validation failed.",
+                                                                );
+                                                            }
+                                                        },
                                                         "Workspace env binding is valid.",
                                                     )
                                                 }
@@ -1414,14 +1718,91 @@ export function InstanceApprovalsView({
                         {items.map((item, idx) => {
                             const id = str(item.approvalId ?? item.id, String(idx));
                             const st = str(item.status, "pending");
+                            const toolTitle = str(item.toolName ?? item.command, "Tool call");
+                            const inputSummary =
+                                typeof item.inputSummary === "string" && item.inputSummary.trim()
+                                    ? item.inputSummary.trim()
+                                    : typeof item.summary === "string" && item.summary.trim()
+                                      ? item.summary.trim()
+                                      : undefined;
+                            const reason =
+                                typeof item.reason === "string" && item.reason.trim()
+                                    ? item.reason.trim()
+                                    : undefined;
+                            const riskLevel =
+                                typeof item.riskLevel === "string" && item.riskLevel.trim()
+                                    ? item.riskLevel.trim()
+                                    : undefined;
+                            const source =
+                                typeof item.source === "string" && item.source.trim()
+                                    ? item.source.trim()
+                                    : undefined;
+                            const expiresAt =
+                                typeof item.expiresAt === "string" ||
+                                typeof item.expiresAtMs === "number"
+                                    ? formatLocalTime(
+                                          typeof item.expiresAt === "string"
+                                              ? item.expiresAt
+                                              : item.expiresAtMs,
+                                      )
+                                    : undefined;
                             return (
                                 <tr key={id}>
-                                    <td className="explorer-mono">{id}</td>
-                                    <td className="explorer-muted">
-                                        {str(item.toolName ?? item.summary ?? item.command)}
+                                    <td>
+                                        <div className="explorer-cell-stack">
+                                            <span className="explorer-mono">{id}</span>
+                                            {source ? (
+                                                <span className="explorer-muted explorer-mono">
+                                                    source: {source}
+                                                </span>
+                                            ) : null}
+                                        </div>
                                     </td>
                                     <td>
-                                        <StatusTag status={st} />
+                                        <div className="explorer-cell-stack">
+                                            <span className="explorer-mono">
+                                                <strong>{toolTitle}</strong>
+                                                {riskLevel ? (
+                                                    <>
+                                                        {" "}
+                                                        <StatusTag
+                                                            label={`risk: ${riskLevel}`}
+                                                            status={
+                                                                riskLevel === "high" ||
+                                                                riskLevel === "critical"
+                                                                    ? "error"
+                                                                    : riskLevel === "medium"
+                                                                      ? "pending"
+                                                                      : "neutral"
+                                                            }
+                                                        />
+                                                    </>
+                                                ) : null}
+                                            </span>
+                                            {inputSummary ? (
+                                                <code className="explorer-mono explorer-muted">
+                                                    {inputSummary}
+                                                </code>
+                                            ) : null}
+                                            {reason ? (
+                                                <span className="explorer-muted">
+                                                    Reason: {reason}
+                                                </span>
+                                            ) : null}
+                                        </div>
+                                    </td>
+                                    <td>
+                                        <div className="explorer-cell-stack">
+                                            <StatusTag status={st} />
+                                            {expiresAt ? (
+                                                <span
+                                                    className="explorer-muted"
+                                                    title={expiresAt.full}
+                                                >
+                                                    exp {expiresAt.short}
+                                                </span>
+                                            ) : null}
+                                        </div>
                                     </td>
                                     <td>
                                         {st === "pending" ? (

@@ -1,4 +1,8 @@
-import { generateOAuth2ApprovalToken, statelessMcpContextId } from "@portable-devshell/shared";
+import {
+    Errors,
+    generateOAuth2ApprovalToken,
+    statelessMcpContextId,
+} from "@portable-devshell/shared";
 import type { TuiAppStore } from "../../../state/store/App.js";
 import type { TuiInteractionProjection } from "../../Projection.js";
 import type { TuiUiIntent } from "../../../state/Interaction.js";
@@ -12,6 +16,7 @@ interface CommandDispatcherDetailOptions {
     dispatch(intent: TuiUiIntent): Promise<boolean>;
     editor: TuiCommandDispatcherEditor;
     focus: TuiCommandDispatcherFocus;
+    onArtifactShareUrl?: (shareId: string) => Promise<string>;
     onCreateReverseCode?: (
         instance: string,
     ) => Promise<import("@portable-devshell/shared").ReverseDeviceCodeResult>;
@@ -24,6 +29,7 @@ export class TuiCommandDispatcherDetail {
     readonly #dispatch: CommandDispatcherDetailOptions["dispatch"];
     readonly #editor: TuiCommandDispatcherEditor;
     readonly #focus: TuiCommandDispatcherFocus;
+    readonly #onArtifactShareUrl: CommandDispatcherDetailOptions["onArtifactShareUrl"];
     readonly #onCreateReverseCode: CommandDispatcherDetailOptions["onCreateReverseCode"];
     readonly #projection: TuiInteractionProjection;
     readonly #store: TuiAppStore;
@@ -33,6 +39,7 @@ export class TuiCommandDispatcherDetail {
         this.#dispatch = options.dispatch;
         this.#editor = options.editor;
         this.#focus = options.focus;
+        this.#onArtifactShareUrl = options.onArtifactShareUrl;
         this.#onCreateReverseCode = options.onCreateReverseCode;
         this.#projection = options.projection;
         this.#store = options.store;
@@ -383,7 +390,8 @@ export class TuiCommandDispatcherDetail {
             (state.ui.selectedPage === "instances" ||
                 state.ui.selectedPage === "goals" ||
                 state.ui.selectedPage === "config" ||
-                state.ui.selectedPage === "audit")
+                state.ui.selectedPage === "audit" ||
+                state.ui.selectedPage === "extensions")
         ) {
             this.#store.setSearchQuery(state.ui.selectedPage, "");
             this.#focus.syncMainFocus();
@@ -425,8 +433,6 @@ export class TuiCommandDispatcherDetail {
                 share === undefined ||
                 share.state !== "active" ||
                 share.expiresAtMs <= Date.now() ||
-                share.url.length === 0 ||
-                share.url === "[redacted]" ||
                 (share.maxDownloads !== undefined &&
                     (share.downloadCount ?? 0) >= share.maxDownloads)
             ) {
@@ -436,8 +442,34 @@ export class TuiCommandDispatcherDetail {
                 );
                 return false;
             }
+            let url = share.url;
+            if (url.length === 0 || url === "[redacted]") {
+                if (this.#onArtifactShareUrl === undefined) {
+                    this.#store.setScreenStatus(
+                        "instances",
+                        "Artifact share URL resolution is unavailable.",
+                    );
+                    return false;
+                }
+                try {
+                    url = await this.#onArtifactShareUrl(shareId);
+                } catch (error) {
+                    this.#store.setScreenStatus(
+                        "instances",
+                        `Failed to resolve artifact share URL: ${Errors.message(error)}`,
+                    );
+                    return false;
+                }
+            }
+            if (url.length === 0 || url === "[redacted]") {
+                this.#store.setScreenStatus(
+                    "instances",
+                    "Artifact share is unavailable or no longer valid.",
+                );
+                return false;
+            }
             return await this.#dispatch({
-                body: share.url,
+                body: url,
                 title: `Artifact share ${shareId}`,
                 type: "textDetail.open",
             });

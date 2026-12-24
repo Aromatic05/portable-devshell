@@ -26,9 +26,9 @@ Control 内的对象注册表（`ObjectRegistry`）统一管理四类 `DevObject
 
 | 对象类型（`kind`） | 典型路径 | 说明 |
 | --- | --- | --- |
-| `control` | `/control/*` | 控制面全局管理对象，如 `/control/instances`、`/control/config`、`/control/extensions`、`/control/network` 等 |
-| `instance-bundle` | `/instances/<name>` | 实例容器对象，聚合该实例上的 Worker 工具与已启用插件能力 |
-| `capability` | `/instances/<name>/<cap>` | 挂载在实例上的具体能力对象（如 `file`、`bash`、`artifact`、`secret`、`browser` 等） |
+| `control` | `/control/*`、`/config/*`、`/extensions*`、`/network/*`、`/debug/*` | 控制面全局管理对象，挂载于根命名空间顶级目录：`/control/{overview,server,auth,secret,toolcalls,skills}`、`/config/*`、`/extensions*`、`/network/{reverse,peers,direct}`、`/debug/{leases,runtime}` 等 |
+| `instance-bundle` | `/instances/<name>` | 实例容器对象，聚合该实例上的 Worker 工具与已启用插件能力（同级 `/instances/workspace-envs` 管理跨实例工作区环境映射） |
+| `capability` | `/instances/<name>/<cap>` | 挂载在实例上的具体能力对象（如 `file`、`bash`、`terminal`、`artifact`、`secret`、`browser` 等） |
 | `context` | `/contexts/<ctxId>` | 会话运行时上下文对象（类似 Linux `/proc` 里的运行态视图），承载 `workspace`、`mask` 与会话态数据 |
 
 ### 稳定 UUID 与重命名/重建边界
@@ -50,10 +50,15 @@ DevShell 借鉴 Linux Mount Namespace 与 `/proc` 的设计，严格区分**所�
 
 ```text
 Root Namespace（Owner 视角）
-├── /control/*                     控制面全局管理（instances / config / extensions / network / debug）
+├── /control/                      控制面全局枢纽（overview / server / auth / secret / toolcalls / skills）
 ├── /instances/                    持久化实例层（彼此平级，不嵌套 peers/ 或 contexts/）
+│   ├── workspace-envs             跨实例工作区环境映射（Workspace Envs）
 │   ├── local/                     本机默认实例及其已启用 capability
 │   └── prod-gpu/                  远端实例及其已启用 capability
+├── /config/                       配置树（control / mcp / web / network / extensions / instances）
+├── /extensions/                   扩展注册表与全局扩展能力（含 access、artifact 等）
+├── /network/                      网络与连接拓扑（reverse / peers / direct）
+├── /debug/                        运行态诊断（leases / runtime / logs）
 └── /contexts/                     运行态会话层（类似 /proc）
     └── <ctxId>/                   各活跃 Context 的状态、绑定与 mask
 
@@ -62,7 +67,7 @@ Root Namespace（Owner 视角）
 
 Context Space（以入口实例 local 为例的 MCP / Agent 视角）
 ├── /                              ← 绑定自 /instances/local（同时提供 "current" 别名）
-│   ├── file / bash / artifact ...
+│   ├── file / bash / terminal / artifact ...
 ├── /instances/
 │   └── prod-gpu/                  ← 仅当 local 的 security.remote 允许且未被 mask 时投影
 └── /context                       ← 绑定自 /contexts/<ctxId>（类似 /proc/self，禁止 unmask）
@@ -79,7 +84,7 @@ Context Space（以入口实例 local 为例的 MCP / Agent 视角）
 
 - **本机默认实例**：单机存在多个已启用 `local` 实例时，根空间默认绑定优先级为：显式 `defaultInstance` > 当前存活 `local` 实例中静态 `createdAt` 最早者，避免因进程启动竞态导致默认目标漂移。
 - **Stateless 端点（`/<inst>/mcp/stateless`）**：每个入口实例共享一个常驻且**冻结只读（Frozen）**的 `stateless-ctx`——不挂载可写 `/context`（禁止 `mask`、`discard`、`secret set/put` 及修改共享 `workspace`），强制使用绝对路径，保证并发无状态请求之间零共享可变状态与零串台。
-- **细粒度控制面委托**：默认情况下 `/control/instances` 的管理方法归 Owner 根树；若需要让特定入口的会话执行受控的实例管理，可通过入口配置的 `[security.control].instances`（如允许 `create` / `enable` / `disable` / `update` / `rename` / `delete` 的子集）以及动态 `bind-control` 以挂载裁剪的方式精确放权，且仍受入口 `security.remote` 与 Context `mask` 约束。
+- **细粒度控制面委托**：默认情况下 `/instances` 的创建、启停、更新与删除等管理方法归 Owner 根树；若需要让特定入口的会话执行受控的实例管理，可通过入口配置的 `[security.control].instances`（如允许 `create` / `enable` / `disable` / `update` / `rename` / `delete` 的子集）以及动态 `bind-control` 以挂载裁剪的方式精确放权，且仍受入口 `security.remote` 与 Context `mask` 约束。
 
 ---
 
@@ -99,10 +104,10 @@ Owner 在日常排查或验证策略时，可以直接以任意空间视角查�
 
 ```bash
 # 查看当前视角下的对象树与某个能力的可见方法
-devshell auth explain /instances/prod-gpu/artifact.transfer --as ctx:<ctxId>
+devshell auth explain /instances/prod-gpu/artifact transfer --as ctx:<ctxId>
 
 # 模拟特定空间投影检查是否被 remote-acl、mask 或 capability-permission 拦截
-devshell auth explain /control/instances.delete --as space:instance:local
+devshell --as space:instance:local auth explain /instances delete
 ```
 
 鉴权决策会按明确层级给出原因（`space`、`visibility`、`status`、`remote-acl`、`mask`、`path`、`capability-permission`、`allowed`），同时审计日志始终保留真实操作主体（`actor`）。

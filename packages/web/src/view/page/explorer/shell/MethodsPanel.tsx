@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Input, type JsonValue, type ObjectMethodSummary } from "@portable-devshell/shared";
 
 import { ObjectField, type FieldSpec } from "../../../component/ObjectField.js";
-import { ChevronIcon } from "./Primitives.js";
+import { ChevronIcon, InlineConfirmButton } from "./Primitives.js";
 
 const BUILTIN_METHOD_SUMMARIES: Readonly<Record<string, string>> = {
     authorize: "Authorize a peer node grant.",
@@ -171,6 +171,48 @@ function extractFlatFields(
     return fields;
 }
 
+function buildSchemaSkeleton(schema: JsonValue | undefined): JsonValue | undefined {
+    if (!Input.isRecord(schema)) return undefined;
+    if (schema.const !== undefined) return schema.const;
+    if (Array.isArray(schema.enum) && schema.enum.length > 0) return schema.enum[0] ?? "";
+    const variants = Array.isArray(schema.anyOf)
+        ? schema.anyOf
+        : Array.isArray(schema.oneOf)
+          ? schema.oneOf
+          : undefined;
+    if (variants && variants.length > 0) {
+        const nonNull = variants.find((v) => Input.isRecord(v) && v.type !== "null");
+        return buildSchemaSkeleton(nonNull ?? variants[0]);
+    }
+    const t = Array.isArray(schema.type)
+        ? schema.type.find((x) => x !== "null")
+        : typeof schema.type === "string"
+          ? schema.type
+          : undefined;
+    if (t === "object" || Input.isRecord(schema.properties)) {
+        const out: Record<string, JsonValue> = {};
+        if (Input.isRecord(schema.properties)) {
+            const req = new Set(
+                Array.isArray(schema.required)
+                    ? schema.required.filter((r): r is string => typeof r === "string")
+                    : [],
+            );
+            const entries = Object.entries(schema.properties);
+            const pick = req.size > 0 ? entries.filter(([k]) => req.has(k)) : entries.slice(0, 6);
+            for (const [k, v] of pick) {
+                const sub = buildSchemaSkeleton(v);
+                if (sub !== undefined) out[k] = sub;
+            }
+        }
+        return out;
+    }
+    if (t === "array") return [];
+    if (t === "boolean") return false;
+    if (t === "number" || t === "integer") return 0;
+    if (t === "string") return "";
+    return undefined;
+}
+
 export function MethodsPanel({
     allowWorkspace,
     disabled,
@@ -249,21 +291,27 @@ function MethodCard({
     validateMethod?: ObjectMethodSummary;
 }) {
     const fields = extractFlatFields(method.inputSchema);
+    const skeletonJson = useMemo(() => {
+        if (initialValue !== undefined || method.inputSchema === undefined) return "";
+        const skel = buildSchemaSkeleton(method.inputSchema);
+        return skel !== undefined ? JSON.stringify(skel, null, 2) : "";
+    }, [initialValue, method.inputSchema]);
     const [open, setOpen] = useState(defaultOpen);
     const [rawMode, setRawMode] = useState(fields === undefined);
     const [formValues, setFormValues] = useState<Record<string, JsonValue | undefined>>(() =>
         Input.isRecord(initialValue) ? { ...initialValue } : {},
     );
     const [rawText, setRawText] = useState(() =>
-        initialValue !== undefined ? JSON.stringify(initialValue, null, 2) : "",
+        initialValue !== undefined ? JSON.stringify(initialValue, null, 2) : skeletonJson,
     );
+    const dirtyRef = useRef(false);
     const [workspace, setWorkspace] = useState("");
     const [running, setRunning] = useState(false);
     const [result, setResult] = useState<JsonValue | undefined>(undefined);
     const [error, setError] = useState<string | undefined>(undefined);
 
     useEffect(() => {
-        if (initialValue === undefined) return;
+        if (initialValue === undefined || dirtyRef.current) return;
         if (Input.isRecord(initialValue)) setFormValues({ ...initialValue });
         setRawText(JSON.stringify(initialValue, null, 2));
     }, [initialValue]);
@@ -363,24 +411,33 @@ function MethodCard({
                                 onClick={() => {
                                     if (!rawMode) {
                                         setRawText(JSON.stringify(formValues, null, 2));
+                                        setError(undefined);
+                                        setRawMode(true);
                                     } else {
                                         const trimmed = rawText.trim();
                                         if (!trimmed) {
                                             setFormValues({});
                                             setError(undefined);
+                                            setRawMode(false);
                                         } else {
                                             try {
                                                 const parsed = JSON.parse(trimmed) as JsonValue;
-                                                if (Input.isRecord(parsed)) {
-                                                    setFormValues({ ...parsed });
-                                                    setError(undefined);
+                                                if (!Input.isRecord(parsed)) {
+                                                    setError(
+                                                        "Cannot switch to Form view: JSON root must be an object.",
+                                                    );
+                                                    return;
                                                 }
-                                            } catch {
-                                                // Leave existing form values intact if raw JSON is invalid.
+                                                setFormValues({ ...parsed });
+                                                setError(undefined);
+                                                setRawMode(false);
+                                            } catch (err) {
+                                                setError(
+                                                    `Fix invalid JSON before switching to Form view: ${err instanceof Error ? err.message : String(err)}`,
+                                                );
                                             }
                                         }
                                     }
-                                    setRawMode((v) => !v);
                                 }}
                                 type="button"
                             >
@@ -392,9 +449,10 @@ function MethodCard({
                         <div className="explorer-form-grid">
                             {fields.map(({ key, spec }) => (
                                 <ObjectField
-                                    change={(val) =>
-                                        setFormValues((prev) => ({ ...prev, [key]: val }))
-                                    }
+                                    change={(val) => {
+                                        dirtyRef.current = true;
+                                        setFormValues((prev) => ({ ...prev, [key]: val }));
+                                    }}
                                     disabled={!canRun}
                                     key={key}
                                     spec={spec}
@@ -403,19 +461,34 @@ function MethodCard({
                             ))}
                         </div>
                     ) : (
-                        <textarea
-                            aria-label={`${method.name} JSON input`}
-                            className="explorer-try-textarea"
-                            disabled={!canRun}
-                            onChange={(e) => setRawText(e.target.value)}
-                            placeholder={
-                                method.inputSchema !== undefined
-                                    ? '{"key": "value"}'
-                                    : "{} (optional JSON input)"
-                            }
-                            rows={method.inputSchema !== undefined ? 5 : 3}
-                            value={rawText}
-                        />
+                        <>
+                            <textarea
+                                aria-label={`${method.name} JSON input`}
+                                className="explorer-try-textarea"
+                                disabled={!canRun}
+                                onChange={(e) => {
+                                    dirtyRef.current = true;
+                                    setRawText(e.target.value);
+                                }}
+                                placeholder={
+                                    method.inputSchema !== undefined
+                                        ? '{"key": "value"}'
+                                        : "{} (optional JSON input)"
+                                }
+                                rows={method.inputSchema !== undefined ? 5 : 3}
+                                value={rawText}
+                            />
+                            {method.inputSchema !== undefined ? (
+                                <details className="explorer-collapsible-section">
+                                    <summary className="explorer-collapsible-summary">
+                                        <span>Input schema reference</span>
+                                    </summary>
+                                    <pre className="explorer-invoke-output compact">
+                                        {JSON.stringify(method.inputSchema, null, 2)}
+                                    </pre>
+                                </details>
+                            ) : null}
+                        </>
                     )}
                     <div className="explorer-method-actions">
                         {validateMethod ? (
@@ -428,14 +501,26 @@ function MethodCard({
                                 Validate
                             </button>
                         ) : null}
-                        <button
-                            className="explorer-exec-btn"
-                            disabled={!canRun || (needsWorkspace && !workspace.trim())}
-                            onClick={() => void run(method.name)}
-                            type="button"
-                        >
-                            {running ? "Running…" : `Run ${method.name}`}
-                        </button>
+                        {method.mutating ? (
+                            <InlineConfirmButton
+                                busyLabel="Running…"
+                                className="explorer-exec-btn"
+                                confirmLabel={`Confirm Run ${method.name}`}
+                                disabled={!canRun || (needsWorkspace && !workspace.trim())}
+                                isBusy={running}
+                                label={`Run ${method.name}`}
+                                onConfirm={() => void run(method.name)}
+                            />
+                        ) : (
+                            <button
+                                className="explorer-exec-btn"
+                                disabled={!canRun || (needsWorkspace && !workspace.trim())}
+                                onClick={() => void run(method.name)}
+                                type="button"
+                            >
+                                {running ? "Running…" : `Run ${method.name}`}
+                            </button>
+                        )}
                     </div>
                     {error ? (
                         <pre className="explorer-invoke-output error" role="alert">
