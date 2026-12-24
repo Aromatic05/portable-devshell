@@ -6,7 +6,7 @@ import { createServer as createHttpServer } from "node:http";
 import { connect as connectNet, createServer as createNetServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { promisify } from "node:util";
 
 import {
@@ -41,8 +41,88 @@ const execFileAsync = promisify(execFile);
 const rsyncAvailable =
     process.platform !== "win32" &&
     spawnSync("rsync", ["--version"], { stdio: "ignore" }).status === 0;
-
 const cliToolCallContext = { source: "cli" } as const;
+
+const START_EVENT_SEQUENCE = [
+    "instance.statusChanged",
+    "instance.connectionChanged",
+    "worker.transportConnected",
+    "instance.started",
+    "instance.statusChanged",
+    "instance.connectionChanged",
+    "instance.readyChanged",
+];
+
+function rsyncWorkerTestOptions(): { skip: false | string } {
+    const worker = realWorkerTestOptions(workerBinaryPath);
+    if (worker.skip !== false) return worker;
+    return { skip: rsyncAvailable ? false : "requires rsync on a non-Windows host" };
+}
+
+async function tempDir(t: TestContext, prefix: string): Promise<string> {
+    const dir = await createTestTempDirectory(prefix);
+    t.after(() => rm(dir, { force: true, recursive: true }));
+    return dir;
+}
+
+async function realWorkerFixture(t: TestContext, prefix: string, namePrefix: string) {
+    const workspacePath = await tempDir(t, prefix);
+    const homeDirectory = await tempDir(t, `${prefix}-home`);
+    const runtimeDirectory = await tempDir(t, `${prefix}-runtime`);
+    const instanceName = asInstanceName(`${namePrefix}-${process.pid}`);
+    const instance = createTestWorkerInstance({
+        env: {
+            ...process.env,
+            HOME: homeDirectory,
+            USERPROFILE: homeDirectory,
+            XDG_RUNTIME_DIR: runtimeDirectory,
+        },
+        homeDirectory,
+        name: instanceName,
+        workerBinaryPath: workerBinaryPath!,
+    });
+    t.after(async () => {
+        await instance.supervision.lifecycle.stop();
+        await instance.supervision.close();
+    });
+    return { workspacePath, homeDirectory, runtimeDirectory, instanceName, instance };
+}
+
+async function harnessFixture(
+    t: TestContext,
+    prefix: string,
+    name: string,
+    opts: {
+        withTools?: boolean;
+        withIngress?: boolean;
+        transport?: (base: TestWorkerTransport) => TestWorkerTransport;
+    } = {},
+) {
+    const homeDirectory = await tempDir(t, prefix);
+    const harness = createWorkerInstanceHarness();
+    const instanceName = asInstanceName(name);
+    const instance = createTestWorkerInstance({
+        homeDirectory,
+        name: instanceName,
+        transport: opts.transport ? opts.transport(harness.transport) : harness.transport,
+    });
+    const toolRuntime = opts.withTools
+        ? createTestWorkerToolRuntime({ homeDirectory, instanceName, worker: instance })
+        : undefined;
+    const ingress =
+        opts.withIngress && toolRuntime
+            ? createToolCallRuntime({ resolveTarget: () => toolRuntime.execution.target() })
+            : undefined;
+    t.after(async () => {
+        ingress?.close();
+        if (toolRuntime) {
+            await toolRuntime.execution.close();
+            await toolRuntime.audit.close();
+        }
+        await instance.supervision.close();
+    });
+    return { homeDirectory, harness, instanceName, instance, toolRuntime, ingress };
+}
 
 async function readServiceStream(stream: MessageStream): Promise<Buffer> {
     const chunks: Buffer[] = [];
@@ -51,14 +131,6 @@ async function readServiceStream(stream: MessageStream): Promise<Buffer> {
         if (chunk === undefined) return Buffer.concat(chunks);
         chunks.push(Buffer.from(chunk));
     }
-}
-
-function rsyncWorkerTestOptions(): { skip: false | string } {
-    const worker = realWorkerTestOptions(workerBinaryPath);
-    if (worker.skip !== false) return worker;
-    return {
-        skip: rsyncAvailable ? false : "requires rsync on a non-Windows host",
-    };
 }
 
 async function readSocketLine(socket: Socket): Promise<{ line: string; remainder: Buffer }> {
@@ -103,10 +175,7 @@ async function bridgeRsyncRemoteShell(
     let stream: MessageStream | undefined;
     try {
         const handshake = await readSocketLine(socket);
-        const parsed = JSON.parse(handshake.line) as {
-            command?: unknown;
-            host?: unknown;
-        };
+        const parsed = JSON.parse(handshake.line) as { command?: unknown; host?: unknown };
         if (
             parsed.host !== "dummy" ||
             !Array.isArray(parsed.command) ||
@@ -122,20 +191,12 @@ async function bridgeRsyncRemoteShell(
                 "process",
             ),
         );
-        stream = await protocol.open("exec", {
-            executable: executable!,
-            args,
-            cwd,
-        });
-        if (handshake.remainder.byteLength > 0) {
-            await stream.write(handshake.remainder);
-        }
+        stream = await protocol.open("exec", { executable: executable!, args, cwd });
+        if (handshake.remainder.byteLength > 0) await stream.write(handshake.remainder);
         socket.resume();
 
         const upload = (async () => {
-            for await (const chunk of socket) {
-                await stream!.write(Buffer.from(chunk));
-            }
+            for await (const chunk of socket) await stream!.write(Buffer.from(chunk));
             await stream!.finish();
         })();
         const download = (async () => {
@@ -145,18 +206,14 @@ async function bridgeRsyncRemoteShell(
                     socket.end();
                     return;
                 }
-                if (!socket.write(Buffer.from(chunk))) {
-                    await once(socket, "drain");
-                }
+                if (!socket.write(Buffer.from(chunk))) await once(socket, "drain");
             }
         })();
         await Promise.all([upload, download]);
     } catch (error) {
         if (stream !== undefined) {
             await stream
-                .cancel({
-                    message: error instanceof Error ? error.message : String(error),
-                })
+                .cancel({ message: error instanceof Error ? error.message : String(error) })
                 .catch(() => undefined);
         }
         socket.destroy(error instanceof Error ? error : new Error(String(error)));
@@ -170,44 +227,22 @@ test(
     "WorkerInstance completes lifecycle against frozen devshell-worker",
     realWorkerTestOptions(workerBinaryPath),
     async (t) => {
-        const workspacePath = await createTestTempDirectory("instance");
-        const homeDirectory = await createTestTempDirectory("instance-home");
-        const runtimeDirectory = await createTestTempDirectory("instance-runtime");
-        const instanceName = asInstanceName(`task-6-${process.pid}`);
-        const instance = createTestWorkerInstance({
-            env: {
-                ...process.env,
-                HOME: homeDirectory,
-                USERPROFILE: homeDirectory,
-                XDG_RUNTIME_DIR: runtimeDirectory,
-            },
-            homeDirectory,
-            name: instanceName,
-            workerBinaryPath: workerBinaryPath!,
-        });
-
-        t.after(async () => {
-            await instance.supervision.lifecycle.stop();
-            await instance.supervision.close();
-            await rm(workspacePath, { force: true, recursive: true });
-            await rm(homeDirectory, { force: true, recursive: true });
-            await rm(runtimeDirectory, { force: true, recursive: true });
-        });
-
+        const { homeDirectory, instanceName, instance } = await realWorkerFixture(
+            t,
+            "instance",
+            "task-6",
+        );
         const started = await instance.supervision.lifecycle.start();
-
         assert.equal(started.daemonState, "running");
         assert.equal(started.connectionState, "connected");
         assert.equal(started.ready, true);
         assert.equal(instance.supervision.handshake?.instance, instanceName);
         assert.equal(instance.supervision.handshake?.homeDirectory, homeDirectory);
-        const bashRun = (await instance.readWorkerTools()).find((tool) => tool.name === "bash_run");
-        assert.notEqual(bashRun, undefined);
+
+        const tools = await instance.readWorkerTools();
+        const bashRun = tools.find((tool) => tool.name === "bash_run");
         assert.notEqual(bashRun?.inputSchema, undefined);
-        const fileGlob = (await instance.readWorkerTools()).find(
-            (tool) => tool.name === "file_glob",
-        );
-        assert.notEqual(fileGlob, undefined);
+        const fileGlob = tools.find((tool) => tool.name === "file_glob");
         const fileGlobSchema = fileGlob?.inputSchema as {
             anyOf?: unknown;
             oneOf?: unknown;
@@ -225,15 +260,7 @@ test(
         assert.equal(replay.kind, "events");
         assert.deepEqual(
             replay.events.map((event) => event.type),
-            [
-                "instance.statusChanged",
-                "instance.connectionChanged",
-                "worker.transportConnected",
-                "instance.started",
-                "instance.statusChanged",
-                "instance.connectionChanged",
-                "instance.readyChanged",
-            ],
+            START_EVENT_SEQUENCE,
         );
         assert.deepEqual(replay.events[0]?.data, {
             connectionState: "disconnected",
@@ -262,34 +289,14 @@ test(
     "WorkerInstance transfers artifact bytes over Frame services against frozen devshell-worker",
     realWorkerTestOptions(workerBinaryPath),
     async (t) => {
-        const workspacePath = await createTestTempDirectory("artifact-frame");
-        const homeDirectory = await createTestTempDirectory("artifact-frame-home");
-        const runtimeDirectory = await createTestTempDirectory("artifact-frame-runtime");
-        const instanceName = asInstanceName(`artifact-frame-${process.pid}`);
+        const { workspacePath, instance } = await realWorkerFixture(
+            t,
+            "artifact-frame",
+            "artifact-frame",
+        );
         const source = Buffer.alloc(700 * 1024);
-        for (let index = 0; index < source.length; index += 1) {
-            source[index] = index % 251;
-        }
+        for (let index = 0; index < source.length; index += 1) source[index] = index % 251;
         await writeFile(`${workspacePath}/source.bin`, source);
-
-        const instance = createTestWorkerInstance({
-            env: {
-                ...process.env,
-                HOME: homeDirectory,
-                USERPROFILE: homeDirectory,
-                XDG_RUNTIME_DIR: runtimeDirectory,
-            },
-            homeDirectory,
-            name: instanceName,
-            workerBinaryPath: workerBinaryPath!,
-        });
-        t.after(async () => {
-            await instance.supervision.lifecycle.stop();
-            await instance.supervision.close();
-            await rm(workspacePath, { force: true, recursive: true });
-            await rm(homeDirectory, { force: true, recursive: true });
-            await rm(runtimeDirectory, { force: true, recursive: true });
-        });
 
         await instance.supervision.lifecycle.start();
         const opened = await instance.execution.artifact.openArtifactPayload({
@@ -319,8 +326,10 @@ test(
             receiveId: receive.receiveId,
         });
         assert.equal(written.receivedBytes, source.byteLength);
-        const finished = await instance.execution.artifact.finishArtifactReceive(receive.receiveId);
-        assert.equal(finished.bytes, source.byteLength);
+        assert.equal(
+            (await instance.execution.artifact.finishArtifactReceive(receive.receiveId)).bytes,
+            source.byteLength,
+        );
         assert.deepEqual(await readFile(`${workspacePath}/copy.bin`), source);
         await instance.execution.artifact.closeArtifactPayload(opened.payloadId);
     },
@@ -330,10 +339,11 @@ test(
     "WorkerInstance exposes HTTP over tcp and process exec Frame services",
     realWorkerTestOptions(workerBinaryPath),
     async (t) => {
-        const workspacePath = await createTestTempDirectory("service-consumer");
-        const homeDirectory = await createTestTempDirectory("service-consumer-home");
-        const runtimeDirectory = await createTestTempDirectory("service-consumer-runtime");
-        const instanceName = asInstanceName(`service-consumer-${process.pid}`);
+        const { workspacePath, instance } = await realWorkerFixture(
+            t,
+            "service-consumer",
+            "service-consumer",
+        );
         const httpBody = "http-over-devshell";
         const server = createHttpServer((request, response) => {
             assert.equal(request.url, "/probe");
@@ -346,41 +356,17 @@ test(
         });
         server.listen(0, "127.0.0.1");
         await once(server, "listening");
+        t.after(() => server.close());
         const address = server.address();
         assert.ok(address !== null && typeof address !== "string");
 
-        const instance = createTestWorkerInstance({
-            env: {
-                ...process.env,
-                HOME: homeDirectory,
-                USERPROFILE: homeDirectory,
-                XDG_RUNTIME_DIR: runtimeDirectory,
-            },
-            homeDirectory,
-            name: instanceName,
-            workerBinaryPath: workerBinaryPath!,
-        });
-        t.after(async () => {
-            await instance.supervision.lifecycle.stop();
-            await instance.supervision.close();
-            server.close();
-            await rm(workspacePath, { force: true, recursive: true });
-            await rm(homeDirectory, { force: true, recursive: true });
-            await rm(runtimeDirectory, { force: true, recursive: true });
-        });
-
         await instance.supervision.lifecycle.start();
+        const workerHost = `${instance.supervision.snapshot().name}-worker`;
         const network = new Stream(
-            await instance.supervision.endpoint.connect(
-                `${instance.supervision.snapshot().name}-worker`,
-                "network",
-            ),
+            await instance.supervision.endpoint.connect(workerHost, "network"),
         );
         t.after(() => network.close());
-        const tcp = await network.open("tcp", {
-            host: "127.0.0.1",
-            port: address.port,
-        });
+        const tcp = await network.open("tcp", { host: "127.0.0.1", port: address.port });
         await tcp.write(
             Buffer.from("GET /probe HTTP/1.1\r\nHost: devshell\r\nConnection: close\r\n\r\n"),
         );
@@ -394,10 +380,7 @@ test(
             let connecting = false;
             let stage: "greeting" | "request" | "tunnel" = "greeting";
             let upstream: Socket | undefined;
-
-            const fail = (message: string) => {
-                client.destroy(new Error(message));
-            };
+            const fail = (message: string) => client.destroy(new Error(message));
             const flush = () => {
                 if (stage === "tunnel") {
                     if (buffered.byteLength > 0) {
@@ -411,8 +394,10 @@ test(
                     if (buffered.byteLength < 2) return;
                     const methodCount = buffered[1]!;
                     if (buffered.byteLength < 2 + methodCount) return;
-                    const methods = buffered.subarray(2, 2 + methodCount);
-                    if (buffered[0] !== 0x05 || !methods.includes(0x00)) {
+                    if (
+                        buffered[0] !== 0x05 ||
+                        !buffered.subarray(2, 2 + methodCount).includes(0x00)
+                    ) {
                         fail("unsupported SOCKS5 greeting");
                         return;
                     }
@@ -448,7 +433,6 @@ test(
                 remote.on("end", () => client.end());
                 remote.on("error", (error) => client.destroy(error));
             };
-
             client.on("data", (chunk) => {
                 if (stage === "tunnel") {
                     upstream!.write(chunk);
@@ -467,10 +451,7 @@ test(
         assert.ok(socksAddress !== null && typeof socksAddress !== "string");
 
         const socksNetwork = new Stream(
-            await instance.supervision.endpoint.connect(
-                `${instance.supervision.snapshot().name}-worker`,
-                "network",
-            ),
+            await instance.supervision.endpoint.connect(workerHost, "network"),
         );
         t.after(() => socksNetwork.close());
         const socks = await socksNetwork.open("tcp", {
@@ -504,27 +485,20 @@ test(
                 address.port & 0xff,
             ]),
         );
-        const socksReply = await readSocksBytes(10);
-        assert.deepEqual(socksReply.subarray(0, 4), Buffer.from([5, 0, 0, 1]));
+        assert.deepEqual((await readSocksBytes(10)).subarray(0, 4), Buffer.from([5, 0, 0, 1]));
         await socks.write(
             Buffer.from("GET /probe HTTP/1.1\r\nHost: devshell\r\nConnection: close\r\n\r\n"),
         );
         await socks.finish();
-        const proxiedChunks = [socksBuffered];
-        while (true) {
-            const chunk = await socks.read();
-            if (chunk === undefined) break;
-            proxiedChunks.push(Buffer.from(chunk));
-        }
-        const proxiedResponse = Buffer.concat(proxiedChunks).toString("utf8");
+        const proxiedResponse = Buffer.concat([
+            socksBuffered,
+            await readServiceStream(socks),
+        ]).toString("utf8");
         assert.match(proxiedResponse, /^HTTP\/1\.1 200 OK\r\n/u);
         assert.match(proxiedResponse, /\r\n\r\nhttp-over-devshell$/u);
 
         const processProtocol = new Stream(
-            await instance.supervision.endpoint.connect(
-                `${instance.supervision.snapshot().name}-worker`,
-                "process",
-            ),
+            await instance.supervision.endpoint.connect(workerHost, "process"),
         );
         t.after(() => processProtocol.close());
         const processStream = await processProtocol.open("exec", {
@@ -548,18 +522,18 @@ test(
     "WorkerInstance carries a real rsync session over process exec Frame service",
     rsyncWorkerTestOptions(),
     async (t) => {
-        const workspacePath = await createTestTempDirectory("rsync-worker");
-        const sourcePath = await createTestTempDirectory("rsync-source");
-        const homeDirectory = await createTestTempDirectory("rsync-worker-home");
-        const runtimeDirectory = await createTestTempDirectory("rsync-worker-runtime");
+        const { workspacePath, instance } = await realWorkerFixture(
+            t,
+            "rsync-worker",
+            "rsync-worker",
+        );
+        const sourcePath = await tempDir(t, "rsync-source");
         const targetPath = join(workspacePath, "target");
         const nestedSource = join(sourcePath, "nested");
         await mkdir(targetPath, { recursive: true });
         await mkdir(nestedSource, { recursive: true });
         const payload = Buffer.alloc(700 * 1024);
-        for (let index = 0; index < payload.length; index += 1) {
-            payload[index] = index % 251;
-        }
+        for (let index = 0; index < payload.length; index += 1) payload[index] = index % 251;
         await writeFile(join(sourcePath, "payload.bin"), payload);
         await writeFile(join(nestedSource, "note.txt"), "rsync-over-devshell\n");
 
@@ -570,39 +544,19 @@ test(
 import { createConnection } from "node:net";
 const [host, ...command] = process.argv.slice(2);
 const port = Number(process.env.DEVSHELL_RSYNC_BRIDGE_PORT);
-if (!Number.isInteger(port) || port <= 0) {
-    throw new Error("DEVSHELL_RSYNC_BRIDGE_PORT is invalid");
-}
+if (!Number.isInteger(port) || port <= 0) throw new Error("DEVSHELL_RSYNC_BRIDGE_PORT is invalid");
 const socket = createConnection({ allowHalfOpen: true, host: "127.0.0.1", port });
 socket.once("connect", () => {
     socket.write(JSON.stringify({ host, command }) + "\\n");
     process.stdin.pipe(socket);
     socket.pipe(process.stdout, { end: false });
 });
-socket.on("end", () => {
-    process.stdin.unpipe(socket);
-    process.stdin.pause();
-    socket.end();
-});
-socket.on("error", (error) => {
-    console.error(error.message);
-    process.exitCode = 1;
-});
+socket.on("end", () => { process.stdin.unpipe(socket); process.stdin.pause(); socket.end(); });
+socket.on("error", (error) => { console.error(error.message); process.exitCode = 1; });
 `,
             { mode: 0o700 },
         );
 
-        const instance = createTestWorkerInstance({
-            env: {
-                ...process.env,
-                HOME: homeDirectory,
-                USERPROFILE: homeDirectory,
-                XDG_RUNTIME_DIR: runtimeDirectory,
-            },
-            homeDirectory,
-            name: asInstanceName(`rsync-worker-${process.pid}`),
-            workerBinaryPath: workerBinaryPath!,
-        });
         const bridgeServer = createNetServer({ allowHalfOpen: true });
         const bridgeCompleted = new Promise<void>((resolve, reject) => {
             bridgeServer.once("connection", (socket) => {
@@ -613,18 +567,9 @@ socket.on("error", (error) => {
         });
         bridgeServer.listen(0, "127.0.0.1");
         await once(bridgeServer, "listening");
+        t.after(() => bridgeServer.close());
         const bridgeAddress = bridgeServer.address();
         assert.ok(bridgeAddress !== null && typeof bridgeAddress !== "string");
-
-        t.after(async () => {
-            bridgeServer.close();
-            await instance.supervision.lifecycle.stop();
-            await instance.supervision.close();
-            await rm(sourcePath, { force: true, recursive: true });
-            await rm(workspacePath, { force: true, recursive: true });
-            await rm(homeDirectory, { force: true, recursive: true });
-            await rm(runtimeDirectory, { force: true, recursive: true });
-        });
 
         await instance.supervision.lifecycle.start();
         await Promise.all([
@@ -632,16 +577,12 @@ socket.on("error", (error) => {
                 "rsync",
                 ["-a", "-e", remoteShellPath, `${sourcePath}/`, `dummy:${targetPath}/`],
                 {
-                    env: {
-                        ...process.env,
-                        DEVSHELL_RSYNC_BRIDGE_PORT: String(bridgeAddress.port),
-                    },
+                    env: { ...process.env, DEVSHELL_RSYNC_BRIDGE_PORT: String(bridgeAddress.port) },
                     timeout: 30_000,
                 },
             ),
             bridgeCompleted,
         ]);
-
         assert.deepEqual(await readFile(join(targetPath, "payload.bin")), payload);
         assert.equal(
             await readFile(join(targetPath, "nested", "note.txt"), "utf8"),
@@ -650,9 +591,7 @@ socket.on("error", (error) => {
     },
 );
 
-test("WorkerInstance serializes start and stop lifecycle operations", async () => {
-    const homeDirectory = await createTestTempDirectory("instance-serialized");
-    const harness = createWorkerInstanceHarness();
+test("WorkerInstance serializes start and stop lifecycle operations", async (t) => {
     const commands: string[] = [];
     let startCompleted = false;
     let stopOverlappedStart = false;
@@ -660,743 +599,518 @@ test("WorkerInstance serializes start and stop lifecycle operations", async () =
     const startGate = new Promise<void>((resolve) => {
         releaseStart = resolve;
     });
-    const transport: TestWorkerTransport = {
-        ...harness.transport,
-        async runWorkerCommand(command, options) {
-            commands.push(command);
-            if (command === "stop" && !startCompleted) {
-                stopOverlappedStart = true;
-            }
-            if (command === "start") {
-                await startGate;
-                startCompleted = true;
-            }
-            return await harness.transport.runWorkerCommand(command, options);
-        },
-    };
-    const instance = createTestWorkerInstance({
-        homeDirectory,
-        name: asInstanceName("serialized-lifecycle"),
-        transport,
+    t.after(() => releaseStart());
+    const { instance } = await harnessFixture(t, "instance-serialized", "serialized-lifecycle", {
+        transport: (base) => ({
+            ...base,
+            async runWorkerCommand(command, options) {
+                commands.push(command);
+                if (command === "stop" && !startCompleted) stopOverlappedStart = true;
+                if (command === "start") {
+                    await startGate;
+                    startCompleted = true;
+                }
+                return await base.runWorkerCommand(command, options);
+            },
+        }),
     });
-
-    try {
-        const starting = instance.supervision.lifecycle.start();
-        await waitFor(() => commands.includes("start"));
-        const stopping = instance.supervision.lifecycle.stop();
-        await new Promise<void>((resolve) => setImmediate(resolve));
-
-        releaseStart();
-        await starting;
-        await stopping;
-        assert.deepEqual(commands, ["start", "stop"]);
-        assert.equal(stopOverlappedStart, false);
-    } finally {
-        releaseStart();
-        await instance.supervision.close();
-        await rm(homeDirectory, { force: true, recursive: true });
-    }
+    const starting = instance.supervision.lifecycle.start();
+    await waitFor(() => commands.includes("start"));
+    const stopping = instance.supervision.lifecycle.stop();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    releaseStart();
+    await starting;
+    await stopping;
+    assert.deepEqual(commands, ["start", "stop"]);
+    assert.equal(stopOverlappedStart, false);
 });
 
-test("control-owned tool operations are audited while the worker is stopped", async () => {
-    const homeDirectory = await createTestTempDirectory("control-audit");
-    const harness = createWorkerInstanceHarness();
-    const instance = createTestWorkerInstance({
-        homeDirectory,
-        name: asInstanceName("control-audit"),
-        transport: harness.transport,
-    });
-    const toolRuntime = createTestWorkerToolRuntime({
-        homeDirectory,
-        instanceName: asInstanceName("control-audit"),
-        worker: instance,
-    });
-    const ingress = createToolCallRuntime({
-        resolveTarget: () => toolRuntime.execution.target(),
-    });
-    ingress.hooks.registerExecute("todo_read", async () => ({ revision: 7 }));
-    ingress.hooks.registerExecute("instance_status", async () => {
-        const error = new Error("missing instance");
-        Object.assign(error, {
+test("control-owned tool operations are audited while the worker is stopped", async (t) => {
+    const { instance, toolRuntime, ingress } = await harnessFixture(
+        t,
+        "control-audit",
+        "control-audit",
+        {
+            withTools: true,
+            withIngress: true,
+        },
+    );
+    ingress!.hooks.registerExecute("todo_read", async () => ({ revision: 7 }));
+    ingress!.hooks.registerExecute("instance_status", async () => {
+        throw Object.assign(new Error("missing instance"), {
             code: controlErrorCodes.instanceNotFound,
             retryable: false,
         });
-        throw error;
     });
-    ingress.hooks.registerExecute("artifact_transfer", async () => {
-        const error = new Error("client cancelled");
-        Object.assign(error, {
+    ingress!.hooks.registerExecute("artifact_transfer", async () => {
+        throw Object.assign(new Error("client cancelled"), {
             code: runtimeErrorCodes.toolCallCancelled,
             retryable: true,
         });
-        throw error;
     });
 
-    try {
-        const context = {
-            ctxId: "ctx-control-audit",
-            requestId: "request-control-audit",
-            source: "mcp",
-        } as const;
-        const completed = await ingress.api.call(
+    const ctx = {
+        ctxId: "ctx-control-audit",
+        requestId: "request-control-audit",
+        source: "mcp",
+    } as const;
+    assert.deepEqual(
+        await ingress!.api.call(asInstanceName("control-audit"), "todo_read", {}, ctx),
+        {
+            revision: 7,
+        },
+    );
+    await assert.rejects(
+        ingress!.api.call(
             asInstanceName("control-audit"),
-            "todo_read",
-            {},
-            context,
-        );
-        assert.deepEqual(completed, { revision: 7 });
+            "instance_status",
+            { instance: "missing" },
+            ctx,
+        ),
+        { code: controlErrorCodes.instanceNotFound },
+    );
+    await assert.rejects(
+        ingress!.api.call(
+            asInstanceName("control-audit"),
+            "artifact_transfer",
+            { operation: "status", transferId: "transfer-1" },
+            ctx,
+        ),
+        { code: runtimeErrorCodes.toolCallCancelled },
+    );
 
-        await assert.rejects(
-            ingress.api.call(
-                asInstanceName("control-audit"),
-                "instance_status",
-                { instance: "missing" },
-                context,
-            ),
-            (error: unknown) => {
-                assert.equal((error as { code?: string }).code, controlErrorCodes.instanceNotFound);
-                return true;
-            },
-        );
-
-        await assert.rejects(
-            ingress.api.call(
-                asInstanceName("control-audit"),
-                "artifact_transfer",
-                { operation: "status", transferId: "transfer-1" },
-                context,
-            ),
-            (error: unknown) => {
-                assert.equal(
-                    (error as { code?: string }).code,
-                    runtimeErrorCodes.toolCallCancelled,
-                );
-                return true;
-            },
-        );
-
-        const records = await toolRuntime.execution.readToolCalls();
-        assert.deepEqual(
-            records.map((record) => ({
-                ctxId: record.ctxId,
-                error: record.error,
-                input: record.input,
-                output: record.output,
-                requestId: record.requestId,
-                source: record.source,
-                status: record.status,
-                toolName: record.toolName,
-            })),
-            [
-                {
-                    ctxId: "ctx-control-audit",
-                    error: undefined,
-                    input: {},
-                    output: { revision: 7 },
-                    requestId: "request-control-audit",
-                    source: "mcp",
-                    status: "completed",
-                    toolName: "todo_read",
-                },
-                {
-                    ctxId: "ctx-control-audit",
-                    error: controlErrorCodes.instanceNotFound,
-                    input: { instance: "missing" },
-                    output: undefined,
-                    requestId: "request-control-audit",
-                    source: "mcp",
-                    status: "failed",
-                    toolName: "instance_status",
-                },
-                {
-                    ctxId: "ctx-control-audit",
-                    error: runtimeErrorCodes.toolCallCancelled,
-                    input: { operation: "status", transferId: "transfer-1" },
-                    output: undefined,
-                    requestId: "request-control-audit",
-                    source: "mcp",
-                    status: "cancelled",
-                    toolName: "artifact_transfer",
-                },
-            ],
-        );
-
-        const replay = instance.supervision.state.subscribe(1);
-        assert.equal(replay.kind, "events");
-        const eventTypesForCall = (callId: string | undefined) =>
-            replay.events
-                .filter((event) => jsonRecord(event.data)?.callId === callId)
-                .map((event) => event.type);
-        assert.deepEqual(eventTypesForCall(records[0]?.callId), [
-            "toolCall.queued",
-            "toolCall.running",
-            "toolCall.completed",
-        ]);
-        assert.deepEqual(eventTypesForCall(records[1]?.callId), [
-            "toolCall.queued",
-            "toolCall.running",
-            "toolCall.failed",
-        ]);
-        assert.deepEqual(eventTypesForCall(records[2]?.callId), [
-            "toolCall.queued",
-            "toolCall.running",
-            "toolCall.cancelled",
-        ]);
-        const completedEvent = replay.events.find(
-            (event) =>
-                event.type === "toolCall.completed" &&
-                jsonRecord(event.data)?.callId === records[0]?.callId,
-        );
-        assert.equal(jsonRecord(completedEvent?.data)?.output, undefined);
-        assert.deepEqual(records[0]?.output, { revision: 7 });
-    } finally {
-        ingress.close();
-        await toolRuntime.execution.close();
-        await toolRuntime.audit.close();
-        await instance.supervision.close();
-        await rm(homeDirectory, { force: true, recursive: true });
-    }
-});
-
-test("WorkerInstance trusted internal tool invocation does not record ingress audit", async () => {
-    const homeDirectory = await createTestTempDirectory("internal-boundary");
-    const harness = createWorkerInstanceHarness();
-    const instance = createTestWorkerInstance({
-        homeDirectory,
-        name: asInstanceName("internal-boundary"),
-        transport: harness.transport,
-    });
-    const toolRuntime = createTestWorkerToolRuntime({
-        homeDirectory,
-        instanceName: asInstanceName("internal-boundary"),
-        worker: instance,
-    });
-    try {
-        await instance.supervision.lifecycle.start();
-        await toolRuntime.execution.refreshTools();
-        const internal = toolRuntime.execution.invokeInternal(
-            "bash_run",
-            { command: "pwd" },
-            cliToolCallContext,
-        );
-        await harness.waitForMethod("bash_run");
-        harness.respond("bash_run", {
-            exitCode: 0,
-            stderr: "",
-            stdout: "/tmp/workspace\n",
-        });
-
-        assert.equal(jsonRecord(await internal)?.stdout, "/tmp/workspace\n");
-        assert.deepEqual(await toolRuntime.execution.readToolCalls(), []);
-    } finally {
-        await toolRuntime.execution.close();
-        await toolRuntime.audit.close();
-        await instance.supervision.lifecycle.stop();
-        await instance.supervision.close();
-        await rm(homeDirectory, { force: true, recursive: true });
-    }
-});
-
-test("WorkerInstance rejects not-ready and records concurrent tool-call history", async () => {
-    const homeDirectory = await createTestTempDirectory("instance-harness");
-    const harness = createWorkerInstanceHarness();
-    const instanceName = asInstanceName("task-6-harness");
-    const instance = createTestWorkerInstance({
-        homeDirectory,
-        name: instanceName,
-        transport: harness.transport,
-    });
-    const toolRuntime = createTestWorkerToolRuntime({
-        homeDirectory,
-        instanceName,
-        worker: instance,
-    });
-    const ingress = createToolCallRuntime({
-        resolveTarget: () => toolRuntime.execution.target(),
-    });
-
-    try {
-        const stdout = "x".repeat(240);
-
-        await assert.rejects(
-            ingress.api.call(
-                asInstanceName("task-6-harness"),
-                "bash_run",
-                { command: "pwd" },
-                cliToolCallContext,
-            ),
-            (error: unknown) => {
-                assert.equal((error as { code?: string }).code, runtimeErrorCodes.instanceNotReady);
-                return true;
-            },
-        );
-
-        const started = await instance.supervision.lifecycle.start();
-        assert.equal(started.ready, true);
-        await toolRuntime.execution.refreshTools();
-
-        const firstCall = ingress.api.call(
-            asInstanceName("task-6-harness"),
-            "bash_run",
-            { command: "pwd" },
-            cliToolCallContext,
-        );
-        const secondCall = ingress.api.call(
-            asInstanceName("task-6-harness"),
-            "bash_run",
-            { command: "ls" },
-            cliToolCallContext,
-        );
-        await harness.waitForMethodCount("bash_run", 2);
-        const runningRecords = await toolRuntime.execution.readToolCalls({
-            status: "running",
-        });
-        assert.deepEqual(
-            runningRecords.map((record) => ({
-                status: record.status,
-                toolName: record.toolName,
-            })),
-            [
-                { status: "running", toolName: "bash_run" },
-                { status: "running", toolName: "bash_run" },
-            ],
-        );
-
-        harness.respond("bash_run", {
-            exitCode: 0,
-            stderr: "",
-            stdout,
-        });
-
-        const result = await firstCall;
-        assert.equal(jsonRecord(result)?.stdout, stdout);
-
-        harness.respond("bash_run", {
-            exitCode: 0,
-            stderr: "",
-            stdout: "ls output\n",
-        });
-
-        const secondResult = await secondCall;
-        assert.equal(jsonRecord(secondResult)?.stdout, "ls output\n");
-
-        const invalidCall = ingress.api.call(
-            asInstanceName("task-6-harness"),
-            "bash_run",
-            { bad: true } as JsonValue,
-            cliToolCallContext,
-        );
-        await harness.waitForMethodCount("bash_run", 3);
-        harness.fail("bash_run", "tool.invalidArguments");
-        await assert.rejects(invalidCall, (error: unknown) => {
-            assert.equal((error as { code?: string }).code, "tool.invalidArguments");
-            return true;
-        });
-
-        const records = await toolRuntime.execution.readToolCalls();
-        assert.deepEqual(
-            records.map((record) => record.status),
-            ["failed", "completed", "completed", "failed"],
-        );
-        assert.equal(records[0]?.error, runtimeErrorCodes.instanceNotReady);
-        assert.equal(records[1]?.source, "cli");
-        assert.equal(records[1]?.inputSummary, '{"command":"pwd"}');
-        assert.deepEqual(records[1]?.output, { exitCode: 0 });
-        assert.equal(records[1]?.stdoutBytes, 240);
-        assert.equal(records[1]?.stderrBytes, 0);
-        assert.equal(records[1]?.termination, undefined);
-        assert.equal(records[3]?.error, "tool.invalidArguments");
-        assert.deepEqual(
-            (
-                await toolRuntime.execution.readToolCalls({
-                    after: records[2]?.callId,
-                    limit: 1,
-                    status: "failed",
-                    toolName: "bash_run",
-                })
-            ).map((record) => record.callId),
-            [records[3]?.callId],
-        );
-
-        const logs = await toolRuntime.execution.readLogs();
-        assert.equal(logs.length, 2);
-        assert.equal(logs[0]?.stream, "stdout");
-        assert.equal(logs[0]?.message, stdout);
-        assert.equal(logs[1]?.stream, "stdout");
-        assert.equal(logs[1]?.message, "ls output\n");
-        assert.deepEqual(toolCallOutput(records[1]!, logs), {
-            exitCode: 0,
-            stdout,
-        });
-
-        const replay = instance.supervision.state.subscribe(1);
-        assert.equal(replay.kind, "events");
-        assert.deepEqual(
-            replay.events.slice(0, 7).map((event) => event.type),
-            [
-                "instance.statusChanged",
-                "instance.connectionChanged",
-                "worker.transportConnected",
-                "instance.started",
-                "instance.statusChanged",
-                "instance.connectionChanged",
-                "instance.readyChanged",
-            ],
-        );
-
-        const eventTypesForCall = (callId: string | undefined) =>
-            replay.events
-                .filter((event) => jsonRecord(event.data)?.callId === callId)
-                .map((event) => event.type);
-
-        assert.deepEqual(eventTypesForCall(records[0]?.callId), []);
-        assert.deepEqual(eventTypesForCall(records[1]?.callId), [
-            "toolCall.queued",
-            "toolCall.running",
-            "log.appended",
-            "toolCall.completed",
-        ]);
-        assert.deepEqual(eventTypesForCall(records[2]?.callId), [
-            "toolCall.queued",
-            "toolCall.running",
-            "log.appended",
-            "toolCall.completed",
-        ]);
-        assert.deepEqual(eventTypesForCall(records[3]?.callId), [
-            "toolCall.queued",
-            "toolCall.running",
-            "toolCall.failed",
-        ]);
-
-        const firstQueued = replay.events.find(
-            (event) =>
-                event.type === "toolCall.queued" &&
-                jsonRecord(event.data)?.callId === records[1]?.callId,
-        );
-        const firstRunning = replay.events.find(
-            (event) =>
-                event.type === "toolCall.running" &&
-                jsonRecord(event.data)?.callId === records[1]?.callId,
-        );
-        const failedEvent = replay.events.find(
-            (event) =>
-                event.type === "toolCall.failed" &&
-                jsonRecord(event.data)?.callId === records[3]?.callId,
-        );
-        const completedEvent = replay.events.find(
-            (event) =>
-                event.type === "toolCall.completed" &&
-                jsonRecord(event.data)?.callId === records[1]?.callId,
-        );
-
-        assert.deepEqual(firstQueued?.data, {
-            callId: records[1]?.callId,
-            inputSummary: '{"command":"pwd"}',
-            queuedAt: jsonRecord(firstQueued?.data)?.queuedAt,
-            source: "cli",
-            startedAt: jsonRecord(firstQueued?.data)?.startedAt,
-            status: "queued",
-            toolName: "bash_run",
-        });
-        assert.deepEqual(firstRunning?.data, {
-            callId: records[1]?.callId,
-            inputSummary: '{"command":"pwd"}',
-            source: "cli",
-            startedAt: jsonRecord(firstQueued?.data)?.startedAt,
-            status: "running",
-            toolName: "bash_run",
-        });
-        assert.equal(jsonRecord(completedEvent?.data)?.output, undefined);
-        assert.deepEqual(records[1]?.output, { exitCode: 0 });
-        assert.deepEqual(failedEvent?.data, {
-            callId: records[3]?.callId,
-            completedAt: jsonRecord(failedEvent?.data)?.completedAt,
-            errorCode: "tool.invalidArguments",
-            inputSummary: '{"bad":true}',
-            source: "cli",
-            startedAt: jsonRecord(failedEvent?.data)?.startedAt,
-            status: "failed",
-            toolName: "bash_run",
-        });
-
-        await instance.supervision.lifecycle.stop();
-    } finally {
-        ingress.close();
-        await toolRuntime.execution.close();
-        await toolRuntime.audit.close();
-        await instance.supervision.close();
-        await rm(homeDirectory, { force: true, recursive: true });
-    }
-});
-
-test("WorkerInstance restores a stopped disconnected snapshot when start fails", async () => {
-    const homeDirectory = await createTestTempDirectory("instance-start-failure");
-    const transport: TestWorkerTransport = {
-        async connectWorkerChannel() {
-            throw new Error("channel must not be connected after a failed start");
-        },
-        async runWorkerCommand(command): Promise<WorkerCommandResult> {
-            assert.equal(command, "start");
-            return {
-                exitCode: 1,
-                stderr: "start failed",
-                stdout: "",
-            };
-        },
-        async installWorker(): Promise<void> {},
-    };
-    const instance = createTestWorkerInstance({
-        homeDirectory,
-        name: asInstanceName("task-6-start-failure"),
-        transport,
-    });
-
-    try {
-        await assert.rejects(instance.supervision.lifecycle.start(), (error: unknown) => {
-            assert.equal((error as { code?: string }).code, runtimeErrorCodes.workerStartFailed);
-            return true;
-        });
-
-        const snapshot = instance.supervision.snapshot();
-        assert.equal(snapshot.daemonState, "stopped");
-        assert.equal(snapshot.connectionState, "disconnected");
-        assert.equal(snapshot.ready, false);
-        assert.equal(snapshot.lastErrorCode, runtimeErrorCodes.workerStartFailed);
-        assert.equal(
-            snapshot.lastErrorMessage,
-            "Worker start failed for instance task-6-start-failure.",
-        );
-
-        const replay = instance.supervision.state.subscribe(1);
-        assert.equal(replay.kind, "events");
-        assert.deepEqual(
-            replay.events.map((event) => event.type),
-            ["instance.statusChanged", "instance.statusChanged"],
-        );
-    } finally {
-        await instance.supervision.close();
-        await rm(homeDirectory, { force: true, recursive: true });
-    }
-});
-
-test("WorkerInstance refreshes actual daemon state when stop fails", async () => {
-    const homeDirectory = await createTestTempDirectory("instance-stop-failure");
-    const harness = createWorkerInstanceHarness();
-    const transport: TestWorkerTransport = {
-        ...harness.transport,
-        async runWorkerCommand(command, options) {
-            if (command === "stop") {
-                return {
-                    exitCode: 1,
-                    stderr: "stop failed",
-                    stdout: "",
-                };
-            }
-            return await harness.transport.runWorkerCommand(command, options);
-        },
-    };
-    const instance = createTestWorkerInstance({
-        homeDirectory,
-        name: asInstanceName("task-6-stop-failure"),
-        transport,
-    });
-
-    try {
-        await instance.supervision.lifecycle.start();
-        harness.setStatus("running");
-
-        await assert.rejects(instance.supervision.lifecycle.stop(), (error: unknown) => {
-            assert.equal((error as { code?: string }).code, runtimeErrorCodes.workerStopFailed);
-            return true;
-        });
-
-        const snapshot = instance.supervision.snapshot();
-        assert.equal(snapshot.daemonState, "running");
-        assert.equal(snapshot.connectionState, "connected");
-        assert.equal(snapshot.ready, true);
-        assert.equal(snapshot.lastErrorCode, runtimeErrorCodes.workerStopFailed);
-        assert.equal(
-            snapshot.lastErrorMessage,
-            "Worker stop failed for instance task-6-stop-failure.",
-        );
-    } finally {
-        await instance.supervision.close();
-        await rm(homeDirectory, { force: true, recursive: true });
-    }
-});
-
-test("WorkerInstance refreshStatus updates snapshot from worker status without auto start", async () => {
-    const homeDirectory = await createTestTempDirectory("instance-refresh");
-    const harness = createWorkerInstanceHarness();
-    const instance = createTestWorkerInstance({
-        homeDirectory,
-        name: asInstanceName("task-6-refresh"),
-        transport: harness.transport,
-    });
-
-    try {
-        const stopped = await instance.supervision.recovery.refreshStatus();
-        assert.equal(stopped.daemonState, "stopped");
-        assert.equal(stopped.connectionState, "disconnected");
-        assert.equal(harness.requestedMethods(), 0);
-
-        harness.setStatus("running");
-        const running = await instance.supervision.recovery.refreshStatus();
-        assert.equal(running.daemonState, "running");
-        assert.equal(running.connectionState, "connected");
-        assert.equal(running.ready, true);
-        assert.equal((await instance.readWorkerTools())[0]?.name, "bash_run");
-
-        harness.setStatus("stale");
-        const stale = await instance.supervision.recovery.refreshStatus();
-        assert.equal(stale.daemonState, "stale");
-        assert.equal(stale.connectionState, "disconnected");
-        assert.equal(stale.ready, false);
-
-        const replay = instance.supervision.state.subscribe(1);
-        assert.equal(replay.kind, "events");
-        assert.deepEqual(
-            replay.events.map((event) => event.type),
-            [
-                "instance.statusChanged",
-                "instance.connectionChanged",
-                "worker.transportConnected",
-                "instance.connectionChanged",
-                "instance.readyChanged",
-                "instance.statusChanged",
-                "instance.connectionChanged",
-                "instance.readyChanged",
-            ],
-        );
-    } finally {
-        await instance.supervision.close();
-        await rm(homeDirectory, { force: true, recursive: true });
-    }
-});
-
-test("WorkerInstance refreshStatus on a connected instance keeps ready without a transient not-ready", async () => {
-    const homeDirectory = await createTestTempDirectory("instance-refresh-connected");
-    const harness = createWorkerInstanceHarness();
-    const instance = createTestWorkerInstance({
-        homeDirectory,
-        name: asInstanceName("task-6-refresh-connected"),
-        transport: harness.transport,
-    });
-
-    try {
-        harness.setStatus("running");
-        const connected = await instance.supervision.recovery.refreshStatus();
-        assert.equal(connected.ready, true);
-        assert.equal(connected.connectionState, "connected");
-
-        const before = instance.supervision.state.subscribe(1);
-        assert.equal(before.kind, "events");
-        const beforeSeq = before.lastSeq;
-
-        const refreshed = await instance.supervision.recovery.refreshStatus();
-        assert.equal(refreshed.ready, true);
-        assert.equal(refreshed.connectionState, "connected");
-
-        const after = instance.supervision.state.subscribe(beforeSeq + 1);
-        assert.equal(after.kind, "events");
-        const transientReadyChanged = after.events.find(
-            (event) =>
-                event.type === "instance.readyChanged" &&
-                (event.data as { ready?: boolean } | undefined)?.ready === false,
-        );
-        assert.equal(
-            transientReadyChanged,
-            undefined,
-            "refreshStatus must not transiently flip ready to false",
-        );
-    } finally {
-        await instance.supervision.close();
-        await rm(homeDirectory, { force: true, recursive: true });
-    }
-});
-
-test("WorkerInstance reconnectRpc refreshes schema after an rpc disconnect", async () => {
-    const homeDirectory = await createTestTempDirectory("instance-reconnect");
-    const harness = createWorkerInstanceHarness();
-    const instance = createTestWorkerInstance({
-        homeDirectory,
-        name: asInstanceName("task-6-reconnect"),
-        transport: harness.transport,
-    });
-
-    try {
-        await instance.supervision.lifecycle.start();
-        assert.deepEqual(
-            (await instance.readWorkerTools())[0]?.inputSchema,
-            toolSchemaFor("command"),
-        );
-
-        harness.setTools([
+    const records = await toolRuntime!.execution.readToolCalls();
+    assert.deepEqual(
+        records.map(({ ctxId, error, input, output, requestId, source, status, toolName }) => ({
+            ctxId,
+            error,
+            input,
+            output,
+            requestId,
+            source,
+            status,
+            toolName,
+        })),
+        [
             {
-                requiredCapabilities: ["execute"],
-                description: "Run a shell command.",
-                group: "bash",
-                inputSchema: toolSchemaFor("cwd"),
-                name: "bash_run",
-                outputSchema: { type: "object" },
+                ctxId: "ctx-control-audit",
+                error: undefined,
+                input: {},
+                output: { revision: 7 },
+                requestId: "request-control-audit",
+                source: "mcp",
+                status: "completed",
+                toolName: "todo_read",
             },
-        ]);
-        harness.disconnect();
-        await harness.waitForMethodCount("worker.handshake", 2);
-        await waitFor(() => instance.supervision.snapshot().connectionState === "connected");
-        assert.equal(instance.supervision.snapshot().connectionState, "connected");
-        const refreshedTools = await instance.readWorkerTools();
-        await harness.waitForMethodCount("tools.list", 2);
-        assert.deepEqual(refreshedTools[0]?.inputSchema, toolSchemaFor("cwd"));
+            {
+                ctxId: "ctx-control-audit",
+                error: controlErrorCodes.instanceNotFound,
+                input: { instance: "missing" },
+                output: undefined,
+                requestId: "request-control-audit",
+                source: "mcp",
+                status: "failed",
+                toolName: "instance_status",
+            },
+            {
+                ctxId: "ctx-control-audit",
+                error: runtimeErrorCodes.toolCallCancelled,
+                input: { operation: "status", transferId: "transfer-1" },
+                output: undefined,
+                requestId: "request-control-audit",
+                source: "mcp",
+                status: "cancelled",
+                toolName: "artifact_transfer",
+            },
+        ],
+    );
 
-        const replay = instance.supervision.state.subscribe(1);
-        assert.equal(replay.kind, "events");
-        assert.deepEqual(
-            replay.events.map((event) => event.type),
-            [
-                "instance.statusChanged",
-                "instance.connectionChanged",
-                "worker.transportConnected",
-                "instance.started",
-                "instance.statusChanged",
-                "instance.connectionChanged",
-                "instance.readyChanged",
-                "worker.transportDisconnected",
-                "instance.connectionChanged",
-                "instance.readyChanged",
-                "worker.transportConnected",
-                "instance.connectionChanged",
-                "instance.readyChanged",
-            ],
-        );
-    } finally {
-        await instance.supervision.close();
-        await rm(homeDirectory, { force: true, recursive: true });
-    }
+    const replay = instance.supervision.state.subscribe(1);
+    assert.equal(replay.kind, "events");
+    const eventTypesForCall = (callId: string | undefined) =>
+        replay.events.filter((e) => jsonRecord(e.data)?.callId === callId).map((e) => e.type);
+    assert.deepEqual(eventTypesForCall(records[0]?.callId), [
+        "toolCall.queued",
+        "toolCall.running",
+        "toolCall.completed",
+    ]);
+    assert.deepEqual(eventTypesForCall(records[1]?.callId), [
+        "toolCall.queued",
+        "toolCall.running",
+        "toolCall.failed",
+    ]);
+    assert.deepEqual(eventTypesForCall(records[2]?.callId), [
+        "toolCall.queued",
+        "toolCall.running",
+        "toolCall.cancelled",
+    ]);
+    const completedEvent = replay.events.find(
+        (e) => e.type === "toolCall.completed" && jsonRecord(e.data)?.callId === records[0]?.callId,
+    );
+    assert.equal(jsonRecord(completedEvent?.data)?.output, undefined);
+    assert.deepEqual(records[0]?.output, { revision: 7 });
 });
 
-test("WorkerInstance keeps retrying automatic rpc reconnect after a transient failure", async () => {
-    const homeDirectory = await createTestTempDirectory("instance-reconnect-retry");
-    const harness = createWorkerInstanceHarness();
-    const instance = createTestWorkerInstance({
-        homeDirectory,
-        name: asInstanceName("task-6-reconnect-retry"),
-        transport: harness.transport,
+test("WorkerInstance trusted internal tool invocation does not record ingress audit", async (t) => {
+    const { harness, instance, toolRuntime } = await harnessFixture(
+        t,
+        "internal-boundary",
+        "internal-boundary",
+        {
+            withTools: true,
+        },
+    );
+    t.after(() => instance.supervision.lifecycle.stop());
+    await instance.supervision.lifecycle.start();
+    await toolRuntime!.execution.refreshTools();
+    const internal = toolRuntime!.execution.invokeInternal(
+        "bash_run",
+        { command: "pwd" },
+        cliToolCallContext,
+    );
+    await harness.waitForMethod("bash_run");
+    harness.respond("bash_run", { exitCode: 0, stderr: "", stdout: "/tmp/workspace\n" });
+    assert.equal(jsonRecord(await internal)?.stdout, "/tmp/workspace\n");
+    assert.deepEqual(await toolRuntime!.execution.readToolCalls(), []);
+});
+
+test("WorkerInstance rejects not-ready and records concurrent tool-call history", async (t) => {
+    const { harness, instanceName, instance, toolRuntime, ingress } = await harnessFixture(
+        t,
+        "instance-harness",
+        "task-6-harness",
+        { withTools: true, withIngress: true },
+    );
+    const stdout = "x".repeat(240);
+    await assert.rejects(
+        ingress!.api.call(instanceName, "bash_run", { command: "pwd" }, cliToolCallContext),
+        { code: runtimeErrorCodes.instanceNotReady },
+    );
+
+    assert.equal((await instance.supervision.lifecycle.start()).ready, true);
+    await toolRuntime!.execution.refreshTools();
+
+    const firstCall = ingress!.api.call(
+        instanceName,
+        "bash_run",
+        { command: "pwd" },
+        cliToolCallContext,
+    );
+    const secondCall = ingress!.api.call(
+        instanceName,
+        "bash_run",
+        { command: "ls" },
+        cliToolCallContext,
+    );
+    await harness.waitForMethodCount("bash_run", 2);
+    assert.deepEqual(
+        (await toolRuntime!.execution.readToolCalls({ status: "running" })).map(
+            ({ status, toolName }) => ({
+                status,
+                toolName,
+            }),
+        ),
+        [
+            { status: "running", toolName: "bash_run" },
+            { status: "running", toolName: "bash_run" },
+        ],
+    );
+
+    harness.respond("bash_run", { exitCode: 0, stderr: "", stdout });
+    assert.equal(jsonRecord(await firstCall)?.stdout, stdout);
+    harness.respond("bash_run", { exitCode: 0, stderr: "", stdout: "ls output\n" });
+    assert.equal(jsonRecord(await secondCall)?.stdout, "ls output\n");
+
+    const invalidCall = ingress!.api.call(
+        instanceName,
+        "bash_run",
+        { bad: true } as JsonValue,
+        cliToolCallContext,
+    );
+    await harness.waitForMethodCount("bash_run", 3);
+    harness.fail("bash_run", "tool.invalidArguments");
+    await assert.rejects(invalidCall, { code: "tool.invalidArguments" });
+
+    const records = await toolRuntime!.execution.readToolCalls();
+    assert.deepEqual(
+        records.map((record) => record.status),
+        ["failed", "completed", "completed", "failed"],
+    );
+    assert.equal(records[0]?.error, runtimeErrorCodes.instanceNotReady);
+    assert.equal(records[1]?.source, "cli");
+    assert.equal(records[1]?.inputSummary, '{"command":"pwd"}');
+    assert.deepEqual(records[1]?.output, { exitCode: 0 });
+    assert.equal(records[1]?.stdoutBytes, 240);
+    assert.equal(records[1]?.stderrBytes, 0);
+    assert.equal(records[1]?.termination, undefined);
+    assert.equal(records[3]?.error, "tool.invalidArguments");
+    assert.deepEqual(
+        (
+            await toolRuntime!.execution.readToolCalls({
+                after: records[2]?.callId,
+                limit: 1,
+                status: "failed",
+                toolName: "bash_run",
+            })
+        ).map((r) => r.callId),
+        [records[3]?.callId],
+    );
+
+    const logs = await toolRuntime!.execution.readLogs();
+    assert.equal(logs.length, 2);
+    assert.equal(logs[0]?.stream, "stdout");
+    assert.equal(logs[0]?.message, stdout);
+    assert.equal(logs[1]?.stream, "stdout");
+    assert.equal(logs[1]?.message, "ls output\n");
+    assert.deepEqual(toolCallOutput(records[1]!, logs), { exitCode: 0, stdout });
+
+    const replay = instance.supervision.state.subscribe(1);
+    assert.equal(replay.kind, "events");
+    assert.deepEqual(
+        replay.events.slice(0, 7).map((e) => e.type),
+        START_EVENT_SEQUENCE,
+    );
+    const eventTypesForCall = (callId: string | undefined) =>
+        replay.events.filter((e) => jsonRecord(e.data)?.callId === callId).map((e) => e.type);
+    assert.deepEqual(eventTypesForCall(records[0]?.callId), []);
+    assert.deepEqual(eventTypesForCall(records[1]?.callId), [
+        "toolCall.queued",
+        "toolCall.running",
+        "log.appended",
+        "toolCall.completed",
+    ]);
+    assert.deepEqual(eventTypesForCall(records[2]?.callId), [
+        "toolCall.queued",
+        "toolCall.running",
+        "log.appended",
+        "toolCall.completed",
+    ]);
+    assert.deepEqual(eventTypesForCall(records[3]?.callId), [
+        "toolCall.queued",
+        "toolCall.running",
+        "toolCall.failed",
+    ]);
+
+    const findEvent = (type: string, callId: string | undefined) =>
+        replay.events.find((e) => e.type === type && jsonRecord(e.data)?.callId === callId);
+    const firstQueued = findEvent("toolCall.queued", records[1]?.callId);
+    const firstRunning = findEvent("toolCall.running", records[1]?.callId);
+    const failedEvent = findEvent("toolCall.failed", records[3]?.callId);
+    const completedEvent = findEvent("toolCall.completed", records[1]?.callId);
+
+    assert.deepEqual(firstQueued?.data, {
+        callId: records[1]?.callId,
+        inputSummary: '{"command":"pwd"}',
+        queuedAt: jsonRecord(firstQueued?.data)?.queuedAt,
+        source: "cli",
+        startedAt: jsonRecord(firstQueued?.data)?.startedAt,
+        status: "queued",
+        toolName: "bash_run",
     });
+    assert.deepEqual(firstRunning?.data, {
+        callId: records[1]?.callId,
+        inputSummary: '{"command":"pwd"}',
+        source: "cli",
+        startedAt: jsonRecord(firstQueued?.data)?.startedAt,
+        status: "running",
+        toolName: "bash_run",
+    });
+    assert.equal(jsonRecord(completedEvent?.data)?.output, undefined);
+    assert.deepEqual(records[1]?.output, { exitCode: 0 });
+    assert.deepEqual(failedEvent?.data, {
+        callId: records[3]?.callId,
+        completedAt: jsonRecord(failedEvent?.data)?.completedAt,
+        errorCode: "tool.invalidArguments",
+        inputSummary: '{"bad":true}',
+        source: "cli",
+        startedAt: jsonRecord(failedEvent?.data)?.startedAt,
+        status: "failed",
+        toolName: "bash_run",
+    });
+    await instance.supervision.lifecycle.stop();
+});
 
-    try {
-        await instance.supervision.lifecycle.start();
-        harness.failNextRpcConnections();
-        harness.disconnect();
+test("WorkerInstance restores a stopped disconnected snapshot when start fails", async (t) => {
+    const { instance } = await harnessFixture(t, "instance-start-failure", "task-6-start-failure", {
+        transport: () => ({
+            async connectWorkerChannel() {
+                throw new Error("channel must not be connected after a failed start");
+            },
+            async runWorkerCommand(command): Promise<WorkerCommandResult> {
+                assert.equal(command, "start");
+                return { exitCode: 1, stderr: "start failed", stdout: "" };
+            },
+            async installWorker() {},
+        }),
+    });
+    await assert.rejects(instance.supervision.lifecycle.start(), {
+        code: runtimeErrorCodes.workerStartFailed,
+    });
+    const snapshot = instance.supervision.snapshot();
+    assert.equal(snapshot.daemonState, "stopped");
+    assert.equal(snapshot.connectionState, "disconnected");
+    assert.equal(snapshot.ready, false);
+    assert.equal(snapshot.lastErrorCode, runtimeErrorCodes.workerStartFailed);
+    assert.equal(
+        snapshot.lastErrorMessage,
+        "Worker start failed for instance task-6-start-failure.",
+    );
+    const replay = instance.supervision.state.subscribe(1);
+    assert.equal(replay.kind, "events");
+    assert.deepEqual(
+        replay.events.map((e) => e.type),
+        ["instance.statusChanged", "instance.statusChanged"],
+    );
+});
 
-        await harness.waitForMethodCount("worker.handshake", 2);
-        await waitFor(() => instance.supervision.snapshot().connectionState === "connected");
-        assert.equal(instance.supervision.snapshot().connectionState, "connected");
-        assert.equal((await instance.readWorkerTools()).length, 1);
-    } finally {
-        await instance.supervision.close();
-        await rm(homeDirectory, { force: true, recursive: true });
-    }
+test("WorkerInstance refreshes actual daemon state when stop fails", async (t) => {
+    const { harness, instance } = await harnessFixture(
+        t,
+        "instance-stop-failure",
+        "task-6-stop-failure",
+        {
+            transport: (base) => ({
+                ...base,
+                async runWorkerCommand(command, options) {
+                    if (command === "stop")
+                        return { exitCode: 1, stderr: "stop failed", stdout: "" };
+                    return await base.runWorkerCommand(command, options);
+                },
+            }),
+        },
+    );
+    await instance.supervision.lifecycle.start();
+    harness.setStatus("running");
+    await assert.rejects(instance.supervision.lifecycle.stop(), {
+        code: runtimeErrorCodes.workerStopFailed,
+    });
+    const snapshot = instance.supervision.snapshot();
+    assert.equal(snapshot.daemonState, "running");
+    assert.equal(snapshot.connectionState, "connected");
+    assert.equal(snapshot.ready, true);
+    assert.equal(snapshot.lastErrorCode, runtimeErrorCodes.workerStopFailed);
+    assert.equal(snapshot.lastErrorMessage, "Worker stop failed for instance task-6-stop-failure.");
+});
+
+test("WorkerInstance refreshStatus updates snapshot from worker status without auto start", async (t) => {
+    const { harness, instance } = await harnessFixture(t, "instance-refresh", "task-6-refresh");
+    const stopped = await instance.supervision.recovery.refreshStatus();
+    assert.equal(stopped.daemonState, "stopped");
+    assert.equal(stopped.connectionState, "disconnected");
+    assert.equal(harness.requestedMethods(), 0);
+
+    harness.setStatus("running");
+    const running = await instance.supervision.recovery.refreshStatus();
+    assert.equal(running.daemonState, "running");
+    assert.equal(running.connectionState, "connected");
+    assert.equal(running.ready, true);
+    assert.equal((await instance.readWorkerTools())[0]?.name, "bash_run");
+
+    harness.setStatus("stale");
+    const stale = await instance.supervision.recovery.refreshStatus();
+    assert.equal(stale.daemonState, "stale");
+    assert.equal(stale.connectionState, "disconnected");
+    assert.equal(stale.ready, false);
+
+    const replay = instance.supervision.state.subscribe(1);
+    assert.equal(replay.kind, "events");
+    assert.deepEqual(
+        replay.events.map((e) => e.type),
+        [
+            "instance.statusChanged",
+            "instance.connectionChanged",
+            "worker.transportConnected",
+            "instance.connectionChanged",
+            "instance.readyChanged",
+            "instance.statusChanged",
+            "instance.connectionChanged",
+            "instance.readyChanged",
+        ],
+    );
+});
+
+test("WorkerInstance refreshStatus on a connected instance keeps ready without a transient not-ready", async (t) => {
+    const { harness, instance } = await harnessFixture(
+        t,
+        "instance-refresh-connected",
+        "task-6-refresh-connected",
+    );
+    harness.setStatus("running");
+    const connected = await instance.supervision.recovery.refreshStatus();
+    assert.equal(connected.ready, true);
+    assert.equal(connected.connectionState, "connected");
+
+    const before = instance.supervision.state.subscribe(1);
+    assert.equal(before.kind, "events");
+    const refreshed = await instance.supervision.recovery.refreshStatus();
+    assert.equal(refreshed.ready, true);
+    assert.equal(refreshed.connectionState, "connected");
+
+    const after = instance.supervision.state.subscribe(before.lastSeq + 1);
+    assert.equal(after.kind, "events");
+    assert.equal(
+        after.events.find(
+            (e) =>
+                e.type === "instance.readyChanged" &&
+                (e.data as { ready?: boolean } | undefined)?.ready === false,
+        ),
+        undefined,
+        "refreshStatus must not transiently flip ready to false",
+    );
+});
+
+test("WorkerInstance reconnectRpc refreshes schema after an rpc disconnect", async (t) => {
+    const { harness, instance } = await harnessFixture(t, "instance-reconnect", "task-6-reconnect");
+    await instance.supervision.lifecycle.start();
+    assert.deepEqual((await instance.readWorkerTools())[0]?.inputSchema, toolSchemaFor("command"));
+
+    harness.setTools([
+        {
+            requiredCapabilities: ["execute"],
+            description: "Run a shell command.",
+            group: "bash",
+            inputSchema: toolSchemaFor("cwd"),
+            name: "bash_run",
+            outputSchema: { type: "object" },
+        },
+    ]);
+    harness.disconnect();
+    await harness.waitForMethodCount("worker.handshake", 2);
+    await waitFor(() => instance.supervision.snapshot().connectionState === "connected");
+    assert.equal(instance.supervision.snapshot().connectionState, "connected");
+    const refreshedTools = await instance.readWorkerTools();
+    await harness.waitForMethodCount("tools.list", 2);
+    assert.deepEqual(refreshedTools[0]?.inputSchema, toolSchemaFor("cwd"));
+
+    const replay = instance.supervision.state.subscribe(1);
+    assert.equal(replay.kind, "events");
+    assert.deepEqual(
+        replay.events.map((e) => e.type),
+        [
+            ...START_EVENT_SEQUENCE,
+            "worker.transportDisconnected",
+            "instance.connectionChanged",
+            "instance.readyChanged",
+            "worker.transportConnected",
+            "instance.connectionChanged",
+            "instance.readyChanged",
+        ],
+    );
+});
+
+test("WorkerInstance keeps retrying automatic rpc reconnect after a transient failure", async (t) => {
+    const { harness, instance } = await harnessFixture(
+        t,
+        "instance-reconnect-retry",
+        "task-6-reconnect-retry",
+    );
+    await instance.supervision.lifecycle.start();
+    harness.failNextRpcConnections();
+    harness.disconnect();
+    await harness.waitForMethodCount("worker.handshake", 2);
+    await waitFor(() => instance.supervision.snapshot().connectionState === "connected");
+    assert.equal(instance.supervision.snapshot().connectionState, "connected");
+    assert.equal((await instance.readWorkerTools()).length, 1);
 });
 
 type HarnessTool = {
@@ -1408,22 +1122,8 @@ type HarnessTool = {
     outputSchema: JsonValue;
 };
 
-function createWorkerInstanceHarness(): {
-    disconnect: () => void;
-    fail: (method: string, code: string) => void;
-    failNextRpcConnections: (count?: number) => void;
-    setTools: (tools: HarnessTool[]) => void;
-    transport: TestWorkerTransport;
-    requestedMethods: () => number;
-    respond: (method: string, result: Record<string, JsonValue>) => void;
-    setStatus: (status: "running" | "stale" | "stopped") => void;
-    waitForMethod: (method: string) => Promise<void>;
-    waitForMethodCount: (method: string, count: number) => Promise<void>;
-} {
-    type PendingCall = {
-        reject(error: Error): void;
-        resolve(value: JsonValue): void;
-    };
+function createWorkerInstanceHarness() {
+    type PendingCall = { reject(error: Error): void; resolve(value: JsonValue): void };
     const pending = new Map<string, PendingCall[]>();
     const requestMethods: string[] = [];
     const methodWaiters = new Map<string, Array<() => void>>();
@@ -1431,7 +1131,7 @@ function createWorkerInstanceHarness(): {
     let rpcConnectFailures = 0;
     let tools: HarnessTool[] = [
         {
-            requiredCapabilities: ["execute"] as ["execute"],
+            requiredCapabilities: ["execute"],
             description: "Run a shell command.",
             group: "bash",
             inputSchema: toolSchemaFor("command"),
@@ -1440,12 +1140,7 @@ function createWorkerInstanceHarness(): {
         },
     ];
     let activeConnection:
-        | {
-              channel: StreamChannel;
-              endpoint: Endpoint;
-              protocols: Rpc[];
-          }
-        | undefined;
+        { channel: StreamChannel; endpoint: Endpoint; protocols: Rpc[] } | undefined;
 
     const observe = (method: string) => {
         requestMethods.push(method);
@@ -1454,15 +1149,13 @@ function createWorkerInstanceHarness(): {
             ?.splice(0)
             .forEach((resolve) => resolve());
     };
-    const pendingHandler = (method: string) => {
-        return async (): Promise<JsonValue> => {
-            observe(method);
-            return await new Promise<JsonValue>((resolve, reject) => {
-                const calls = pending.get(method) ?? [];
-                calls.push({ reject, resolve });
-                pending.set(method, calls);
-            });
-        };
+    const pendingHandler = (method: string) => async (): Promise<JsonValue> => {
+        observe(method);
+        return await new Promise<JsonValue>((resolve, reject) => {
+            const calls = pending.get(method) ?? [];
+            calls.push({ reject, resolve });
+            pending.set(method, calls);
+        });
     };
     const closeActive = (error?: Error) => {
         const active = activeConnection;
@@ -1481,11 +1174,9 @@ function createWorkerInstanceHarness(): {
             }
             const clientToServer = new PassThrough();
             const serverToClient = new PassThrough();
-            const pair: {
-                client?: StreamChannel;
-                server?: StreamChannel;
-                closed: boolean;
-            } = { closed: false };
+            const pair: { client?: StreamChannel; server?: StreamChannel; closed: boolean } = {
+                closed: false,
+            };
             const closePair = (error?: Error) => {
                 if (pair.closed) return;
                 pair.closed = true;
@@ -1501,9 +1192,7 @@ function createWorkerInstanceHarness(): {
             pair.client = client;
             pair.server = server;
 
-            const endpoint = new Endpoint({
-                host: `${options.instanceName}-worker`,
-            });
+            const endpoint = new Endpoint({ host: `${options.instanceName}-worker` });
             const core = new Rpc(endpoint.bind("core"), {
                 "worker.ping": () => {
                     observe("worker.ping");
@@ -1552,24 +1241,18 @@ function createWorkerInstanceHarness(): {
                     }),
                 };
             }
-            if (command === "start") {
-                commandStatus = "running";
-            } else if (command === "stop") {
-                commandStatus = "stopped";
-            }
+            if (command === "start") commandStatus = "running";
+            else if (command === "stop") commandStatus = "stopped";
             return {
                 exitCode: 0,
                 stderr: "",
                 stdout:
                     command === "start"
-                        ? JSON.stringify({
-                              running: true,
-                              workspace: "/tmp/workspace",
-                          })
+                        ? JSON.stringify({ running: true, workspace: "/tmp/workspace" })
                         : JSON.stringify({ running: false }),
             };
         },
-        async installWorker(): Promise<void> {},
+        async installWorker() {},
     };
 
     const takePending = (method: string): PendingCall => {
@@ -1581,34 +1264,27 @@ function createWorkerInstanceHarness(): {
     };
 
     return {
-        disconnect() {
-            closeActive(new Error("injected rpc transport disconnect"));
-        },
-        fail(method, code) {
+        disconnect: () => closeActive(new Error("injected rpc transport disconnect")),
+        fail(method: string, code: string) {
             takePending(method).reject(
-                Object.assign(new Error(`worker rejected ${method}`), {
-                    code,
-                    retryable: false,
-                }),
+                Object.assign(new Error(`worker rejected ${method}`), { code, retryable: false }),
             );
         },
         failNextRpcConnections(count = 1) {
             rpcConnectFailures = count;
         },
-        setTools(nextTools) {
+        setTools(nextTools: HarnessTool[]) {
             tools = nextTools;
         },
         transport,
-        requestedMethods() {
-            return requestMethods.length;
-        },
-        respond(method, result) {
+        requestedMethods: () => requestMethods.length,
+        respond(method: string, result: Record<string, JsonValue>) {
             takePending(method).resolve(result);
         },
-        setStatus(status) {
+        setStatus(status: "running" | "stale" | "stopped") {
             commandStatus = status;
         },
-        waitForMethod(method) {
+        waitForMethod(method: string) {
             if (requestMethods.includes(method)) return Promise.resolve();
             return new Promise<void>((resolve) => {
                 const waiters = methodWaiters.get(method) ?? [];
@@ -1616,12 +1292,12 @@ function createWorkerInstanceHarness(): {
                 methodWaiters.set(method, waiters);
             });
         },
-        waitForMethodCount(method, count) {
-            if (requestMethods.filter((value) => value === method).length >= count)
+        waitForMethodCount(method: string, count: number) {
+            if (requestMethods.filter((v) => v === method).length >= count)
                 return Promise.resolve();
             return new Promise<void>((resolve) => {
                 const observeCount = () => {
-                    if (requestMethods.filter((value) => value === method).length >= count) {
+                    if (requestMethods.filter((v) => v === method).length >= count) {
                         resolve();
                         return;
                     }
@@ -1635,19 +1311,14 @@ function createWorkerInstanceHarness(): {
     };
 }
 
-function jsonRecord(value: JsonValue | undefined): Record<string, JsonValue> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
-}
+const jsonRecord = (value: JsonValue | undefined): Record<string, JsonValue> | undefined =>
+    typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
 
-function toolSchemaFor(field: string): JsonValue {
-    return {
-        properties: {
-            [field]: { type: "string" },
-        },
-        required: [field],
-        type: "object",
-    };
-}
+const toolSchemaFor = (field: string): JsonValue => ({
+    properties: { [field]: { type: "string" } },
+    required: [field],
+    type: "object",
+});
 
 async function waitFor(predicate: () => boolean): Promise<void> {
     const deadline = Date.now() + 1_000;

@@ -7,9 +7,16 @@ import {
     authFixture,
     contextId,
     extractContextIdFromResult,
+    mutateAccessToken,
     resourceUri,
     resourceText,
 } from "./AuthTransportRound4Support.ts";
+
+const expectContextInvalid = (error: unknown) => {
+    assert.ok(error instanceof Error && "data" in error);
+    assert.equal((error.data as { code: string }).code, "mcp.contextInvalid");
+    return true;
+};
 
 test("round4 HTTP auth gates discovery and resources before dispatch", async (t) => {
     const f = await authFixture(t);
@@ -60,28 +67,15 @@ test("round4 two SDK clients isolate Context despite forged principal and identi
         [a, bId, "b"],
         [b, aId, "a"],
     ] as const) {
-        await assert.rejects(
-            client.callTool({
-                name: "environ_info",
-                arguments: { ctxId: target, workspace: join(f.directory, directory) },
-            }),
-            (error: unknown) => {
-                assert.ok(error instanceof Error && "data" in error);
-                assert.equal((error.data as { code: string }).code, "mcp.contextInvalid");
-                return true;
-            },
-        );
-        await assert.rejects(
-            client.callTool({
-                name: "environ_info",
-                arguments: { ctxId: target, workspace: join(f.directory, "stolen") },
-            }),
-            (error: unknown) => {
-                assert.ok(error instanceof Error && "data" in error);
-                assert.equal((error.data as { code: string }).code, "mcp.contextInvalid");
-                return true;
-            },
-        );
+        for (const ws of [directory, "stolen"]) {
+            await assert.rejects(
+                client.callTool({
+                    name: "environ_info",
+                    arguments: { ctxId: target, workspace: join(f.directory, ws) },
+                }),
+                expectContextInvalid,
+            );
+        }
     }
     assert.deepEqual(await f.runtime.contexts.registry.list(), before);
     assert.equal(
@@ -294,17 +288,10 @@ test("round4 established SDK client cannot cache authorization across expiry and
     const beta = await f.issue("beta");
     const client = await f.connect(alpha.token);
     await client.readResource({ uri: resourceUri });
-    const access = await f.seed.provider.AccessToken.find(alpha.token);
-    assert.ok(access);
-    const original = await f.seed.provider.AccessToken.adapter.find(access.jti);
-    assert.ok(original);
     const before = f.resourceReads();
-    // Adapter TTL stays live; the token's own exact-second exp must win.
-    await f.seed.provider.AccessToken.adapter.upsert(
-        access.jti,
-        { ...original, exp: Math.floor(Date.now() / 1000) },
-        3600,
-    );
+    const { access, original } = await mutateAccessToken(f.seed, alpha.token, {
+        exp: Math.floor(Date.now() / 1000),
+    });
     assert.ok(await f.seed.provider.AccessToken.adapter.find(access.jti));
     await assert.rejects(client.readResource({ uri: resourceUri }));
     assert.equal(f.resourceReads(), before);
