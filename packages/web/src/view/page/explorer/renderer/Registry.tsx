@@ -3,6 +3,7 @@ import {
     Format,
     generateOAuth2ApprovalToken,
     Input,
+    MASKED_CONFIG_TOKEN,
     type AuthExplainResult,
     type JsonValue,
     type VisibleObjectSummary,
@@ -184,9 +185,19 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
         typeof mcpInstance?.path === "string" && mcpInstance.path.length > 0
             ? mcpInstance.path
             : `/${instName}/mcp`;
+    const rawListenHost =
+        typeof mcpGlobal?.listenHost === "string" && mcpGlobal.listenHost.trim().length > 0
+            ? mcpGlobal.listenHost.trim()
+            : "127.0.0.1";
+    const displayListenHost =
+        rawListenHost === "0.0.0.0" || rawListenHost === "::" || rawListenHost === "[::]"
+            ? "127.0.0.1"
+            : rawListenHost.includes(":") && !rawListenHost.startsWith("[")
+              ? `[${rawListenHost}]`
+              : rawListenHost;
     const localMcpUrl =
         mcpEnabled && mcpGlobal !== undefined
-            ? `http://${typeof mcpGlobal.listenHost === "string" ? mcpGlobal.listenHost : "127.0.0.1"}:${typeof mcpGlobal.listenPort === "number" ? mcpGlobal.listenPort : 0}${mcpPath}`
+            ? `http://${displayListenHost}:${typeof mcpGlobal.listenPort === "number" ? mcpGlobal.listenPort : 0}${mcpPath}`
             : undefined;
     const publicBase =
         typeof mcpGlobal?.publicBaseUrl === "string"
@@ -643,14 +654,14 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const oauthApprovalTokenConfigured =
         oauthApprovalMode === "token" && typeof mcpOAuth2?.token === "string";
 
-    const updateOAuthApprovalMode = (mode: "token" | "tui", rotate = false) =>
-        action.run(
+    const updateOAuthApprovalMode = (mode: "token" | "tui", rotate = false) => {
+        if (mode === oauthApprovalMode && !rotate) return Promise.resolve();
+        return action.run(
             `oauth-approval:${mode}:${rotate ? "rotate" : "set"}`,
             async () => {
-                const token =
-                    mode === "token" && (rotate || !oauthApprovalTokenConfigured)
-                        ? generateOAuth2ApprovalToken()
-                        : undefined;
+                const shouldGenerate =
+                    mode === "token" && (rotate || !oauthApprovalTokenConfigured);
+                const generated = shouldGenerate ? generateOAuth2ApprovalToken() : undefined;
                 const ok = await ctx.store.updateConfig({
                     mcp: {
                         oauth2:
@@ -658,7 +669,7 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                 ? { approval: "tui" }
                                 : {
                                       approval: "token",
-                                      ...(token === undefined ? {} : { token }),
+                                      token: generated ?? MASKED_CONFIG_TOKEN,
                                   },
                     },
                 });
@@ -668,7 +679,7 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                             "OAuth2 approval configuration could not be saved.",
                     );
                 }
-                setGeneratedApprovalToken(token);
+                setGeneratedApprovalToken(generated);
                 await domains.config.refresh();
                 await statusQuery.reload();
             },
@@ -678,6 +689,7 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                   ? "OAuth2 approval token rotated."
                   : "OAuth2 token approval enabled.",
         );
+    };
 
     const decide = (approvalId: string, decision: "approve" | "deny") =>
         action.run(
@@ -750,7 +762,11 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                 <div className="explorer-inline-form">
                     <button
                         className={`explorer-toggle-chip${oauthApprovalMode === "tui" ? " active" : ""}`}
-                        disabled={action.busyKey !== undefined || ctx.disabled}
+                        disabled={
+                            action.busyKey !== undefined ||
+                            ctx.disabled ||
+                            oauthApprovalMode === "tui"
+                        }
                         onClick={() => void updateOAuthApprovalMode("tui")}
                         type="button"
                     >
@@ -758,7 +774,11 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                     </button>
                     <button
                         className={`explorer-toggle-chip${oauthApprovalMode === "token" ? " active" : ""}`}
-                        disabled={action.busyKey !== undefined || ctx.disabled}
+                        disabled={
+                            action.busyKey !== undefined ||
+                            ctx.disabled ||
+                            oauthApprovalMode === "token"
+                        }
                         onClick={() => void updateOAuthApprovalMode("token")}
                         type="button"
                     >
@@ -955,10 +975,7 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                         <tbody>
                             {sessions.map((s, idx) => {
                                 const id = str(s.id, String(idx));
-                                const isCurrent =
-                                    s.current === true ||
-                                    s.isCurrent === true ||
-                                    sessions.length === 1;
+                                const isCurrent = s.current === true || s.isCurrent === true;
                                 return (
                                     <tr key={id}>
                                         <td className="explorer-mono">
@@ -987,12 +1004,11 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                         <td>
                                             <InlineConfirmButton
                                                 armedContent={
-                                                    isCurrent ? (
-                                                        <span className="explorer-muted">
-                                                            Revoking your active session will sign
-                                                            you out.
-                                                        </span>
-                                                    ) : undefined
+                                                    <span className="explorer-muted">
+                                                        {isCurrent
+                                                            ? "Revoking your active session will sign you out immediately."
+                                                            : "Revoking this session will immediately sign out its client."}
+                                                    </span>
                                                 }
                                                 busyLabel="Revoking…"
                                                 confirmLabel="Confirm Revoke"

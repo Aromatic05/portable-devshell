@@ -317,6 +317,7 @@ function computePatch(
     draft: Readonly<Record<string, JsonValue>>,
     configPath?: string,
     schemaProps?: Readonly<Record<string, SchemaProp>>,
+    includeDeletedOptional = false,
 ): Record<string, JsonValue> {
     const patch: Record<string, JsonValue> = {};
     const keys = new Set([...Object.keys(base), ...Object.keys(draft)]);
@@ -325,7 +326,10 @@ function computePatch(
         const prevVal = base[k];
         const prop = schemaProps?.[k];
         if (!hasNext) {
-            if (prevVal !== undefined && (prop === undefined || isNullableSchema(prop))) {
+            if (
+                prevVal !== undefined &&
+                (includeDeletedOptional || prop === undefined || isNullableSchema(prop))
+            ) {
                 patch[k] = null;
             }
             continue;
@@ -337,7 +341,13 @@ function computePatch(
                 patch[k] = nextVal;
             } else {
                 const subProps = unwrapNullableSchema(prop)?.properties;
-                const sub = computePatch(prevVal, nextVal, undefined, subProps);
+                const sub = computePatch(
+                    prevVal,
+                    nextVal,
+                    undefined,
+                    subProps,
+                    includeDeletedOptional,
+                );
                 if (Object.keys(sub).length > 0) patch[k] = sub;
             }
         } else {
@@ -606,8 +616,8 @@ export function ConfigEditorView({
 
     const base = useMemo(() => cloneRecord(effectiveSnapshot), [effectiveSnapshot]);
     const patch = useMemo(
-        () => computePatch(base, draft, configPath, schemaProps),
-        [base, configPath, draft, schemaProps],
+        () => computePatch(base, draft, configPath, schemaProps, isExtensionConfig),
+        [base, configPath, draft, isExtensionConfig, schemaProps],
     );
     const dirtyCount = useMemo(() => countDiffKeys(patch), [patch]);
     const hasJsonErrors = Object.keys(jsonErrors).length > 0;

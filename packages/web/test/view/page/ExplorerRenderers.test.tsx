@@ -1001,4 +1001,79 @@ describe("Explorer renderers aligned with unified object tree", () => {
         expect(screen.getByRole("button", { name: "Reload Extension" })).toBeInTheDocument();
         expect(screen.getByRole("tab", { name: "Extension & Runtime" })).toBeInTheDocument();
     });
+
+    it("preserves configured OAuth2 approval token on /control/auth, avoids false current session badge, and formats IPv6/wildcard MCP host", async () => {
+        const domains = new WebTestDomains();
+        domains.setConfig({
+            instances: [
+                {
+                    enabled: true,
+                    mcp: { auth: "oauth2", enabled: true, path: "/local-pc/mcp" },
+                    name: "local-pc",
+                    provider: "local",
+                },
+            ],
+            mcp: {
+                enabled: true,
+                listenHost: "::1",
+                listenPort: 17890,
+                oauth2: { approval: "token", token: "********" },
+            },
+            web: { auth: "token", enabled: true },
+        } as never);
+        const invoke = vi.fn(async (_path: string, method: string) => {
+            if (method === "status") return { authMode: "oauth2", oauthReady: true, running: true };
+            if (method === "listSessions")
+                return [{ expiresAt: "2027-01-01T00:00:00Z", id: "sess-remote-1" }];
+            return [];
+        });
+        const headers = [
+            {
+                definitionId: "control.auth",
+                kind: "control" as const,
+                path: "/control/auth",
+                revision: 1,
+                status: "active" as const,
+                uuid: "ctrl-auth",
+            },
+            {
+                definitionId: "instance.bundle",
+                kind: "instance-bundle" as const,
+                path: "/instances/local-pc",
+                revision: 1,
+                status: "active" as const,
+                uuid: "inst-local-pc",
+            },
+        ];
+        const authCtx = makeContext(domains, headers, "/control/auth", invoke);
+        const updateConfig = vi.fn(async () => true);
+        (authCtx.store as unknown as { updateConfig: typeof updateConfig }).updateConfig =
+            updateConfig;
+
+        const { unmount } = render(
+            <WebDomainProvider domains={domains.domains}>
+                {resolveExplorerOverviewRenderer(authCtx.node)(authCtx)}
+            </WebDomainProvider>,
+        );
+
+        // Already in token mode -> Approval Token chip is disabled and clicking does NOT call updateConfig
+        const tokenBtn = await screen.findByRole("button", { name: "Approval Token" });
+        expect(tokenBtn).toBeDisabled();
+        fireEvent.click(tokenBtn);
+        expect(updateConfig).not.toHaveBeenCalled();
+
+        // Single web session without backend current:true must NOT show a false "current" badge
+        const sessRow = (await screen.findByText("sess-remote-1")).closest("tr")!;
+        expect(within(sessRow).queryByText("current")).toBeNull();
+        unmount();
+
+        // Instance overview formats IPv6 listenHost with brackets
+        const instCtx = makeContext(domains, headers, "/instances/local-pc", invoke);
+        render(
+            <WebDomainProvider domains={domains.domains}>
+                {resolveExplorerOverviewRenderer(instCtx.node)(instCtx)}
+            </WebDomainProvider>,
+        );
+        expect(screen.getByText("http://[::1]:17890/local-pc/mcp")).toBeInTheDocument();
+    });
 });

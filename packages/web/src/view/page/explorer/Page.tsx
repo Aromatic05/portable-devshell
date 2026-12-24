@@ -163,6 +163,7 @@ export function ExplorerPage({
 
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
+            if (creating || connectingDevice) return;
             const target = e.target as HTMLElement | null;
             const inField =
                 target !== null &&
@@ -178,7 +179,7 @@ export function ExplorerPage({
         };
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
-    }, []);
+    }, [connectingDevice, creating]);
 
     useEffect(() => () => explorer.close(), [explorer]);
 

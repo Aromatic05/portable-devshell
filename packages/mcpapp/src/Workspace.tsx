@@ -37,9 +37,12 @@ function taskTranscript(
     const latest = record(ordered.at(-1)?.output);
     const stream = (key: "stdout" | "stderr") => {
         const baseText = typeof base[key] === "string" ? base[key] : "";
-        let text = retained?.[key] ?? baseText;
+        const retainedText = retained?.[key];
+        let text = retainedText ?? baseText;
         let retainedCursor =
-            retained !== undefined && text.startsWith(baseText) ? baseText.length : undefined;
+            retainedText !== undefined && retainedText.startsWith(baseText)
+                ? baseText.length
+                : undefined;
         let prevCursor = typeof base.cursor === "string" ? base.cursor : undefined;
         for (const entry of ordered) {
             const result = record(entry.output);
@@ -50,12 +53,18 @@ function taskTranscript(
                 if (typeof next === "string") prevCursor = next;
                 continue;
             }
-            if (retainedCursor !== undefined) {
-                const existingIndex = text.indexOf(fragment, retainedCursor);
-                if (existingIndex !== -1) {
-                    retainedCursor = existingIndex + fragment.length;
-                    if (typeof next === "string") prevCursor = next;
-                    continue;
+            if (retainedText !== undefined && retainedCursor !== undefined) {
+                if (retainedCursor >= retainedText.length) {
+                    retainedCursor = undefined;
+                } else {
+                    const existingIndex = retainedText.indexOf(fragment, retainedCursor);
+                    if (existingIndex !== -1) {
+                        retainedCursor = existingIndex + fragment.length;
+                        if (retainedCursor >= retainedText.length) retainedCursor = undefined;
+                        if (typeof next === "string") prevCursor = next;
+                        continue;
+                    }
+                    retainedCursor = undefined;
                 }
             }
             if (typeof start === "string") {
