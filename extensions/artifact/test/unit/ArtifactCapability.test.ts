@@ -411,6 +411,7 @@ test("Model CLI and Code Mode enforce instance/context scope, ACL target resolut
     };
     for (const [method, input] of [
         ["share", { path: "./x" }],
+        ["shareUrl", { shareId: "share-slash" }],
         ["revoke", { shareId: "share-slash" }],
         ["transfer", { sourcePath: "./x", targetInstance: "instance-b", targetPath: "./y" }],
         ["cancelTransfer", { transferId: "local" }],

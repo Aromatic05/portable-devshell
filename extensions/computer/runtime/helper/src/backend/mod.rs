@@ -399,6 +399,7 @@ pub fn extract_region(obj: &Map<String, Value>) -> Result<Option<RegionRect>, St
     }))
 }
 
+#[allow(dead_code)]
 pub fn crop_screenshot_region(
     raw: RawScreenshot,
     region: RegionRect,

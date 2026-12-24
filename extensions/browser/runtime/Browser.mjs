@@ -4,7 +4,31 @@ import { mkdir, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { listFiles } from "./Files.mjs";
 import { attachBrowser } from "./Attached.mjs";
-import { assertSafeUrl } from "./UrlGuard.mjs";
+import { assertSafeUrl, assertSafeUrlSync, assertSafeWebSocketUrl } from "./UrlGuard.mjs";
+
+const MAX_REDIRECT_HOPS = 8;
+const SENSITIVE_REDIRECT_HEADERS = new Set(["authorization", "cookie", "proxy-authorization"]);
+
+function stripSensitiveHeaders(headers) {
+    const out = {};
+    for (const [key, value] of Object.entries(headers)) {
+        if (!SENSITIVE_REDIRECT_HEADERS.has(key.toLowerCase())) {
+            out[key] = value;
+        }
+    }
+    return out;
+}
+
+function stripBodyHeaders(headers) {
+    const out = {};
+    for (const [key, value] of Object.entries(headers)) {
+        const lower = key.toLowerCase();
+        if (lower !== "content-type" && lower !== "content-length") {
+            out[key] = value;
+        }
+    }
+    return out;
+}
 
 const BLOCKED_CLI_SUBCOMMANDS = new Set([
     "attach",
@@ -58,6 +82,8 @@ function validateCliArgs(argv) {
         const token = argv[i];
         if (token === "--") break;
         if (
+            token === "--config" ||
+            token.startsWith("--config=") ||
             token === "-o" ||
             token.startsWith("-o") ||
             token === "--output" ||
@@ -65,11 +91,11 @@ function validateCliArgs(argv) {
         ) {
             throw new Error(`Browser CLI flag "${token}" is not permitted.`);
         }
-        if (token === "--filename") {
+        if (token === "--filename" || token === "-f") {
             const next = argv[i + 1];
             if (!isSafeFilename(next)) {
                 throw new Error(
-                    'Browser CLI option "--filename" must be a safe file name without path separators.',
+                    `Browser CLI option "${token}" must be a safe file name without path separators.`,
                 );
             }
             i += 1;
@@ -80,6 +106,15 @@ function validateCliArgs(argv) {
             if (!isSafeFilename(value)) {
                 throw new Error(
                     'Browser CLI option "--filename" must be a safe file name without path separators.',
+                );
+            }
+            continue;
+        }
+        if (token.startsWith("-f=") || (token.startsWith("-f") && token.length > 2)) {
+            const value = token.startsWith("-f=") ? token.slice(3) : token.slice(2);
+            if (!isSafeFilename(value)) {
+                throw new Error(
+                    'Browser CLI option "-f" must be a safe file name without path separators.',
                 );
             }
         }
@@ -181,6 +216,7 @@ export class Browser {
                     join(this.profile, "chromium"),
                     { headless: true, viewport: { width: 1280, height: 800 } },
                 );
+                await this.#installSsrfInterception(this.#context, this.#allowPrivateHosts);
                 this.#browser = this.#context.browser();
                 const bound = await this.#browser.bind(this.#name);
                 await this.#cli(["attach", "--endpoint=" + bound.endpoint], env);
@@ -341,34 +377,19 @@ export class Browser {
         let ephemeralContext;
         let page;
         let blockedNavError;
+        let resolvedNavUrl;
         try {
             ephemeralContext = await ephemeralBrowser.newContext({
                 acceptDownloads: false,
                 viewport: { width: 1280, height: 800 },
             });
-            await ephemeralContext.route("**/*", async (route) => {
-                const request = route.request();
-                const reqUrl = request.url();
-                if (reqUrl === "about:blank") {
-                    await route.continue();
-                    return;
-                }
-                try {
-                    await assertSafeUrl(reqUrl, {
-                        allowPrivateHosts,
-                        lookup: this.#lookup,
-                    });
-                    await route.continue();
-                } catch (error) {
-                    if (
-                        !blockedNavError &&
-                        typeof request.isNavigationRequest === "function" &&
-                        request.isNavigationRequest()
-                    ) {
-                        blockedNavError = error instanceof Error ? error : new Error(String(error));
-                    }
-                    await route.abort("blockedbyclient");
-                }
+            await this.#installSsrfInterception(ephemeralContext, allowPrivateHosts, {
+                onNavigationBlocked: (error) => {
+                    if (!blockedNavError) blockedNavError = error;
+                },
+                onNavigationResolved: (navUrl) => {
+                    resolvedNavUrl = navUrl;
+                },
             });
             page = await ephemeralContext.newPage();
             let response;
@@ -391,7 +412,7 @@ export class Browser {
             }
             if (blockedNavError) throw blockedNavError;
 
-            const finalUrl = page.url();
+            const finalUrl = resolvedNavUrl ?? page.url();
             await assertSafeUrl(finalUrl, {
                 allowPrivateHosts,
                 lookup: this.#lookup,
@@ -407,6 +428,147 @@ export class Browser {
             await page?.close().catch(() => {});
             await ephemeralContext?.close().catch(() => {});
             await ephemeralBrowser.close().catch(() => {});
+        }
+    }
+
+    async #installSsrfInterception(context, allowPrivateHosts, callbacks = {}) {
+        const { onNavigationBlocked, onNavigationResolved } = callbacks;
+        if (typeof context.route === "function") {
+            await context.route("**/*", async (route) => {
+                const request = route.request();
+                const reqUrl = request.url();
+                const isNav =
+                    typeof request.isNavigationRequest === "function" &&
+                    request.isNavigationRequest();
+                if (
+                    reqUrl === "about:blank" ||
+                    (!isNav && (reqUrl.startsWith("data:") || reqUrl.startsWith("blob:")))
+                ) {
+                    await route.continue().catch(() => {});
+                    return;
+                }
+                try {
+                    await assertSafeUrl(reqUrl, {
+                        allowPrivateHosts,
+                        lookup: this.#lookup,
+                    });
+                } catch (error) {
+                    const err = error instanceof Error ? error : new Error(String(error));
+                    if (isNav) onNavigationBlocked?.(err);
+                    await route.abort("blockedbyclient").catch(() => {});
+                    return;
+                }
+                if (typeof route.fetch !== "function" || typeof route.fulfill !== "function") {
+                    await route.continue().catch(() => {});
+                    return;
+                }
+
+                let currentUrl = reqUrl;
+                let currentMethod = typeof request.method === "function" ? request.method() : "GET";
+                let currentHeaders =
+                    typeof request.headers === "function" ? { ...request.headers() } : undefined;
+                let dropBody = false;
+
+                for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+                    let response;
+                    try {
+                        const fetchOpts =
+                            hop === 0
+                                ? { maxRedirects: 0 }
+                                : {
+                                      maxRedirects: 0,
+                                      method: currentMethod,
+                                      url: currentUrl,
+                                      ...(currentHeaders ? { headers: currentHeaders } : {}),
+                                      ...(dropBody ? { postData: "" } : {}),
+                                  };
+                        response = await route.fetch(fetchOpts);
+                    } catch {
+                        await route.abort("failed").catch(() => {});
+                        return;
+                    }
+
+                    const status = typeof response.status === "function" ? response.status() : 200;
+                    const headers =
+                        typeof response.headers === "function" ? response.headers() : {};
+                    const location = headers?.location ?? headers?.Location;
+                    if (status >= 300 && status < 400 && typeof location === "string" && location) {
+                        await response.dispose?.().catch(() => {});
+                        if (hop === MAX_REDIRECT_HOPS) {
+                            const err = new Error(
+                                `Exceeded maximum redirect count (${MAX_REDIRECT_HOPS}).`,
+                            );
+                            if (isNav) onNavigationBlocked?.(err);
+                            await route.abort("blockedbyclient").catch(() => {});
+                            return;
+                        }
+                        let nextParsed;
+                        try {
+                            nextParsed = new URL(location, currentUrl);
+                            await assertSafeUrl(nextParsed.href, {
+                                allowPrivateHosts,
+                                lookup: this.#lookup,
+                            });
+                        } catch (error) {
+                            const err = error instanceof Error ? error : new Error(String(error));
+                            if (isNav) onNavigationBlocked?.(err);
+                            await route.abort("blockedbyclient").catch(() => {});
+                            return;
+                        }
+                        if (nextParsed.origin !== new URL(currentUrl).origin && currentHeaders) {
+                            currentHeaders = stripSensitiveHeaders(currentHeaders);
+                        }
+                        if (
+                            status === 303 ||
+                            ((status === 301 || status === 302) &&
+                                currentMethod.toUpperCase() === "POST")
+                        ) {
+                            currentMethod = "GET";
+                            dropBody = true;
+                            if (currentHeaders) {
+                                currentHeaders = stripBodyHeaders(currentHeaders);
+                            }
+                        }
+                        currentUrl = nextParsed.href;
+                        continue;
+                    }
+
+                    if (isNav) onNavigationResolved?.(currentUrl);
+                    try {
+                        await route.fulfill({ response });
+                    } catch {
+                        await response.dispose?.().catch(() => {});
+                    }
+                    return;
+                }
+            });
+        }
+        if (typeof context.routeWebSocket === "function") {
+            await context.routeWebSocket("**/*", (ws) => {
+                const wsUrl = ws.url();
+                try {
+                    assertSafeUrlSync(wsUrl, {
+                        allowedProtocols: ["ws:", "wss:"],
+                        allowPrivateHosts,
+                    });
+                } catch {
+                    void ws.close({ code: 1008, reason: "Blocked by SSRF policy" }).catch(() => {});
+                    return;
+                }
+                void (async () => {
+                    try {
+                        await assertSafeWebSocketUrl(wsUrl, {
+                            allowPrivateHosts,
+                            lookup: this.#lookup,
+                        });
+                        ws.connectToServer();
+                    } catch {
+                        await ws
+                            .close({ code: 1008, reason: "Blocked by SSRF policy" })
+                            .catch(() => {});
+                    }
+                })();
+            });
         }
     }
 

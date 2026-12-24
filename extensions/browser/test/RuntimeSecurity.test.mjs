@@ -6,7 +6,11 @@ import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { attachBrowser } from "../runtime/Attached.mjs";
 import { Browser } from "../runtime/Browser.mjs";
-import { assertSafeUrl, isPrivateOrReservedIp } from "../runtime/UrlGuard.mjs";
+import {
+    assertSafeUrl,
+    assertSafeWebSocketUrl,
+    isPrivateOrReservedIp,
+} from "../runtime/UrlGuard.mjs";
 
 const tempDirs = [];
 afterEach(async () => {
@@ -45,6 +49,18 @@ describe("Browser runtime UrlGuard and isolation", () => {
         await assert.rejects(() => assertSafeUrl("chrome://version"), /http\(s\) URL/u);
         await assert.rejects(() => assertSafeUrl("javascript:alert(1)"), /http\(s\) URL/u);
         await assert.rejects(() => assertSafeUrl("http://metadata.google.internal/"), /metadata/u);
+        await assert.rejects(() => assertSafeUrl("http://metadata.google.internal./"), /metadata/u);
+        await assert.rejects(() => assertSafeUrl("http://localhost./"), /localhost/u);
+        await assert.rejects(() => assertSafeUrl("http://sub.localhost./"), /localhost/u);
+        await assert.rejects(
+            () => assertSafeWebSocketUrl("ws://127.0.0.1:9222/"),
+            /private or reserved/u,
+        );
+        await assert.rejects(
+            () => assertSafeWebSocketUrl("ws://metadata.google.internal./"),
+            /metadata/u,
+        );
+        await assert.rejects(() => assertSafeWebSocketUrl("ws://localhost./"), /localhost/u);
     });
 
     it("isolates renderExtract in an ephemeral context, intercepts private redirects, and cleans up", async () => {
@@ -52,10 +68,13 @@ describe("Browser runtime UrlGuard and isolation", () => {
         tempDirs.push(profile);
 
         let persistentNewPageCalls = 0;
+        let persistentRouteHandler;
+        let persistentWsHandler;
         let ephemeralNewContextOpts;
         let ephemeralContextClosed = false;
         let ephemeralBrowserClosed = false;
         let routeHandler;
+        let ephemeralWsHandler;
 
         const persistentPage = {
             isClosed: () => false,
@@ -75,6 +94,12 @@ describe("Browser runtime UrlGuard and isolation", () => {
             },
             on() {},
             pages: () => [persistentPage],
+            route: async (_pattern, handler) => {
+                persistentRouteHandler = handler;
+            },
+            routeWebSocket: async (_pattern, handler) => {
+                persistentWsHandler = handler;
+            },
         };
 
         let nextGotoBehavior = "ok";
@@ -96,32 +121,155 @@ describe("Browser runtime UrlGuard and isolation", () => {
                             goto: async (url) => {
                                 if (nextGotoBehavior === "redirect-private" && routeHandler) {
                                     let aborted = false;
+                                    let fulfilled = false;
+                                    let fetchOpts;
                                     await routeHandler({
                                         abort: async () => {
                                             aborted = true;
                                         },
                                         continue: async () => {},
-                                        request: () => ({
-                                            isNavigationRequest: () => true,
-                                            url: () => "http://169.254.169.254/latest/meta-data/",
-                                        }),
-                                    });
-                                    assert.equal(aborted, true);
-                                    throw new Error("net::ERR_BLOCKED_BY_CLIENT");
-                                }
-                                if (routeHandler) {
-                                    let continued = false;
-                                    await routeHandler({
-                                        abort: async () => {},
-                                        continue: async () => {
-                                            continued = true;
+                                        fetch: async (opts) => {
+                                            fetchOpts = opts;
+                                            return {
+                                                dispose: async () => {},
+                                                headers: () => ({
+                                                    location:
+                                                        "http://169.254.169.254/latest/meta-data/",
+                                                }),
+                                                status: () => 302,
+                                            };
+                                        },
+                                        fulfill: async () => {
+                                            fulfilled = true;
                                         },
                                         request: () => ({
+                                            headers: () => ({}),
                                             isNavigationRequest: () => true,
+                                            method: () => "GET",
                                             url: () => url,
                                         }),
                                     });
-                                    assert.equal(continued, true);
+                                    assert.deepEqual(fetchOpts, { maxRedirects: 0 });
+                                    assert.equal(aborted, true);
+                                    assert.equal(fulfilled, false);
+                                    throw new Error("net::ERR_BLOCKED_BY_CLIENT");
+                                }
+                                if (nextGotoBehavior === "multi-hop-private" && routeHandler) {
+                                    let aborted = false;
+                                    let fulfilled = false;
+                                    let disposed = 0;
+                                    const hops = [];
+                                    await routeHandler({
+                                        abort: async () => {
+                                            aborted = true;
+                                        },
+                                        continue: async () => {},
+                                        fetch: async (opts) => {
+                                            hops.push(opts);
+                                            if (hops.length === 1) {
+                                                return {
+                                                    dispose: async () => {
+                                                        disposed += 1;
+                                                    },
+                                                    headers: () => ({
+                                                        location: "https://hop2.example.org/next",
+                                                    }),
+                                                    status: () => 302,
+                                                };
+                                            }
+                                            return {
+                                                dispose: async () => {
+                                                    disposed += 1;
+                                                },
+                                                headers: () => ({
+                                                    location:
+                                                        "http://169.254.169.254/latest/meta-data/",
+                                                }),
+                                                status: () => 302,
+                                            };
+                                        },
+                                        fulfill: async () => {
+                                            fulfilled = true;
+                                        },
+                                        request: () => ({
+                                            headers: () => ({
+                                                authorization: "Bearer top-secret",
+                                                "x-keep": "yes",
+                                            }),
+                                            isNavigationRequest: () => true,
+                                            method: () => "POST",
+                                            url: () => url,
+                                        }),
+                                    });
+                                    assert.equal(hops.length, 2);
+                                    assert.equal(hops[1].url, "https://hop2.example.org/next");
+                                    assert.equal(hops[1].method, "GET");
+                                    assert.equal(hops[1].headers.authorization, undefined);
+                                    assert.equal(hops[1].headers["x-keep"], "yes");
+                                    assert.equal(disposed, 2);
+                                    assert.equal(aborted, true);
+                                    assert.equal(fulfilled, false);
+                                    throw new Error("net::ERR_BLOCKED_BY_CLIENT");
+                                }
+                                if (nextGotoBehavior === "multi-hop-public" && routeHandler) {
+                                    let fulfilled = false;
+                                    const hops = [];
+                                    await routeHandler({
+                                        abort: async () => {},
+                                        continue: async () => {},
+                                        fetch: async (opts) => {
+                                            hops.push(opts);
+                                            if (hops.length === 1) {
+                                                return {
+                                                    dispose: async () => {},
+                                                    headers: () => ({
+                                                        location:
+                                                            "https://final.example.org/article",
+                                                    }),
+                                                    status: () => 302,
+                                                };
+                                            }
+                                            return {
+                                                dispose: async () => {},
+                                                headers: () => ({ "content-type": "text/html" }),
+                                                status: () => 200,
+                                            };
+                                        },
+                                        fulfill: async () => {
+                                            fulfilled = true;
+                                        },
+                                        request: () => ({
+                                            headers: () => ({}),
+                                            isNavigationRequest: () => true,
+                                            method: () => "GET",
+                                            url: () => url,
+                                        }),
+                                    });
+                                    assert.equal(hops.length, 2);
+                                    assert.equal(fulfilled, true);
+                                    return { status: () => 200 };
+                                }
+                                if (routeHandler) {
+                                    let fulfilled = false;
+                                    await routeHandler({
+                                        abort: async () => {},
+                                        continue: async () => {},
+                                        fetch: async () => ({
+                                            dispose: async () => {},
+                                            headers: () => ({ "content-type": "text/html" }),
+                                            status: () => 200,
+                                        }),
+                                        fulfill: async () => {
+                                            fulfilled = true;
+                                        },
+                                        request: () => ({
+                                            headers: () => ({}),
+                                            isNavigationRequest: () => true,
+                                            method: () => "GET",
+                                            url: () => url,
+                                        }),
+                                    });
+                                    assert.equal(fulfilled, true);
                                 }
                                 return { status: () => 200 };
                             },
@@ -131,6 +279,9 @@ describe("Browser runtime UrlGuard and isolation", () => {
                         }),
                         route: async (_pattern, handler) => {
                             routeHandler = handler;
+                        },
+                        routeWebSocket: async (_pattern, handler) => {
+                            ephemeralWsHandler = handler;
                         },
                     };
                 },
@@ -168,11 +319,67 @@ describe("Browser runtime UrlGuard and isolation", () => {
 
         await browser.open({});
 
-        // 1. Successful isolated renderExtract
+        // 0. Managed persistentContext installs both HTTP 3xx and WebSocket SSRF guards
+        assert.equal(typeof persistentRouteHandler, "function");
+        assert.equal(typeof persistentWsHandler, "function");
+        {
+            let aborted = false;
+            let fulfilled = false;
+            await persistentRouteHandler({
+                abort: async () => {
+                    aborted = true;
+                },
+                continue: async () => {},
+                fetch: async () => ({
+                    headers: () => ({
+                        location: "http://metadata.google.internal./computeMetadata",
+                    }),
+                    status: () => 302,
+                }),
+                fulfill: async () => {
+                    fulfilled = true;
+                },
+                request: () => ({
+                    isNavigationRequest: () => true,
+                    url: () => "https://example.com/bounce",
+                }),
+            });
+            assert.equal(aborted, true);
+            assert.equal(fulfilled, false);
+
+            let wsClosed = false;
+            let wsConnected = false;
+            persistentWsHandler({
+                close: async () => {
+                    wsClosed = true;
+                },
+                connectToServer: () => {
+                    wsConnected = true;
+                },
+                url: () => "ws://127.0.0.1:9222/devtools/browser",
+            });
+            await new Promise((resolve) => setImmediate(resolve));
+            assert.equal(wsClosed, true);
+            assert.equal(wsConnected, false);
+
+            let publicWsConnected = false;
+            persistentWsHandler({
+                close: async () => {},
+                connectToServer: () => {
+                    publicWsConnected = true;
+                },
+                url: () => "wss://example.com/socket",
+            });
+            await new Promise((resolve) => setImmediate(resolve));
+            assert.equal(publicWsConnected, true);
+        }
+
+        // 1. Successful isolated renderExtract (with WebSocket route installed too)
         const extracted = await browser.renderExtract({
             url: "https://example.com/",
             waitMs: 0,
         });
+        assert.equal(typeof ephemeralWsHandler, "function");
         assert.equal(extracted.title, "Safe Page");
         assert.equal(persistentNewPageCalls, 0);
         assert.deepEqual(ephemeralNewContextOpts, {
@@ -182,7 +389,7 @@ describe("Browser runtime UrlGuard and isolation", () => {
         assert.equal(ephemeralContextClosed, true);
         assert.equal(ephemeralBrowserClosed, true);
 
-        // 2. Redirect to private IP inside renderExtract is aborted and throws SSRF error
+        // 2. 302 redirect to private IP inside renderExtract is aborted via route.fetch({ maxRedirects: 0 })
         nextGotoBehavior = "redirect-private";
         ephemeralContextClosed = false;
         ephemeralBrowserClosed = false;
@@ -192,6 +399,35 @@ describe("Browser runtime UrlGuard and isolation", () => {
         );
         assert.equal(ephemeralContextClosed, true);
         assert.equal(ephemeralBrowserClosed, true);
+
+        // 2a. Multi-hop redirect (public -> public -> private) is blocked at hop 2, strips cross-origin auth, and disposes intermediate responses
+        nextGotoBehavior = "multi-hop-private";
+        await assert.rejects(
+            () => browser.renderExtract({ url: "https://example.com/hop1", waitMs: 0 }),
+            /Blocked private or reserved IP address: 169\.254\.169\.254/u,
+        );
+
+        // 2b. Multi-hop redirect (public -> public 200) updates renderExtract finalUrl to the resolved target
+        nextGotoBehavior = "multi-hop-public";
+        const redirected = await browser.renderExtract({
+            url: "https://example.com/start",
+            waitMs: 0,
+        });
+        assert.equal(redirected.finalUrl, "https://final.example.org/article");
+
+        // 2c. CLI arg validation blocks --config and unsafe -f flags
+        await assert.rejects(
+            () => browser.cli(["screenshot", "--config=/tmp/evil.json"]),
+            /not permitted/u,
+        );
+        await assert.rejects(
+            () => browser.cli(["screenshot", "-f", "/tmp/evil.png"]),
+            /safe file name/u,
+        );
+        await assert.rejects(
+            () => browser.cli(["screenshot", "-f=../evil.png"]),
+            /safe file name/u,
+        );
 
         // 3. Invalid tab indices rejected in input()
         await assert.rejects(

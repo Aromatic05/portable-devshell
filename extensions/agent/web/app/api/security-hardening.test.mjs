@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -19,6 +19,7 @@ const jiti = createJiti(import.meta.url, {
 
 const { allowFileRoot } = await jiti.import("../../lib/file-access.ts");
 const cwdBrowse = await jiti.import("./cwd/browse/route.ts");
+const fileIndexBrowse = await jiti.import("./file-index/browse/route.ts");
 const agentNew = await jiti.import("./agent/new/route.ts");
 const skillsInstall = await jiti.import("./skills/install/route.ts");
 const terminalRoute = await jiti.import("./terminal/route.ts");
@@ -65,6 +66,104 @@ test("cwd/browse restricts GET and POST to allowed file roots", async (t) => {
   assert.equal(body.path, allowedDir);
   assert.equal(body.parentPath, null);
   assert.deepEqual(body.directories.map((d) => d.name), ["sub"]);
+
+  // Empty path defaults to first existing allowed root (200 OK, not 403)
+  const emptyGet = await cwdBrowse.GET(
+    new NextRequest("http://localhost/api/cwd/browse", {
+      headers: { Host: "localhost" },
+    }),
+  );
+  assert.equal(emptyGet.status, 200);
+  const emptyBody = await emptyGet.json();
+  assert.equal(typeof emptyBody.path, "string");
+  assert.notEqual(emptyBody.path, "");
+  assert.ok(Array.isArray(emptyBody.directories));
+});
+
+test("cwd/browse returns empty 200 listing when no allowed root exists on disk yet", async (t) => {
+  const prevHome = process.env.PORTABLE_DEVSHELL_HOME;
+  const prevAllowed = process.env.PI_WEB_ALLOWED_ROOTS;
+  const prevAdditional = globalThis.__piAdditionalAllowedRoots;
+  const emptyHomeBase = await mkdtemp(path.join(os.tmpdir(), "pi-web-empty-home-"));
+  t.after(() => rm(emptyHomeBase, { recursive: true, force: true }));
+  try {
+    process.env.PORTABLE_DEVSHELL_HOME = path.join(emptyHomeBase, "nonexistent-home");
+    delete process.env.PI_WEB_ALLOWED_ROOTS;
+    globalThis.__piAdditionalAllowedRoots = new Set();
+    delete globalThis.__piAllowedRootsCache;
+
+    const res = await cwdBrowse.GET(
+      new NextRequest("http://localhost/api/cwd/browse", {
+        headers: { Host: "localhost" },
+      }),
+    );
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      path: "",
+      parentPath: null,
+      directories: [],
+    });
+  } finally {
+    if (prevHome === undefined) delete process.env.PORTABLE_DEVSHELL_HOME;
+    else process.env.PORTABLE_DEVSHELL_HOME = prevHome;
+    if (prevAllowed === undefined) delete process.env.PI_WEB_ALLOWED_ROOTS;
+    else process.env.PI_WEB_ALLOWED_ROOTS = prevAllowed;
+    globalThis.__piAdditionalAllowedRoots = prevAdditional;
+    delete globalThis.__piAllowedRootsCache;
+  }
+});
+
+test("file-index/browse validates cwd and resolved target against allowed file roots", async (t) => {
+  const base = await realpath(await mkdtemp(path.join(os.tmpdir(), "pi-web-fidx-sec-")));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const allowedDir = path.join(base, "allowed");
+  const subDir = path.join(allowedDir, "src");
+  const outsideDir = path.join(base, "outside");
+  await mkdir(subDir, { recursive: true });
+  await mkdir(outsideDir, { recursive: true });
+  await writeFile(path.join(subDir, "index.ts"), "export {};\n");
+  await writeFile(path.join(outsideDir, "secret.txt"), "secret\n");
+  await symlink(outsideDir, path.join(allowedDir, "escape-link"));
+  allowFileRoot(allowedDir);
+  delete globalThis.__piAllowedRootsCache;
+
+  // Outside cwd rejected with 403
+  const outsideCwdRes = await fileIndexBrowse.GET(
+    new NextRequest(
+      `http://localhost/api/file-index/browse?cwd=${encodeURIComponent(outsideDir)}&path=./`,
+      { headers: { Host: "localhost" } },
+    ),
+  );
+  assert.equal(outsideCwdRes.status, 403);
+
+  // Traversal outside allowed root rejected with 403
+  const traversalRes = await fileIndexBrowse.GET(
+    new NextRequest(
+      `http://localhost/api/file-index/browse?cwd=${encodeURIComponent(allowedDir)}&path=${encodeURIComponent("../outside/")}`,
+      { headers: { Host: "localhost" } },
+    ),
+  );
+  assert.equal(traversalRes.status, 403);
+
+  // Symlink escaping allowed root rejected with 403
+  const symlinkRes = await fileIndexBrowse.GET(
+    new NextRequest(
+      `http://localhost/api/file-index/browse?cwd=${encodeURIComponent(allowedDir)}&path=${encodeURIComponent("./escape-link/")}`,
+      { headers: { Host: "localhost" } },
+    ),
+  );
+  assert.equal(symlinkRes.status, 403);
+
+  // Valid subdirectory inside allowed root succeeds
+  const validRes = await fileIndexBrowse.GET(
+    new NextRequest(
+      `http://localhost/api/file-index/browse?cwd=${encodeURIComponent(allowedDir)}&path=${encodeURIComponent("./src/")}`,
+      { headers: { Host: "localhost" } },
+    ),
+  );
+  assert.equal(validRes.status, 200);
+  const validBody = await validRes.json();
+  assert.deepEqual(validBody.entries.map((e) => e.path), ["./src/index.ts"]);
 });
 
 test("agent/new rejects cwd outside allowed file roots with 403", async (t) => {
