@@ -12,21 +12,37 @@ import {
 import { TuiRuntimeControlOperations } from "../../src/app/operation/Control.ts";
 import { TuiTestDomains } from "../support/DomainHarness.js";
 
+const findBox = (store: TuiAppStore, domains: TuiTestDomains, id?: string) => {
+    const boxes = selectMainScreenModel(store.getState(), domains.reader).boxes;
+    return id ? boxes.find((b) => b.id === id)! : boxes[0]!;
+};
+const expandBox = (store: TuiAppStore, domains: TuiTestDomains, id?: string) => {
+    const initial = findBox(store, domains, id);
+    store.toggleExpanded(initial.expandedKey);
+    return findBox(store, domains, id);
+};
+const focusDetailLine = (
+    store: TuiAppStore,
+    box: ReturnType<typeof findBox>,
+    lineId: string,
+    scope: "boxDetail" | "form" = "boxDetail",
+) => {
+    store.setMainFocusId(box.id);
+    store.setSelectedDetailLine(box.expandedKey, lineId);
+    store.setFocusScope(scope);
+};
+
 function createDispatcher(
     domains: TuiTestDomains,
     store: TuiAppStore,
     overrides: Partial<ConstructorParameters<typeof TuiCommandDispatcher>[0]> = {},
 ) {
+    const boxes = () => selectMainScreenModel(store.getState(), domains.reader).boxes;
     const focusManager = new TuiFocusManager(store, {
         boxIdForLine: (lineId) =>
-            selectMainScreenModel(store.getState(), domains.reader).boxes.find((box) =>
-                box.expandedLines.some((line) => line.id === lineId),
-            )?.id,
+            boxes().find((b) => b.expandedLines.some((l) => l.id === lineId))?.id,
         currentPage: () => store.getState().ui.selectedPage,
-        expandedKeyFor: (boxId) =>
-            selectMainScreenModel(store.getState(), domains.reader).boxes.find(
-                (box) => box.id === boxId,
-            )?.expandedKey,
+        expandedKeyFor: (boxId) => boxes().find((b) => b.id === boxId)?.expandedKey,
         graphFor: (page, mode) =>
             buildFocusGraphForState(
                 {
@@ -38,14 +54,15 @@ function createDispatcher(
             ),
         mode: () => store.getState().interaction.focusScope,
     });
+    const noop = async () => undefined;
     return new TuiCommandDispatcher({
         focusManager,
         mainViewportRows: () => 24,
-        onApprovalDecision: async () => undefined,
-        onInstanceAction: async () => undefined,
-        onOpenTerminal: async () => undefined,
-        onPageReload: async () => undefined,
-        onQuit: async () => undefined,
+        onApprovalDecision: noop,
+        onInstanceAction: noop,
+        onOpenTerminal: noop,
+        onPageReload: noop,
+        onQuit: noop,
         onRedraw: () => undefined,
         onToolCall: async () => true,
         projection: domains.projection,
@@ -75,36 +92,20 @@ test("[Instance] Auth fields use instance. prefix and route edits to config:<ins
     store.setSelectedPage("connections");
     store.pushRoute({ connectorId: "mcp", page: "connections", view: "connector" });
 
-    const initialAuthBox = selectMainScreenModel(store.getState(), domains.reader).boxes.find(
-        (b) => b.id === "auth",
-    )!;
-    store.toggleExpanded(initialAuthBox.expandedKey);
-    const authBox = selectMainScreenModel(store.getState(), domains.reader).boxes.find(
-        (b) => b.id === "auth",
-    )!;
+    const authBox = expandBox(store, domains, "auth");
     assert.ok(
-        authBox.expandedLines.some((line) => line.id === "auth:field:instance.mcp.auth"),
+        authBox.expandedLines.some((l) => l.id === "auth:field:instance.mcp.auth"),
         "Expected instance.mcp.auth field id",
     );
-
     const dispatcher = createDispatcher(domains, store);
-    store.setMainFocusId("auth");
-    store.setSelectedDetailLine(authBox.expandedKey, "auth:field:instance.mcp.auth");
-    store.setFocusScope("boxDetail");
-
+    focusDetailLine(store, authBox, "auth:field:instance.mcp.auth");
     await dispatcher.dispatch({ type: "focus.activate" });
     await dispatcher.dispatch({ direction: "right", type: "editor.cursorMove" });
 
-    assert.equal(store.getState().ui.dirtyForms["config:alpha"], true);
-    assert.equal(store.getState().ui.dirtyForms["connector"], false);
-    const instDraft = store.getState().ui.formDrafts["config:alpha"] as {
-        mcp?: { auth?: string };
-    };
-    const globalDraft = store.getState().ui.formDrafts["connector"] as {
-        mcp?: unknown;
-    };
-    assert.equal(instDraft.mcp?.auth, "token");
-    assert.equal(globalDraft.mcp, undefined);
+    const { dirtyForms, formDrafts } = store.getState().ui;
+    assert.deepEqual([dirtyForms["config:alpha"], dirtyForms["connector"]], [true, false]);
+    assert.equal((formDrafts["config:alpha"] as { mcp?: { auth?: string } }).mcp?.auth, "token");
+    assert.equal((formDrafts["connector"] as { mcp?: unknown }).mcp, undefined);
 });
 
 test("Show Share URL resolves redacted share URL via onArtifactShareUrl", async () => {
@@ -142,18 +143,10 @@ test("Show Share URL resolves redacted share URL via onArtifactShareUrl", async 
             return `https://example.test/download/${shareId}`;
         },
     });
-    const box = selectMainScreenModel(store.getState(), domains.reader).boxes.find(
-        (b) => b.id === "instance:alpha",
-    )!;
-    store.toggleExpanded(box.expandedKey);
-    store.setMainFocusId(box.id);
-    store.setSelectedDetailLine(
-        box.expandedKey,
-        `${box.id}:button:artifact-share-url:share-redacted`,
-    );
-    store.setFocusScope("boxDetail");
-
+    const box = expandBox(store, domains, "instance:alpha");
+    focusDetailLine(store, box, `${box.id}:button:artifact-share-url:share-redacted`);
     await dispatcher.dispatch({ type: "focus.activate" });
+
     assert.deepEqual(resolvedIds, ["share-redacted"]);
     const detail = topTuiOverlay(store.getState().interaction.overlays);
     assert.equal(detail?.kind, "text-detail");
@@ -171,16 +164,11 @@ test("Restart Control button activates in form focus scope immediately after sav
     store.setControlRestartRequired(true);
 
     const dispatcher = createDispatcher(domains, store);
-    const actionsBox = selectMainScreenModel(store.getState(), domains.reader).boxes.find(
-        (b) => b.id === "connector-actions",
-    )!;
-    store.toggleExpanded(actionsBox.expandedKey);
-    store.setMainFocusId("connector-actions");
+    const actionsBox = expandBox(store, domains, "connector-actions");
     store.setEditor({ editing: false, key: "connector", kind: "connector" });
-    store.setFocusScope("form");
-    store.setSelectedDetailLine(actionsBox.expandedKey, "connector-actions:button:restart-control");
-
+    focusDetailLine(store, actionsBox, "connector-actions:button:restart-control", "form");
     await dispatcher.dispatch({ type: "focus.activate" });
+
     const confirm = topTuiOverlay(store.getState().interaction.overlays);
     assert.equal(confirm?.kind, "confirmation");
     if (confirm?.kind === "confirmation") {
@@ -191,7 +179,6 @@ test("Restart Control button activates in form focus scope immediately after sav
 test("Extensions page supports reloadPage and clear-filter, and Create wizard hides Back on Step 1 and Next on Step 6", async () => {
     const domains = new TuiTestDomains();
     const store = new TuiAppStore();
-
     let catalogRefreshes = 0;
     domains.domains.extension.refreshCatalogs = async () => {
         catalogRefreshes += 1;
@@ -208,50 +195,35 @@ test("Extensions page supports reloadPage and clear-filter, and Create wizard hi
     await controlOps.reloadPage("extensions", undefined);
     assert.equal(catalogRefreshes, 1);
 
-    // clear-filter works on extensions page
     domains.setExtension({
         extensions: [{ enabled: true, id: "browser", state: "ready", version: "1.0.0" }],
     });
     store.setSearchQuery("extensions", "nonexistent-ext-xyz");
     const dispatcher = createDispatcher(domains, store);
-    const initialFilterBox = selectMainScreenModel(store.getState(), domains.reader).boxes.find(
-        (b) => b.id === "extensions-filter-status",
-    )!;
-    store.toggleExpanded(initialFilterBox.expandedKey);
-    const filterBox = selectMainScreenModel(store.getState(), domains.reader).boxes.find(
-        (b) => b.id === "extensions-filter-status",
-    )!;
-    store.setMainFocusId(filterBox.id);
+    const filterBox = expandBox(store, domains, "extensions-filter-status");
     const clearLine = filterBox.expandedLines.find((l) => l.id?.endsWith(":button:clear-filter"));
     assert.ok(clearLine?.id);
-    store.setSelectedDetailLine(filterBox.expandedKey, clearLine.id);
-    store.setFocusScope("boxDetail");
+    focusDetailLine(store, filterBox, clearLine.id);
     await dispatcher.dispatch({ type: "focus.activate" });
     assert.equal(store.getState().ui.searchQueries["extensions"], "");
 
-    // Create wizard hides Back on Step 1 and Next on Step 6
     store.setSelectedPage("instances");
     store.setEditor({ editing: false, key: "create", kind: "create", step: 1 });
-    const step1Initial = selectMainScreenModel(store.getState(), domains.reader).boxes[0]!;
-    store.toggleExpanded(step1Initial.expandedKey);
-    const step1Box = selectMainScreenModel(store.getState(), domains.reader).boxes[0]!;
-    assert.equal(
-        step1Box.expandedLines.some((l) => l.id?.endsWith(":button:back")),
-        false,
+    const step1Box = expandBox(store, domains);
+    assert.deepEqual(
+        [
+            step1Box.expandedLines.some((l) => l.id?.endsWith(":button:back")),
+            step1Box.expandedLines.some((l) => l.id?.endsWith(":button:next")),
+        ],
+        [false, true],
     );
-    assert.equal(
-        step1Box.expandedLines.some((l) => l.id?.endsWith(":button:next")),
-        true,
-    );
-
     store.setEditor({ editing: false, key: "create", kind: "create", step: 6 });
-    const step6Box = selectMainScreenModel(store.getState(), domains.reader).boxes[0]!;
-    assert.equal(
-        step6Box.expandedLines.some((l) => l.id?.endsWith(":button:back")),
-        true,
-    );
-    assert.equal(
-        step6Box.expandedLines.some((l) => l.id?.endsWith(":button:next")),
-        false,
+    const step6Box = findBox(store, domains);
+    assert.deepEqual(
+        [
+            step6Box.expandedLines.some((l) => l.id?.endsWith(":button:back")),
+            step6Box.expandedLines.some((l) => l.id?.endsWith(":button:next")),
+        ],
+        [true, false],
     );
 });

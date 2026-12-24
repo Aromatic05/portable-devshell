@@ -20,6 +20,62 @@ let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 const originalFetch = globalThis.fetch;
 
+const makeSession = (ctxId: string, token = "tok-1234567890abcdef"): McpAppSession => ({
+    ctxId,
+    liveBaseUrl: "https://devshell.example/live",
+    token,
+});
+const makeSnapshot = (ctxId: string) => ({
+    agentBusy: false,
+    ctxId,
+    cursor: 1,
+    instance: "local-pc",
+    presentation: { background: [], work: [] },
+});
+const jsonResponse = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status });
+const mount = async (element: React.ReactElement) => {
+    if (!container) {
+        container = document.createElement("div");
+        document.body.append(container);
+        root = createRoot(container);
+    }
+    await act(async () => {
+        root?.render(element);
+    });
+    return container;
+};
+const findButton = (label: string) =>
+    Array.from(container!.querySelectorAll("button")).find((b) => b.textContent === label);
+const clickEl = async (el: HTMLElement | null | undefined) => {
+    await act(async () => {
+        el?.click();
+    });
+};
+const dispatchWidgetResult = async (payload: Record<string, unknown>) => {
+    await act(async () => {
+        window.dispatchEvent(
+            new MessageEvent("message", {
+                data: {
+                    method: "ui/notifications/tool-result",
+                    params: {
+                        result: {
+                            _meta: {
+                                "portable-devshell/widgetPayload": {
+                                    isError: false,
+                                    schema: "portable-devshell.toolcall.v1",
+                                    ...payload,
+                                },
+                            },
+                        },
+                    },
+                },
+                source: window.parent,
+            }),
+        );
+    });
+};
+
 afterEach(async () => {
     if (root) {
         await act(async () => {
@@ -36,23 +92,12 @@ afterEach(async () => {
 
 test("Session shadow preserves portableDevshellMcpApp when fullscreen claim is saved immediately after session", () => {
     const writes: Array<Record<string, unknown>> = [];
-    // Simulate ChatGPT async setWidgetState where window.openai.widgetState stays stale synchronously
     (window as Window & { openai?: unknown }).openai = {
-        setWidgetState(next: Record<string, unknown>) {
-            writes.push(next);
-        },
-        widgetState: {
-            imageIds: [],
-            modelContent: null,
-            privateContent: {},
-        },
+        setWidgetState: (next: Record<string, unknown>) => writes.push(next),
+        widgetState: { imageIds: [], modelContent: null, privateContent: {} },
     };
 
-    const session: McpAppSession = {
-        ctxId: "ctx-shadow-1",
-        liveBaseUrl: "https://devshell.example/live",
-        token: "tok-1234567890abcdef",
-    };
+    const session = makeSession("ctx-shadow-1");
     saveMcpAppSession(session);
     saveMcpAppFullscreenClaim("ctx-shadow-1");
 
@@ -71,13 +116,9 @@ test("Session shadow preserves portableDevshellMcpApp when fullscreen claim is s
 
 test("Connection maps HTTP 410 revoked live watch to McpAppReadError expired", async () => {
     globalThis.fetch = vi.fn(async () => new Response("{}", { status: 410 })) as typeof fetch;
-    const session: McpAppSession = {
-        ctxId: "ctx-410",
-        liveBaseUrl: "https://devshell.example/live",
-        token: "tok-1234567890abcdef",
-    };
-
-    await expect(readMcpAppSnapshot(session, new AbortController().signal)).rejects.toSatisfy(
+    await expect(
+        readMcpAppSnapshot(makeSession("ctx-410"), new AbortController().signal),
+    ).rejects.toSatisfy(
         (error: unknown) => error instanceof McpAppReadError && error.kind === "expired",
     );
 });
@@ -104,106 +145,52 @@ test("ActivityCard resets loading state when session refreshes mid-fetch and avo
             taskId: "t-1",
         },
     ];
-
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
-        if (url.includes("/timeline")) {
-            return new Response(JSON.stringify({ activity: timeline, ctxId: "ctx-act" }), {
-                status: 200,
-            });
-        }
+        if (url.includes("/timeline"))
+            return jsonResponse({ activity: timeline, ctxId: "ctx-act" });
         if (url.includes("/activity")) {
             activityCalls += 1;
             if (init?.signal) abortSignals.push(init.signal);
             if (activityCalls === 1) {
-                // Hold forever until aborted by session refresh
-                return await new Promise<Response>((_resolve, reject) => {
+                return await new Promise<Response>((_res, reject) => {
                     init?.signal?.addEventListener("abort", () =>
                         reject(new DOMException("Aborted", "AbortError")),
                     );
                 });
             }
-            return new Response(
-                JSON.stringify({
-                    callId: "call-bash-1",
-                    stderr: "",
-                    stdout: "line-1\nline-2\n",
-                }),
-                { status: 200 },
-            );
+            return jsonResponse({ callId: "call-bash-1", stderr: "", stdout: "line-1\nline-2\n" });
         }
         return new Response("{}", { status: 404 });
     }) as typeof fetch;
 
-    const snapshot = {
-        agentBusy: false,
-        ctxId: "ctx-act",
-        cursor: 1,
-        instance: "local-pc",
-        presentation: { background: [], work: [] },
-    };
-    const session1: McpAppSession = {
-        ctxId: "ctx-act",
-        liveBaseUrl: "https://devshell.example/live",
-        token: "tok-aaaaaaaaaaaaaaaa",
-    };
-    const session2: McpAppSession = {
-        ctxId: "ctx-act",
-        liveBaseUrl: "https://devshell.example/live",
-        token: "tok-bbbbbbbbbbbbbbbb",
-    };
-
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-    await act(async () => {
-        root?.render(
-            <WorkspaceDashboard snapshot={snapshot} session={session1} renderItem={() => null} />,
-        );
-    });
-
-    // Switch to Activity tab
-    const activityTab = Array.from(container.querySelectorAll("button")).find(
-        (b) => b.textContent === "Activity",
-    )!;
-    await act(async () => {
-        activityTab.click();
-    });
-
-    // Expand bash_run card — kicks off fetch #1 which hangs
-    const summaryBtn = container.querySelector(".toolcall-compact") as HTMLButtonElement;
-    await act(async () => {
-        summaryBtn.click();
-    });
+    const snapshot = makeSnapshot("ctx-act");
+    await mount(
+        <WorkspaceDashboard
+            snapshot={snapshot}
+            session={makeSession("ctx-act", "tok-aaaaaaaaaaaaaaaa")}
+            renderItem={() => null}
+        />,
+    );
+    await clickEl(findButton("Activity"));
+    await clickEl(container!.querySelector<HTMLButtonElement>(".toolcall-compact"));
     expect(activityCalls).toBe(1);
-    expect(
-        Array.from(container.querySelectorAll("button")).find(
-            (b) => b.textContent === "Retry output",
-        ),
-    ).toBeUndefined();
+    expect(findButton("Retry output")).toBeUndefined();
 
-    // Refresh session while fetch #1 is still in flight -> aborts fetch #1 and resets loading state
-    await act(async () => {
-        root?.render(
-            <WorkspaceDashboard snapshot={snapshot} session={session2} renderItem={() => null} />,
-        );
-    });
+    await mount(
+        <WorkspaceDashboard
+            snapshot={snapshot}
+            session={makeSession("ctx-act", "tok-bbbbbbbbbbbbbbbb")}
+            renderItem={() => null}
+        />,
+    );
     expect(abortSignals[0]?.aborted).toBe(true);
 
-    // Retry output button is enabled (not stuck on Loading…) and loads authoritative retained output
-    const retryBtn = Array.from(container.querySelectorAll("button")).find(
-        (b) => b.textContent === "Retry output",
-    );
-    expect(retryBtn).toBeTruthy();
+    const retryBtn = findButton("Retry output");
     expect(retryBtn?.disabled).toBe(false);
-    await act(async () => {
-        retryBtn!.click();
-    });
+    await clickEl(retryBtn);
     expect(activityCalls).toBe(2);
-
-    // Retained output ("line-1\nline-2\n") must appear ONCE, not duplicated by task_input ("line-2\n")
-    const preText = container.querySelector("pre")?.textContent ?? "";
-    expect(preText.split("line-2").length - 1).toBe(1);
+    expect((container!.querySelector("pre")?.textContent ?? "").split("line-2").length - 1).toBe(1);
 });
 
 test("taskTranscript preserves repeated identical task_input chunks after retained output is consumed", async () => {
@@ -251,57 +238,26 @@ test("taskTranscript preserves repeated identical task_input chunks after retain
             taskId: "t-rep",
         },
     ];
-
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
-        if (url.includes("/timeline")) {
-            return new Response(JSON.stringify({ activity: timeline, ctxId: "ctx-rep" }), {
-                status: 200,
-            });
-        }
+        if (url.includes("/timeline"))
+            return jsonResponse({ activity: timeline, ctxId: "ctx-rep" });
         if (url.includes("/activity")) {
-            // Retained only contains the initial bash_run output ("start\n"), neither "tick\n" yet
-            return new Response(
-                JSON.stringify({ callId: "call-bash-repeat", stderr: "", stdout: "start\n" }),
-                { status: 200 },
-            );
+            return jsonResponse({ callId: "call-bash-repeat", stderr: "", stdout: "start\n" });
         }
         return new Response("{}", { status: 404 });
     }) as typeof fetch;
 
-    const snapshot = {
-        agentBusy: false,
-        ctxId: "ctx-rep",
-        cursor: 1,
-        instance: "local-pc",
-        presentation: { background: [], work: [] },
-    };
-    const session: McpAppSession = {
-        ctxId: "ctx-rep",
-        liveBaseUrl: "https://devshell.example/live",
-        token: "tok-cccccccccccccccc",
-    };
-
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-    await act(async () => {
-        root?.render(
-            <WorkspaceDashboard snapshot={snapshot} session={session} renderItem={() => null} />,
-        );
-    });
-    const activityTab = Array.from(container.querySelectorAll("button")).find(
-        (b) => b.textContent === "Activity",
-    )!;
-    await act(async () => {
-        activityTab.click();
-    });
-    await act(async () => {
-        container!.querySelector<HTMLButtonElement>(".toolcall-compact")?.click();
-    });
-
-    const preText = container.querySelector("pre")?.textContent ?? "";
-    expect(preText).toBe("start\ntick\ntick\n");
+    await mount(
+        <WorkspaceDashboard
+            snapshot={makeSnapshot("ctx-rep")}
+            session={makeSession("ctx-rep", "tok-cccccccccccccccc")}
+            renderItem={() => null}
+        />,
+    );
+    await clickEl(findButton("Activity"));
+    await clickEl(container!.querySelector<HTMLButtonElement>(".toolcall-compact"));
+    expect(container!.querySelector("pre")?.textContent ?? "").toBe("start\ntick\ntick\n");
 });
 
 test("ToolCallInline enforces initialName matching and extracts widgetPayload.input from postMessage", async () => {
@@ -317,72 +273,24 @@ test("ToolCallInline enforces initialName matching and extracts widgetPayload.in
             },
         },
     };
+    const host = await mount(<ToolCallInline />);
+    expect(host.textContent).not.toContain("wrong-tool");
+    expect(host.textContent).not.toContain("/etc/hosts");
 
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-    await act(async () => {
-        root?.render(<ToolCallInline />);
+    await dispatchWidgetResult({
+        input: { command: "uname -a" },
+        output: { exitCode: 0, stdout: "Linux devshell\n" },
+        toolName: "bash_run",
     });
+    expect(host.textContent).toContain("uname -a");
+    await clickEl(host.querySelector<HTMLButtonElement>(".toolcall-compact"));
+    expect(host.textContent).toContain("Linux devshell");
 
-    // Mismatched initial tool payload must be ignored
-    expect(container.textContent).not.toContain("wrong-tool");
-    expect(container.textContent).not.toContain("/etc/hosts");
-
-    // Matching postMessage tool-result with widgetPayload.input populates both input & output
-    await act(async () => {
-        window.dispatchEvent(
-            new MessageEvent("message", {
-                data: {
-                    method: "ui/notifications/tool-result",
-                    params: {
-                        result: {
-                            _meta: {
-                                "portable-devshell/widgetPayload": {
-                                    input: { command: "uname -a" },
-                                    isError: false,
-                                    output: { exitCode: 0, stdout: "Linux devshell\n" },
-                                    schema: "portable-devshell.toolcall.v1",
-                                    toolName: "bash_run",
-                                },
-                            },
-                        },
-                    },
-                },
-                source: window.parent,
-            }),
-        );
+    await dispatchWidgetResult({
+        input: { path: "/other" },
+        output: { content: "foreign-payload" },
+        toolName: "file_read",
     });
-    expect(container.textContent).toContain("uname -a");
-    await act(async () => {
-        container!.querySelector<HTMLButtonElement>(".toolcall-compact")?.click();
-    });
-    expect(container.textContent).toContain("Linux devshell");
-
-    // Mismatched postMessage tool-result must NOT clobber the rendered bash_run card
-    await act(async () => {
-        window.dispatchEvent(
-            new MessageEvent("message", {
-                data: {
-                    method: "ui/notifications/tool-result",
-                    params: {
-                        result: {
-                            _meta: {
-                                "portable-devshell/widgetPayload": {
-                                    input: { path: "/other" },
-                                    isError: false,
-                                    output: { content: "foreign-payload" },
-                                    schema: "portable-devshell.toolcall.v1",
-                                    toolName: "file_read",
-                                },
-                            },
-                        },
-                    },
-                },
-                source: window.parent,
-            }),
-        );
-    });
-    expect(container.textContent).not.toContain("foreign-payload");
-    expect(container.textContent).toContain("Linux devshell");
+    expect(host.textContent).not.toContain("foreign-payload");
+    expect(host.textContent).toContain("Linux devshell");
 });

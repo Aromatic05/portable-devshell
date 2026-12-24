@@ -16,38 +16,61 @@ import { createCliRuntimeAdapter } from "../../src/transport/Runtime.js";
 function createBuffer() {
     let text = "";
     return {
-        flush(): string {
+        flush: () => {
             const current = text;
             text = "";
             return current;
         },
-        write(chunk: string): void {
+        write: (chunk: string) => {
             text += chunk;
         },
     };
 }
 
+const okHello = async () => ({
+    capabilities: ["request"],
+    protocolVersion: CONTROL_PROTOCOL_VERSION,
+});
+
+function createTestCli(clients: Record<string, unknown>, controlUrl?: string) {
+    const stdout = createBuffer();
+    const stderr = createBuffer();
+    const cli = new CliMain({
+        ...(controlUrl !== undefined ? { controlUrl } : {}),
+        createCliClients: () => ({ close() {}, server: { hello: okHello }, ...clients }) as never,
+        stderr,
+        stdout,
+    });
+    return { cli, stderr, stdout };
+}
+
 test("CliParser supports help <topic>, mobile --help, config network, and --as with auth explain", () => {
     const parser = new CliParser();
-
-    assert.deepEqual(parser.parse(["help"]), { kind: "help" });
-    assert.deepEqual(parser.parse(["help", "config"]), { kind: "help", topic: "config" });
-    assert.deepEqual(parser.parse(["help", "config", "update"]), {
-        command: "update",
-        kind: "help",
-        topic: "config",
-    });
-    assert.deepEqual(parser.parse(["help", "code"]), { kind: "help", topic: "code" });
-    assert.deepEqual(parser.parse(["help", "instance"]), { kind: "instance.help" });
-    assert.deepEqual(parser.parse(["help", "mobile"]), { kind: "help" });
-    assert.deepEqual(parser.parse(["mobile", "--help"]), { kind: "help" });
-
-    assert.deepEqual(parser.parse(["--as", "ctx-1", "auth", "explain", "/instances", "list"]), {
-        as: "ctx-1",
-        kind: "auth.explain",
-        method: "list",
-        path: "/instances",
-    });
+    const cases: Array<[string[], unknown]> = [
+        [["help"], { kind: "help" }],
+        [["help", "config"], { kind: "help", topic: "config" }],
+        [["help", "config", "update"], { command: "update", kind: "help", topic: "config" }],
+        [["help", "code"], { kind: "help", topic: "code" }],
+        [["help", "instance"], { kind: "instance.help" }],
+        [["help", "mobile"], { kind: "help" }],
+        [["mobile", "--help"], { kind: "help" }],
+        [
+            ["--as", "ctx-1", "auth", "explain", "/instances", "list"],
+            { as: "ctx-1", kind: "auth.explain", method: "list", path: "/instances" },
+        ],
+        [
+            ["config", "network", "set", "listenPort=19443"],
+            {
+                input: { kind: "network", source: JSON.stringify({ listenPort: 19443 }) },
+                kind: "config.update",
+            },
+        ],
+        [
+            ["config", "network", "patch", '{"enabled":true}'],
+            { input: { kind: "network", source: '{"enabled":true}' }, kind: "config.update" },
+        ],
+    ];
+    for (const [argv, expected] of cases) assert.deepEqual(parser.parse(argv), expected);
     assert.throws(
         () =>
             parser.parse([
@@ -62,31 +85,17 @@ test("CliParser supports help <topic>, mobile --help, config network, and --as w
             ]),
         /--as may only be specified once/u,
     );
-
-    assert.deepEqual(parser.parse(["config", "network", "set", "listenPort=19443"]), {
-        input: {
-            kind: "network",
-            source: JSON.stringify({ listenPort: 19443 }),
-        },
-        kind: "config.update",
-    });
-    assert.deepEqual(parser.parse(["config", "network", "patch", '{"enabled":true}']), {
-        input: {
-            kind: "network",
-            source: '{"enabled":true}',
-        },
-        kind: "config.update",
-    });
 });
 
 test("renderCliUsage places --no-instances under start and documents Secret Vault and @<instance> scope", () => {
     const usage = renderCliUsage();
     const lines = usage.split("\n");
-    const startIndex = lines.findIndex((line) => line.includes("start [--no-sandbox]"));
-    const restartIndex = lines.findIndex((line) => line.includes("restart [--no-sandbox]"));
-    const noInstancesIndex = lines.findIndex((line) => line.includes("--no-instances:"));
-    assert.ok(startIndex >= 0 && restartIndex > startIndex);
-    assert.ok(noInstancesIndex > startIndex && noInstancesIndex < restartIndex);
+    const startIdx = lines.findIndex((l) => l.includes("start [--no-sandbox]"));
+    const restartIdx = lines.findIndex((l) => l.includes("restart [--no-sandbox]"));
+    const noInstIdx = lines.findIndex((l) => l.includes("--no-instances:"));
+    assert.ok(
+        startIdx >= 0 && restartIdx > startIdx && noInstIdx > startIdx && noInstIdx < restartIdx,
+    );
     assert.match(usage, /Secret Vault/u);
     assert.match(usage, /@<instance> applies to/u);
 });
@@ -94,94 +103,67 @@ test("renderCliUsage places --no-instances under start and documents Secret Vaul
 test("CliMain omits workingDirectory for remote Control targets on extension commands and code.eval", async () => {
     const cliOptions: Array<Record<string, unknown>> = [];
     const codeRequests: Array<Record<string, unknown>> = [];
-
     const runWithControlUrl = async (controlUrl: string) => {
-        const cli = new CliMain({
+        const { cli } = createTestCli(
+            {
+                cli: {
+                    command: async (
+                        _id: string,
+                        _argv: readonly string[],
+                        opts: Record<string, unknown>,
+                    ) => {
+                        cliOptions.push(opts);
+                        return { kind: "text", text: "ok" };
+                    },
+                    commands: async () => [{ extensionId: "skill", id: "skill", title: "Skill" }],
+                },
+                code: {
+                    eval: async (req: Record<string, unknown>) => {
+                        codeRequests.push(req);
+                        return {
+                            hasValue: true,
+                            meta: { truncatedLogs: false, truncatedValue: false },
+                            value: 42,
+                        };
+                    },
+                },
+            },
             controlUrl,
-            createCliClients: () =>
-                ({
-                    cli: {
-                        async command(
-                            _id: string,
-                            _argv: readonly string[],
-                            options: Record<string, unknown>,
-                        ) {
-                            cliOptions.push(options);
-                            return { kind: "text", text: "ok" };
-                        },
-                        async commands() {
-                            return [{ extensionId: "skill", id: "skill", title: "Skill" }];
-                        },
-                    },
-                    close() {},
-                    code: {
-                        async eval(request: Record<string, unknown>) {
-                            codeRequests.push(request);
-                            return {
-                                hasValue: true,
-                                meta: { truncatedLogs: false, truncatedValue: false },
-                                value: 42,
-                            };
-                        },
-                    },
-                    server: {
-                        async hello() {
-                            return {
-                                capabilities: ["request"],
-                                protocolVersion: CONTROL_PROTOCOL_VERSION,
-                            };
-                        },
-                    },
-                }) as never,
-            stderr: createBuffer(),
-            stdout: createBuffer(),
-        });
+        );
         assert.equal(await cli.run(["skill", "list"]), 0);
         assert.equal(await cli.run(["code", "1 + 1"]), 0);
     };
 
     await runWithControlUrl("https://remote-control.example");
-    assert.equal("workingDirectory" in cliOptions[0]!, false);
-    assert.equal("workingDirectory" in codeRequests[0]!, false);
-
+    assert.deepEqual(
+        ["workingDirectory" in cliOptions[0]!, "workingDirectory" in codeRequests[0]!],
+        [false, false],
+    );
     await runWithControlUrl("");
-    assert.equal(cliOptions[1]?.workingDirectory, process.cwd());
-    assert.equal(codeRequests[1]?.workingDirectory, process.cwd());
+    assert.deepEqual(
+        [cliOptions[1]?.workingDirectory, codeRequests[1]?.workingDirectory],
+        [process.cwd(), process.cwd()],
+    );
 });
 
 test("CliMain preserves extension subcommand --help and supports help <extension> <subcommand>", async () => {
     const received: Array<{ args: readonly string[]; id: string }> = [];
-    const stdout = createBuffer();
-    const stderr = createBuffer();
-    const cli = new CliMain({
-        createCliClients: () =>
-            ({
-                cli: {
-                    async command(id: string, args: readonly string[]) {
-                        received.push({ args, id });
-                        return { kind: "text", text: `help:${id}:${args.join(" ")}` };
-                    },
-                    async commands() {
-                        return [{ extensionId: "skill", id: "skill", title: "Skill" }];
-                    },
-                },
-                close() {},
-                server: {
-                    async hello() {
-                        return {
-                            capabilities: ["request"],
-                            protocolVersion: CONTROL_PROTOCOL_VERSION,
-                        };
-                    },
-                },
-            }) as never,
-        stderr,
-        stdout,
+    const { cli, stderr } = createTestCli({
+        cli: {
+            command: async (id: string, args: readonly string[]) => {
+                received.push({ args, id });
+                return { kind: "text", text: `help:${id}:${args.join(" ")}` };
+            },
+            commands: async () => [{ extensionId: "skill", id: "skill", title: "Skill" }],
+        },
     });
-
-    assert.equal(await cli.run(["skill", "push", "--help"]), 0);
-    assert.equal(await cli.run(["skill", "--help"]), 0);
-    assert.equal(await cli.run(["help", "skill", "push"]), 0);
+    for (const argv of [
+        ["skill", "push", "--help"],
+        ["skill", "--help"],
+        ["help", "skill", "push"],
+    ]) {
+        assert.equal(await cli.run(argv), 0);
+    }
     assert.deepEqual(received, [
         { args: ["push", "--help"], id: "skill" },
         { args: ["help"], id: "skill" },
@@ -191,66 +173,31 @@ test("CliMain preserves extension subcommand --help and supports help <extension
 });
 
 test("CliMain detects builtin typos when Control is stopped instead of reporting control.notRunning", async () => {
-    const stdout = createBuffer();
-    const stderr = createBuffer();
-    const cli = new CliMain({
-        createCliClients: () =>
-            ({
-                close() {},
-                server: {
-                    async hello() {
-                        throw Object.assign(new Error("Control is not running"), {
-                            code: "control.notRunning",
-                        });
-                    },
-                },
-            }) as never,
-        stderr,
-        stdout,
+    const { cli, stderr } = createTestCli({
+        server: {
+            hello: async () => {
+                throw Object.assign(new Error("Control is not running"), {
+                    code: "control.notRunning",
+                });
+            },
+        },
     });
-
-    const code = await cli.run(["statuz"]);
-    assert.equal(code, 2);
+    assert.equal(await cli.run(["statuz"]), 2);
     assert.match(stderr.flush(), /Unknown command "statuz"\. Did you mean "status"\?/u);
 });
 
 test("instance env validate sets failure exit code when validation returns ok: false", async () => {
-    const stdout = createBuffer();
-    const stderr = createBuffer();
     let validateResult: { issues: Array<{ code: string; message: string }>; ok: boolean } = {
         issues: [{ code: "missing", message: "Target workspace missing" }],
         ok: false,
     };
-    const cli = new CliMain({
-        createCliClients: () =>
-            ({
-                cli: {
-                    async commands() {
-                        return [];
-                    },
-                },
-                close() {},
-                instance: {
-                    async list() {
-                        return [{ enabled: true, name: "local-pc" }];
-                    },
-                    async validateWorkspaceEnv() {
-                        return validateResult;
-                    },
-                },
-                server: {
-                    async hello() {
-                        return {
-                            capabilities: ["request"],
-                            protocolVersion: CONTROL_PROTOCOL_VERSION,
-                        };
-                    },
-                },
-            }) as never,
-        stderr,
-        stdout,
+    const { cli, stdout } = createTestCli({
+        cli: { commands: async () => [] },
+        instance: {
+            list: async () => [{ enabled: true, name: "local-pc" }],
+            validateWorkspaceEnv: async () => validateResult,
+        },
     });
-
     assert.equal(await cli.run(["instance", "env", "validate", "--workspace", "/tmp/proj"]), 1);
     assert.match(stdout.flush(), /missing: Target workspace missing/u);
 

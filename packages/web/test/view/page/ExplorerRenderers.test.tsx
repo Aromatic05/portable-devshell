@@ -1,9 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { JsonValue, ObjectClient, OperationalOverview } from "@portable-devshell/shared";
+import type { JsonValue, OperationalOverview } from "@portable-devshell/shared";
 
-import { WebDomainProvider } from "../../../src/app/domain/Context.js";
-import { WebStore } from "../../../src/state/Store.js";
 import {
     buildExplorerTree,
     findExplorerNode,
@@ -14,44 +12,19 @@ import { ConfigEditorView } from "../../../src/view/page/explorer/renderer/Confi
 import {
     hasCustomOverviewRenderer,
     resolveExplorerOverviewRenderer,
-    type ExplorerNodeContext,
 } from "../../../src/view/page/explorer/renderer/Registry.js";
 import { AccessPanel } from "../../../src/view/page/explorer/shell/AccessPanel.js";
 import { MethodsPanel } from "../../../src/view/page/explorer/shell/MethodsPanel.js";
 import { WebTestDomains } from "../../support/DomainHarness.js";
-
-function makeContext(
-    domains: WebTestDomains,
-    headers: Parameters<typeof buildExplorerTree>[0],
-    targetPath: string,
-    invoke: ExplorerNodeContext["invoke"],
-): ExplorerNodeContext {
-    const root = buildExplorerTree(headers);
-    const node = findExplorerNode(root, targetPath);
-    if (!node) throw new Error(`Missing test node ${targetPath}`);
-    return {
-        activeSpace: ROOT_EXPLORER_SPACE,
-        explain: vi.fn(),
-        invoke,
-        navigate: vi.fn(),
-        node,
-        refresh: vi.fn(async () => undefined),
-        root,
-        spaces: [ROOT_EXPLORER_SPACE],
-        store: new WebStore(domains.domains),
-        stream: {
-            clear: vi.fn(),
-            connected: false,
-            events: [],
-            gap: false,
-            hasMore: false,
-            loadOlder: vi.fn(),
-            loadingMore: false,
-            paused: false,
-            togglePause: vi.fn(),
-        },
-    };
-}
+import {
+    clickConfirmed,
+    createInvokeMock,
+    createMockObjectClient,
+    makeExplorerContext,
+    objHeader,
+    renderExplorerOverview,
+    renderWithDomains,
+} from "./ExplorerTestSupport.js";
 
 describe("Explorer renderers aligned with unified object tree", () => {
     it("ExtensionDetailView fetches metadata and runs lifecycle via /extensions with extensionId", async () => {
@@ -68,10 +41,9 @@ describe("Explorer renderers aligned with unified object tree", () => {
             ],
             webPages: [{ extensionId: "browser", id: "browser-panel", title: "Browser Panel" }],
         });
-
-        const invoke = vi.fn(async (path: string, method: string, input?: JsonValue) => {
-            if (path === "/extensions" && method === "get") {
-                return {
+        const invoke = createInvokeMock(
+            {
+                "/extensions#get": {
                     activeGeneration: "gen-001",
                     enabled: true,
                     id: "browser",
@@ -79,45 +51,25 @@ describe("Explorer renderers aligned with unified object tree", () => {
                     retired: [],
                     state: "active",
                     version: "1.2.3",
-                };
-            }
-            return { ok: true, path, method, input } as JsonValue;
-        });
-
-        const ctx = makeContext(
+                },
+            },
+            (path, method, input) => ({ ok: true, path, method, input }) as JsonValue,
+        );
+        renderExplorerOverview(
             domains,
             [
-                {
-                    definitionId: "stream",
-                    kind: "stream",
-                    path: "/extensions/browser/events",
-                    revision: 1,
-                    status: "active",
-                    uuid: "ev",
-                },
-                {
-                    definitionId: "browser.session",
+                objHeader("/extensions/browser/events", "stream", "stream"),
+                objHeader("/instances/demo/session", "browser.session", "capability", {
                     extensionId: "browser",
-                    kind: "capability",
-                    path: "/instances/demo/session",
-                    revision: 1,
-                    status: "active",
-                    uuid: "cap",
-                },
+                }),
             ],
             "/extensions/browser",
             invoke,
         );
 
-        render(
-            <WebDomainProvider domains={domains.domains}>
-                {resolveExplorerOverviewRenderer(ctx.node)(ctx)}
-            </WebDomainProvider>,
+        await waitFor(() =>
+            expect(invoke).toHaveBeenCalledWith("/extensions", "get", { extensionId: "browser" }),
         );
-
-        await waitFor(() => {
-            expect(invoke).toHaveBeenCalledWith("/extensions", "get", { extensionId: "browser" });
-        });
         expect(screen.getByText("1.2.3")).toBeInTheDocument();
         expect(screen.getByText("demo / session")).toBeInTheDocument();
         expect(screen.getByRole("link", { name: /Browser Panel/ })).toHaveAttribute(
@@ -126,19 +78,18 @@ describe("Explorer renderers aligned with unified object tree", () => {
         );
 
         fireEvent.click(screen.getByRole("button", { name: "Reload" }));
-        await waitFor(() => {
+        await waitFor(() =>
             expect(invoke).toHaveBeenCalledWith("/extensions", "reload", {
                 extensionId: "browser",
-            });
-        });
+            }),
+        );
 
-        fireEvent.click(screen.getByRole("button", { name: "Disable" }));
-        fireEvent.click(screen.getByRole("button", { name: "Confirm Disable" }));
-        await waitFor(() => {
+        clickConfirmed("Disable");
+        await waitFor(() =>
             expect(invoke).toHaveBeenCalledWith("/extensions", "disable", {
                 extensionId: "browser",
-            });
-        });
+            }),
+        );
     });
 
     it("ArtifactsOverviewView routes revoke, shareUrl, and cancelTransfer to /extensions/artifact", async () => {
@@ -168,40 +119,16 @@ describe("Explorer renderers aligned with unified object tree", () => {
                 } as never,
             ],
         });
-
         const writeText = vi.fn(async () => undefined);
-        Object.defineProperty(navigator, "clipboard", {
-            configurable: true,
-            value: { writeText },
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+        const invoke = createInvokeMock({
+            shareUrl: { shareId: "sh-1", url: "https://example.test/download/secret-token" },
         });
-
-        const invoke = vi.fn(async (_path: string, method: string) => {
-            if (method === "shareUrl") {
-                return { shareId: "sh-1", url: "https://example.test/download/secret-token" };
-            }
-            return { ok: true };
-        });
-
-        const ctx = makeContext(
+        renderExplorerOverview(
             domains,
-            [
-                {
-                    definitionId: "control.extensions.artifact",
-                    kind: "state",
-                    path: "/extensions/artifact",
-                    revision: 1,
-                    status: "active",
-                    uuid: "art",
-                },
-            ],
+            [objHeader("/extensions/artifact", "control.extensions.artifact")],
             "/extensions/artifact",
             invoke,
-        );
-
-        render(
-            <WebDomainProvider domains={domains.domains}>
-                {resolveExplorerOverviewRenderer(ctx.node)(ctx)}
-            </WebDomainProvider>,
         );
 
         fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
@@ -211,22 +138,18 @@ describe("Explorer renderers aligned with unified object tree", () => {
             });
             expect(writeText).toHaveBeenCalledWith("https://example.test/download/secret-token");
         });
-
-        fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
-        fireEvent.click(screen.getByRole("button", { name: "Confirm Revoke" }));
-        await waitFor(() => {
+        clickConfirmed("Revoke");
+        await waitFor(() =>
             expect(invoke).toHaveBeenCalledWith("/extensions/artifact", "revoke", {
                 shareId: "sh-1",
-            });
-        });
-
-        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-        fireEvent.click(screen.getByRole("button", { name: "Confirm Cancel" }));
-        await waitFor(() => {
+            }),
+        );
+        clickConfirmed("Cancel");
+        await waitFor(() =>
             expect(invoke).toHaveBeenCalledWith("/extensions/artifact", "cancelTransfer", {
                 transferId: "tr-1",
-            });
-        });
+            }),
+        );
     });
 
     it("InstanceOverviewView distinguishes config vs runtime state and groups unprefixed capabilities", async () => {
@@ -247,52 +170,17 @@ describe("Explorer renderers aligned with unified object tree", () => {
                 },
             },
         ]);
-
-        const invoke = vi.fn(async () => ({ ok: true }));
-        const ctx = makeContext(
+        renderExplorerOverview(
             domains,
             [
-                {
-                    definitionId: "instance-bundle",
-                    kind: "state",
-                    path: "/instances/demo",
-                    revision: 1,
+                objHeader("/instances/demo", "instance-bundle", "state", { status: "disabled" }),
+                objHeader("/instances/demo/file", "file", "capability", { status: "disabled" }),
+                objHeader("/instances/demo/bash", "bash", "capability", { status: "disabled" }),
+                objHeader("/instances/demo/logs", "instance.logs", "capability", {
                     status: "disabled",
-                    uuid: "demo",
-                },
-                {
-                    definitionId: "file",
-                    kind: "capability",
-                    path: "/instances/demo/file",
-                    revision: 1,
-                    status: "disabled",
-                    uuid: "file",
-                },
-                {
-                    definitionId: "bash",
-                    kind: "capability",
-                    path: "/instances/demo/bash",
-                    revision: 1,
-                    status: "disabled",
-                    uuid: "bash",
-                },
-                {
-                    definitionId: "instance.logs",
-                    kind: "capability",
-                    path: "/instances/demo/logs",
-                    revision: 1,
-                    status: "disabled",
-                    uuid: "logs",
-                },
+                }),
             ],
             "/instances/demo",
-            invoke,
-        );
-
-        render(
-            <WebDomainProvider domains={domains.domains}>
-                {resolveExplorerOverviewRenderer(ctx.node)(ctx)}
-            </WebDomainProvider>,
         );
 
         expect(screen.getByText("Config State")).toBeInTheDocument();
@@ -336,28 +224,10 @@ describe("Explorer renderers aligned with unified object tree", () => {
                 },
             },
         ]);
-
-        const invoke = vi.fn(async () => ({ ok: true }));
-        const ctx = makeContext(
+        renderExplorerOverview(
             domains,
-            [
-                {
-                    definitionId: "instance-bundle",
-                    kind: "state",
-                    path: "/instances/demo",
-                    revision: 2,
-                    status: "active",
-                    uuid: "demo",
-                },
-            ],
+            [objHeader("/instances/demo", "instance-bundle", "state", { revision: 2 })],
             "/instances/demo",
-            invoke,
-        );
-
-        render(
-            <WebDomainProvider domains={domains.domains}>
-                {resolveExplorerOverviewRenderer(ctx.node)(ctx)}
-            </WebDomainProvider>,
         );
 
         expect(screen.getByText("stopped · disconnected")).toBeInTheDocument();
@@ -366,7 +236,6 @@ describe("Explorer renderers aligned with unified object tree", () => {
     });
 
     it("InstanceLogsView reads real logs from /instances/<name>/logs", async () => {
-        const domains = new WebTestDomains();
         const invoke = vi.fn(async () => [
             {
                 at: "2026-12-20T08:00:00Z",
@@ -377,71 +246,31 @@ describe("Explorer renderers aligned with unified object tree", () => {
                 stream: "stdout",
             },
         ]);
-        const ctx = makeContext(
-            domains,
-            [
-                {
-                    definitionId: "instance.logs",
-                    kind: "capability",
-                    path: "/instances/demo/logs",
-                    revision: 1,
-                    status: "active",
-                    uuid: "logs",
-                },
-            ],
+        renderExplorerOverview(
+            new WebTestDomains(),
+            [objHeader("/instances/demo/logs", "instance.logs", "capability")],
             "/instances/demo/logs",
             invoke,
         );
 
-        render(
-            <WebDomainProvider domains={domains.domains}>
-                {resolveExplorerOverviewRenderer(ctx.node)(ctx)}
-            </WebDomainProvider>,
+        await waitFor(() =>
+            expect(invoke).toHaveBeenCalledWith("/instances/demo/logs", "read", { limit: 150 }),
         );
-
-        await waitFor(() => {
-            expect(invoke).toHaveBeenCalledWith("/instances/demo/logs", "read", { limit: 150 });
-        });
         expect(await screen.findByText("worker ready")).toBeInTheDocument();
     });
 
     it("ExplorerViewModel.syncRoute fetches list only once on initial boot and MethodsPanel shows canonical summaries", async () => {
-        const list = vi.fn(async () => ({
-            objects: [
-                {
-                    definitionId: "control.extensions",
-                    kind: "collection" as const,
-                    path: "/extensions",
-                    revision: 1,
-                    status: "active" as const,
-                    uuid: "exts",
-                },
-            ],
-            revision: 1,
-        }));
-        const describe = vi.fn(async () => ({
-            definition: { id: "control.extensions", kind: "control", scope: "control" },
-            handle: {
-                definitionId: "control.extensions",
-                kind: "control",
-                objectId: "/extensions",
-                path: "/extensions",
-                uuid: "exts",
+        const client = createMockObjectClient(
+            [objHeader("/extensions", "control.extensions", "collection")],
+            {
+                describeMethods: [
+                    { allowed: true, name: "disable", mutating: true, visibility: "owner" },
+                ],
             },
-            methods: [{ allowed: true, name: "disable", mutating: true, visibility: "owner" }],
-        }));
-        const client: ObjectClient = {
-            describe,
-            invoke: vi.fn(async () => null),
-            list,
-            subscribe: vi.fn(async () => {
-                throw new Error("no stream in unit test");
-            }),
-        };
-
+        );
         const vm = new ExplorerViewModel(client);
         await vm.syncRoute(undefined, "/extensions");
-        expect(list).toHaveBeenCalledTimes(1);
+        expect(client.list).toHaveBeenCalledTimes(1);
         expect(vm.state.selectedPath).toBe("/extensions");
         vm.close();
 
@@ -466,11 +295,9 @@ describe("Explorer renderers aligned with unified object tree", () => {
     });
 
     it("AccessOverviewView loads auth status, decides OAuth approvals, and embeds MobilePairCard", async () => {
-        const domains = new WebTestDomains();
-        const invoke = vi.fn(async (_path: string, method: string, input?: JsonValue) => {
-            if (method === "status") return { running: true };
-            if (method === "listApprovals") {
-                return {
+        const invoke = createInvokeMock(
+            {
+                listApprovals: {
                     approvals: [
                         {
                             approvalId: "apr-1",
@@ -479,31 +306,16 @@ describe("Explorer renderers aligned with unified object tree", () => {
                             status: "pending",
                         },
                     ],
-                };
-            }
-            return { ok: true, method, input } as JsonValue;
-        });
-
-        const ctx = makeContext(
-            domains,
-            [
-                {
-                    definitionId: "control.auth",
-                    kind: "capability",
-                    path: "/control/auth",
-                    revision: 1,
-                    status: "active",
-                    uuid: "auth",
                 },
-            ],
+                status: { running: true },
+            },
+            (_p, method, input) => ({ ok: true, method, input }) as JsonValue,
+        );
+        renderExplorerOverview(
+            new WebTestDomains(),
+            [objHeader("/control/auth", "control.auth", "capability")],
             "/control/auth",
             invoke,
-        );
-
-        render(
-            <WebDomainProvider domains={domains.domains}>
-                {resolveExplorerOverviewRenderer(ctx.node)(ctx)}
-            </WebDomainProvider>,
         );
 
         expect(await screen.findByText("Claude Desktop")).toBeInTheDocument();
@@ -511,19 +323,18 @@ describe("Explorer renderers aligned with unified object tree", () => {
         expect(screen.getByText("Policy Diagnostics & Revocation Leases")).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole("button", { name: "Approve" }));
-        await waitFor(() => {
+        await waitFor(() =>
             expect(invoke).toHaveBeenCalledWith("/control/auth", "decideApproval", {
                 approvalId: "apr-1",
                 decision: "approve",
-            });
-        });
+            }),
+        );
     });
 
     it("SecretOverviewView lists all scopes, renders extension slots, and encodes bytesBase64 on save", async () => {
-        const domains = new WebTestDomains();
-        const invoke = vi.fn(async (_path: string, method: string, input?: JsonValue) => {
-            if (method === "persistentList") {
-                return {
+        const invoke = createInvokeMock(
+            {
+                persistentList: {
                     secrets: [
                         {
                             bytes: 8,
@@ -532,10 +343,8 @@ describe("Explorer renderers aligned with unified object tree", () => {
                             visibility: "model-hidden",
                         },
                     ],
-                };
-            }
-            if (method === "slots") {
-                return {
+                },
+                slots: {
                     slots: [
                         {
                             configured: false,
@@ -547,31 +356,15 @@ describe("Explorer renderers aligned with unified object tree", () => {
                             visibility: "model-hidden",
                         },
                     ],
-                };
-            }
-            return { ok: true, method, input } as JsonValue;
-        });
-
-        const ctx = makeContext(
-            domains,
-            [
-                {
-                    definitionId: "control.secret",
-                    kind: "capability",
-                    path: "/control/secret",
-                    revision: 1,
-                    status: "active",
-                    uuid: "secret",
                 },
-            ],
+            },
+            (_p, method, input) => ({ ok: true, method, input }) as JsonValue,
+        );
+        renderExplorerOverview(
+            new WebTestDomains(),
+            [objHeader("/control/secret", "control.secret", "capability")],
             "/control/secret",
             invoke,
-        );
-
-        render(
-            <WebDomainProvider domains={domains.domains}>
-                {resolveExplorerOverviewRenderer(ctx.node)(ctx)}
-            </WebDomainProvider>,
         );
 
         expect(await screen.findByText("EXISTING_KEY")).toBeInTheDocument();
@@ -582,19 +375,17 @@ describe("Explorer renderers aligned with unified object tree", () => {
         fireEvent.click(screen.getByRole("button", { name: "Configure" }));
         fireEvent.change(screen.getByLabelText("Secret value"), { target: { value: "s3cr3t!" } });
         fireEvent.click(screen.getByRole("button", { name: "Save" }));
-
-        await waitFor(() => {
+        await waitFor(() =>
             expect(invoke).toHaveBeenCalledWith("/control/secret", "persistentSet", {
                 bytesBase64: btoa("s3cr3t!"),
                 key: "TAVILY_API_KEY",
                 scope: "extension:web",
                 visibility: "model-hidden",
-            });
-        });
+            }),
+        );
     });
 
     it("InstanceLogsView filters by source and expands log rows with metadata", async () => {
-        const domains = new WebTestDomains();
         const invoke = vi.fn(async () => [
             {
                 at: "2026-12-20T08:00:00Z",
@@ -615,26 +406,11 @@ describe("Explorer renderers aligned with unified object tree", () => {
                 stream: "stdout",
             },
         ]);
-        const ctx = makeContext(
-            domains,
-            [
-                {
-                    definitionId: "instance.logs",
-                    kind: "capability",
-                    path: "/instances/demo/logs",
-                    revision: 1,
-                    status: "active",
-                    uuid: "logs",
-                },
-            ],
+        renderExplorerOverview(
+            new WebTestDomains(),
+            [objHeader("/instances/demo/logs", "instance.logs", "capability")],
             "/instances/demo/logs",
             invoke,
-        );
-
-        render(
-            <WebDomainProvider domains={domains.domains}>
-                {resolveExplorerOverviewRenderer(ctx.node)(ctx)}
-            </WebDomainProvider>,
         );
 
         expect(await screen.findByText("hello from bash")).toBeInTheDocument();
@@ -650,63 +426,31 @@ describe("Explorer renderers aligned with unified object tree", () => {
 
     it("does not hijack instance-scoped /instances/<name>/secret with control SecretOverviewView", () => {
         const root = buildExplorerTree([
-            {
-                definitionId: "secret",
-                extensionId: "secret",
-                kind: "capability",
-                path: "/instances/demo/secret",
-                revision: 1,
-                status: "active",
-                uuid: "inst-sec",
-            },
-            {
-                definitionId: "control.secret",
-                kind: "capability",
-                path: "/control/secret",
-                revision: 1,
-                status: "active",
-                uuid: "ctrl-sec",
-            },
+            objHeader("/instances/demo/secret", "secret", "capability", { extensionId: "secret" }),
+            objHeader("/control/secret", "control.secret", "capability"),
         ]);
-        const instSecret = findExplorerNode(root, "/instances/demo/secret")!;
-        const ctrlSecret = findExplorerNode(root, "/control/secret")!;
-        expect(hasCustomOverviewRenderer(instSecret)).toBe(false);
-        expect(hasCustomOverviewRenderer(ctrlSecret)).toBe(true);
+        expect(hasCustomOverviewRenderer(findExplorerNode(root, "/instances/demo/secret")!)).toBe(
+            false,
+        );
+        expect(hasCustomOverviewRenderer(findExplorerNode(root, "/control/secret")!)).toBe(true);
     });
 
     it("ConfigEditorView preserves unsaved drafts across parent re-renders and background refreshes", async () => {
         const domains = new WebTestDomains();
-        const invoke = vi.fn(async (_path: string, method: string) => {
-            if (method === "get") {
-                return { description: "initial note", enabled: true };
-            }
-            if (method === "schema") {
-                return {
-                    properties: {
-                        description: { type: "string" },
-                        enabled: { type: "boolean" },
-                    },
-                    type: "object",
-                };
-            }
-            return { ok: true };
-        });
-
-        const headers = [
-            {
-                definitionId: "instance-bundle",
-                kind: "state" as const,
-                path: "/instances/demo",
-                revision: 1,
-                status: "active" as const,
-                uuid: "inst-demo",
+        const invoke = createInvokeMock({
+            get: { description: "initial note", enabled: true },
+            schema: {
+                properties: { description: { type: "string" }, enabled: { type: "boolean" } },
+                type: "object",
             },
-        ];
-        const ctx1 = makeContext(domains, headers, "/instances/demo", invoke);
-        const { rerender } = render(
-            <WebDomainProvider domains={domains.domains}>
-                <ConfigEditorView ctx={ctx1} targetPath="/config/instances/demo" />
-            </WebDomainProvider>,
+        });
+        const headers = [objHeader("/instances/demo", "instance-bundle")];
+        const { rerenderWithDomains } = renderWithDomains(
+            domains,
+            <ConfigEditorView
+                ctx={makeExplorerContext(domains, headers, "/instances/demo", invoke)}
+                targetPath="/config/instances/demo"
+            />,
         );
 
         const descInput = (await screen.findByDisplayValue("initial note")) as HTMLInputElement;
@@ -714,48 +458,34 @@ describe("Explorer renderers aligned with unified object tree", () => {
         expect(descInput).toHaveValue("unsaved local edit");
         const getCallsBefore = invoke.mock.calls.filter(([, m]) => m === "get").length;
 
-        // Re-rendering with a fresh ctx object reference must NOT refetch or clear the draft.
-        const ctx2 = makeContext(domains, headers, "/instances/demo", invoke);
-        rerender(
-            <WebDomainProvider domains={domains.domains}>
-                <ConfigEditorView ctx={ctx2} targetPath="/config/instances/demo" />
-            </WebDomainProvider>,
+        rerenderWithDomains(
+            <ConfigEditorView
+                ctx={makeExplorerContext(domains, headers, "/instances/demo", invoke)}
+                targetPath="/config/instances/demo"
+            />,
         );
         expect(descInput).toHaveValue("unsaved local edit");
         expect(invoke.mock.calls.filter(([, m]) => m === "get").length).toBe(getCallsBefore);
 
-        // Standalone /config/* mode also preserves dirty drafts when stateSnapshot refreshes.
-        const cfgHeaders = [
-            {
-                definitionId: "control.config.control",
-                kind: "state" as const,
-                path: "/config/control",
-                revision: 1,
-                status: "active" as const,
-                uuid: "cfg-ctrl",
-            },
-        ];
-        const standalone1: ExplorerNodeContext = {
-            ...makeContext(domains, cfgHeaders, "/config/control", invoke),
-            stateSnapshot: { logLevel: "info" },
-        };
-        const standalone = render(
-            <WebDomainProvider domains={domains.domains}>
-                <ConfigEditorView ctx={standalone1} />
-            </WebDomainProvider>,
+        const cfgHeaders = [objHeader("/config/control", "control.config.control")];
+        const standalone = renderWithDomains(
+            domains,
+            <ConfigEditorView
+                ctx={makeExplorerContext(domains, cfgHeaders, "/config/control", invoke, {
+                    stateSnapshot: { logLevel: "info" },
+                })}
+            />,
         );
         const logInput = (await standalone.findByDisplayValue("info")) as HTMLInputElement;
         fireEvent.change(logInput, { target: { value: "debug" } });
         expect(logInput).toHaveValue("debug");
 
-        const standalone2: ExplorerNodeContext = {
-            ...makeContext(domains, cfgHeaders, "/config/control", invoke),
-            stateSnapshot: { logLevel: "warn" },
-        };
-        standalone.rerender(
-            <WebDomainProvider domains={domains.domains}>
-                <ConfigEditorView ctx={standalone2} />
-            </WebDomainProvider>,
+        standalone.rerenderWithDomains(
+            <ConfigEditorView
+                ctx={makeExplorerContext(domains, cfgHeaders, "/config/control", invoke, {
+                    stateSnapshot: { logLevel: "warn" },
+                })}
+            />,
         );
         expect(logInput).toHaveValue("debug");
     });
@@ -770,34 +500,26 @@ describe("Explorer renderers aligned with unified object tree", () => {
             rules: [],
             trace: ["owner: pass"],
         }));
-
+        const baseProps = {
+            activeSpace: ROOT_EXPLORER_SPACE,
+            allowPathEdit: true,
+            methods: [{ allowed: true, name: "get" }],
+            onExplain,
+            path: "/control/auth",
+            spaces: [ROOT_EXPLORER_SPACE],
+        };
         const { rerender } = render(
-            <AccessPanel
-                activeSpace={ROOT_EXPLORER_SPACE}
-                allowPathEdit
-                availablePaths={["/instances/demo", "/control/auth"]}
-                methods={[{ allowed: true, name: "get" }]}
-                onExplain={onExplain}
-                path="/control/auth"
-                spaces={[ROOT_EXPLORER_SPACE]}
-            />,
+            <AccessPanel {...baseProps} availablePaths={["/instances/demo", "/control/auth"]} />,
         );
-
         const targetInput = screen.getByLabelText("Target Path") as HTMLInputElement;
         fireEvent.change(targetInput, { target: { value: "/instances/demo/bash" } });
         fireEvent.click(screen.getByRole("button", { name: "Explain" }));
         expect(await screen.findByText("ALLOWED")).toBeInTheDocument();
 
-        // Fresh array references on parent re-render must NOT wipe targetPath or result.
         rerender(
             <AccessPanel
-                activeSpace={ROOT_EXPLORER_SPACE}
-                allowPathEdit
+                {...baseProps}
                 availablePaths={["/instances/demo", "/control/auth", "/debug/audit"]}
-                methods={[{ allowed: true, name: "get" }]}
-                onExplain={onExplain}
-                path="/control/auth"
-                spaces={[ROOT_EXPLORER_SPACE]}
             />,
         );
         expect(targetInput).toHaveValue("/instances/demo/bash");
@@ -805,7 +527,6 @@ describe("Explorer renderers aligned with unified object tree", () => {
     });
 
     it("/extensions/access renders remote access endpoints table with lifecycle actions and upsert form", async () => {
-        const domains = new WebTestDomains();
         const endpoints = [
             {
                 enabled: true,
@@ -825,29 +546,21 @@ describe("Explorer renderers aligned with unified object tree", () => {
                 target: "web",
             },
         ];
-        const invoke = vi.fn(async (_path: string, method: string, input?: JsonValue) => {
-            if (method === "list") return endpoints as unknown as JsonValue;
-            return { input, method, ok: true } as unknown as JsonValue;
-        });
-        const headers = [
-            {
-                definitionId: "control.extensions.access",
-                kind: "capability" as const,
-                path: "/extensions/access",
-                revision: 1,
-                status: "active" as const,
-                uuid: "ext-access",
-            },
-        ];
-        const ctx = makeContext(domains, headers, "/extensions/access", invoke);
-        const renderer = resolveExplorerOverviewRenderer(ctx.node);
-        render(<WebDomainProvider domains={domains.domains}>{renderer(ctx)}</WebDomainProvider>);
+        const invoke = createInvokeMock(
+            { list: endpoints as unknown as JsonValue },
+            (_p, method, input) => ({ input, method, ok: true }) as JsonValue,
+        );
+        renderExplorerOverview(
+            new WebTestDomains(),
+            [objHeader("/extensions/access", "control.extensions.access", "capability")],
+            "/extensions/access",
+            invoke,
+        );
 
         expect(await screen.findByText("cloudflare-mcp")).toBeInTheDocument();
         expect(screen.getByText("https://mcp.example.test")).toBeInTheDocument();
         expect(screen.getByText("ssh exited with code 255")).toBeInTheDocument();
 
-        // Disable running endpoint (requires inline confirmation)
         const cfRow = document.querySelector<HTMLElement>(
             'tr[data-access-endpoint="cloudflare-mcp"]',
         )!;
@@ -861,22 +574,17 @@ describe("Explorer renderers aligned with unified object tree", () => {
             id: "cloudflare-mcp",
         });
 
-        // Enable disabled endpoint
         const sshRow = document.querySelector<HTMLElement>('tr[data-access-endpoint="ssh-web"]')!;
         fireEvent.click(within(sshRow).getByRole("button", { name: "Enable" }));
         await screen.findByText(/Enabled endpoint "ssh-web"/u);
         expect(invoke).toHaveBeenCalledWith("/extensions/access", "enable", { id: "ssh-web" });
 
-        // Reload endpoints
         fireEvent.click(screen.getByRole("button", { name: "Reload" }));
         await screen.findByText(/Reloaded access endpoints/u);
         expect(invoke).toHaveBeenCalledWith("/extensions/access", "reload", undefined);
 
-        // Add endpoint via structured form
         fireEvent.click(screen.getByRole("button", { name: "+ Add Endpoint" }));
-        fireEvent.change(screen.getByLabelText("Endpoint ID"), {
-            target: { value: "cf-web" },
-        });
+        fireEvent.change(screen.getByLabelText("Endpoint ID"), { target: { value: "cf-web" } });
         fireEvent.change(screen.getByLabelText("Tunnel Token"), {
             target: { value: "secret-token-123" },
         });
@@ -896,7 +604,6 @@ describe("Explorer renderers aligned with unified object tree", () => {
     });
 
     it("AccessEndpointsView hydrates all edit fields, preserves cloudflared token when hasToken=true, and omits arguments on ssh", async () => {
-        const domains = new WebTestDomains();
         const endpoints = [
             {
                 arguments: ["--protocol", "http2"],
@@ -925,39 +632,28 @@ describe("Explorer renderers aligned with unified object tree", () => {
                 user: "tunnel",
             },
         ];
-        const invoke = vi.fn(async (_path: string, method: string, input?: JsonValue) => {
-            if (method === "list") return endpoints as unknown as JsonValue;
-            return { input, method, ok: true } as unknown as JsonValue;
-        });
-        const headers = [
-            {
-                definitionId: "control.extensions.access",
-                kind: "capability" as const,
-                path: "/extensions/access",
-                revision: 1,
-                status: "active" as const,
-                uuid: "ext-access",
-            },
-        ];
-        const ctx = makeContext(domains, headers, "/extensions/access", invoke);
-        render(
-            <WebDomainProvider domains={domains.domains}>
-                {resolveExplorerOverviewRenderer(ctx.node)(ctx)}
-            </WebDomainProvider>,
+        const invoke = createInvokeMock(
+            { list: endpoints as unknown as JsonValue },
+            (_p, method, input) => ({ input, method, ok: true }) as JsonValue,
+        );
+        renderExplorerOverview(
+            new WebTestDomains(),
+            [objHeader("/extensions/access", "control.extensions.access", "capability")],
+            "/extensions/access",
+            invoke,
         );
 
-        // Edit cloudflared without re-entering token -> Save Endpoint is enabled and omits token!
         const cfRow = (await screen.findByText("cf-existing")).closest("tr")!;
         fireEvent.click(within(cfRow).getByRole("button", { name: "Edit" }));
         expect(screen.getByDisplayValue("--protocol http2")).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "Save Endpoint" })).toBeEnabled();
         fireEvent.click(screen.getByRole("button", { name: "Save Endpoint" }));
         await screen.findByText(/Saved access endpoint "cf-existing"/u);
-        const cfCall = invoke.mock.calls.find(
-            (call) =>
-                call[1] === "set" && (call[2] as Record<string, unknown>)?.id === "cf-existing",
-        );
-        expect(cfCall?.[2]).toEqual({
+        const findSet = (id: string) =>
+            invoke.mock.calls.find(
+                (c) => c[1] === "set" && (c[2] as Record<string, unknown>)?.id === id,
+            )?.[2];
+        expect(findSet("cf-existing")).toEqual({
             arguments: ["--protocol", "http2"],
             binary: "/usr/local/bin/cloudflared",
             enabled: true,
@@ -967,21 +663,15 @@ describe("Explorer renderers aligned with unified object tree", () => {
             target: "mcp",
         });
 
-        // Edit ssh -> hydrates host/user/port/remotePort/identityFile/options and NEVER sends arguments
         const sshRow = screen.getByText("ssh-existing").closest("tr")!;
         fireEvent.click(within(sshRow).getByRole("button", { name: "Edit" }));
-        expect(screen.getByDisplayValue("bastion.example.test")).toBeInTheDocument();
-        expect(screen.getByDisplayValue("tunnel")).toBeInTheDocument();
-        expect(screen.getByDisplayValue("2222")).toBeInTheDocument();
-        expect(screen.getByDisplayValue("9443")).toBeInTheDocument();
-        expect(screen.getByDisplayValue("~/.ssh/id_ed25519")).toBeInTheDocument();
+        for (const v of ["bastion.example.test", "tunnel", "2222", "9443", "~/.ssh/id_ed25519"]) {
+            expect(screen.getByDisplayValue(v)).toBeInTheDocument();
+        }
         fireEvent.click(screen.getByRole("button", { name: "Save Endpoint" }));
         await screen.findByText(/Saved access endpoint "ssh-existing"/u);
-        const sshCall = invoke.mock.calls.find(
-            (call) =>
-                call[1] === "set" && (call[2] as Record<string, unknown>)?.id === "ssh-existing",
-        );
-        expect(sshCall?.[2]).toEqual({
+        const sshPayload = findSet("ssh-existing") as Record<string, unknown>;
+        expect(sshPayload).toEqual({
             binary: "/usr/bin/ssh",
             enabled: true,
             host: "bastion.example.test",
@@ -995,9 +685,7 @@ describe("Explorer renderers aligned with unified object tree", () => {
             target: "web",
             user: "tunnel",
         });
-        expect((sshCall?.[2] as Record<string, unknown>).arguments).toBeUndefined();
-
-        // ExtensionDetailView wrapper preserves lifecycle controls + Extension & Runtime sub-tab
+        expect(sshPayload.arguments).toBeUndefined();
         expect(screen.getByRole("button", { name: "Reload Extension" })).toBeInTheDocument();
         expect(screen.getByRole("tab", { name: "Extension & Runtime" })).toBeInTheDocument();
     });
@@ -1021,59 +709,36 @@ describe("Explorer renderers aligned with unified object tree", () => {
             },
             web: { auth: "token", enabled: true },
         } as never);
-        const invoke = vi.fn(async (_path: string, method: string) => {
-            if (method === "status") return { authMode: "oauth2", oauthReady: true, running: true };
-            if (method === "listSessions")
-                return [{ expiresAt: "2027-01-01T00:00:00Z", id: "sess-remote-1" }];
-            return [];
-        });
+        const invoke = createInvokeMock(
+            {
+                listSessions: [{ expiresAt: "2027-01-01T00:00:00Z", id: "sess-remote-1" }],
+                status: { authMode: "oauth2", oauthReady: true, running: true },
+            },
+            [],
+        );
         const headers = [
-            {
-                definitionId: "control.auth",
-                kind: "control" as const,
-                path: "/control/auth",
-                revision: 1,
-                status: "active" as const,
-                uuid: "ctrl-auth",
-            },
-            {
-                definitionId: "instance.bundle",
-                kind: "instance-bundle" as const,
-                path: "/instances/local-pc",
-                revision: 1,
-                status: "active" as const,
-                uuid: "inst-local-pc",
-            },
+            objHeader("/control/auth", "control.auth", "control"),
+            objHeader("/instances/local-pc", "instance.bundle", "instance-bundle"),
         ];
-        const authCtx = makeContext(domains, headers, "/control/auth", invoke);
+        const authCtx = makeExplorerContext(domains, headers, "/control/auth", invoke);
         const updateConfig = vi.fn(async () => true);
         (authCtx.store as unknown as { updateConfig: typeof updateConfig }).updateConfig =
             updateConfig;
+        const { unmount } = renderWithDomains(domains, resolveOverview(authCtx));
 
-        const { unmount } = render(
-            <WebDomainProvider domains={domains.domains}>
-                {resolveExplorerOverviewRenderer(authCtx.node)(authCtx)}
-            </WebDomainProvider>,
-        );
-
-        // Already in token mode -> Approval Token chip is disabled and clicking does NOT call updateConfig
         const tokenBtn = await screen.findByRole("button", { name: "Approval Token" });
         expect(tokenBtn).toBeDisabled();
         fireEvent.click(tokenBtn);
         expect(updateConfig).not.toHaveBeenCalled();
 
-        // Single web session without backend current:true must NOT show a false "current" badge
         const sessRow = (await screen.findByText("sess-remote-1")).closest("tr")!;
         expect(within(sessRow).queryByText("current")).toBeNull();
         unmount();
 
-        // Instance overview formats IPv6 listenHost with brackets
-        const instCtx = makeContext(domains, headers, "/instances/local-pc", invoke);
-        render(
-            <WebDomainProvider domains={domains.domains}>
-                {resolveExplorerOverviewRenderer(instCtx.node)(instCtx)}
-            </WebDomainProvider>,
-        );
+        renderExplorerOverview(domains, headers, "/instances/local-pc", invoke);
         expect(screen.getByText("http://[::1]:17890/local-pc/mcp")).toBeInTheDocument();
     });
 });
+
+const resolveOverview = (ctx: ReturnType<typeof makeExplorerContext>) =>
+    resolveExplorerOverviewRenderer(ctx.node)(ctx);
