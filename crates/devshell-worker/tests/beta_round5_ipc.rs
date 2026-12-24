@@ -4,84 +4,33 @@
 mod endpoint;
 mod support;
 
-use std::fs;
-use std::process::Stdio;
-use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use endpoint::{TransportEndpointReader, TransportEndpointWriter};
+use base64::Engine as _;
+use endpoint::TransportSession;
 use serde_json::{Value, json};
 use support::TestEnv;
 
-fn start(env: &TestEnv, instance: &str) {
-    env.command()
-        .env("SHELL", "/bin/sh")
-        .current_dir(env.workspace())
-        .args(["start", "--instance", instance])
-        .assert()
-        .success();
-}
-
-fn request(env: &TestEnv, instance: &str, id: &str, method: &str, input: Value) -> Value {
-    json!({
-        "protocol": "rpc", "type": "request", "id": id, "method": method,
-        "message": { "input": input, "context": {
-            "workspace": env.workspace(), "ctxId": instance, "source": "mcp"
-        }}
-    })
-}
-
-fn call(env: &TestEnv, instance: &str, id: &str, method: &str, input: Value) -> Value {
-    env.rpc(instance, "tool", &request(env, instance, id, method, input))
-}
-
-#[test]
-fn terminal_attach_replays_only_new_sequences_after_writer_reconnect() {
-    let env = TestEnv::new();
-    let instance = "round5-terminal-reconnect";
-    fs::write(
-        env.workspace().join("writer.sh"),
-        concat!(
-            "stty -echo\n",
-            "printf 'BEFORE\\n'\n",
-            "while test ! -f continue; do sleep 0.02; done\n",
-            "printf 'AFTER\\n'\n",
-            "while test ! -f finish; do sleep 0.02; done\n",
-        ),
-    )
-    .unwrap();
-    start(&env, instance);
-    let opened = env.rpc(
-        instance,
-        "terminal",
-        &json!({
-            "protocol":"rpc", "type":"request", "id":"open", "method":"terminal.open",
-            "message":{"workspace":env.workspace(),"cols":80,"rows":24,"command":"sh ./writer.sh"}
-        }),
-    );
-    assert_eq!(opened["type"], "reply", "{opened}");
-    let session = &opened["message"];
-    let terminal_id = session["terminalId"].clone();
-    let generation = session["generation"].clone();
-    let mut cursor = 0;
-    let mut first = Vec::new();
+fn collect_replay_until(
+    env: &TestEnv,
+    instance: &str,
+    session: &Value,
+    cursor: &mut u64,
+    needle: &[u8],
+    id: &str,
+) -> Vec<u8> {
+    let mut out = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(4);
-    while !first.windows(8).any(|window| window == b"BEFORE\r\n") {
-        let attached = env.rpc(
-            instance,
-            "terminal",
-            &json!({
-                "protocol":"rpc", "type":"request", "id":"attach", "method":"terminal.attach",
-                "message":{"terminalId":terminal_id,"generation":generation,"fromSeq":cursor}
-            }),
-        );
+    while !out.windows(needle.len()).any(|w| w == needle) {
+        let attached = env.terminal(instance, id, "terminal.attach", json!({
+            "terminalId": session["terminalId"], "generation": session["generation"], "fromSeq": *cursor
+        }));
         assert_eq!(attached["type"], "reply", "{attached}");
         for frame in attached["message"]["replay"].as_array().unwrap() {
-            assert_eq!(frame["seq"].as_u64().unwrap(), cursor + 1, "{attached}");
-            cursor += 1;
-            use base64::Engine as _;
-            first.extend(
+            assert_eq!(frame["seq"].as_u64().unwrap(), *cursor + 1, "{attached}");
+            *cursor += 1;
+            out.extend(
                 base64::engine::general_purpose::STANDARD
                     .decode(frame["dataBase64"].as_str().unwrap())
                     .unwrap(),
@@ -93,41 +42,55 @@ fn terminal_attach_replays_only_new_sequences_after_writer_reconnect() {
         );
         thread::sleep(Duration::from_millis(20));
     }
-    assert!(first.windows(8).any(|window| window == b"BEFORE\r\n"));
-    fs::write(env.workspace().join("continue"), b"go").unwrap();
-    let mut after = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(4);
-    while !after.windows(7).any(|window| window == b"AFTER\r\n") {
-        let attached = env.rpc(
-            instance,
-            "terminal",
-            &json!({
-                "protocol":"rpc", "type":"request", "id":"attach2", "method":"terminal.attach",
-                "message":{"terminalId":terminal_id,"generation":generation,"fromSeq":cursor}
-            }),
-        );
-        assert_eq!(attached["type"], "reply", "{attached}");
-        for frame in attached["message"]["replay"].as_array().unwrap() {
-            assert_eq!(frame["seq"].as_u64().unwrap(), cursor + 1, "{attached}");
-            cursor += 1;
-            use base64::Engine as _;
-            after.extend(
-                base64::engine::general_purpose::STANDARD
-                    .decode(frame["dataBase64"].as_str().unwrap())
-                    .unwrap(),
-            );
-        }
-        assert!(
-            Instant::now() < deadline,
-            "reconnected output timed out: {attached}"
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
+    out
+}
+
+#[test]
+fn terminal_attach_replays_only_new_sequences_after_writer_reconnect() {
+    let env = TestEnv::new();
+    let instance = "round5-terminal-reconnect";
+    env.write(
+        "writer.sh",
+        concat!(
+            "stty -echo\nprintf 'BEFORE\\n'\n",
+            "while test ! -f continue; do sleep 0.02; done\nprintf 'AFTER\\n'\n",
+            "while test ! -f finish; do sleep 0.02; done\n",
+        ),
+    );
+    env.start_sh(instance);
+    let opened = env.terminal(
+        instance,
+        "open",
+        "terminal.open",
+        json!({
+            "workspace": env.workspace(), "cols": 80, "rows": 24, "command": "sh ./writer.sh"
+        }),
+    );
+    assert_eq!(opened["type"], "reply", "{opened}");
+    let session = &opened["message"];
+    let mut cursor = 0;
+    let first = collect_replay_until(
+        &env,
+        instance,
+        session,
+        &mut cursor,
+        b"BEFORE\r\n",
+        "attach",
+    );
+    assert!(first.windows(8).any(|w| w == b"BEFORE\r\n"));
+    env.write("continue", b"go");
+    let after = collect_replay_until(
+        &env,
+        instance,
+        session,
+        &mut cursor,
+        b"AFTER\r\n",
+        "attach2",
+    );
     assert_eq!(after, b"AFTER\r\n");
-    fs::write(env.workspace().join("finish"), b"done").unwrap();
-    let killed = env.rpc(instance, "terminal", &json!({
-        "protocol":"rpc", "type":"request", "id":"kill", "method":"terminal.kill",
-        "message":{"terminalId":terminal_id,"generation":generation,"version":session["version"],"clientSeq":1}
+    env.write("finish", b"done");
+    let killed = env.terminal(instance, "kill", "terminal.kill", json!({
+        "terminalId": session["terminalId"], "generation": session["generation"], "version": session["version"], "clientSeq": 1
     }));
     assert_eq!(killed["type"], "reply", "{killed}");
 }
@@ -136,38 +99,36 @@ fn terminal_attach_replays_only_new_sequences_after_writer_reconnect() {
 fn task_read_reports_exit_status_after_pty_exits() {
     let env = TestEnv::new();
     let instance = "round5-tmux-exit";
-    start(&env, instance);
-    let run = call(
-        &env,
+    env.start_sh(instance);
+    let run = env.tool_ok(
         instance,
         "run",
+        instance,
         "bash_run",
         json!({
-            "command":"printf 'PANE-CLOSED\\n'; sleep 0.2; exit 23", "waitMs":0, "pty":true
+            "command": "printf 'PANE-CLOSED\\n'; sleep 0.2; exit 23", "waitMs": 0, "pty": true
         }),
     );
-    assert_eq!(run["type"], "reply", "{run}");
-    let task = run["message"]["task"]["id"].as_str().unwrap();
-    let mut output = run["message"]["stdout"].as_str().unwrap().to_owned();
-    let mut cursor = run["message"]["cursor"].clone();
+    let task = run["task"]["id"].as_str().unwrap();
+    let mut output = run["stdout"].as_str().unwrap().to_owned();
+    let mut cursor = run["cursor"].clone();
     let deadline = Instant::now() + Duration::from_secs(4);
     let read = loop {
-        let read = call(
-            &env,
+        let read = env.tool_ok(
             instance,
             "read",
+            instance,
             "task_input",
-            json!({"task":task, "cursor":cursor, "waitMs":100}),
+            json!({"task": task, "cursor": cursor, "waitMs": 100}),
         );
-        assert_eq!(read["type"], "reply", "{read}");
-        output.push_str(read["message"]["stdout"].as_str().unwrap());
-        cursor = read["message"]["cursor"].clone();
-        if read["message"]["task"]["status"] != "running" {
+        output.push_str(read["stdout"].as_str().unwrap());
+        cursor = read["cursor"].clone();
+        if read["task"]["status"] != "running" {
             break read;
         }
         assert!(Instant::now() < deadline, "task never exited: {read}");
     };
-    assert_eq!(read["message"]["exitCode"], 23, "{read}");
+    assert_eq!(read["exitCode"], 23, "{read}");
     assert!(
         output.lines().any(|line| line == "PANE-CLOSED"),
         "{output:?}"
@@ -178,23 +139,22 @@ fn task_read_reports_exit_status_after_pty_exits() {
 fn bash_wait_returns_completed_pty_output_and_status() {
     let env = TestEnv::new();
     let instance = "round5-tmux-block";
-    start(&env, instance);
-    let result = call(
-        &env,
+    env.start_sh(instance);
+    let msg = env.tool_ok(
         instance,
         "block",
+        instance,
         "bash_run",
         json!({
-            "command":"sleep 0.1; printf 'BLOCK-RESULT\\n'; exit 0", "waitMs":3000, "pty":true
+            "command": "sleep 0.1; printf 'BLOCK-RESULT\\n'; exit 0", "waitMs": 3000, "pty": true
         }),
     );
-    assert_eq!(result["type"], "reply", "{result}");
-    assert_eq!(result["message"]["task"]["status"], "0", "{result}");
+    assert_eq!(msg["task"]["status"], "0", "{msg}");
     assert!(
-        result["message"]["stdout"]
+        msg["stdout"]
             .as_str()
-            .is_some_and(|output| output.lines().any(|line| line == "BLOCK-RESULT")),
-        "{result}"
+            .is_some_and(|o| o.lines().any(|l| l == "BLOCK-RESULT")),
+        "{msg}"
     );
 }
 
@@ -202,179 +162,114 @@ fn bash_wait_returns_completed_pty_output_and_status() {
 fn terminal_close_preserves_terminated_status_for_later_read() {
     let env = TestEnv::new();
     let instance = "round5-tmux-close";
-    start(&env, instance);
-    let started = call(
-        &env,
+    env.start_sh(instance);
+    let started = env.tool_ok(
         instance,
         "run",
+        instance,
         "bash_run",
-        json!({"command":"sleep 20","waitMs":0,"pty":true}),
+        json!({"command": "sleep 20", "waitMs": 0, "pty": true}),
     );
-    assert_eq!(started["type"], "reply", "{started}");
-    let task = started["message"]["task"]["id"].as_str().unwrap();
-    let closed = call(
-        &env,
+    let task = started["task"]["id"].as_str().unwrap();
+    env.tool_ok(
         instance,
         "close",
+        instance,
         "task_manage",
-        json!({"command":"close","task":task}),
+        json!({"command": "close", "task": task}),
     );
-    assert_eq!(closed["type"], "reply", "{closed}");
-    let read = call(
-        &env,
+    let read = env.tool_ok(
         instance,
         "later-read",
+        instance,
         "task_input",
-        json!({"task":task,"waitMs":3000,"untilExit":true}),
+        json!({"task": task, "waitMs": 3000, "untilExit": true}),
     );
-    assert_eq!(read["type"], "reply", "{read}");
-    assert_ne!(read["message"]["task"]["status"], "running", "{read}");
+    assert_ne!(read["task"]["status"], "running", "{read}");
 }
 
 #[test]
 fn bash_cancellation_isolated_from_concurrent_request() {
     let env = TestEnv::new();
     let instance = "round5-bash-concurrent";
-    start(&env, instance);
-    let mut child = env
-        .std_command()
-        .args(["transport", "--instance", instance])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut writer = TransportEndpointWriter::new(child.stdin.take().unwrap(), instance).unwrap();
-    let mut reader = TransportEndpointReader::new(child.stdout.take().unwrap());
-    reader.wait_ready().unwrap();
-    let (send, receive) = mpsc::channel();
-    let reading = thread::spawn(move || {
-        while let Ok(packet) = reader.read_packet() {
-            if send.send(packet).is_err() {
-                break;
-            }
-        }
-    });
-    let long = request(
-        &env,
-        instance,
-        "long",
-        "bash_run",
-        json!({"command":"sleep 20","waitMs":25000}),
+    env.start_sh(instance);
+    let mut session = TransportSession::connect(&env, instance);
+    session.send(
+        "tool",
+        &env.tool_packet(
+            "long",
+            instance,
+            "bash_run",
+            json!({"command":"sleep 20","waitMs":25000}),
+        ),
     );
-    let short = request(
-        &env,
-        instance,
-        "short",
-        "bash_run",
-        json!({"command":"printf survives","waitMs":5000}),
+    session.send(
+        "tool",
+        &env.tool_packet(
+            "short",
+            instance,
+            "bash_run",
+            json!({"command":"printf survives","waitMs":5000}),
+        ),
     );
-    writer.send("tool", &long).unwrap();
-    writer.send("tool", &short).unwrap();
-    writer
-        .send(
-            "tool",
-            &json!({
-                "protocol":"rpc","type":"request","id":"cancel-long","method":"tool.call.cancel",
-                "message":{"rpcRequestId":"long","ctxId":instance,"reason":"test"}
-            }),
-        )
-        .unwrap();
-    let mut replies = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while replies.len() < 3 {
-        let packet = receive
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .expect("cancelled and surviving RPC responses must settle");
-        if matches!(packet["type"].as_str(), Some("reply" | "error")) {
-            replies.push(packet);
-        }
-    }
-    let cancelled = replies
-        .iter()
-        .find(|packet| packet["id"] == "long")
-        .unwrap();
+    session.send(
+        "tool",
+        &json!({
+            "protocol": "rpc", "type": "request", "id": "cancel-long", "method": "tool.call.cancel",
+            "message": { "rpcRequestId": "long", "ctxId": instance, "reason": "test" }
+        }),
+    );
+    let replies = session.recv_replies(
+        3,
+        Duration::from_secs(5),
+        "cancelled and surviving RPC responses must settle",
+    );
+    let cancelled = replies.iter().find(|p| p["id"] == "long").unwrap();
     assert_eq!(cancelled["type"], "error", "{cancelled}");
     assert_eq!(cancelled["error"]["code"], "tool.cancelled", "{cancelled}");
-    let survived = replies
-        .iter()
-        .find(|packet| packet["id"] == "short")
-        .unwrap();
+    let survived = replies.iter().find(|p| p["id"] == "short").unwrap();
     assert_eq!(survived["type"], "reply", "{survived}");
     assert_eq!(survived["message"]["stdout"], "survives", "{survived}");
-    let cancel_ack = replies
-        .iter()
-        .find(|packet| packet["id"] == "cancel-long")
-        .unwrap();
-    assert_eq!(cancel_ack["message"]["cancelled"], true, "{cancel_ack}");
-    drop(writer);
-    assert!(child.wait().unwrap().success());
-    reading.join().unwrap();
+    assert_eq!(
+        replies.iter().find(|p| p["id"] == "cancel-long").unwrap()["message"]["cancelled"],
+        true
+    );
+    session.close();
 }
 
 #[test]
 fn file_edit_failed_batch_publishes_nothing_and_corrected_retry_publishes_atomically() {
     let env = TestEnv::new();
     let instance = "round5-edit-retry";
-    fs::write(env.workspace().join("a.txt"), "alpha\n").unwrap();
-    fs::write(env.workspace().join("b.txt"), "bravo\n").unwrap();
-    start(&env, instance);
-    let read = call(
-        &env,
+    env.write("a.txt", "alpha\n");
+    env.write("b.txt", "bravo\n");
+    env.start_sh(instance);
+    env.tool_ok(
         instance,
         "read",
+        instance,
         "file_read",
-        json!({"files":[
-            {"path":"./a.txt","view":"content"},{"path":"./b.txt","view":"content"}
-        ]}),
+        json!({"files": [{"path":"./a.txt","view":"content"},{"path":"./b.txt","view":"content"}]}),
     );
-    assert_eq!(read["type"], "reply", "{read}");
-    let bad = call(
-        &env,
-        instance,
-        "bad",
-        "file_edit",
-        json!({"changes":
-            "*** Begin Edit\n*** Patch File: ./a.txt\n@@\n-alpha\n+ALPHA\n*** Patch File: ./b.txt\n@@\n-no-such-line\n+BRAVO\n*** End Edit"
-        }),
-    );
-    assert_eq!(bad["type"], "reply", "{bad}");
-    assert_eq!(
-        bad["message"]["operations"][0]["status"], "notExecuted",
-        "{bad}"
-    );
-    assert_eq!(bad["message"]["operations"][1]["status"], "failed", "{bad}");
-    assert_eq!(
-        fs::read_to_string(env.workspace().join("a.txt")).unwrap(),
-        "alpha\n"
-    );
-    assert_eq!(
-        fs::read_to_string(env.workspace().join("b.txt")).unwrap(),
-        "bravo\n"
-    );
-    let retry = call(
-        &env,
-        instance,
-        "retry",
-        "file_edit",
-        json!({"changes":
-            "*** Begin Edit\n*** Patch File: ./a.txt\n@@\n-alpha\n+ALPHA\n*** Patch File: ./b.txt\n@@\n-bravo\n+BRAVO\n*** End Edit"
-        }),
-    );
-    assert_eq!(retry["type"], "reply", "{retry}");
+    let bad = env.tool_ok(instance, "bad", instance, "file_edit", json!({"changes":
+        "*** Begin Edit\n*** Patch File: ./a.txt\n@@\n-alpha\n+ALPHA\n*** Patch File: ./b.txt\n@@\n-no-such-line\n+BRAVO\n*** End Edit"
+    }));
+    assert_eq!(bad["operations"][0]["status"], "notExecuted", "{bad}");
+    assert_eq!(bad["operations"][1]["status"], "failed", "{bad}");
+    assert_eq!(env.read_str("a.txt"), "alpha\n");
+    assert_eq!(env.read_str("b.txt"), "bravo\n");
+
+    let retry = env.tool_ok(instance, "retry", instance, "file_edit", json!({"changes":
+        "*** Begin Edit\n*** Patch File: ./a.txt\n@@\n-alpha\n+ALPHA\n*** Patch File: ./b.txt\n@@\n-bravo\n+BRAVO\n*** End Edit"
+    }));
     assert!(
-        retry["message"]["operations"]
+        retry["operations"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|operation| operation["status"] == "applied"),
+            .all(|op| op["status"] == "applied"),
         "{retry}"
     );
-    assert_eq!(
-        fs::read_to_string(env.workspace().join("a.txt")).unwrap(),
-        "ALPHA\n"
-    );
-    assert_eq!(
-        fs::read_to_string(env.workspace().join("b.txt")).unwrap(),
-        "BRAVO\n"
-    );
+    assert_eq!(env.read_str("a.txt"), "ALPHA\n");
+    assert_eq!(env.read_str("b.txt"), "BRAVO\n");
 }

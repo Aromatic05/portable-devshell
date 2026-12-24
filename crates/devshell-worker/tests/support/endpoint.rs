@@ -162,3 +162,77 @@ impl<R: Read> Read for TransportEndpointReader<R> {
         Ok(count)
     }
 }
+
+#[allow(dead_code)]
+pub struct TransportSession {
+    child: std::process::Child,
+    writer: Option<TransportEndpointWriter<std::process::ChildStdin>>,
+    rx: std::sync::mpsc::Receiver<Value>,
+    reading: Option<std::thread::JoinHandle<()>>,
+}
+
+#[allow(dead_code)]
+impl TransportSession {
+    pub fn connect(env: &crate::support::TestEnv, instance: &str) -> Self {
+        let mut child = env
+            .std_command()
+            .args(["transport", "--instance", instance])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let writer = TransportEndpointWriter::new(child.stdin.take().unwrap(), instance).unwrap();
+        let mut reader = TransportEndpointReader::new(child.stdout.take().unwrap());
+        reader.wait_ready().unwrap();
+        let (send, rx) = std::sync::mpsc::channel();
+        let reading = std::thread::spawn(move || {
+            while let Ok(packet) = reader.read_packet() {
+                if send.send(packet).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            writer: Some(writer),
+            rx,
+            reading: Some(reading),
+        }
+    }
+
+    pub fn send(&mut self, port: &str, packet: &Value) {
+        self.writer.as_mut().unwrap().send(port, packet).unwrap();
+    }
+
+    pub fn recv_timeout(&self, timeout: std::time::Duration) -> Value {
+        self.rx.recv_timeout(timeout).unwrap()
+    }
+
+    pub fn recv_replies(
+        &self,
+        count: usize,
+        timeout: std::time::Duration,
+        msg: &str,
+    ) -> Vec<Value> {
+        let mut replies = Vec::with_capacity(count);
+        let deadline = std::time::Instant::now() + timeout;
+        while replies.len() < count {
+            let packet = self
+                .rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect(msg);
+            if matches!(packet["type"].as_str(), Some("reply" | "error")) {
+                replies.push(packet);
+            }
+        }
+        replies
+    }
+
+    pub fn close(mut self) {
+        drop(self.writer.take());
+        assert!(self.child.wait().unwrap().success());
+        if let Some(handle) = self.reading.take() {
+            handle.join().unwrap();
+        }
+    }
+}

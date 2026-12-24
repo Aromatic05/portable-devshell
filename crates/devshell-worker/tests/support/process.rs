@@ -38,20 +38,40 @@ impl WorkerFixture {
     }
 
     pub fn tool_raw(&self, method: &str, input: Value) -> Value {
-        self.env.rpc(
+        self.env.rpc_req(
             self.instance,
             "tool",
-            &json!({
-                "protocol": "rpc",
-                "type": "request",
-                "id": uuid::Uuid::new_v4().to_string(),
-                "method": method,
-                "message": {
-                    "input": input,
-                    "context": {"workspace": self.env.protocol_workspace()}
-                }
+            &uuid::Uuid::new_v4().to_string(),
+            method,
+            json!({
+                "input": input,
+                "context": {"workspace": self.env.protocol_workspace()}
             }),
         )
+    }
+
+    pub fn tool_err(&self, method: &str, input: Value, code: &str) -> Value {
+        let reply = self.tool_raw(method, input);
+        assert_eq!(reply["type"], "error", "{method}: {reply}");
+        assert_eq!(reply["error"]["code"], code, "{method}: {reply}");
+        reply["error"].clone()
+    }
+
+    pub fn terminal_raw(&self, method: &str, message: Value) -> Value {
+        self.env
+            .rpc_req(self.instance, "terminal", method, method, message)
+    }
+
+    pub fn terminal_ok(&self, method: &str, message: Value) -> Value {
+        let reply = self.terminal_raw(method, message);
+        assert_eq!(reply["type"], "reply", "{method}: {reply}");
+        reply["message"].clone()
+    }
+
+    pub fn terminal_err(&self, method: &str, message: Value, code: &str) {
+        let reply = self.terminal_raw(method, message);
+        assert_eq!(reply["type"], "error", "{method}: {reply}");
+        assert_eq!(reply["error"]["code"], code, "{method}: {reply}");
     }
 
     pub fn wait_task(&self, task: &str, cursor: Value) -> Value {

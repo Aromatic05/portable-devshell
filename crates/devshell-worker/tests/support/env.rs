@@ -4,7 +4,7 @@ use std::process::{Child, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use assert_cmd::Command;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::frame::exchange_rpc;
 
@@ -84,56 +84,141 @@ impl TestEnv {
     pub fn std_command_without_runtime_dir(&self) -> std::process::Command {
         let mut command =
             std::process::Command::new(assert_cmd::cargo::cargo_bin("devshell-worker"));
-        command
-            .env("HOME", self._home_guard.path())
-            .env("PORTABLE_DEVSHELL_HOME", &self.home_root)
-            .env_remove("XDG_RUNTIME_DIR")
-            .env_remove("DEVSHELL_WORKER_INTERNAL_INSTANCE")
-            .env_remove("DEVSHELL_WORKER_INTERNAL_WORKSPACE")
-            .env_remove("DEVSHELL_WORKER_INTERNAL_SECURITY_MODE");
-        #[cfg(windows)]
-        command
-            .env("USERPROFILE", self._home_guard.path())
-            .env_remove("HOMEDRIVE")
-            .env_remove("HOMEPATH");
+        self.apply_std_env(&mut command, false);
         command
     }
 
     pub fn command(&self) -> Command {
         let mut command = Command::cargo_bin("devshell-worker").unwrap();
-        self.configure_command(&mut command);
+        self.apply_cmd_env(&mut command, true);
         command
     }
 
     pub fn workspace_mode_command(&self) -> Command {
-        let mut command = Command::cargo_bin("devshell-worker").unwrap();
-        self.configure_command(&mut command);
+        let mut command = self.command();
         command.env("DEVSHELL_WORKER_SECURITY_MODE", "workspace");
         command
     }
 
     pub fn command_with_env(&self, key: &str, value: &str) -> Command {
-        let mut command = Command::cargo_bin("devshell-worker").unwrap();
-        self.configure_command(&mut command);
+        let mut command = self.command();
         command.env(key, value);
         command
     }
 
     pub fn command_without_runtime_dir(&self) -> Command {
         let mut command = Command::cargo_bin("devshell-worker").unwrap();
+        self.apply_cmd_env(&mut command, false);
         command
-            .env("HOME", self._home_guard.path())
-            .env("PORTABLE_DEVSHELL_HOME", &self.home_root)
-            .env_remove("XDG_RUNTIME_DIR")
-            .env_remove("DEVSHELL_WORKER_INTERNAL_INSTANCE")
-            .env_remove("DEVSHELL_WORKER_INTERNAL_WORKSPACE")
-            .env_remove("DEVSHELL_WORKER_INTERNAL_SECURITY_MODE");
-        #[cfg(windows)]
-        command
-            .env("USERPROFILE", self._home_guard.path())
-            .env_remove("HOMEDRIVE")
-            .env_remove("HOMEPATH");
-        command
+    }
+
+    pub fn start(&self, instance: &str) {
+        self.command()
+            .current_dir(self.workspace())
+            .args(["start", "--instance", instance])
+            .assert()
+            .success();
+    }
+
+    pub fn start_sh(&self, instance: &str) {
+        self.command()
+            .env("SHELL", "/bin/sh")
+            .current_dir(self.workspace())
+            .args(["start", "--instance", instance])
+            .assert()
+            .success();
+    }
+
+    pub fn start_workspace_mode(&self, instance: &str) {
+        self.workspace_mode_command()
+            .current_dir(self.workspace())
+            .args(["start", "--instance", instance])
+            .assert()
+            .success();
+    }
+
+    pub fn stop(&self, instance: &str) {
+        self.json_command(&["stop", "--instance", instance]);
+    }
+
+    pub fn write(&self, rel: &str, data: impl AsRef<[u8]>) -> PathBuf {
+        let path = self.workspace().join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&path, data).unwrap();
+        path
+    }
+
+    pub fn read_str(&self, rel: &str) -> String {
+        fs::read_to_string(self.workspace().join(rel)).unwrap()
+    }
+
+    pub fn rpc_req(
+        &self,
+        instance: &str,
+        port: &str,
+        id: &str,
+        method: &str,
+        message: Value,
+    ) -> Value {
+        self.rpc(
+            instance,
+            port,
+            &json!({ "protocol": "rpc", "type": "request", "id": id, "method": method, "message": message }),
+        )
+    }
+
+    pub fn tool_packet(&self, id: &str, ctx_id: &str, method: &str, input: Value) -> Value {
+        json!({
+            "protocol": "rpc", "type": "request", "id": id, "method": method,
+            "message": { "input": input, "context": { "ctxId": ctx_id, "source": "mcp", "workspace": self.workspace() } }
+        })
+    }
+
+    pub fn tool(
+        &self,
+        instance: &str,
+        id: &str,
+        ctx_id: &str,
+        method: &str,
+        input: Value,
+    ) -> Value {
+        self.rpc(
+            instance,
+            "tool",
+            &self.tool_packet(id, ctx_id, method, input),
+        )
+    }
+
+    pub fn tool_ok(
+        &self,
+        instance: &str,
+        id: &str,
+        ctx_id: &str,
+        method: &str,
+        input: Value,
+    ) -> Value {
+        let res = self.tool(instance, id, ctx_id, method, input);
+        assert_eq!(res["type"], "reply", "{res}");
+        res["message"].clone()
+    }
+
+    pub fn tool_err(
+        &self,
+        instance: &str,
+        id: &str,
+        ctx_id: &str,
+        method: &str,
+        input: Value,
+    ) -> Value {
+        let res = self.tool(instance, id, ctx_id, method, input);
+        assert_eq!(res["type"], "error", "{res}");
+        res["error"].clone()
+    }
+
+    pub fn terminal(&self, instance: &str, id: &str, method: &str, message: Value) -> Value {
+        self.rpc_req(instance, "terminal", id, method, message)
     }
 
     pub fn json_command(&self, args: &[&str]) -> Value {
@@ -196,14 +281,37 @@ impl TestEnv {
             .unwrap_or_else(|error| panic!("{instance} {method}: Endpoint RPC exchange: {error}"))
     }
 
-    fn configure_command(&self, command: &mut Command) {
+    fn apply_cmd_env(&self, command: &mut Command, with_runtime: bool) {
         command
             .env("HOME", self._home_guard.path())
             .env("PORTABLE_DEVSHELL_HOME", &self.home_root)
-            .env("XDG_RUNTIME_DIR", &self.runtime_root)
             .env_remove("DEVSHELL_WORKER_INTERNAL_INSTANCE")
             .env_remove("DEVSHELL_WORKER_INTERNAL_WORKSPACE")
             .env_remove("DEVSHELL_WORKER_INTERNAL_SECURITY_MODE");
+        if with_runtime {
+            command.env("XDG_RUNTIME_DIR", &self.runtime_root);
+        } else {
+            command.env_remove("XDG_RUNTIME_DIR");
+        }
+        #[cfg(windows)]
+        command
+            .env("USERPROFILE", self._home_guard.path())
+            .env_remove("HOMEDRIVE")
+            .env_remove("HOMEPATH");
+    }
+
+    fn apply_std_env(&self, command: &mut std::process::Command, with_runtime: bool) {
+        command
+            .env("HOME", self._home_guard.path())
+            .env("PORTABLE_DEVSHELL_HOME", &self.home_root)
+            .env_remove("DEVSHELL_WORKER_INTERNAL_INSTANCE")
+            .env_remove("DEVSHELL_WORKER_INTERNAL_WORKSPACE")
+            .env_remove("DEVSHELL_WORKER_INTERNAL_SECURITY_MODE");
+        if with_runtime {
+            command.env("XDG_RUNTIME_DIR", &self.runtime_root);
+        } else {
+            command.env_remove("XDG_RUNTIME_DIR");
+        }
         #[cfg(windows)]
         command
             .env("USERPROFILE", self._home_guard.path())
@@ -212,18 +320,7 @@ impl TestEnv {
     }
 
     fn configure_std_command(&self, command: &mut std::process::Command) {
-        command
-            .env("HOME", self._home_guard.path())
-            .env("PORTABLE_DEVSHELL_HOME", &self.home_root)
-            .env("XDG_RUNTIME_DIR", &self.runtime_root)
-            .env_remove("DEVSHELL_WORKER_INTERNAL_INSTANCE")
-            .env_remove("DEVSHELL_WORKER_INTERNAL_WORKSPACE")
-            .env_remove("DEVSHELL_WORKER_INTERNAL_SECURITY_MODE");
-        #[cfg(windows)]
-        command
-            .env("USERPROFILE", self._home_guard.path())
-            .env_remove("HOMEDRIVE")
-            .env_remove("HOMEPATH");
+        self.apply_std_env(command, true);
     }
 
     fn cleanup_instance(&self, instance: &str) {
