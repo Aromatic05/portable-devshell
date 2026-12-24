@@ -26,3 +26,35 @@ fn validates_terminal_names_consistently() {
     assert!(validate_terminal_name("bad name").is_err());
     assert!(validate_terminal_name(&"a".repeat(65)).is_err());
 }
+
+#[test]
+fn handshake_deserializes_legacy_v2_without_capabilities() {
+    let legacy = serde_json::json!({
+        "version": PROTOCOL_VERSION,
+        "pid": 1234,
+        "instance": "alpha",
+        "generation": "gen-1",
+        "executionIdentity": "exec-1",
+    });
+    let parsed: Handshake = serde_json::from_value(legacy).expect("legacy handshake");
+    assert_eq!(parsed.version, PROTOCOL_VERSION);
+    assert!(parsed.capabilities.is_empty());
+}
+
+#[test]
+fn handshake_roundtrips_capabilities_when_present() {
+    let handshake = Handshake {
+        version: PROTOCOL_VERSION,
+        pid: 42,
+        instance: "alpha".to_owned(),
+        generation: "gen-2".to_owned(),
+        execution_identity: "exec-2".to_owned(),
+        capabilities: vec![CAP_TERMINAL_LEASE_OWNER.to_owned()],
+    };
+    let encoded = serde_json::to_value(&handshake).expect("serialize handshake");
+    let decoded: Handshake = serde_json::from_value(encoded).expect("deserialize handshake");
+    assert_eq!(
+        decoded.capabilities,
+        vec![CAP_TERMINAL_LEASE_OWNER.to_owned()]
+    );
+}

@@ -17,7 +17,9 @@ use crate::instance::InstanceName;
 use crate::instance::storage::{InstanceLock, InstancePaths, ensure_dir};
 use crate::transport::endpoint::channel::{EndpointPaths, LocalIpcStream};
 
-use super::protocol::{Handshake, PROTOCOL_VERSION, launch_lock, ownership_lock};
+use super::protocol::{
+    CAP_TERMINAL_LEASE_OWNER, Handshake, PROTOCOL_VERSION, launch_lock, ownership_lock,
+};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const RETIRE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -83,6 +85,65 @@ impl ProcessHostClient {
 
     pub fn instance(&self) -> &str {
         &self.handshake.instance
+    }
+
+    pub(crate) fn supports_terminal_lease_owner(&self) -> bool {
+        self.handshake
+            .capabilities
+            .iter()
+            .any(|cap| cap == CAP_TERMINAL_LEASE_OWNER)
+    }
+
+    pub(crate) fn require_terminal_lease_owner(&self) -> Result<(), RpcError> {
+        if self.supports_terminal_lease_owner() {
+            Ok(())
+        } else {
+            Err(RpcError::new(
+                "process.hostUpgradeRequired",
+                "Running Process Host predates terminal lease-owner enforcement; restart or retire the Process Host to use leased or peer-owned terminal operations.",
+            ))
+        }
+    }
+
+    pub(crate) fn attach_terminal_owner(
+        &self,
+        mut params: Value,
+        owner: Option<&RpcOwner>,
+    ) -> Result<Value, RpcError> {
+        let normalized = lease_owner(owner);
+        if self.supports_terminal_lease_owner() {
+            if let Some(object) = params.as_object_mut() {
+                object.insert("owner".to_string(), json!(normalized));
+            }
+            return Ok(params);
+        }
+        if normalized.is_some() {
+            return Err(self
+                .require_terminal_lease_owner()
+                .expect_err("legacy host lacks capability"));
+        }
+        Ok(params)
+    }
+
+    pub(crate) fn authorize_terminal(
+        &self,
+        terminal_id: &str,
+        owner: Option<&RpcOwner>,
+        timeout: Duration,
+    ) -> Result<(), RpcError> {
+        if !self.supports_terminal_lease_owner() {
+            return if lease_owner(owner).is_some() {
+                self.require_terminal_lease_owner()
+            } else {
+                Ok(())
+            };
+        }
+        self.call_rpc(
+            "process.v1.terminalAuthorize",
+            json!({"id": terminal_id, "owner": lease_owner(owner)}),
+            timeout,
+        )?;
+        Ok(())
     }
 
     pub fn ensure(instance: &InstanceName) -> Result<Self, String> {
@@ -224,22 +285,29 @@ impl ProcessHostClient {
         remote: bool,
         owner: Option<&RpcOwner>,
     ) -> Result<LocalIpcStream, String> {
+        let mut params = json!({
+            "id": id,
+            "generation": self.handshake.generation,
+            "takeover": takeover,
+            "fromSeq": from_seq,
+            "remote": remote,
+        });
+        let normalized_owner = lease_owner(owner);
+        if self.supports_terminal_lease_owner() {
+            if let Some(object) = params.as_object_mut() {
+                object.insert("owner".to_string(), json!(normalized_owner));
+            }
+        } else if normalized_owner.is_some() {
+            return Err(self
+                .require_terminal_lease_owner()
+                .expect_err("legacy host lacks capability")
+                .message);
+        }
         let mut channel = LocalIpcStream::connect_with_timeout(&self.endpoint, CONNECT_TIMEOUT)
             .map_err(|error| error.to_string())?;
         codec::write_request_frame(
             &mut channel,
-            &RpcRequest::request(
-                "subscribe",
-                "process.v1.subscribe",
-                json!({
-                    "id": id,
-                    "generation": self.handshake.generation,
-                    "takeover": takeover,
-                    "fromSeq": from_seq,
-                    "remote": remote,
-                    "owner": lease_owner(owner),
-                }),
-            ),
+            &RpcRequest::request("subscribe", "process.v1.subscribe", params),
         )?;
         Ok(channel)
     }
@@ -465,5 +533,187 @@ impl devshell_worker_core::process_host::ProcessHostFactory for LocalProcessHost
                     as std::sync::Arc<dyn devshell_worker_core::process_host::ProcessHostClientApi>
             }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capability::rpc::response::RpcResponse;
+    use crate::transport::endpoint::channel::LocalIpcListener;
+
+    fn mock_client(endpoint: PathBuf, capabilities: Vec<String>) -> ProcessHostClient {
+        ProcessHostClient {
+            endpoint,
+            handshake: Handshake {
+                version: PROTOCOL_VERSION,
+                pid: std::process::id(),
+                instance: "alpha".to_owned(),
+                generation: "gen-test".to_owned(),
+                execution_identity: "exec-test".to_owned(),
+                capabilities,
+            },
+        }
+    }
+
+    fn temp_ipc_endpoint(label: &str) -> PathBuf {
+        let id = Uuid::new_v4();
+        #[cfg(unix)]
+        {
+            std::env::temp_dir().join(format!("pds-ph-{label}-{id}.sock"))
+        }
+        #[cfg(windows)]
+        {
+            PathBuf::from(format!("pds-ph-{label}-{id}"))
+        }
+    }
+
+    #[test]
+    fn legacy_v2_host_omits_owner_for_unowned_calls_and_fails_closed_for_peer_owner() {
+        let endpoint = temp_ipc_endpoint("legacy");
+        let _ = crate::daemon::process::remove_ipc_endpoint_if_exists(&endpoint);
+        let listener = LocalIpcListener::bind_private(&endpoint).expect("bind mock legacy host");
+        let server = std::thread::spawn(move || {
+            // Expect 2 IPC requests: terminalAttach (unowned) and subscribe (unowned).
+            for _ in 0..2 {
+                let mut stream = listener.accept().expect("accept");
+                let frame = codec::read_frame(&mut stream)
+                    .expect("read frame")
+                    .expect("frame");
+                let req = codec::decode_request_frame(&frame)
+                    .unwrap_or_else(|error| panic!("decode request: {}", error.error.message));
+                let has_owner = req
+                    .params
+                    .as_object()
+                    .is_some_and(|obj| obj.contains_key("owner"));
+                let resp = match req.method.as_str() {
+                    "process.v1.terminalAttach" if !has_owner => {
+                        RpcResponse::success(req.id, json!({"ok": true}))
+                    }
+                    "process.v1.subscribe" if !has_owner => {
+                        RpcResponse::success(req.id, json!({"subscribed": true}))
+                    }
+                    other if has_owner => RpcResponse::failure(
+                        req.id,
+                        RpcError::new(
+                            "rpc.invalidParams",
+                            format!("unknown field `owner` on {other}"),
+                        ),
+                    ),
+                    other => {
+                        RpcResponse::failure(req.id, RpcError::new("rpc.methodNotFound", other))
+                    }
+                };
+                codec::write_response(&mut stream, &resp).expect("write response");
+            }
+        });
+
+        let client = mock_client(endpoint.clone(), Vec::new());
+        assert!(!client.supports_terminal_lease_owner());
+
+        // Unowned Control/Owner calls omit `owner` and succeed on legacy v2 Process Host.
+        let attach_params = client
+            .attach_terminal_owner(json!({"terminal": {"terminalId": "t1"}}), None)
+            .expect("unowned attach params");
+        assert!(attach_params.get("owner").is_none());
+        let attach_res = client
+            .call_rpc("process.v1.terminalAttach", attach_params, CONNECT_TIMEOUT)
+            .expect("legacy terminalAttach succeeds without owner");
+        assert_eq!(attach_res["ok"], true);
+
+        client
+            .authorize_terminal("t1", None, CONNECT_TIMEOUT)
+            .expect("unowned authorize skips missing terminalAuthorize on legacy host");
+
+        let mut sub_stream = client
+            .subscribe_from("t1", false, Some(0))
+            .expect("legacy subscribe_from");
+        let sub_resp = codec::read_response(&mut sub_stream)
+            .expect("read subscribe response")
+            .expect("subscribe response");
+        assert!(sub_resp.ok, "legacy subscribe failed: {:?}", sub_resp.error);
+
+        // Peer-owned or lease-scoped operations fail closed on legacy Process Host.
+        let peer: RpcOwner = (
+            "peer-a".to_owned(),
+            "cli".to_owned(),
+            "terminal".to_owned(),
+            "cred-1".to_owned(),
+        );
+        assert_eq!(
+            client
+                .require_terminal_lease_owner()
+                .expect_err("leased spawn must fail closed")
+                .code,
+            "process.hostUpgradeRequired"
+        );
+        assert_eq!(
+            client
+                .attach_terminal_owner(json!({"terminal": {"terminalId": "t1"}}), Some(&peer))
+                .expect_err("peer attach must fail closed")
+                .code,
+            "process.hostUpgradeRequired"
+        );
+        assert_eq!(
+            client
+                .authorize_terminal("t1", Some(&peer), CONNECT_TIMEOUT)
+                .expect_err("peer authorize must fail closed")
+                .code,
+            "process.hostUpgradeRequired"
+        );
+        match client.subscribe_remote_control("t1", Some(&peer)) {
+            Err(message) => assert!(message.contains("predates terminal lease-owner enforcement")),
+            Ok(_) => panic!("peer subscribe_remote_control must fail closed"),
+        }
+
+        server.join().expect("server thread");
+        let _ = crate::daemon::process::remove_ipc_endpoint_if_exists(&endpoint);
+    }
+
+    #[test]
+    fn modern_v2_host_includes_owner_and_invokes_terminal_authorize() {
+        let endpoint = temp_ipc_endpoint("modern");
+        let _ = crate::daemon::process::remove_ipc_endpoint_if_exists(&endpoint);
+        let listener = LocalIpcListener::bind_private(&endpoint).expect("bind mock modern host");
+        let server = std::thread::spawn(move || {
+            let mut stream = listener.accept().expect("accept");
+            let frame = codec::read_frame(&mut stream)
+                .expect("read frame")
+                .expect("frame");
+            let req = codec::decode_request_frame(&frame)
+                .unwrap_or_else(|error| panic!("decode request: {}", error.error.message));
+            assert_eq!(req.method, "process.v1.terminalAuthorize");
+            assert_eq!(req.params["id"], "t1");
+            assert_eq!(req.params["owner"], json!(["peer-a", "", "", "cred-1"]));
+            codec::write_response(
+                &mut stream,
+                &RpcResponse::success(req.id, json!({"authorized": true})),
+            )
+            .expect("write response");
+        });
+
+        let client = mock_client(endpoint.clone(), vec![CAP_TERMINAL_LEASE_OWNER.to_owned()]);
+        assert!(client.supports_terminal_lease_owner());
+        let peer: RpcOwner = (
+            "peer-a".to_owned(),
+            "cli".to_owned(),
+            "terminal".to_owned(),
+            "cred-1".to_owned(),
+        );
+        let params = client
+            .attach_terminal_owner(json!({"id": "t1"}), Some(&peer))
+            .expect("modern attach params");
+        assert_eq!(params["owner"], json!(["peer-a", "", "", "cred-1"]));
+        let unowned = client
+            .attach_terminal_owner(json!({"id": "t1"}), None)
+            .expect("modern unowned params");
+        assert_eq!(unowned["owner"], Value::Null);
+
+        client
+            .authorize_terminal("t1", Some(&peer), CONNECT_TIMEOUT)
+            .expect("modern terminalAuthorize");
+
+        server.join().expect("server thread");
+        let _ = crate::daemon::process::remove_ipc_endpoint_if_exists(&endpoint);
     }
 }
