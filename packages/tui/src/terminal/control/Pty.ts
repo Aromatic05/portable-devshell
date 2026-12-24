@@ -1,12 +1,10 @@
 import {
     type Endpoint,
     type PeerLinkManager,
-    type TerminalAttachment,
     type TerminalSessionDescriptor,
-    type TerminalStreamMessage,
     type TerminalTransport,
     Errors,
-    isStreamGapError,
+    TerminalStreamController,
 } from "@portable-devshell/shared";
 
 import type {
@@ -23,8 +21,6 @@ import {
 } from "./WebRtcDialer.js";
 
 const OPERATION_ACK_TIMEOUT_MS = 30_000;
-const MAX_GAP_RECONNECTS = 5;
-const GAP_WINDOW_MS = 2_000;
 
 export type TuiControlTerminalClient = Pick<TerminalTransport, "attach" | "kill" | "open"> &
     Partial<Pick<TerminalTransport, "list" | "directOffer">>;
@@ -52,30 +48,15 @@ export interface TuiControlTerminalDirectOptions {
 
 interface StoredTerminalIdentity extends TerminalSessionDescriptor {}
 
-interface PendingOperation {
-    reject(error: Error): void;
-    resolve(): void;
-    timer: ReturnType<typeof setTimeout>;
-}
-
 export class TuiControlTerminalPtyFactory {
     readonly #client: (instance: string) => TuiControlTerminalClient;
-    readonly #directConnectTimeoutMs?: number;
+    readonly #direct?: TuiControlTerminalDirectOptions;
     readonly #directEnabled: boolean;
-    readonly #directEndpoint?: Endpoint;
-    readonly #directOnDirectError?: (instance: string, error: Error) => void;
-    readonly #directOnLinkModeChange?: (instance: string, mode: TuiDirectLinkMode) => void;
-    readonly #directPeerManager?: PeerLinkManager;
-    readonly #directResolveTerminalScope?: TuiControlTerminalDirectOptions["resolveTerminalScope"];
-    readonly #directStunServers?: readonly string[] | (() => readonly string[]);
-    readonly #directTargetHostForInstance?: (instance: string) => string;
-    readonly #directWorkerExecutable?: string;
     readonly #linkModeListeners = new Set<() => void>();
     readonly #linkModes = new Map<string, TuiDirectLinkMode>();
     readonly #operationAckTimeoutMs: number;
     readonly #workspaceForInstance: (instance: string) => string;
     readonly #sessions = new Map<string, StoredTerminalIdentity>();
-
     readonly #activePtys = new Map<string, TuiControlTerminalPty>();
 
     constructor(options: {
@@ -86,16 +67,8 @@ export class TuiControlTerminalPtyFactory {
     }) {
         this.#client = options.client;
         this.#workspaceForInstance = options.workspaceForInstance;
+        this.#direct = options.direct;
         this.#directEnabled = options.direct?.enabled ?? process.env.DEVSHELL_TUI_DIRECT !== "0";
-        this.#directConnectTimeoutMs = options.direct?.connectTimeoutMs;
-        this.#directEndpoint = options.direct?.endpoint;
-        this.#directOnDirectError = options.direct?.onDirectError;
-        this.#directOnLinkModeChange = options.direct?.onLinkModeChange;
-        this.#directPeerManager = options.direct?.peerManager;
-        this.#directResolveTerminalScope = options.direct?.resolveTerminalScope;
-        this.#directStunServers = options.direct?.stunServers;
-        this.#directTargetHostForInstance = options.direct?.targetHostForInstance;
-        this.#directWorkerExecutable = options.direct?.workerExecutable;
         this.#operationAckTimeoutMs = options.operationAckTimeoutMs ?? OPERATION_ACK_TIMEOUT_MS;
         if (!Number.isSafeInteger(this.#operationAckTimeoutMs) || this.#operationAckTimeoutMs < 1) {
             throw new TypeError("Terminal operationAckTimeoutMs must be a positive safe integer.");
@@ -110,31 +83,28 @@ export class TuiControlTerminalPtyFactory {
             const key =
                 terminalId === undefined ? targetInstance : `${targetInstance}:${terminalId}`;
             const baseClient = this.#client(targetInstance);
+            const direct = this.#direct;
             const resolvedStunServers =
-                typeof this.#directStunServers === "function"
-                    ? this.#directStunServers()
-                    : this.#directStunServers;
+                typeof direct?.stunServers === "function"
+                    ? direct.stunServers()
+                    : direct?.stunServers;
             const unifiedDialer =
                 this.#directEnabled &&
-                this.#directEndpoint !== undefined &&
-                this.#directPeerManager !== undefined
+                direct?.endpoint !== undefined &&
+                direct.peerManager !== undefined
                     ? createPeerRoutedTerminalDialer({
-                          endpoint: this.#directEndpoint,
+                          endpoint: direct.endpoint,
                           instance: targetInstance,
-                          peerManager: this.#directPeerManager,
-                          ...(this.#directResolveTerminalScope === undefined
+                          peerManager: direct.peerManager,
+                          ...(direct.resolveTerminalScope === undefined
                               ? {}
-                              : {
-                                    resolveTerminalScope: this.#directResolveTerminalScope,
-                                }),
+                              : { resolveTerminalScope: direct.resolveTerminalScope }),
                           ...(resolvedStunServers === undefined
                               ? {}
                               : { stunServers: resolvedStunServers }),
-                          ...(this.#directTargetHostForInstance === undefined
+                          ...(direct.targetHostForInstance === undefined
                               ? {}
-                              : {
-                                    targetHost: this.#directTargetHostForInstance(targetInstance),
-                                }),
+                              : { targetHost: direct.targetHostForInstance(targetInstance) }),
                       })
                     : undefined;
             const legacyDialer =
@@ -157,21 +127,17 @@ export class TuiControlTerminalPtyFactory {
                           ...(resolvedStunServers === undefined
                               ? {}
                               : { stunServers: resolvedStunServers }),
-                          ...(this.#directWorkerExecutable === undefined
+                          ...(direct?.workerExecutable === undefined
                               ? {}
-                              : {
-                                    workerExecutable: this.#directWorkerExecutable,
-                                }),
+                              : { workerExecutable: direct.workerExecutable }),
                       })
                     : undefined;
             const effectiveClient =
                 unifiedDialer !== undefined || legacyDialer !== undefined
                     ? new TuiDirectTerminalClient({
-                          ...(this.#directConnectTimeoutMs === undefined
+                          ...(direct?.connectTimeoutMs === undefined
                               ? {}
-                              : {
-                                    connectTimeoutMs: this.#directConnectTimeoutMs,
-                                }),
+                              : { connectTimeoutMs: direct.connectTimeoutMs }),
                           dialDirect: async (dialInput) => {
                               if (unifiedDialer !== undefined) {
                                   try {
@@ -185,11 +151,11 @@ export class TuiControlTerminalPtyFactory {
                               return await legacyDialer!(dialInput);
                           },
                           onLinkModeChange: (mode) => this.#setLinkMode(targetInstance, mode),
-                          ...(this.#directOnDirectError === undefined
+                          ...(direct?.onDirectError === undefined
                               ? {}
                               : {
                                     onDirectError: (error) =>
-                                        this.#directOnDirectError?.(targetInstance, error),
+                                        direct.onDirectError?.(targetInstance, error),
                                 }),
                           relay: baseClient,
                       })
@@ -234,7 +200,7 @@ export class TuiControlTerminalPtyFactory {
     #setLinkMode(instance: string, mode: TuiDirectLinkMode): void {
         if (this.#linkModes.get(instance) === mode) return;
         this.#linkModes.set(instance, mode);
-        this.#directOnLinkModeChange?.(instance, mode);
+        this.#direct?.onLinkModeChange?.(instance, mode);
         for (const listener of this.#linkModeListeners) listener();
     }
 
@@ -246,9 +212,7 @@ export class TuiControlTerminalPtyFactory {
 
     async kill(instance: string): Promise<TerminalSessionDescriptor | undefined> {
         const identity = this.#sessions.get(instance);
-        if (identity === undefined || identity.state !== "running") {
-            return undefined;
-        }
+        if (identity === undefined || identity.state !== "running") return undefined;
         const killed = await this.#client(instance).kill({
             generation: identity.generation,
             terminalId: identity.terminalId,
@@ -273,25 +237,18 @@ export class TuiControlTerminalPtyFactory {
 
 class TuiControlTerminalPty implements TuiTerminalPty {
     readonly #client: TuiControlTerminalClient;
+    readonly #controller: TerminalStreamController;
     readonly #dataListeners = new Set<(data: string) => void>();
     readonly #exitListeners = new Set<(event: { exitCode: number; signal?: number }) => void>();
     readonly #onDispose?: () => void;
-    readonly #operationAckTimeoutMs: number;
     readonly #options: TuiTerminalPtyOptions;
     readonly #workspace: string;
-    readonly #pending = new Map<number, PendingOperation>();
     readonly #readIdentity: () => StoredTerminalIdentity | undefined;
     readonly #writeIdentity: (identity: StoredTerminalIdentity) => void;
     readonly #ready: Promise<void>;
     readonly #terminalId?: string;
-    #clientSeq = 0;
     #closed = false;
     #exited = false;
-    #gapCount = 0;
-    #gapWindowStart = Date.now();
-    #lastPipeWasCr = false;
-    #operationTail = Promise.resolve();
-    #stream?: TerminalAttachment;
     #takeover: boolean;
 
     constructor(options: {
@@ -307,13 +264,33 @@ class TuiControlTerminalPty implements TuiTerminalPty {
     }) {
         this.#client = options.client;
         this.#onDispose = options.onDispose;
-        this.#operationAckTimeoutMs = options.operationAckTimeoutMs;
         this.#options = options.options;
         this.#workspace = options.workspace;
         this.#readIdentity = options.readIdentity;
         this.#takeover = options.takeover;
         this.#terminalId = options.terminalId;
         this.#writeIdentity = options.writeIdentity;
+        this.#controller = new TerminalStreamController({
+            attach: (input) => this.#client.attach(input),
+            isClosed: () => this.#closed,
+            onControlChanged: (_session, event) => {
+                if (event.snapshot !== undefined) this.#emitData(event.snapshot.data);
+            },
+            onExit: (_session, event) => this.#emitExit(event),
+            onFailure: (error, resultUnknown) => this.#fail(error, resultUnknown),
+            onOutput: (_session, data) => this.#emitData(data),
+            onSeed: (_session, snapshot) => {
+                if (snapshot !== undefined) {
+                    for (const listener of this.#dataListeners) listener(snapshot.data);
+                }
+            },
+            operationAckTimeoutMs: options.operationAckTimeoutMs,
+            operationTimeoutMessage: (operation) =>
+                `Terminal ${operation} result is unknown because no acknowledgement was received.`,
+            readSession: () => this.#readIdentity(),
+            shouldTakeover: () => this.#takeover,
+            writeSession: (session) => this.#writeIdentity(session),
+        });
         this.#ready = this.#connect().catch((error: unknown) => {
             this.#fail(Errors.toError(error), false);
             throw error;
@@ -324,9 +301,7 @@ class TuiControlTerminalPty implements TuiTerminalPty {
     kill(): void {
         if (this.#closed) return;
         this.#closed = true;
-        this.#stream?.close();
-        this.#stream = undefined;
-        this.#rejectPending(new Error("Terminal attachment was detached."));
+        this.#controller.close();
         this.#onDispose?.();
     }
 
@@ -344,51 +319,20 @@ class TuiControlTerminalPty implements TuiTerminalPty {
 
     resize(columns: number, rows: number): void {
         if (!this.#takeover) return;
-        this.#enqueueOperation("resize", { cols: columns, rows });
+        this.#enqueue("resize", { cols: columns, rows });
     }
 
     write(data: string): void {
         if (!this.#takeover) return;
-        this.#enqueueOperation("input", { data });
+        this.#enqueue("input", { data });
     }
 
     async setControl(takeover: boolean): Promise<void> {
         await this.#ready;
         if (this.#closed) throw new Error("Terminal attachment is closed.");
         if (this.#takeover === takeover) return;
-        const stream = this.#stream;
-        const identity = this.#readIdentity();
-        if (stream === undefined || identity === undefined || stream.sendControl === undefined) {
-            throw new Error("Terminal control toggle is unavailable.");
-        }
-        const clientSeq = ++this.#clientSeq;
-        const command = {
-            clientSeq,
-            generation: identity.generation,
-            terminalId: identity.terminalId,
-            version: identity.version,
-        };
-        const acknowledged = new Promise<void>((resolve, reject) => {
-            const timer = setTimeout(() => {
-                this.#pending.delete(clientSeq);
-                reject(new Error("Terminal control change timed out before acknowledgement."));
-            }, this.#operationAckTimeoutMs);
-            timer.unref?.();
-            this.#pending.set(clientSeq, { reject, resolve, timer });
-        });
-        try {
-            await stream.sendControl(takeover, command);
-            await acknowledged;
-            this.#takeover = takeover;
-        } catch (error) {
-            const pending = this.#pending.get(clientSeq);
-            if (pending !== undefined) {
-                clearTimeout(pending.timer);
-                this.#pending.delete(clientSeq);
-                pending.reject(Errors.toError(error));
-            }
-            throw error;
-        }
+        await this.#controller.sendControl(takeover);
+        this.#takeover = takeover;
     }
 
     async #connect(): Promise<void> {
@@ -408,254 +352,34 @@ class TuiControlTerminalPty implements TuiTerminalPty {
             });
             this.#writeIdentity({ ...identity });
         }
-        await this.#attachStream(identity);
+        // Every TUI attachment creates a fresh local terminal buffer; replay from seq 0.
+        await this.#controller.attachStream(identity, false);
     }
 
-    async #attachStream(identity: StoredTerminalIdentity): Promise<void> {
-        // Every TUI attachment creates a fresh local terminal buffer. Replay
-        // durable server output from the beginning so reopening the terminal
-        // restores the screen instead of resuming after unseen output.
-        const fromSeq = 0;
-        const stream = await this.#client.attach({
-            fromSeq,
-            ...(this.#takeover ? { takeover: true } : {}),
-            generation: identity.generation,
-            terminalId: identity.terminalId,
-        });
-        if (this.#closed) {
-            stream.close();
-            return;
-        }
-        const seed = await stream.next();
-        if (seed.kind !== "seed") throw new Error("Terminal stream seed is missing.");
-        const acknowledged = seed.session;
-        this.#lastPipeWasCr = false;
-        this.#writeIdentity({
-            ...acknowledged,
-            latestSeq: seed.snapshot?.seq ?? fromSeq,
-        });
-        if (seed.snapshot !== undefined) {
-            for (const listener of this.#dataListeners) listener(seed.snapshot.data);
-        }
-        this.#stream = stream;
-        void this.#consume(stream).catch((error: unknown) => {
-            if (!this.#closed) this.#fail(Errors.toError(error), this.#pending.size > 0);
-        });
-    }
-
-    #enqueueOperation(
+    #enqueue(
         operation: "input" | "resize",
         payload: { data: string } | { cols: number; rows: number },
     ): void {
-        this.#operationTail = this.#operationTail
-            .then(async () => {
+        this.#controller.enqueueOperation(operation, payload, {
+            beforeSend: async () => {
                 await this.#ready;
                 if (this.#closed) throw new Error("Terminal attachment is closed.");
-                const stream = this.#stream;
-                const identity = this.#readIdentity();
-                if (stream === undefined || identity === undefined) {
+                if (this.#controller.stream === undefined || this.#readIdentity() === undefined) {
                     throw new Error("Terminal attachment is not ready.");
                 }
-                const clientSeq = ++this.#clientSeq;
-                const command = {
-                    clientSeq,
-                    generation: identity.generation,
-                    terminalId: identity.terminalId,
-                    version: identity.version,
-                };
-                const acknowledged = new Promise<void>((resolve, reject) => {
-                    const timer = setTimeout(() => {
-                        this.#pending.delete(clientSeq);
-                        reject(
-                            new Error(
-                                `Terminal ${operation} result is unknown because no acknowledgement was received.`,
-                            ),
-                        );
-                    }, this.#operationAckTimeoutMs);
-                    timer.unref?.();
-                    this.#pending.set(clientSeq, { reject, resolve, timer });
-                });
-                try {
-                    if (operation === "input") {
-                        await stream.sendInput((payload as { data: string }).data, command);
-                    } else {
-                        const resize = payload as {
-                            cols: number;
-                            rows: number;
-                        };
-                        await stream.sendResize(resize.cols, resize.rows, command);
-                    }
-                    await acknowledged;
-                } catch (error) {
-                    const pending = this.#pending.get(clientSeq);
-                    if (pending !== undefined) {
-                        clearTimeout(pending.timer);
-                        this.#pending.delete(clientSeq);
-                        pending.reject(Errors.toError(error));
-                    }
-                    throw error;
-                }
-            })
-            .catch((error: unknown) => {
-                if (!this.#closed) this.#fail(Errors.toError(error), true);
-            });
-    }
-
-    async #consume(stream: TerminalAttachment): Promise<void> {
-        while (!this.#closed && this.#stream === stream) {
-            const next = await stream.next();
-            if (next.kind === "closed") {
-                if (next.session !== undefined) this.#writeIdentity(next.session);
-                this.#stream = undefined;
-                if (
-                    next.error !== undefined &&
-                    isStreamGapError(next.error) &&
-                    this.#pending.size === 0
-                ) {
-                    const identity = this.#readIdentity();
-                    if (
-                        identity !== undefined &&
-                        identity.state === "running" &&
-                        this.#allowGapReconnect()
-                    ) {
-                        await this.#attachStream(identity);
-                        return;
-                    }
-                }
-                if (next.error !== undefined) throw next.error;
-                return;
-            }
-            if (next.kind === "output") {
-                const frame = next.frame;
-                const identity = this.#requireIdentity();
-                if (frame.seq <= identity.latestSeq) continue;
-                if (frame.seq !== identity.latestSeq + 1) {
-                    if (this.#pending.size === 0 && this.#allowGapReconnect()) {
-                        stream.close();
-                        this.#stream = undefined;
-                        await this.#attachStream(identity);
-                        return;
-                    }
-                    throw new Error(
-                        `Terminal output gap: expected ${identity.latestSeq + 1}, received ${frame.seq}.`,
-                    );
-                }
-                const updated = { ...identity, latestSeq: frame.seq };
-                this.#writeIdentity(updated);
-                this.#emitData(this.#formatOutput(updated, frame.data));
-                await stream.ack(updated, frame.seq);
-                continue;
-            }
-            if (next.kind === "inputAccepted" || next.kind === "resized") {
-                this.#acceptOperation(next);
-                continue;
-            }
-            if (next.kind === "controlChanged") {
-                const identity = this.#requireIdentity();
-                const updated: StoredTerminalIdentity = {
-                    ...next.session,
-                    latestSeq: Math.max(
-                        identity.latestSeq,
-                        next.snapshot?.seq ?? identity.latestSeq,
-                    ),
-                };
-                this.#writeIdentity(updated);
-                if (next.error !== undefined) {
-                    const pending = this.#pending.get(next.clientSeq);
-                    if (pending !== undefined) {
-                        clearTimeout(pending.timer);
-                        this.#pending.delete(next.clientSeq);
-                        pending.reject(new Error(next.error));
-                    }
-                    continue;
-                }
-                if (next.snapshot !== undefined) {
-                    this.#emitData(next.snapshot.data);
-                }
-                const pending = this.#pending.get(next.clientSeq);
-                if (pending !== undefined) {
-                    clearTimeout(pending.timer);
-                    this.#pending.delete(next.clientSeq);
-                    pending.resolve();
-                }
-                continue;
-            }
-            if (next.kind === "exit") {
-                const identity = this.#requireIdentity();
-                this.#writeIdentity({ ...identity, state: "exited" });
-                this.#emitExit(next.event);
-            }
-        }
-    }
-
-    #acceptOperation(
-        event: Extract<TerminalStreamMessage, { kind: "inputAccepted" | "resized" }>,
-    ): void {
-        const clientSeq = event.clientSeq;
-        const identity = this.#requireIdentity();
-        if (
-            event.identity.terminalId !== identity.terminalId ||
-            event.identity.generation !== identity.generation
-        ) {
-            throw new Error("Terminal acknowledgement identity does not match the active session.");
-        }
-        this.#writeIdentity({ ...identity, version: event.identity.version });
-        const pending = this.#pending.get(clientSeq);
-        if (pending === undefined) return;
-        clearTimeout(pending.timer);
-        this.#pending.delete(clientSeq);
-        pending.resolve();
-    }
-
-    #allowGapReconnect(): boolean {
-        const now = Date.now();
-        if (now - this.#gapWindowStart > GAP_WINDOW_MS) {
-            this.#gapWindowStart = now;
-            this.#gapCount = 0;
-        }
-        this.#gapCount += 1;
-        return this.#gapCount <= MAX_GAP_RECONNECTS;
-    }
-
-    #formatOutput(identity: StoredTerminalIdentity, data: string): string {
-        if (identity.pty !== false) return data;
-        let result = "";
-        for (let index = 0; index < data.length; index += 1) {
-            const ch = data[index]!;
-            if (ch === "\n" && !this.#lastPipeWasCr) {
-                result += "\r\n";
-            } else {
-                result += ch;
-            }
-            this.#lastPipeWasCr = ch === "\r";
-        }
-        return result;
-    }
-
-    #requireIdentity(): StoredTerminalIdentity {
-        const identity = this.#readIdentity();
-        if (identity === undefined) throw new Error("Terminal identity is unavailable.");
-        return identity;
+                return true;
+            },
+        });
     }
 
     #fail(error: Error, resultUnknown: boolean): void {
         if (this.#exited || this.#closed) return;
         this.#closed = true;
-        this.#stream?.close();
-        this.#stream = undefined;
-        this.#rejectPending(error);
+        this.#controller.close(error);
         this.#emitData(
             `\r\nTerminal connection failed${resultUnknown ? "; an in-flight operation result is unknown" : ""}: ${error.message}\r\n`,
         );
         this.#emitExit({ exitCode: 1 });
-    }
-
-    #rejectPending(error: Error): void {
-        for (const pending of this.#pending.values()) {
-            clearTimeout(pending.timer);
-            pending.reject(error);
-        }
-        this.#pending.clear();
     }
 
     #emitData(data: string): void {
