@@ -89,3 +89,185 @@ fn workspace_security_policy_allows_readonly_artifact_bundle_reads_only() {
     let outside_err = super::resolve_existing(&call, &outside_str, false).unwrap_err();
     assert_eq!(outside_err.code, "security.denied");
 }
+
+#[test]
+fn file_read_emits_truncated_true_when_text_selector_truncates_and_multi_op_edit_streams_sparse() {
+    use crate::file::edit::FileEditTool;
+    use crate::file::read::FileReadTool;
+    use crate::file::state::FULL_SNAPSHOT_LIMIT;
+    use crate::{ToolCall, ToolCancellation, ToolHandler, ToolProgressEmitter};
+    use devshell_worker_core::artifact::store::ArtifactStore;
+    use devshell_worker_core::instance::sandbox::{SecurityMode, build_security_policy};
+
+    let root = tempfile::TempDir::new().unwrap();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+
+    // Build a >4 MiB text file (multi-line) so snapshot is Sparse.
+    let mut big = String::with_capacity(FULL_SNAPSHOT_LIMIT + 128 * 1024);
+    big.push_str("HEADER_ANCHOR\n");
+    big.push_str("old_value = 1\n");
+    let line = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+    while big.len() <= FULL_SNAPSHOT_LIMIT + 64 * 1024 {
+        big.push_str(line);
+    }
+    let big_path = workspace.join("big.txt");
+    std::fs::write(&big_path, &big).unwrap();
+    std::fs::write(workspace.join("small.txt"), "hello\n").unwrap();
+
+    let state = Arc::new(FileToolState::new());
+    let artifacts = Arc::new(ArtifactStore::new(root.path().join("artifacts")).unwrap());
+    let read_tool = FileReadTool::new(Arc::clone(&state), Arc::clone(&artifacts));
+    let edit_tool = FileEditTool::new(Arc::clone(&state));
+    let policy = build_security_policy(SecurityMode::Workspace);
+
+    let make_call = |params: serde_json::Value| ToolCall {
+        workspace: workspace.clone(),
+        stateless: false,
+        params,
+        ctx_id: "ctx-test".to_string(),
+        operation_id: "op-1".to_string(),
+        wait_handoff: false,
+        grep_page_bytes: None,
+        task_creation_id: None,
+        source: None,
+        policy: Arc::clone(&policy),
+        cancellation: ToolCancellation::default(),
+        progress: ToolProgressEmitter::new(|_| {}),
+    };
+
+    // 1. Default paginated text read on big.txt (>300 lines) must emit truncated: true and nextSelector.
+    let read_res = read_tool
+        .call(make_call(serde_json::json!({
+            "files": [
+                { "path": "./big.txt" },
+                { "path": "./small.txt" }
+            ]
+        })))
+        .unwrap();
+    let big_entry = &read_res["files"][0];
+    assert_eq!(big_entry["truncated"], true, "{big_entry}");
+    assert!(big_entry.get("nextSelector").is_some(), "{big_entry}");
+
+    // Full read on small.txt must omit truncated.
+    let small_entry = &read_res["files"][1];
+    assert!(small_entry.get("truncated").is_none(), "{small_entry}");
+
+    // 2. Multi-operation edit touching >4 MiB sparse big.txt and small.txt succeeds via streaming validation.
+    let edit_res = edit_tool
+        .call(make_call(serde_json::json!({
+            "changes": concat!(
+                "*** Begin Edit\n",
+                "*** Patch File: ./big.txt\n",
+                "@@\n",
+                " HEADER_ANCHOR\n",
+                "-old_value = 1\n",
+                "+new_value = 2\n",
+                "*** Patch File: ./small.txt\n",
+                "@@\n",
+                "-hello\n",
+                "+world\n",
+                "*** End Edit"
+            )
+        })))
+        .unwrap();
+    assert_eq!(edit_res["operations"][0]["status"], "applied", "{edit_res}");
+    assert_eq!(edit_res["operations"][1]["status"], "applied", "{edit_res}");
+    assert!(
+        std::fs::read_to_string(&big_path)
+            .unwrap()
+            .starts_with("HEADER_ANCHOR\nnew_value = 2\n")
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("small.txt")).unwrap(),
+        "world\n"
+    );
+}
+
+#[test]
+fn file_edit_rejects_second_patch_block_on_dirty_sparse_large_file() {
+    use crate::file::edit::FileEditTool;
+    use crate::file::read::FileReadTool;
+    use crate::file::state::FULL_SNAPSHOT_LIMIT;
+    use crate::{ToolCall, ToolCancellation, ToolHandler, ToolProgressEmitter};
+    use devshell_worker_core::artifact::store::ArtifactStore;
+    use devshell_worker_core::instance::sandbox::{SecurityMode, build_security_policy};
+
+    let root = tempfile::TempDir::new().unwrap();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+
+    let big_path = workspace.join("big-two-patches.txt");
+    let mut big = String::with_capacity(FULL_SNAPSHOT_LIMIT + 128 * 1024);
+    big.push_str("HEADER_ANCHOR\nold_a = 1\nold_b = 2\n");
+    let filler = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+    while big.len() <= FULL_SNAPSHOT_LIMIT + 64 * 1024 {
+        big.push_str(filler);
+    }
+    std::fs::write(&big_path, &big).unwrap();
+
+    let state = Arc::new(FileToolState::new());
+    let artifacts = Arc::new(ArtifactStore::new(root.path().join("artifacts")).unwrap());
+    let read_tool = FileReadTool::new(Arc::clone(&state), Arc::clone(&artifacts));
+    let edit_tool = FileEditTool::new(Arc::clone(&state));
+    let policy = build_security_policy(SecurityMode::Workspace);
+
+    let make_call = |params: serde_json::Value| ToolCall {
+        workspace: workspace.clone(),
+        stateless: false,
+        params,
+        ctx_id: "ctx-test".to_string(),
+        operation_id: "op-2".to_string(),
+        wait_handoff: false,
+        grep_page_bytes: None,
+        task_creation_id: None,
+        source: None,
+        policy: Arc::clone(&policy),
+        cancellation: ToolCancellation::default(),
+        progress: ToolProgressEmitter::new(|_| {}),
+    };
+
+    read_tool
+        .call(make_call(serde_json::json!({
+            "files": [{ "path": "./big-two-patches.txt", "selector": "1-10" }]
+        })))
+        .unwrap();
+
+    let res = edit_tool
+        .call(make_call(serde_json::json!({
+            "changes": concat!(
+                "*** Begin Edit\n",
+                "*** Patch File: ./big-two-patches.txt\n",
+                "@@\n",
+                " HEADER_ANCHOR\n",
+                "-old_a = 1\n",
+                "+new_a = 1\n",
+                "*** Patch File: ./big-two-patches.txt\n",
+                "@@\n",
+                " HEADER_ANCHOR\n",
+                "-old_b = 2\n",
+                "+new_b = 2\n",
+                "*** End Edit"
+            )
+        })))
+        .unwrap();
+    assert_eq!(res["operations"][0]["status"], "notExecuted", "{res}");
+    assert_eq!(res["operations"][1]["status"], "failed", "{res}");
+    assert_eq!(
+        res["operations"][1]["error"]["code"], "tool.invalidArguments",
+        "{res}"
+    );
+    let message = res["operations"][1]["error"]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        message.contains("combine hunks into a single Update File block"),
+        "unexpected error message: {message}"
+    );
+    assert!(
+        std::fs::read_to_string(&big_path)
+            .unwrap()
+            .starts_with("HEADER_ANCHOR\nold_a = 1\nold_b = 2\n"),
+        "rejected change-set must not modify the large file"
+    );
+}

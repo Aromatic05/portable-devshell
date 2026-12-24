@@ -156,3 +156,61 @@ fn fast_direct_probe_allocating_next_generation_before_first_poll_does_not_hang(
         None,
     ));
 }
+
+#[test]
+fn missing_connection_or_replaced_daemon_never_falsely_reports_ready() {
+    let budget = DirectSettleBudget {
+        announce_wait: Duration::from_millis(1_500),
+        probe_wait: Duration::from_secs(8),
+    };
+    let t0 = Instant::now();
+    let mut tracker = RelaySettleTracker::default();
+
+    // Observe initial relay connection on PID 42.
+    let relay = state_fixture(10, "connected", Some("relay"), None);
+    assert!(
+        tracker
+            .evaluate_poll(Some(&relay), 42, 0, t0, budget)
+            .is_none()
+    );
+    assert_eq!(tracker.relay_pid, Some(42));
+    assert_eq!(tracker.relay_generation, Some(10));
+
+    // Even well past the settle deadline, an unreadable/missing/filtered connection
+    // must NOT falsely return Ok(()).
+    assert!(
+        tracker
+            .evaluate_poll(None, 42, 0, t0 + Duration::from_secs(30), budget)
+            .is_none()
+    );
+
+    // If the daemon is replaced (PID changes from 42 to 99), the settle tracker
+    // resets and must not carry over the old daemon's relay generation or deadline.
+    assert!(
+        tracker
+            .evaluate_poll(None, 99, 0, t0 + Duration::from_secs(30), budget)
+            .is_none()
+    );
+    assert_eq!(tracker.relay_pid, None);
+    assert_eq!(tracker.relay_generation, None);
+
+    // A new relay connection on PID 99 starts its own fresh settle window.
+    let mut replacement = state_fixture(11, "connected", Some("relay"), None);
+    replacement.pid = 99;
+    let t1 = t0 + Duration::from_secs(31);
+    assert!(
+        tracker
+            .evaluate_poll(Some(&replacement), 99, 0, t1, budget)
+            .is_none()
+    );
+    assert!(matches!(
+        tracker.evaluate_poll(
+            Some(&replacement),
+            99,
+            0,
+            t1 + Duration::from_millis(1_500),
+            budget
+        ),
+        Some(Ok(()))
+    ));
+}

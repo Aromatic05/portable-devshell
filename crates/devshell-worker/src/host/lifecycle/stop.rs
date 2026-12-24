@@ -67,7 +67,11 @@ pub(crate) fn stop_running_daemon(
     match graceful {
         Ok(()) => Ok(true),
         Err(graceful_error) => {
-            let Some(pid) = pid else {
+            if InstanceLock::try_acquire_daemon(instance_paths)?.is_some() {
+                process::clear_runtime_files(instance_paths, socket_paths)?;
+                return Ok(true);
+            }
+            let Some(pid) = process::read_pid(instance_paths).or(pid) else {
                 return Err(graceful_error);
             };
             shutdown::terminate_daemon_process(pid, instance_paths, socket_paths, timeout)
