@@ -435,12 +435,15 @@ export function ExplorerPage({
         stream: {
             clear: () => explorer.clearStream(),
             connected: state.streamConnected,
+            error: state.streamError,
             events: streamEvents,
             gap: state.streamGap,
             hasMore: state.streamHasMore,
             loadOlder: () => void explorer.loadOlderStreamEvents(),
             loadingMore: state.streamLoadingMore,
             paused: state.pausedEvents !== undefined,
+            reconnect: () => explorer.reconnectStream(),
+            status: state.streamStatus,
             togglePause: () => explorer.toggleStreamPause(),
         },
     });
@@ -1337,6 +1340,7 @@ export function ExplorerPage({
                                         ) : (
                                             <StreamPanel
                                                 connected={state.streamConnected}
+                                                error={state.streamError}
                                                 events={streamEvents}
                                                 gap={state.streamGap}
                                                 hasMore={state.streamHasMore}
@@ -1346,8 +1350,10 @@ export function ExplorerPage({
                                                 onLoadOlder={() =>
                                                     void explorer.loadOlderStreamEvents()
                                                 }
+                                                onReconnect={() => explorer.reconnectStream()}
                                                 onTogglePause={() => explorer.toggleStreamPause()}
                                                 paused={state.pausedEvents !== undefined}
+                                                status={state.streamStatus}
                                             />
                                         )
                                     ) : null}

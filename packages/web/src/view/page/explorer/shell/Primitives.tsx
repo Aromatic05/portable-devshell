@@ -58,11 +58,24 @@ export function statusTagClass(status: string): "allow" | "deny" | "neutral" | "
         s === "running" ||
         s === "connected" ||
         s === "online" ||
-        s === "enabled"
+        s === "enabled" ||
+        s === "completed" ||
+        s === "succeeded" ||
+        s === "ok"
     ) {
         return "allow";
     }
-    if (s === "error" || s === "failed" || s === "degraded" || s === "denied") return "deny";
+    if (
+        s === "error" ||
+        s === "failed" ||
+        s === "degraded" ||
+        s === "denied" ||
+        s === "rejected" ||
+        s === "blocked" ||
+        s === "cancelled"
+    ) {
+        return "deny";
+    }
     if (s === "starting" || s === "disabled" || s === "pending") return "warn";
     return "neutral";
 }

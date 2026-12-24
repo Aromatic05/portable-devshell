@@ -996,5 +996,9 @@ describe("Explorer renderers aligned with unified object tree", () => {
             user: "tunnel",
         });
         expect((sshCall?.[2] as Record<string, unknown>).arguments).toBeUndefined();
+
+        // ExtensionDetailView wrapper preserves lifecycle controls + Extension & Runtime sub-tab
+        expect(screen.getByRole("button", { name: "Reload Extension" })).toBeInTheDocument();
+        expect(screen.getByRole("tab", { name: "Extension & Runtime" })).toBeInTheDocument();
     });
 });

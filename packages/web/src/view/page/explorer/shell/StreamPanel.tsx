@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Input, type JsonValue } from "@portable-devshell/shared";
 
-import type { ExplorerStreamEntry } from "../model/ViewModel.js";
+import type { ExplorerStreamEntry, ExplorerStreamStatus } from "../model/ViewModel.js";
 import { CopyButton, formatLocalTime, PaginatedTable } from "./Primitives.js";
 
 const LEVELS = ["all", "error", "warn", "info", "debug"] as const;
@@ -21,6 +21,7 @@ function summarizePayload(data: JsonValue): string {
 
 export function StreamPanel({
     connected,
+    error,
     events,
     gap,
     hasMore = false,
@@ -28,10 +29,13 @@ export function StreamPanel({
     onClear,
     onExplainAudit,
     onLoadOlder,
+    onReconnect,
     onTogglePause,
     paused,
+    status,
 }: {
     connected: boolean;
+    error?: string;
     events: readonly ExplorerStreamEntry[];
     gap: boolean;
     hasMore?: boolean;
@@ -39,13 +43,37 @@ export function StreamPanel({
     onClear(): void;
     onExplainAudit?(path: string, method: string): void;
     onLoadOlder?(): void;
+    onReconnect?(): void;
     onTogglePause(): void;
     paused: boolean;
+    status?: ExplorerStreamStatus;
 }) {
     const [level, setLevel] = useState<(typeof LEVELS)[number]>("all");
     const [query, setQuery] = useState("");
     const [page, setPage] = useState(0);
     const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+    const effectiveStatus: ExplorerStreamStatus = status ?? (connected ? "live" : "connecting");
+    const badgeLabel =
+        effectiveStatus === "live"
+            ? paused
+                ? "paused"
+                : "live"
+            : effectiveStatus === "error"
+              ? "error"
+              : effectiveStatus === "disconnected"
+                ? "disconnected"
+                : "connecting";
+    const badgeTone =
+        effectiveStatus === "live"
+            ? paused
+                ? "warn"
+                : "allow"
+            : effectiveStatus === "error"
+              ? "deny"
+              : "warn";
+    const showReconnect =
+        onReconnect !== undefined &&
+        (effectiveStatus === "disconnected" || effectiveStatus === "error");
     const q = query.trim().toLowerCase();
     const ordered = events
         .filter((e) => {
@@ -67,9 +95,12 @@ export function StreamPanel({
     return (
         <div className="explorer-stream">
             <div className="explorer-stream-bar">
-                <span className={`explorer-tag ${connected ? "allow" : "warn"}`}>
-                    {connected ? (paused ? "paused" : "live") : "connecting"}
-                </span>
+                <span className={`explorer-tag ${badgeTone}`}>{badgeLabel}</span>
+                {showReconnect ? (
+                    <button className="explorer-tonal-btn sm" onClick={onReconnect} type="button">
+                        Reconnect
+                    </button>
+                ) : null}
                 <div className="explorer-chips">
                     {LEVELS.map((lv) => (
                         <button
@@ -105,6 +136,11 @@ export function StreamPanel({
                     </button>
                 </div>
             </div>
+            {error ? (
+                <div className="explorer-banner deny" role="alert">
+                    Stream error: {error}
+                </div>
+            ) : null}
             {gap ? (
                 <div className="explorer-banner warn" role="status">
                     Stream gap detected — older events were dropped by the server buffer.

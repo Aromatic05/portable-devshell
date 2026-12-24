@@ -30,7 +30,12 @@ export function PageSwitcher({
     active: WebRoute;
     applications: readonly WebApplicationDescriptor[];
     extensionPages: readonly WebPageDescriptor[];
-    counts: { extensionsFailed?: number; instances: number };
+    counts: {
+        extensionsFailed?: number;
+        instances: number;
+        oauthPending?: number;
+        pendingApprovals?: number;
+    };
     navigate(route: WebRoute): void;
 }) {
     const [open, setOpen] = useState(false);
@@ -209,11 +214,21 @@ export function PageSwitcher({
 
 function pageBadge(
     page: WebPage,
-    counts: { extensionsFailed?: number; instances: number },
+    counts: {
+        extensionsFailed?: number;
+        instances: number;
+        oauthPending?: number;
+        pendingApprovals?: number;
+    },
 ): number | undefined {
     if (page === "explorer") {
-        const total = counts.instances + (counts.extensionsFailed ?? 0);
+        const total =
+            counts.instances + (counts.extensionsFailed ?? 0) + (counts.oauthPending ?? 0);
         return total > 0 ? total : undefined;
+    }
+    if (page === "audit") {
+        const pending = counts.pendingApprovals ?? 0;
+        return pending > 0 ? pending : undefined;
     }
     return undefined;
 }
