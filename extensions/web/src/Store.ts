@@ -82,13 +82,75 @@ export class WebStore {
     }
 
     async setSetting(key: string, value: unknown): Promise<WebSettings> {
-        if (
-            key !== "allowPrivateHosts" &&
-            key !== "artifactTtlSeconds" &&
-            key !== "defaultBrowserFallback" &&
-            key !== "searxngUrl"
-        ) {
-            throw new TypeError(`Unknown web setting key: ${key}`);
+        let normalized: unknown;
+        switch (key) {
+            case "allowPrivateHosts": {
+                if (
+                    !Array.isArray(value) ||
+                    !value.every((entry) => typeof entry === "string" && entry.trim().length > 0)
+                ) {
+                    throw new TypeError(
+                        'Web setting "allowPrivateHosts" must be an array of non-empty host strings.',
+                    );
+                }
+                normalized = value.map((entry: string) => entry.trim());
+                break;
+            }
+            case "artifactTtlSeconds": {
+                if (
+                    typeof value !== "number" ||
+                    !Number.isSafeInteger(value) ||
+                    value < 60 ||
+                    value > 86400
+                ) {
+                    throw new TypeError(
+                        'Web setting "artifactTtlSeconds" must be an integer between 60 and 86400.',
+                    );
+                }
+                normalized = value;
+                break;
+            }
+            case "defaultBrowserFallback": {
+                if (typeof value !== "boolean") {
+                    throw new TypeError(
+                        'Web setting "defaultBrowserFallback" must be a boolean (true or false).',
+                    );
+                }
+                normalized = value;
+                break;
+            }
+            case "searxngUrl": {
+                if (value === null || (typeof value === "string" && value.trim().length === 0)) {
+                    await this.db.run("DELETE FROM web_settings WHERE key = ?", [key]);
+                    return await this.settings();
+                }
+                if (typeof value !== "string") {
+                    throw new TypeError('Web setting "searxngUrl" must be an HTTP(S) URL string.');
+                }
+                const trimmed = value.trim();
+                let parsed: URL;
+                try {
+                    parsed = new URL(trimmed);
+                } catch {
+                    throw new TypeError(
+                        `Web setting "searxngUrl" must be a valid HTTP(S) URL: ${trimmed}`,
+                    );
+                }
+                if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+                    throw new TypeError(
+                        `Web setting "searxngUrl" must use http: or https: (got ${parsed.protocol}).`,
+                    );
+                }
+                if (parsed.username || parsed.password) {
+                    throw new TypeError(
+                        'Web setting "searxngUrl" must not contain embedded credentials.',
+                    );
+                }
+                normalized = trimmed;
+                break;
+            }
+            default:
+                throw new TypeError(`Unknown web setting key: ${key}`);
         }
         const updatedAt = new Date().toISOString();
         await this.db.run(
@@ -97,7 +159,7 @@ export class WebStore {
              ON CONFLICT(key) DO UPDATE SET
                value_json = excluded.value_json,
                updated_at = excluded.updated_at`,
-            [key, JSON.stringify(value), updatedAt],
+            [key, JSON.stringify(normalized), updatedAt],
         );
         return await this.settings();
     }

@@ -27,7 +27,6 @@ let runtime: ComputerRuntime | undefined;
 let scopes: ContextScopeTracker | undefined;
 
 async function readTrustedWebRtcConfig(context: ExtensionContext): Promise<{
-    advertiseIps: string[];
     stunServers: string[];
 }> {
     const coreConfig = context.capabilities.configCore;
@@ -45,12 +44,8 @@ async function readTrustedWebRtcConfig(context: ExtensionContext): Promise<{
             return [];
         }
     };
-    const [stunServers, advertiseIps] = await Promise.all([
-        readList("network.stunServers"),
-        readList("network.advertisePorts"),
-    ]);
+    const stunServers = await readList("network.stunServers");
     return {
-        advertiseIps,
         stunServers: stunServers.length > 0 ? stunServers : [...DEFAULT_WEBRTC_STUN_SERVERS],
     };
 }
@@ -259,7 +254,10 @@ export async function deactivate(): Promise<void> {
     runtime = undefined;
     scopes = undefined;
     await scopeTracker?.retireInstance(undefined, new Error("Computer extension deactivated."));
-    await computer?.retire();
+    if (computer !== undefined) {
+        await computer.retire();
+        await computer.store.close();
+    }
 }
 
 export async function instanceGenerationRetired(

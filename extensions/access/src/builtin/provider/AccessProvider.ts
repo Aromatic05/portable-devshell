@@ -2,6 +2,7 @@ import type {
     ExtensionManagedProcess,
     ExtensionProcessCapability,
 } from "@portable-devshell/extension/process";
+import type { ExtensionSecretCapability } from "@portable-devshell/extension/secret";
 
 import type { AccessEndpoint } from "../Config.js";
 import type { AccessTarget } from "../Target.js";
@@ -10,6 +11,7 @@ export interface AccessProviderContext {
     readonly dataDirectory: string;
     readonly processes: ExtensionProcessCapability;
     readonly runtimeDirectory: string;
+    readonly secrets?: ExtensionSecretCapability;
 }
 
 export interface AccessProviderOpenInput {

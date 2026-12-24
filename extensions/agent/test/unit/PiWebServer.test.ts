@@ -135,11 +135,20 @@ async function startReadinessServer(
     port: number,
     expectedPath: string,
     failFirstCount = 0,
+    expectedGatewayToken?: string,
 ): Promise<{ close(): Promise<void>; requests: string[] }> {
     const requests: string[] = [];
     let remainingFailures = failFirstCount;
     const server: Server = createServer((req, res) => {
         requests.push(req.url ?? "");
+        if (
+            expectedGatewayToken !== undefined &&
+            req.headers["x-devshell-gateway-token"] !== expectedGatewayToken
+        ) {
+            res.statusCode = 401;
+            res.end("unauthorized");
+            return;
+        }
         if (req.url === expectedPath) {
             if (remainingFailures > 0) {
                 remainingFailures -= 1;
@@ -210,7 +219,12 @@ test("PiWebServer.start wires ExtensionProcessCapability, module resolver, env, 
         async start(input) {
             starts.push(input);
             const port = Number(input.environment?.PORT);
-            httpServer = await startReadinessServer(port, "/web/extensions/agent/api/home", 1);
+            httpServer = await startReadinessServer(
+                port,
+                "/web/extensions/agent/api/home",
+                1,
+                input.environment?.PI_WEB_GATEWAY_TOKEN,
+            );
             return mock.process;
         },
     };
@@ -240,6 +254,7 @@ test("PiWebServer.start wires ExtensionProcessCapability, module resolver, env, 
     }
     assert.equal(env.HOSTNAME, "127.0.0.1");
     assert.equal(env.PI_WEB_BASE_PATH, "/web/extensions/agent");
+    assert.match(env.PI_WEB_GATEWAY_TOKEN ?? "", /^[0-9a-f]{64}$/u);
     assert.equal(env.PI_WEB_TRUST_PROXY, "1");
     assert.equal(env.PI_WEB_NO_OPEN, "1");
     assert.equal(env.PI_WEB_SKIP_VERSION_CHECK, "1");
@@ -251,7 +266,11 @@ test("PiWebServer.start wires ExtensionProcessCapability, module resolver, env, 
     assert.equal(env.PORTABLE_DEVSHELL_HOME, join(root, "devshell-home"));
     assert.equal(env.DEVSHELL_CLI_BIN, "/usr/local/bin/devshell");
 
-    assert.equal(server.upstream.toString(), `http://127.0.0.1:${env.PORT}/web/extensions/agent/`);
+    assert.equal(
+        server.upstream.toString(),
+        `http://devshell:${env.PI_WEB_GATEWAY_TOKEN}@127.0.0.1:${env.PORT}/web/extensions/agent/`,
+    );
+    assert.equal(server.gatewayToken, env.PI_WEB_GATEWAY_TOKEN);
     assert.equal(server.basePath, "/web/extensions/agent");
     assert.equal(server.isAlive(), true);
     assert.equal(
@@ -537,7 +556,7 @@ test("AgentRuntime.webUpstream handles single provider, configured default, and 
         assert.equal(startedInputs.length, 1);
         assert.equal(
             upstream?.toString(),
-            `http://127.0.0.1:${startedInputs[0]!.environment!.PORT}/web/extensions/agent/`,
+            `http://devshell:${startedInputs[0]!.environment!.PI_WEB_GATEWAY_TOKEN}@127.0.0.1:${startedInputs[0]!.environment!.PORT}/web/extensions/agent/`,
         );
         // Second call reuses the live PiWebServer instance
         const second = await runtime.webUpstream();
@@ -546,6 +565,9 @@ test("AgentRuntime.webUpstream handles single provider, configured default, and 
 
         await runtime.dispose();
         assert.deepEqual(mock.terminateSignals, ["SIGTERM"]);
+        // Calling webUpstream after dispose must NOT spawn a new PiWebServer
+        await assert.rejects(() => runtime.webUpstream(), /disposed/u);
+        assert.equal(startedInputs.length, 1);
     }
 
     // 4. Multiple providers where resolveProvider throws multiple-provider error falls back to pi
@@ -643,7 +665,7 @@ test("AgentRuntime.webUpstream handles single provider, configured default, and 
         );
         assert.equal(
             upstream?.toString(),
-            `http://127.0.0.1:${startedInputs[0]!.environment!.PORT}/web/extensions/agent/`,
+            `http://devshell:${startedInputs[0]!.environment!.PI_WEB_GATEWAY_TOKEN}@127.0.0.1:${startedInputs[0]!.environment!.PORT}/web/extensions/agent/`,
         );
     }
 });

@@ -1,4 +1,54 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
+
+export const PI_WEB_GATEWAY_TOKEN_HEADER = "x-devshell-gateway-token";
+export const PI_WEB_GATEWAY_AUTH_USER = "devshell";
+
+function hashToken(value: string): Buffer {
+  return createHash("sha256").update(value, "utf8").digest();
+}
+
+function timingSafeTokenEqual(actual: string, expected: string): boolean {
+  return timingSafeEqual(hashToken(actual), hashToken(expected));
+}
+
+export function isGatewayTokenConfigured(
+  token: string | undefined = process.env.PI_WEB_GATEWAY_TOKEN,
+): token is string {
+  return typeof token === "string" && token.length > 0;
+}
+
+export function isValidGatewayTokenRequest(
+  request: Request,
+  expectedToken: string | undefined = process.env.PI_WEB_GATEWAY_TOKEN,
+): boolean {
+  if (!isGatewayTokenConfigured(expectedToken)) return true;
+
+  const headerToken = request.headers.get(PI_WEB_GATEWAY_TOKEN_HEADER);
+  if (headerToken !== null && timingSafeTokenEqual(headerToken, expectedToken)) {
+    return true;
+  }
+
+  const authorization = request.headers.get("authorization");
+  if (!authorization) return false;
+  const match = /^Basic\s+(\S+)$/i.exec(authorization);
+  if (!match) return false;
+
+  let credentials: string;
+  try {
+    const decoded = Buffer.from(match[1], "base64");
+    if (decoded.toString("base64") !== match[1]) return false;
+    credentials = new TextDecoder("utf-8", { fatal: true }).decode(decoded);
+  } catch {
+    return false;
+  }
+  const separator = credentials.indexOf(":");
+  if (separator === -1) return false;
+  const user = credentials.slice(0, separator);
+  const pass = credentials.slice(separator + 1);
+  return timingSafeTokenEqual(user, PI_WEB_GATEWAY_AUTH_USER)
+    && timingSafeTokenEqual(pass, expectedToken);
+}
 
 function normalizeHostname(value: string): string {
   const unbracketed = value.startsWith("[") && value.endsWith("]")

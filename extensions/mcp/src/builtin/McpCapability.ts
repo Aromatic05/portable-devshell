@@ -10,6 +10,7 @@ import type {
     CodeObjectBinding,
     CodeObjectInvocationContext,
 } from "@portable-devshell/extension/code";
+import { ContextScopeTracker } from "@portable-devshell/extension/context";
 
 import {
     McpHttpClientFactory,
@@ -129,6 +130,8 @@ export interface McpCapabilityRuntime {
 export interface McpCapabilityController {
     readonly binding: CodeObjectBinding;
     closeAll(): Promise<void>;
+    retireContext(instance: string, ctxId: string, reason?: string): Promise<void>;
+    retireInstance(instance: string, reason?: string): Promise<void>;
 }
 
 export function createMcpRuntime(stateDirectory: string, version: string): McpCapabilityRuntime {
@@ -141,6 +144,7 @@ export function createMcpRuntime(stateDirectory: string, version: string): McpCa
 interface OpenMcpHandle {
     readonly client: McpClientPort;
     readonly profileName: string;
+    readonly scopeInstance: string;
 }
 interface RemoteToolDefinition {
     readonly description?: string;
@@ -148,8 +152,19 @@ interface RemoteToolDefinition {
     readonly name: string;
 }
 
+const DEFAULT_SCOPE_INSTANCE = "@control";
+
 export function createMcpCapabilityBinding(runtime: McpCapabilityRuntime): McpCapabilityController {
     const handles = new Map<string, OpenMcpHandle>();
+    const scopes = new ContextScopeTracker();
+
+    const closeHandleById = async (handleId: string): Promise<void> => {
+        const handle = handles.get(handleId);
+        scopes.clearSession(handleId);
+        if (handle === undefined) return;
+        handles.delete(handleId);
+        await handle.client.close();
+    };
 
     const binding = mcpCapability.bind(
         {
@@ -164,6 +179,7 @@ export function createMcpCapabilityBinding(runtime: McpCapabilityRuntime): McpCa
             },
             call: async (args, ctx) => {
                 ctx.signal.throwIfAborted();
+                assertNativeOwnerIfNative(ctx, "call");
                 if (args.arguments !== undefined && args.input !== undefined)
                     throw new TypeError("mcp.call cannot combine arguments and input.");
                 const profile = await requireProfile(runtime.profiles, requireString(args, "name"));
@@ -172,8 +188,11 @@ export function createMcpCapabilityBinding(runtime: McpCapabilityRuntime): McpCa
                     string,
                     ExtensionJsonValue
                 >;
-                return await withClient(runtime.clients, profile, ctx.signal, (client) =>
-                    client.callTool(tool, toolArgs, ctx.signal),
+                const scopeInstance = ctx.instance ?? DEFAULT_SCOPE_INSTANCE;
+                return await scopes.run(scopeInstance, ctx.ctxId, ctx.signal, (signal) =>
+                    withClient(runtime.clients, profile, signal, (client) =>
+                        client.callTool(tool, toolArgs, signal),
+                    ),
                 );
             },
             get: async (args, ctx) => {
@@ -191,51 +210,67 @@ export function createMcpCapabilityBinding(runtime: McpCapabilityRuntime): McpCa
             },
             tools: async (args, ctx) => {
                 ctx.signal.throwIfAborted();
+                assertNativeOwnerIfNative(ctx, "tools");
                 const profile = await requireProfile(runtime.profiles, requireString(args, "name"));
-                return await withClient(runtime.clients, profile, ctx.signal, (client) =>
-                    client.listTools(ctx.signal),
+                const scopeInstance = ctx.instance ?? DEFAULT_SCOPE_INSTANCE;
+                return await scopes.run(scopeInstance, ctx.ctxId, ctx.signal, (signal) =>
+                    withClient(runtime.clients, profile, signal, (client) =>
+                        client.listTools(signal),
+                    ),
                 );
             },
         },
         {
             closeHandle: async (handleId) => {
-                const handle = handles.get(handleId);
-                if (handle === undefined) return;
-                handles.delete(handleId);
-                await handle.client.close();
+                await closeHandleById(handleId);
             },
             invokeHandle: async (handleId, method, input, ctx) => {
                 ctx.signal.throwIfAborted();
+                assertNativeOwnerIfNative(ctx, "invokeHandle");
                 const handle = handles.get(handleId);
                 if (handle === undefined) throw new Error(`MCP handle ${handleId} is not open.`);
-                if (method === "tools" || method === "listTools")
-                    return await handle.client.listTools(ctx.signal);
-                if (method === "help" || method === "describe") {
-                    const listed = await handle.client.listTools(ctx.signal);
-                    return formatRemoteToolsDts(
-                        handle.profileName,
-                        extractTools(listed),
-                        extractFilter(input),
-                    );
-                }
-                if (!isRecord(input))
-                    throw new TypeError(`Arguments for MCP tool ${method} must be a JSON object.`);
-                const result = await handle.client.callTool(method, input, ctx.signal);
-                if (method === "call" && isUnknownToolErrorResult(result)) {
-                    throw new TypeError(
-                        `Remote MCP server "${handle.profileName}" has no tool named "call". ` +
-                            "Invoke remote tools directly as methods on the handle (e.g. await handle.<toolName>(args)), " +
-                            "or run await handle.help() to inspect available tool signatures.",
-                    );
-                }
-                return result;
+                return await scopes.run(
+                    handle.scopeInstance,
+                    ctx.ctxId,
+                    ctx.signal,
+                    async (signal) => {
+                        if (method === "tools" || method === "listTools")
+                            return await handle.client.listTools(signal);
+                        if (method === "help" || method === "describe") {
+                            const listed = await handle.client.listTools(signal);
+                            return formatRemoteToolsDts(
+                                handle.profileName,
+                                extractTools(listed),
+                                extractFilter(input),
+                            );
+                        }
+                        if (!isRecord(input))
+                            throw new TypeError(
+                                `Arguments for MCP tool ${method} must be a JSON object.`,
+                            );
+                        const result = await handle.client.callTool(method, input, signal);
+                        if (method === "call" && isUnknownToolErrorResult(result)) {
+                            throw new TypeError(
+                                `Remote MCP server "${handle.profileName}" has no tool named "call". ` +
+                                    "Invoke remote tools directly as methods on the handle (e.g. await handle.<toolName>(args)), " +
+                                    "or run await handle.help() to inspect available tool signatures.",
+                            );
+                        }
+                        return result;
+                    },
+                );
             },
             openHandle: async (target, ctx) => {
                 ctx.signal.throwIfAborted();
+                assertNativeOwnerIfNative(ctx, "openHandle");
                 const profile = await requireProfile(runtime.profiles, parseHandleTarget(target));
-                const client = await runtime.clients.connect(profile, ctx.signal);
+                const scopeInstance = ctx.instance ?? DEFAULT_SCOPE_INSTANCE;
+                const client = await scopes.run(scopeInstance, ctx.ctxId, ctx.signal, (signal) =>
+                    runtime.clients.connect(profile, signal),
+                );
                 const handleId = `mcp:${profile.name}:${randomUUID()}`;
-                handles.set(handleId, { client, profileName: profile.name });
+                handles.set(handleId, { client, profileName: profile.name, scopeInstance });
+                scopes.attachSession(handleId, scopeInstance, ctx.ctxId);
                 return handleId;
             },
         },
@@ -244,9 +279,25 @@ export function createMcpCapabilityBinding(runtime: McpCapabilityRuntime): McpCa
     return {
         binding,
         closeAll: async () => {
+            await scopes.retireInstance(undefined, new Error("MCP extension deactivated."));
             const openHandles = [...handles.values()];
             handles.clear();
             await Promise.allSettled(openHandles.map((handle) => handle.client.close()));
+        },
+        retireContext: async (instance, ctxId, reason) => {
+            const error = new Error(reason ?? `Context ${ctxId} retired on instance ${instance}.`);
+            await scopes.retireContext(instance, ctxId, error, closeHandleById);
+            if (instance !== DEFAULT_SCOPE_INSTANCE) {
+                await scopes.retireContext(DEFAULT_SCOPE_INSTANCE, ctxId, error, closeHandleById);
+            }
+        },
+        retireInstance: async (instance, reason) => {
+            const error = new Error(reason ?? `Instance ${instance} generation retired.`);
+            const toClose = [...handles.entries()]
+                .filter(([, handle]) => handle.scopeInstance === instance)
+                .map(([handleId]) => handleId);
+            await scopes.retireInstance(instance, error);
+            await Promise.allSettled(toClose.map((handleId) => closeHandleById(handleId)));
         },
     };
 }
@@ -276,6 +327,16 @@ function requireNativeLocalOwner(ctx: CodeObjectInvocationContext): void {
         throw new ExtensionError({
             code: "control.ownerAccessDenied",
             message: "MCP profile mutations are restricted to the native local owner CLI.",
+            retryable: false,
+        });
+    }
+}
+
+function assertNativeOwnerIfNative(ctx: CodeObjectInvocationContext, method: string): void {
+    if (ctx.audience === "native" && !ctx.localOwner) {
+        throw new ExtensionError({
+            code: "control.ownerAccessDenied",
+            message: `Method "mcp.${method}" requires local owner authority for native callers.`,
             retryable: false,
         });
     }

@@ -76,6 +76,11 @@ test("Comment Extension activates from observe and event-publish capabilities wi
     let lists = 0;
     const context = {
         capabilities: {
+            artifacts: {
+                async retainText() {
+                    return { expiresAtMs: Date.now() + 60_000, path: "/tmp/c", sourceBytes: 1 };
+                },
+            },
             database: {
                 async open() {
                     throw new Error("unused database");
@@ -204,4 +209,43 @@ test("Comment Extension activates from observe and event-publish capabilities wi
     assert.deepEqual(reported, [
         { callId: "call-progress-1", ctxId: "ctx-1", instance: "demo", message: "step done" },
     ]);
+});
+
+test("Comment Extension rejects activation when artifacts capability is missing", async (t) => {
+    t.after(async () => await deactivate());
+    const context = {
+        capabilities: {
+            database: {
+                async open() {
+                    throw new Error("unused database");
+                },
+            },
+            instanceObserve: {
+                async list() {
+                    return [];
+                },
+                async readLogs() {
+                    return [];
+                },
+                async refresh() {},
+                async snapshot() {
+                    throw new Error("unused");
+                },
+                async watchEvents() {},
+            },
+            instanceEventPublish: {
+                async appendEvent() {},
+            },
+        },
+        paths: {
+            codeDirectory: "/comment/code",
+            dataDirectory: "/comment/data",
+            runtimeDirectory: "/comment/runtime",
+            stateDirectory: "/tmp/comment-control/extensions/state/comment",
+        },
+        logger: { error() {}, warn() {}, info() {}, debug() {} },
+        register() {},
+    } as unknown as ExtensionContext;
+
+    await assert.rejects(() => activate(context), /requires the artifacts capability/u);
 });

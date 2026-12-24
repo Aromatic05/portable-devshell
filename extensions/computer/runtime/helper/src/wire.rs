@@ -29,7 +29,13 @@ pub fn encode_message(value: &Value) -> Result<Vec<u8>> {
     encode_record(WIRE_KIND_MESSAGE, &bytes)
 }
 
-pub fn encode_frame(width: u32, height: u32, scale: f32, encoding: u8, payload: &[u8]) -> Result<Vec<u8>> {
+pub fn encode_frame(
+    width: u32,
+    height: u32,
+    scale: f32,
+    encoding: u8,
+    payload: &[u8],
+) -> Result<Vec<u8>> {
     let scale_milli = ((scale.max(0.1)) * 1000.0).round() as u32;
     let mut data = Vec::with_capacity(13 + payload.len());
     data.extend_from_slice(&width.to_be_bytes());

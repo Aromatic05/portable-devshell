@@ -9,9 +9,11 @@ import { AccessBinaryManager } from "./binary/AccessBinaryManager.js";
 import {
     endpointToJson,
     parseAccessConfig,
+    parseAccessConfigLenient,
     type AccessEndpoint,
     type AccessProviderKind,
     type AccessTargetKind,
+    type InvalidAccessEndpoint,
 } from "./Config.js";
 import { resolveAccessTarget } from "./Target.js";
 import type { AccessProvider, AccessProviderSession } from "./provider/AccessProvider.js";
@@ -22,14 +24,27 @@ import { SshReverseProvider } from "./provider/SshReverseProvider.js";
 export type AccessEndpointState = "disabled" | "error" | "running" | "starting" | "waiting";
 
 export interface AccessEndpointRecord {
+    readonly arguments?: readonly string[];
+    readonly binary?: string;
     readonly enabled: boolean;
     readonly error?: string;
+    readonly hasToken?: boolean;
+    readonly host?: string;
     readonly id: string;
+    readonly identityFile?: string;
+    readonly options?: readonly string[];
     readonly origin?: string;
+    readonly port?: number;
     readonly provider: AccessProviderKind;
     readonly publicUrl?: string;
+    readonly remoteBindHost?: string;
+    readonly remotePort?: number;
+    readonly serverHost?: string;
+    readonly serverPort?: number;
     readonly state: AccessEndpointState;
     readonly target: AccessTargetKind;
+    readonly tokenSecret?: string;
+    readonly user?: string;
 }
 
 interface ActiveEndpoint {
@@ -49,6 +64,7 @@ export interface AccessRuntimeOptions {
 }
 
 export class AccessRuntime {
+    readonly #binaries: AccessBinaryManager;
     readonly #config: ExtensionConfig;
     readonly #coreConfig: ExtensionCoreConfigCapability;
     readonly #context: ExtensionContext;
@@ -78,10 +94,14 @@ export class AccessRuntime {
         const binaries = new AccessBinaryManager(context.paths.dataDirectory, {
             processes,
         });
+        this.#binaries = binaries;
         const providerContext = {
             dataDirectory: context.paths.dataDirectory,
             processes,
             runtimeDirectory: context.paths.runtimeDirectory,
+            ...(context.capabilities.secrets === undefined
+                ? {}
+                : { secrets: context.capabilities.secrets }),
         };
         const providers = options.providers ?? [
             new CloudflaredProvider(providerContext, binaries),
@@ -132,47 +152,55 @@ export class AccessRuntime {
 
     async upsert(value: ExtensionJsonValue): Promise<AccessEndpointRecord> {
         this.#assertOpen();
-        const endpoint = parseAccessConfig({ endpoints: [value] }).endpoints[0]!;
-        const endpoints = [...(await this.#readConfig()).endpoints];
-        const index = endpoints.findIndex((candidate) => candidate.id === endpoint.id);
-        if (index === -1) endpoints.push(endpoint);
-        else endpoints[index] = endpoint;
-        await this.#writeEndpoints(endpoints);
+        const rawEntries = await this.#readRawEndpoints();
+        const candidate = mergePreservedSecretFields(value, rawEntries);
+        const endpoint = parseAccessConfig({ endpoints: [candidate] }).endpoints[0]!;
+        const next = [...rawEntries];
+        const index = next.findIndex((entry) => readRawEndpointId(entry) === endpoint.id);
+        const serialized = endpointToJson(endpoint);
+        if (index === -1) next.push(serialized);
+        else next[index] = serialized;
+        await this.#writeRawEndpoints(next);
         await this.reconcile();
         return this.get(endpoint.id) ?? this.#initialRecord(endpoint);
     }
 
     async remove(id: string): Promise<{ id: string; removed: true }> {
         this.#assertOpen();
-        const endpoints = [...(await this.#readConfig()).endpoints];
-        const next = endpoints.filter((endpoint) => endpoint.id !== id);
-        if (next.length === endpoints.length) throw new Error(`Access endpoint not found: ${id}.`);
-        await this.#writeEndpoints(next);
+        const rawEntries = await this.#readRawEndpoints();
+        const next = rawEntries.filter((entry) => readRawEndpointId(entry) !== id);
+        if (next.length === rawEntries.length) throw new Error(`Access endpoint not found: ${id}.`);
+        await this.#writeRawEndpoints(next);
         await this.reconcile();
         return { id, removed: true };
     }
 
     async setEnabled(id: string, enabled: boolean): Promise<AccessEndpointRecord> {
         this.#assertOpen();
-        const endpoints = [...(await this.#readConfig()).endpoints];
-        const index = endpoints.findIndex((endpoint) => endpoint.id === id);
+        const rawEntries = await this.#readRawEndpoints();
+        const index = rawEntries.findIndex((entry) => readRawEndpointId(entry) === id);
         if (index === -1) throw new Error(`Access endpoint not found: ${id}.`);
-        endpoints[index] = Object.freeze({ ...endpoints[index]!, enabled }) as AccessEndpoint;
-        await this.#writeEndpoints(endpoints);
+        const current = parseAccessConfig({ endpoints: [rawEntries[index]!] }).endpoints[0]!;
+        const updated = Object.freeze({ ...current, enabled }) as AccessEndpoint;
+        const next = [...rawEntries];
+        next[index] = endpointToJson(updated);
+        await this.#writeRawEndpoints(next);
         await this.reconcile();
-        return this.get(id) ?? this.#initialRecord(endpoints[index]!);
+        return this.get(id) ?? this.#initialRecord(updated);
     }
 
     async setPublicUrl(id: string, publicUrl: string): Promise<AccessEndpointRecord> {
         this.#assertOpen();
-        const endpoints = [...(await this.#readConfig()).endpoints];
-        const index = endpoints.findIndex((endpoint) => endpoint.id === id);
+        const rawEntries = await this.#readRawEndpoints();
+        const index = rawEntries.findIndex((entry) => readRawEndpointId(entry) === id);
         if (index === -1) throw new Error(`Access endpoint not found: ${id}.`);
+        const current = parseAccessConfig({ endpoints: [rawEntries[index]!] }).endpoints[0]!;
         const endpoint = parseAccessConfig({
-            endpoints: [endpointToJson({ ...endpoints[index]!, publicUrl } as AccessEndpoint)],
+            endpoints: [endpointToJson({ ...current, publicUrl } as AccessEndpoint)],
         }).endpoints[0]!;
-        endpoints[index] = endpoint;
-        await this.#writeEndpoints(endpoints);
+        const next = [...rawEntries];
+        next[index] = endpointToJson(endpoint);
+        await this.#writeRawEndpoints(next);
         await this.reconcile();
         return this.get(id) ?? this.#initialRecord(endpoint);
     }
@@ -207,11 +235,14 @@ export class AccessRuntime {
         if (this.#reconcileTimer !== undefined) clearTimeout(this.#reconcileTimer);
         this.#reconcileTimer = undefined;
         this.#reconcileDeadline = undefined;
-        await this.#reconcilePromise.catch(() => undefined);
         const failures: unknown[] = [];
+        await this.#binaries.dispose().catch((error) => failures.push(error));
+        await this.#reconcilePromise.catch(() => undefined);
         await Promise.all(
             [...this.#records.values()].map(async (active) => {
                 active.token = {};
+                active.unsubscribePublicUrl?.();
+                active.unsubscribePublicUrl = undefined;
                 await active.session?.stop().catch((error) => failures.push(error));
                 active.session = undefined;
             }),
@@ -223,10 +254,11 @@ export class AccessRuntime {
 
     async #reconcileOnce(forceRetries: boolean): Promise<void> {
         if (this.#disposed) return;
-        const config = await this.#readConfig();
+        const config = await this.#readConfigLenient();
         const desired = new Map(config.endpoints.map((endpoint) => [endpoint.id, endpoint]));
+        const invalidById = new Map(config.invalid.map((entry) => [entry.id, entry]));
         for (const [id, active] of [...this.#records]) {
-            if (desired.has(id)) continue;
+            if (desired.has(id) || invalidById.has(id)) continue;
             if (this.#deferRetry(active, forceRetries)) continue;
             const stopFailure = await this.#stopActive(active);
             if (stopFailure !== undefined) {
@@ -242,8 +274,55 @@ export class AccessRuntime {
             }
             this.#records.delete(id);
         }
+        for (const entry of config.invalid) await this.#reconcileInvalidEndpoint(entry);
         for (const endpoint of config.endpoints)
             await this.#reconcileEndpoint(endpoint, forceRetries);
+    }
+
+    async #reconcileInvalidEndpoint(entry: InvalidAccessEndpoint): Promise<void> {
+        let active = this.#records.get(entry.id);
+        if (active !== undefined) {
+            const stopFailure = await this.#stopActive(active);
+            if (stopFailure !== undefined) {
+                active.fingerprint = "";
+                active.record = {
+                    enabled: entry.enabled,
+                    error: `Invalid config (${entry.error}); failed to stop previous tunnel: ${stopFailure.message}`,
+                    id: entry.id,
+                    provider: entry.provider,
+                    state: "error",
+                    target: entry.target,
+                };
+                this.#scheduleRetry(active);
+                return;
+            }
+        } else {
+            active = {
+                fingerprint: "",
+                record: {
+                    enabled: entry.enabled,
+                    error: entry.error,
+                    id: entry.id,
+                    provider: entry.provider,
+                    state: "error",
+                    target: entry.target,
+                },
+                restartAttempt: 0,
+                token: {},
+            };
+            this.#records.set(entry.id, active);
+        }
+        active.fingerprint = "";
+        active.restartAttempt = 0;
+        active.retryAt = undefined;
+        active.record = Object.freeze({
+            enabled: entry.enabled,
+            error: entry.error,
+            id: entry.id,
+            provider: entry.provider,
+            state: "error",
+            target: entry.target,
+        });
     }
 
     async #reconcileEndpoint(endpoint: AccessEndpoint, forceRetries: boolean): Promise<void> {
@@ -472,14 +551,22 @@ export class AccessRuntime {
         this.#scheduleRetry(active);
     }
 
-    async #readConfig() {
+    async #readConfigLenient() {
         const endpoints = await this.#config.get("access.endpoints");
-        return parseAccessConfig({ endpoints: endpoints ?? [] });
+        return parseAccessConfigLenient({ endpoints: endpoints ?? [] });
     }
 
-    async #writeEndpoints(endpoints: readonly AccessEndpoint[]): Promise<void> {
+    async #readRawEndpoints(): Promise<ExtensionJsonValue[]> {
+        const endpoints = await this.#config.get("access.endpoints");
+        if (endpoints === undefined) return [];
+        if (!Array.isArray(endpoints))
+            throw new TypeError("Access Config endpoints must be an array.");
+        return endpoints;
+    }
+
+    async #writeRawEndpoints(endpoints: readonly ExtensionJsonValue[]): Promise<void> {
         await this.#config.update({
-            "access.endpoints": endpoints.map(endpointToJson),
+            "access.endpoints": [...endpoints],
         });
     }
 
@@ -516,12 +603,53 @@ export class AccessRuntime {
     }
 
     #initialRecord(endpoint: AccessEndpoint): AccessEndpointRecord {
-        return Object.freeze({
+        const base = {
+            ...(endpoint.binary === undefined ? {} : { binary: endpoint.binary }),
             enabled: endpoint.enabled,
             id: endpoint.id,
             provider: endpoint.provider,
-            state: endpoint.enabled ? "waiting" : "disabled",
+            ...(endpoint.publicUrl === undefined ? {} : { publicUrl: endpoint.publicUrl }),
+            state: endpoint.enabled ? ("waiting" as const) : ("disabled" as const),
             target: endpoint.target,
+        };
+        if (endpoint.provider === "cloudflared") {
+            return Object.freeze({
+                ...base,
+                ...(endpoint.arguments === undefined ? {} : { arguments: endpoint.arguments }),
+                hasToken: Boolean(
+                    (endpoint.token !== undefined && endpoint.token.length > 0) ||
+                    endpoint.tokenSecret !== undefined,
+                ),
+                ...(endpoint.tokenSecret === undefined
+                    ? {}
+                    : { tokenSecret: endpoint.tokenSecret }),
+            });
+        }
+        if (endpoint.provider === "frp") {
+            return Object.freeze({
+                ...base,
+                ...(endpoint.arguments === undefined ? {} : { arguments: endpoint.arguments }),
+                hasToken: Boolean(
+                    (endpoint.token !== undefined && endpoint.token.length > 0) ||
+                    endpoint.tokenSecret !== undefined,
+                ),
+                remotePort: endpoint.remotePort,
+                serverHost: endpoint.serverHost,
+                serverPort: endpoint.serverPort,
+                ...(endpoint.tokenSecret === undefined
+                    ? {}
+                    : { tokenSecret: endpoint.tokenSecret }),
+            });
+        }
+        return Object.freeze({
+            ...base,
+            host: endpoint.host,
+            ...(endpoint.identityFile === undefined ? {} : { identityFile: endpoint.identityFile }),
+            ...(endpoint.options === undefined ? {} : { options: endpoint.options }),
+            port: endpoint.port,
+            remoteBindHost: endpoint.remoteBindHost,
+            remotePort: endpoint.remotePort,
+            ...(endpoint.user === undefined ? {} : { user: endpoint.user }),
         });
     }
 
@@ -557,10 +685,44 @@ function effectivePort(url: URL): string {
     return url.protocol === "https:" ? "443" : url.protocol === "http:" ? "80" : "";
 }
 
+function stripIpv6Brackets(host: string): string {
+    return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+}
+
 function equivalentLocalHost(left: string, right: string): boolean {
-    if (left === right) return true;
+    const normalizedLeft = stripIpv6Brackets(left).toLowerCase();
+    const normalizedRight = stripIpv6Brackets(right).toLowerCase();
+    if (normalizedLeft === normalizedRight) return true;
     const local = new Set(["0.0.0.0", "127.0.0.1", "::", "::1", "localhost"]);
-    return local.has(left) && local.has(right);
+    return local.has(normalizedLeft) && local.has(normalizedRight);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, ExtensionJsonValue> {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readRawEndpointId(value: ExtensionJsonValue): string | undefined {
+    return isPlainRecord(value) && typeof value.id === "string" ? value.id : undefined;
+}
+
+function mergePreservedSecretFields(
+    value: ExtensionJsonValue,
+    existing: readonly ExtensionJsonValue[],
+): ExtensionJsonValue {
+    if (!isPlainRecord(value)) return value;
+    const id = typeof value.id === "string" ? value.id : undefined;
+    const provider = value.provider;
+    if (id === undefined || (provider !== "cloudflared" && provider !== "frp")) return value;
+    if (value.token !== undefined || value.tokenSecret !== undefined) return value;
+    const prior = existing.find(
+        (entry) => isPlainRecord(entry) && entry.id === id && entry.provider === provider,
+    );
+    if (!isPlainRecord(prior)) return value;
+    return {
+        ...value,
+        ...(prior.token !== undefined ? { token: prior.token } : {}),
+        ...(prior.tokenSecret !== undefined ? { tokenSecret: prior.tokenSecret } : {}),
+    };
 }
 
 function toError(error: unknown): Error {

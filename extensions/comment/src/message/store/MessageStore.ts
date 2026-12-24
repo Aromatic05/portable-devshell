@@ -35,6 +35,7 @@ export type { MessageControlState } from "../MessageControl.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RETENTION_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
+const SQLITE_PROTECTED_ID_CHUNK_SIZE = 500;
 
 export interface MessageStoreStats {
     comments: number;
@@ -487,14 +488,46 @@ export class MessageStore {
         const now = this.#now();
         let removed = false;
         const protectedCommentIds = [...(await readMessageControlCommentIds(database))];
+        const useTempTable = protectedCommentIds.length > SQLITE_PROTECTED_ID_CHUNK_SIZE;
         const protectedCommentClause =
             protectedCommentIds.length === 0
                 ? ""
-                : `AND id NOT IN (${protectedCommentIds.map(() => "?").join(", ")})`;
-        if (forceRetention || now - this.#lastRetentionCleanupAt >= RETENTION_CLEANUP_INTERVAL_MS) {
-            const cutoff = new Date(now - this.#retentionMs).toISOString();
-            const expired = (await database.get(
-                `
+                : useTempTable
+                  ? "AND id NOT IN (SELECT id FROM temp._cleanup_protected_comment_ids)"
+                  : `AND id NOT IN (${protectedCommentIds.map(() => "?").join(", ")})`;
+        const protectedParams = useTempTable ? [] : protectedCommentIds;
+
+        if (useTempTable) {
+            await database.exec(
+                "CREATE TEMP TABLE IF NOT EXISTS _cleanup_protected_comment_ids (id TEXT PRIMARY KEY)",
+            );
+            await database.transaction(async (tx) => {
+                await tx.run("DELETE FROM temp._cleanup_protected_comment_ids", []);
+                for (
+                    let offset = 0;
+                    offset < protectedCommentIds.length;
+                    offset += SQLITE_PROTECTED_ID_CHUNK_SIZE
+                ) {
+                    const chunk = protectedCommentIds.slice(
+                        offset,
+                        offset + SQLITE_PROTECTED_ID_CHUNK_SIZE,
+                    );
+                    await tx.run(
+                        `INSERT OR IGNORE INTO temp._cleanup_protected_comment_ids(id) VALUES ${chunk.map(() => "(?)").join(", ")}`,
+                        chunk,
+                    );
+                }
+            });
+        }
+
+        try {
+            if (
+                forceRetention ||
+                now - this.#lastRetentionCleanupAt >= RETENTION_CLEANUP_INTERVAL_MS
+            ) {
+                const cutoff = new Date(now - this.#retentionMs).toISOString();
+                const expired = (await database.get(
+                    `
                 SELECT COUNT(*) AS entries, COALESCE(SUM(${messagePayloadBytesSql()}), 0) AS payloadBytes
                 FROM message_entries
                 WHERE
@@ -506,14 +539,14 @@ export class MessageStore {
                         ${protectedCommentClause}
                     )
             `,
-                [cutoff, cutoff, ...protectedCommentIds],
-            )) as {
-                entries: number;
-                payloadBytes: number;
-            };
-            if (expired.entries > 0) {
-                await database.run(
-                    `
+                    [cutoff, cutoff, ...protectedParams],
+                )) as {
+                    entries: number;
+                    payloadBytes: number;
+                };
+                if (expired.entries > 0) {
+                    await database.run(
+                        `
                     DELETE FROM message_entries
                     WHERE
                         (kind = 'report' AND created_at < ?)
@@ -524,20 +557,20 @@ export class MessageStore {
                             ${protectedCommentClause}
                         )
                 `,
-                    [cutoff, cutoff, ...protectedCommentIds],
-                );
-                this.#payloadBytes = Math.max(
-                    0,
-                    this.#trackedPayloadBytes() - expired.payloadBytes,
-                );
-                removed = true;
+                        [cutoff, cutoff, ...protectedParams],
+                    );
+                    this.#payloadBytes = Math.max(
+                        0,
+                        this.#trackedPayloadBytes() - expired.payloadBytes,
+                    );
+                    removed = true;
+                }
+                this.#lastRetentionCleanupAt = now;
             }
-            this.#lastRetentionCleanupAt = now;
-        }
 
-        while (this.#trackedPayloadBytes() > this.#maxBytes) {
-            const candidates = (await database.all(
-                `
+            while (this.#trackedPayloadBytes() > this.#maxBytes) {
+                const candidates = (await database.all(
+                    `
                 SELECT seq, ${messagePayloadBytesSql()} AS payloadBytes
                 FROM message_entries
                 WHERE kind = 'report' OR (
@@ -553,23 +586,30 @@ export class MessageStore {
                     seq ASC
                 LIMIT 256
             `,
-                [...protectedCommentIds],
-            )) as Array<{
-                payloadBytes: number;
-                seq: number;
-            }>;
-            if (candidates.length === 0) break;
-            const remove = "DELETE FROM message_entries WHERE seq = ?";
-            let payloadBytes = this.#trackedPayloadBytes();
-            await database.transaction(async (database) => {
-                for (const candidate of candidates) {
-                    if (payloadBytes <= this.#maxBytes) break;
-                    await database.run(remove, [candidate.seq]);
-                    payloadBytes -= candidate.payloadBytes;
-                    removed = true;
-                }
-            });
-            this.#payloadBytes = Math.max(0, payloadBytes);
+                    [...protectedParams],
+                )) as Array<{
+                    payloadBytes: number;
+                    seq: number;
+                }>;
+                if (candidates.length === 0) break;
+                const remove = "DELETE FROM message_entries WHERE seq = ?";
+                let payloadBytes = this.#trackedPayloadBytes();
+                await database.transaction(async (database) => {
+                    for (const candidate of candidates) {
+                        if (payloadBytes <= this.#maxBytes) break;
+                        await database.run(remove, [candidate.seq]);
+                        payloadBytes -= candidate.payloadBytes;
+                        removed = true;
+                    }
+                });
+                this.#payloadBytes = Math.max(0, payloadBytes);
+            }
+        } finally {
+            if (useTempTable) {
+                await database
+                    .run("DELETE FROM temp._cleanup_protected_comment_ids", [])
+                    .catch(() => undefined);
+            }
         }
 
         if (removed && this.#trackedPayloadBytes() <= this.#maxBytes) {

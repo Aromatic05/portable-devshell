@@ -313,14 +313,27 @@ function createLineReader(ctx: CodeObjectInvocationContext) {
 }
 
 const recordToJson = (r: AccessEndpointRecord): ExtensionJsonValue => ({
+    ...(r.arguments === undefined ? {} : { arguments: [...r.arguments] }),
+    ...(r.binary === undefined ? {} : { binary: r.binary }),
     enabled: r.enabled,
     ...(r.error === undefined ? {} : { error: r.error }),
+    ...(r.hasToken === undefined ? {} : { hasToken: r.hasToken }),
+    ...(r.host === undefined ? {} : { host: r.host }),
     id: r.id,
+    ...(r.identityFile === undefined ? {} : { identityFile: r.identityFile }),
+    ...(r.options === undefined ? {} : { options: [...r.options] }),
     ...(r.origin === undefined ? {} : { origin: r.origin }),
+    ...(r.port === undefined ? {} : { port: r.port }),
     provider: r.provider,
     ...(r.publicUrl === undefined ? {} : { publicUrl: r.publicUrl }),
+    ...(r.remoteBindHost === undefined ? {} : { remoteBindHost: r.remoteBindHost }),
+    ...(r.remotePort === undefined ? {} : { remotePort: r.remotePort }),
+    ...(r.serverHost === undefined ? {} : { serverHost: r.serverHost }),
+    ...(r.serverPort === undefined ? {} : { serverPort: r.serverPort }),
     state: r.state,
     target: r.target,
+    ...(r.tokenSecret === undefined ? {} : { tokenSecret: r.tokenSecret }),
+    ...(r.user === undefined ? {} : { user: r.user }),
 });
 
 function assertOwner(ctx: CodeObjectInvocationContext, method: string): void {

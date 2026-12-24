@@ -7,6 +7,19 @@
   "version": "0.2.0",
   "entry": "index.js",
   "capabilities": ["assets", "database", "worker.process", "artifacts", "instance.observe"],
+  "config": {
+    "default": { "allowPrivateHosts": [] },
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowPrivateHosts": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  },
   "extensions": {
     "capability.objects": [
       {

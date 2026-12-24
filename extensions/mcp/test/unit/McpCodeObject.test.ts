@@ -22,15 +22,24 @@ import {
 } from "../../src/builtin/McpCapability.ts";
 import type { McpClientFactory, McpClientPort } from "../../src/builtin/McpClientRuntime.ts";
 import { McpProfileStore } from "../../src/builtin/McpProfileStore.ts";
-import { activate, deactivate } from "../../src/builtin/index.ts";
+import {
+    activate,
+    contextEnvironmentRetired,
+    deactivate,
+    instanceGenerationRetired,
+} from "../../src/builtin/index.ts";
 
 const codeCtx = (overrides?: {
     audience?: CodeObjectAudience;
+    ctxId?: string;
+    instance?: string;
     localOwner?: boolean;
     signal?: AbortSignal;
 }): CodeObjectInvocationContext =>
     Object.freeze({
         audience: overrides?.audience ?? "native",
+        ...(overrides?.ctxId === undefined ? {} : { ctxId: overrides.ctxId }),
+        ...(overrides?.instance === undefined ? {} : { instance: overrides.instance }),
         localOwner: overrides?.localOwner ?? true,
         parentCallId: "call-1",
         requestId: "req-1",
@@ -507,4 +516,94 @@ test("MCP extension activate registers only capability.objects and deactivate cl
     assert.equal(typeof binding.closeHandle, "function");
     assert.deepEqual(await binding.invoke("list", {}, codeCtx()), []);
     await deactivate();
+});
+
+test("MCP capability retires context/instance handles and blocks native non-owner invocations", async (t) => {
+    const root = await createTestTempDirectory("mcp-cap-retire");
+    t.after(async () => await rm(root, { force: true, recursive: true }));
+    const profiles = new McpProfileStore(root);
+    await profiles.add({ name: "github", url: "https://example.com/mcp" });
+    const { clients, factory } = createFakeClientFactory();
+    const controller = createMcpCapabilityBinding({ clients: factory, profiles });
+    t.after(async () => await controller.closeAll());
+
+    const nonOwnerNative = codeCtx({ audience: "native", localOwner: false });
+    await assert.rejects(
+        () =>
+            Promise.resolve(controller.binding.invoke("tools", { name: "github" }, nonOwnerNative)),
+        /local owner authority/u,
+    );
+    await assert.rejects(
+        () =>
+            Promise.resolve(
+                controller.binding.invoke(
+                    "call",
+                    { arguments: {}, name: "github", tool: "ping" },
+                    nonOwnerNative,
+                ),
+            ),
+        /local owner authority/u,
+    );
+    await assert.rejects(
+        () => Promise.resolve(controller.binding.openHandle!("github", nonOwnerNative)),
+        /local owner authority/u,
+    );
+
+    const h1 = await controller.binding.openHandle!(
+        "github",
+        codeCtx({ audience: "model", ctxId: "ctx-a", instance: "inst-1", localOwner: false }),
+    );
+    const h2 = await controller.binding.openHandle!(
+        "github",
+        codeCtx({ audience: "model", ctxId: "ctx-b", instance: "inst-1", localOwner: false }),
+    );
+    await assert.rejects(
+        () => Promise.resolve(controller.binding.invokeHandle!(h1, "ping", {}, nonOwnerNative)),
+        /local owner authority/u,
+    );
+
+    await controller.retireContext("inst-1", "ctx-a", "expired");
+    assert.equal(clients[0]!.closed, 1);
+    assert.equal(clients[1]!.closed, 0);
+    await assert.rejects(
+        () =>
+            Promise.resolve(
+                controller.binding.invokeHandle!(
+                    h1,
+                    "ping",
+                    {},
+                    codeCtx({
+                        audience: "model",
+                        ctxId: "ctx-a",
+                        instance: "inst-1",
+                        localOwner: false,
+                    }),
+                ),
+            ),
+        /is not open/u,
+    );
+
+    await controller.retireInstance("inst-1", "restarted");
+    assert.equal(clients[1]!.closed, 1);
+    await assert.rejects(
+        () =>
+            Promise.resolve(
+                controller.binding.invokeHandle!(
+                    h2,
+                    "ping",
+                    {},
+                    codeCtx({
+                        audience: "model",
+                        ctxId: "ctx-b",
+                        instance: "inst-1",
+                        localOwner: false,
+                    }),
+                ),
+            ),
+        /is not open/u,
+    );
+
+    // Exported lifecycle hooks are callable cleanly even with no open handles
+    await contextEnvironmentRetired({ ctxId: "ctx-a", instance: "inst-1", reason: "expired" });
+    await instanceGenerationRetired({ instance: "inst-1" });
 });

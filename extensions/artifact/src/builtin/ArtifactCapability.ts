@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import type { ExtensionJsonValue } from "@portable-devshell/extension";
+import { ExtensionError, type ExtensionJsonValue } from "@portable-devshell/extension";
 import type {
     ExtensionArtifactCapability,
     ExtensionArtifactShareRecord,
@@ -177,14 +177,17 @@ export function createArtifactCapabilityBinding(
     };
 
     return artifactCapability.bind({
-        cancelTransfer: async (args, ctx) =>
-            asJson(
+        cancelTransfer: async (args, ctx) => {
+            assertNativeOwnerIfNative(ctx, "cancelTransfer");
+            return asJson(
                 await artifacts.cancelTransfer(
                     (await getVisibleTransfer(args, ctx, "artifact.cancelTransfer")).transferId,
                 ),
-            ),
+            );
+        },
 
         revoke: async (args, ctx) => {
+            assertNativeOwnerIfNative(ctx, "revoke");
             const { instance, share, shareId } = await findVisibleShare(
                 args,
                 ctx,
@@ -199,6 +202,7 @@ export function createArtifactCapabilityBinding(
 
         share: async (args, ctx) => {
             ctx.signal.throwIfAborted();
+            assertNativeOwnerIfNative(ctx, "share");
             const bound = requireBoundInstance(ctx, "artifact.share");
             assertNotHost(bound, "instance");
             const { instance, workspace } = await resolveEndpoint(
@@ -229,6 +233,7 @@ export function createArtifactCapabilityBinding(
         },
 
         shareUrl: async (args, ctx) => {
+            assertNativeOwnerIfNative(ctx, "shareUrl");
             const { share, shareId } = await findVisibleShare(args, ctx, "artifact.shareUrl");
             if (
                 share === undefined ||
@@ -257,6 +262,7 @@ export function createArtifactCapabilityBinding(
 
         transfer: async (args, ctx) => {
             ctx.signal.throwIfAborted();
+            assertNativeOwnerIfNative(ctx, "transfer");
             const boundSrc = requireBoundInstance(ctx, "artifact.transfer");
             const reqDst = requireNonEmpty(args.targetInstance, "targetInstance");
             assertNotHost(boundSrc, "sourceInstance");
@@ -325,6 +331,16 @@ function assertOwnerForAll(ctx: CodeObjectInvocationContext, kind: "shares" | "t
         throw new Error(`Listing all instances' ${kind} requires Owner authority.`);
 }
 
+function assertNativeOwnerIfNative(ctx: CodeObjectInvocationContext, method: string): void {
+    if (ctx.audience === "native" && !ctx.localOwner) {
+        throw new ExtensionError({
+            code: "control.ownerAccessDenied",
+            message: `Method "artifact.${method}" requires local owner authority for native callers.`,
+            retryable: false,
+        });
+    }
+}
+
 function matchesBaseScope(
     record: { createdByContextId?: string; ownerInstanceId?: string; source: { instance: string } },
     instance: string,
@@ -354,7 +370,7 @@ const isShareVisible = (
     (ctx.audience !== "model" ||
         ctx.workspace === undefined ||
         record.source.workspace === undefined ||
-        record.source.workspace === ctx.workspace);
+        normalizeWorkspacePath(record.source.workspace) === normalizeWorkspacePath(ctx.workspace));
 
 async function isTransferVisible(
     record: ExtensionArtifactTransferRecord,
@@ -371,10 +387,13 @@ async function isTransferVisible(
     if (
         source.workspace !== undefined &&
         record.source.workspace !== undefined &&
-        record.source.workspace !== source.workspace
+        normalizeWorkspacePath(record.source.workspace) !== normalizeWorkspacePath(source.workspace)
     )
         return false;
-    return target.workspace === undefined || record.target.workspace === target.workspace;
+    return (
+        target.workspace === undefined ||
+        normalizeWorkspacePath(record.target.workspace) === normalizeWorkspacePath(target.workspace)
+    );
 }
 
 async function resolveEndpoint(

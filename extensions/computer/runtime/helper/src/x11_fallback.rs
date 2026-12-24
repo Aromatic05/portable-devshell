@@ -40,7 +40,12 @@ fn intern_atom(conn: &RustConnection, name: &[u8]) -> Option<Atom> {
         .filter(|&a| a != x11rb::NONE)
 }
 
-fn read_string_prop(conn: &RustConnection, win: Window, prop: Atom, prop_type: Atom) -> Option<String> {
+fn read_string_prop(
+    conn: &RustConnection,
+    win: Window,
+    prop: Atom,
+    prop_type: Atom,
+) -> Option<String> {
     let reply = conn
         .get_property(false, win, prop, prop_type, 0, 1024)
         .ok()?
@@ -187,7 +192,12 @@ pub fn list_windows() -> Result<Value> {
             .zip(utf8_string)
             .and_then(|(prop, ty)| read_string_prop(&conn, wid, prop, ty))
             .or_else(|| {
-                read_string_prop(&conn, wid, AtomEnum::WM_NAME.into(), AtomEnum::STRING.into())
+                read_string_prop(
+                    &conn,
+                    wid,
+                    AtomEnum::WM_NAME.into(),
+                    AtomEnum::STRING.into(),
+                )
             })
             .unwrap_or_default();
         let (instance, wm_class) = read_wm_class(&conn, wid);

@@ -15,6 +15,22 @@ test("Pi GUI asset rebasing follows the current forwarded Agent mount path", asy
     assert.equal(response.status, 200);
     assert.doesNotMatch(body, /\/old\/web\/agent\/assets\//u);
     assert.match(body, /\/new\/web\/agent\/assets\//u);
+
+    for (const evil of [
+        '"><script>alert(1)</script>',
+        "//evil.example/hijack",
+        "/foo/../bar",
+        "/bad'quote\\slash",
+    ]) {
+        const res = await fetch(gui.upstream, {
+            headers: { "x-forwarded-prefix": evil },
+        });
+        const text = await res.text();
+        assert.equal(res.status, 200);
+        assert.equal(text.includes("alert(1)"), false);
+        assert.equal(text.includes("evil.example"), false);
+        assert.match(text, /\/old\/web\/agent\/assets\//u);
+    }
 });
 
 test("Pi GUI exposes managed live-session controls but blocks local runtime escape hatches", () => {

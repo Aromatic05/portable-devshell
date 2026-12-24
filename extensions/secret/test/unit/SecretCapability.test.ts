@@ -565,3 +565,65 @@ test("SecretCapability rejects bytesBase64, preserves explicit --instance vs def
     assert.deepEqual(eofChunk, new Uint8Array(eofChunk.byteLength));
     assert.equal(calls.length, callsBeforeEof);
 });
+
+test("Model remote secret scan applies .gitignore and .secretignore filtering", async () => {
+    const readPaths: string[] = [];
+    const worker: ExtensionWorkerExecuteCapability = {
+        async openSession(input): Promise<ExtensionWorkerSession> {
+            return {
+                closed: Promise.resolve(),
+                environment: { homeDirectory: "/remote", platform: { arch: "x64", os: "linux" } },
+                instance: input.instance ?? "",
+                workspace: input.workspace,
+                async callTool(name, args): Promise<ExtensionJsonValue> {
+                    if (name === "file_glob") {
+                        return {
+                            entries: [
+                                { path: "./.gitignore", type: "file" },
+                                { path: "./.secretignore", type: "file" },
+                                { path: "./ignored/leaked.ts", type: "file" },
+                                { path: "./fixtures/dummy.env", type: "file" },
+                                { path: "./node_modules/pkg/index.js", type: "file" },
+                                { path: "./src/real.ts", type: "file" },
+                            ],
+                        };
+                    }
+                    if (name === "file_read") {
+                        const files = (args as { files: Array<{ path: string }> }).files;
+                        const results: Array<{ content: string; path: string }> = [];
+                        for (const { path } of files) {
+                            readPaths.push(path);
+                            if (path === "./.gitignore") {
+                                results.push({ content: "1| ignored/\n", path });
+                            } else if (path === "./.secretignore") {
+                                results.push({ content: "1| fixtures/*.env\n", path });
+                            } else if (path === "./src/real.ts") {
+                                results.push({
+                                    content: '1| const key = "AKIAIOSFODNN7EXAMPLE";',
+                                    path,
+                                });
+                            }
+                        }
+                        return { files: results };
+                    }
+                    throw new Error(`unexpected tool ${name}`);
+                },
+                async close() {},
+                listTools: () => [],
+            };
+        },
+    };
+    const modelCli = projectCapabilityObjectToCli(
+        secretCapability.descriptor,
+        createSecretCapabilityBinding(worker),
+        "model",
+    );
+    const res = await modelCli(["scan"], modelCtx());
+    assert.equal(res.kind, "json");
+    assert.deepEqual((res.value as { findings: unknown[] }).findings, [
+        { line: 1, path: "src/real.ts", type: "aws_access_key" },
+    ]);
+    assert.equal(readPaths.includes("./ignored/leaked.ts"), false);
+    assert.equal(readPaths.includes("./fixtures/dummy.env"), false);
+    assert.equal(readPaths.includes("./node_modules/pkg/index.js"), false);
+});

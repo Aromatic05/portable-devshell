@@ -15,7 +15,8 @@ export interface CloudflaredAccessEndpoint extends AccessEndpointBase {
     readonly binary?: string;
     readonly provider: "cloudflared";
     readonly publicUrl?: string;
-    readonly token: string;
+    readonly token?: string;
+    readonly tokenSecret?: string;
 }
 
 export interface FrpAccessEndpoint extends AccessEndpointBase {
@@ -27,6 +28,7 @@ export interface FrpAccessEndpoint extends AccessEndpointBase {
     readonly serverHost: string;
     readonly serverPort: number;
     readonly token?: string;
+    readonly tokenSecret?: string;
 }
 
 export interface SshAccessEndpoint extends AccessEndpointBase {
@@ -48,6 +50,19 @@ export interface AccessConfig {
     readonly endpoints: readonly AccessEndpoint[];
 }
 
+export interface InvalidAccessEndpoint {
+    readonly enabled: boolean;
+    readonly error: string;
+    readonly id: string;
+    readonly provider: AccessProviderKind;
+    readonly target: AccessTargetKind;
+}
+
+export interface LenientAccessConfig {
+    readonly endpoints: readonly AccessEndpoint[];
+    readonly invalid: readonly InvalidAccessEndpoint[];
+}
+
 export function parseAccessConfig(value: ExtensionJsonValue | undefined): AccessConfig {
     if (!isRecord(value)) throw new TypeError("Access Config must be an object.");
     const endpoints = value.endpoints;
@@ -57,6 +72,64 @@ export function parseAccessConfig(value: ExtensionJsonValue | undefined): Access
     if (new Set(ids).size !== ids.length)
         throw new TypeError("Access endpoint ids must be unique.");
     return Object.freeze({ endpoints: Object.freeze(parsed) });
+}
+
+export function parseAccessConfigLenient(
+    value: ExtensionJsonValue | undefined,
+): LenientAccessConfig {
+    if (!isRecord(value)) throw new TypeError("Access Config must be an object.");
+    const endpoints = value.endpoints;
+    if (!Array.isArray(endpoints)) throw new TypeError("Access Config endpoints must be an array.");
+    const parsed: AccessEndpoint[] = [];
+    const invalid: InvalidAccessEndpoint[] = [];
+    const seenIds = new Set<string>();
+    for (let index = 0; index < endpoints.length; index += 1) {
+        const entry = endpoints[index];
+        try {
+            const endpoint = parseEndpoint(entry, index);
+            if (seenIds.has(endpoint.id)) {
+                invalid.push(
+                    Object.freeze({
+                        enabled: endpoint.enabled,
+                        error: `Duplicate access endpoint id "${endpoint.id}".`,
+                        id: `${endpoint.id}-duplicate-${index}`,
+                        provider: endpoint.provider,
+                        target: endpoint.target,
+                    }),
+                );
+                continue;
+            }
+            seenIds.add(endpoint.id);
+            parsed.push(endpoint);
+        } catch (error) {
+            const raw = isRecord(entry) ? entry : {};
+            const rawId =
+                typeof raw.id === "string" && raw.id.trim().length > 0
+                    ? raw.id.trim()
+                    : `invalid-${index}`;
+            const id = seenIds.has(rawId) ? `${rawId}-invalid-${index}` : rawId;
+            seenIds.add(id);
+            const provider: AccessProviderKind =
+                raw.provider === "cloudflared" || raw.provider === "frp" || raw.provider === "ssh"
+                    ? raw.provider
+                    : "ssh";
+            const target: AccessTargetKind =
+                raw.target === "mcp" || raw.target === "web" ? raw.target : "mcp";
+            invalid.push(
+                Object.freeze({
+                    enabled: typeof raw.enabled === "boolean" ? raw.enabled : false,
+                    error: error instanceof Error ? error.message : String(error),
+                    id,
+                    provider,
+                    target,
+                }),
+            );
+        }
+    }
+    return Object.freeze({
+        endpoints: Object.freeze(parsed),
+        invalid: Object.freeze(invalid),
+    });
 }
 
 export function endpointToJson(endpoint: AccessEndpoint): ExtensionJsonValue {
@@ -72,6 +145,16 @@ function parseEndpoint(value: unknown, index: number): AccessEndpoint {
     const binary = readOptionalString(value.binary, `endpoints[${index}].binary`);
 
     if (provider === "cloudflared") {
+        const token = readOptionalString(value.token, `endpoints[${index}].token`);
+        const tokenSecret = readOptionalString(
+            value.tokenSecret,
+            `endpoints[${index}].tokenSecret`,
+        );
+        if (token === undefined && tokenSecret === undefined) {
+            throw new TypeError(
+                `endpoints[${index}].token must be a non-empty trimmed string (or configure tokenSecret).`,
+            );
+        }
         return Object.freeze({
             ...(binary === undefined ? {} : { binary }),
             ...(value.arguments === undefined
@@ -90,10 +173,15 @@ function parseEndpoint(value: unknown, index: number): AccessEndpoint {
                       publicUrl: readHttpUrl(value.publicUrl, `endpoints[${index}].publicUrl`),
                   }),
             target,
-            token: readString(value.token, `endpoints[${index}].token`),
+            ...(token === undefined ? {} : { token }),
+            ...(tokenSecret === undefined ? {} : { tokenSecret }),
         });
     }
     if (provider === "frp") {
+        const tokenSecret = readOptionalString(
+            value.tokenSecret,
+            `endpoints[${index}].tokenSecret`,
+        );
         return Object.freeze({
             ...(value.arguments === undefined
                 ? {}
@@ -123,12 +211,13 @@ function parseEndpoint(value: unknown, index: number): AccessEndpoint {
                 : {
                       token: readStringAllowEmpty(value.token, `endpoints[${index}].token`),
                   }),
+            ...(tokenSecret === undefined ? {} : { tokenSecret }),
         });
     }
     return Object.freeze({
         ...(binary === undefined ? {} : { binary }),
         enabled,
-        host: readString(value.host, `endpoints[${index}].host`),
+        host: readSshToken(value.host, `endpoints[${index}].host`),
         id,
         ...(value.identityFile === undefined
             ? {}
@@ -157,7 +246,7 @@ function parseEndpoint(value: unknown, index: number): AccessEndpoint {
         target,
         ...(value.user === undefined
             ? {}
-            : { user: readString(value.user, `endpoints[${index}].user`) }),
+            : { user: readSshToken(value.user, `endpoints[${index}].user`) }),
     });
 }
 
@@ -195,6 +284,13 @@ function readOptionalString(value: unknown, field: string): string | undefined {
 function readString(value: unknown, field: string): string {
     if (typeof value === "string" && value.trim() === value && value.length > 0) return value;
     throw new TypeError(`${field} must be a non-empty trimmed string.`);
+}
+
+function readSshToken(value: unknown, field: string): string {
+    const token = readString(value, field);
+    if (token.startsWith("-")) throw new TypeError(`${field} must not start with "-".`);
+    if (/[\s\r\n\0]/u.test(token)) throw new TypeError(`${field} must not contain whitespace.`);
+    return token;
 }
 
 function readStringAllowEmpty(value: unknown, field: string): string {

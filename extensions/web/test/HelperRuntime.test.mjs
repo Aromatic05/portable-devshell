@@ -70,10 +70,19 @@ describe("SSRF guard and safeFetch", () => {
             "192.168.1.5",
             "169.254.169.254",
             "::1",
+            "::127.0.0.1",
             "fe80::1",
+            "fec0::1",
             "fc00::1",
+            "100::1",
+            "2001::1",
+            "2001:db8::1",
+            "2002:7f00:1::1",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b:1::1",
             "::ffff:127.0.0.1",
             "::ffff:7f00:1",
+            "::ffff:0:127.0.0.1",
         ]) {
             assert.equal(isPrivateOrReservedIp(ip), true, `expected ${ip} blocked`);
         }
@@ -83,11 +92,14 @@ describe("SSRF guard and safeFetch", () => {
         await assert.rejects(() => assertSafeUrl("file:///etc/passwd"), /non-HTTP\(S\)/u);
         await assert.rejects(() => assertSafeUrl("https://user:pass@example.com/"), /credentials/u);
         await assert.rejects(() => assertSafeUrl("http://metadata.google.internal/"), /metadata/u);
+        await assert.rejects(() => assertSafeUrl("http://metadata.google.internal./"), /metadata/u);
         await assert.rejects(
             () => assertSafeUrl("http://169.254.169.254/latest/meta-data/"),
             /private or reserved/u,
         );
         await assert.rejects(() => assertSafeUrl("http://localhost:8080/"), /localhost/u);
+        await assert.rejects(() => assertSafeUrl("http://localhost.:8080/"), /localhost/u);
+        await assert.rejects(() => assertSafeUrl("http://sub.localhost./"), /localhost/u);
         await assert.rejects(
             () =>
                 assertSafeUrl("https://rebind.example/", {
@@ -100,6 +112,13 @@ describe("SSRF guard and safeFetch", () => {
             allowPrivateHosts: ["127.0.0.1"],
         });
         assert.equal(allowed.url.hostname, "127.0.0.1");
+
+        // Allowlisted localhost resolves via lookup (supports IPv6-only ::1 servers)
+        const allowedLocalhostV6 = await assertSafeUrl("http://localhost.:8080/ok", {
+            allowPrivateHosts: ["localhost"],
+            lookup: async () => [{ address: "::1", family: 6 }],
+        });
+        assert.deepEqual(allowedLocalhostV6.resolvedIps, ["::1"]);
     });
 
     it("re-checks SSRF on redirects and enforces byte budget", async () => {
@@ -125,6 +144,105 @@ describe("SSRF guard and safeFetch", () => {
                 }),
             /byte budget/u,
         );
+    });
+
+    it("strips sensitive headers on cross-origin redirects and pins DNS for real HTTP requests", async () => {
+        const seenRequests = [];
+        const res = await safeFetch("https://origin-a.example/start", {
+            headers: {
+                authorization: "Bearer secret-token",
+                cookie: "sid=secret",
+                "proxy-authorization": "Basic abc",
+                "x-api-key": "exa-secret",
+                "x-custom": "keep-me",
+                "x-subscription-token": "brave-secret",
+            },
+            lookup: publicLookup(),
+            fetch: async (url, init) => {
+                seenRequests.push({ headers: init?.headers ?? {}, url });
+                if (url === "https://origin-a.example/start") {
+                    return new Response("", {
+                        headers: { location: "https://origin-b.example/final" },
+                        status: 302,
+                    });
+                }
+                return new Response("ok", { status: 200 });
+            },
+        });
+        assert.equal(res.status, 200);
+        assert.equal(seenRequests.length, 2);
+        assert.equal(seenRequests[0].headers.authorization, "Bearer secret-token");
+        assert.equal(seenRequests[1].headers.authorization, undefined);
+        assert.equal(seenRequests[1].headers.cookie, undefined);
+        assert.equal(seenRequests[1].headers["proxy-authorization"], undefined);
+        assert.equal(seenRequests[1].headers["x-api-key"], undefined);
+        assert.equal(seenRequests[1].headers["x-subscription-token"], undefined);
+        assert.equal(seenRequests[1].headers["x-custom"], "keep-me");
+
+        // Real DNS-pinned HTTP fetch: synthetic hostname never resolvable in real DNS
+        // resolves ONLY through our lookup callback to 127.0.0.1.
+        const server = createServer((req, res) => {
+            res.writeHead(200, { "content-type": "text/plain" });
+            res.end(`host=${req.headers.host};cl=${req.headers["content-length"] ?? ""}`);
+        });
+        await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const port = server.address().port;
+        try {
+            let lookupCalls = 0;
+            const pinned = await safeFetch(`http://pinned-test.invalid:${port}/hello`, {
+                allowPrivateHosts: ["pinned-test.invalid"],
+                body: '{"ok":true}',
+                method: "POST",
+                lookup: async () => {
+                    lookupCalls += 1;
+                    return [{ address: "127.0.0.1", family: 4 }];
+                },
+            });
+            assert.equal(pinned.status, 200);
+            assert.equal(lookupCalls, 1);
+            assert.equal(
+                new TextDecoder().decode(pinned.bytes),
+                `host=pinned-test.invalid:${port};cl=11`,
+            );
+        } finally {
+            await new Promise((resolve) => server.close(() => resolve()));
+        }
+    });
+
+    it("passes EXA_API_KEY via x-api-key header instead of URL query string", async () => {
+        const workDir = await mkdtemp(join(tmpdir(), "devshell-web-exa-"));
+        tempDirs.push(workDir);
+        const exaSecret = "EXA_SECRET_HEADER_ONLY_123";
+        let capturedUrl = "";
+        let capturedHeaders = {};
+        const fakeFetch = async (url, init) => {
+            capturedUrl = url;
+            capturedHeaders = init?.headers ?? {};
+            return new Response(
+                JSON.stringify({
+                    jsonrpc: "2.0",
+                    id: 1,
+                    result: {
+                        content: [
+                            {
+                                type: "text",
+                                text: "Title: Example\nURL: https://example.com/a\nText: Hello",
+                            },
+                        ],
+                    },
+                }),
+                { headers: { "content-type": "application/json" }, status: 200 },
+            );
+        };
+        const result = await runSearch(
+            workDir,
+            { backend: "exa", query: "hello", secrets: { EXA_API_KEY: exaSecret } },
+            { fetch: fakeFetch, lookup: publicLookup() },
+        );
+        assert.equal(result.results.length, 1);
+        assert.equal(capturedUrl.includes(exaSecret), false);
+        assert.equal(capturedUrl.includes("exaApiKey"), false);
+        assert.equal(capturedHeaders["x-api-key"], exaSecret);
     });
 });
 

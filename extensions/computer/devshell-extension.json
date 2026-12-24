@@ -16,7 +16,6 @@
   ],
   "config": {
     "coreAccess": {
-      "network.advertisePorts": "read",
       "network.stunServers": "read"
     }
   },

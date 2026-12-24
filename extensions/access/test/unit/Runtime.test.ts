@@ -611,3 +611,124 @@ test("Access CLI configures SSH reverse interactively", async () => {
     assert.match(result.text, /SSH reverse access configured\./u);
     assert.match(result.text, /https:\/\/mcp\.example\.test\//u);
 });
+
+test("AccessRuntime isolates invalid endpoints, exposes non-secret edit fields without token, preserves cloudflared token, and cleans up on dispose", async () => {
+    const directory = await createTestTempDirectory("access-runtime-hardening");
+    const config = new MemoryConfig();
+    await config.update({
+        "access.endpoints": [
+            {
+                enabled: true,
+                host: "gateway.example.test",
+                id: "valid-ssh",
+                identityFile: "/keys/id_ed25519",
+                options: ["-o", "StrictHostKeyChecking=yes"],
+                port: 2222,
+                provider: "ssh",
+                remoteBindHost: "0.0.0.0",
+                remotePort: 9443,
+                target: "mcp",
+                user: "alice",
+            },
+            {
+                enabled: true,
+                id: "broken-cf",
+                provider: "cloudflared",
+                publicUrl: "javascript:alert(1)",
+                target: "web",
+                token: "super-secret-token",
+            },
+        ],
+        "mcp.publicBaseUrl": "http://[::1]:47123",
+    });
+    const sshProvider = new FakeSshProvider();
+    const cfProvider = new FakeCloudflaredProvider();
+    const runtime = new AccessRuntime(context(directory, config), {
+        providers: [sshProvider, cfProvider],
+        reconcileDelayMs: 60_000,
+    });
+    try {
+        await runtime.reconcile();
+        const valid = runtime.get("valid-ssh");
+        assert.equal(valid?.state, "running");
+        assert.equal(valid?.host, "gateway.example.test");
+        assert.equal(valid?.user, "alice");
+        assert.equal(valid?.port, 2222);
+        assert.equal(valid?.remoteBindHost, "0.0.0.0");
+        assert.equal(valid?.remotePort, 9443);
+        assert.equal(valid?.identityFile, "/keys/id_ed25519");
+        assert.deepEqual(valid?.options, ["-o", "StrictHostKeyChecking=yes"]);
+
+        const broken = runtime.get("broken-cf");
+        assert.equal(broken?.state, "error");
+        assert.match(broken?.error ?? "", /http or https/u);
+
+        // Remove broken endpoint cleanly
+        await runtime.remove("broken-cf");
+        assert.equal(runtime.get("broken-cf"), undefined);
+
+        // Cloudflared endpoint exposes hasToken, never raw token, and preserves token on edit
+        await runtime.upsert({
+            arguments: ["--protocol", "http2"],
+            binary: "/opt/cloudflared",
+            enabled: true,
+            id: "cf-edit",
+            provider: "cloudflared",
+            target: "mcp",
+            token: "never-leak-me",
+        });
+        const cli = projectCapabilityObjectToCli(
+            accessCapability.descriptor,
+            createAccessCapabilityBinding(runtime),
+            "native",
+        );
+        const listed = await cli(["show", "cf-edit"], {
+            localOwner: false,
+            requestId: "show",
+            signal: new AbortController().signal,
+        });
+        assert.equal(listed.kind, "json");
+        if (listed.kind === "json") {
+            const json = JSON.stringify(listed.value);
+            assert.doesNotMatch(json, /never-leak-me/u);
+            assert.equal((listed.value as Record<string, unknown>).hasToken, true);
+            assert.equal((listed.value as Record<string, unknown>).binary, "/opt/cloudflared");
+            assert.deepEqual((listed.value as Record<string, unknown>).arguments, [
+                "--protocol",
+                "http2",
+            ]);
+        }
+
+        // Publishing discovered URL treats IPv6 bracketed loopback as equivalent local URL
+        await config.update({ "mcp.publicBaseUrl": "http://[::1]:47123" });
+        const cfSession = cfProvider.sessions[0]!;
+        cfSession.setPublicUrl("https://ipv6-discovered.example.test/");
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.equal(
+            config.values.get("mcp.publicBaseUrl"),
+            "https://ipv6-discovered.example.test/",
+        );
+
+        // Edit without passing token preserves the existing token
+        await runtime.upsert({
+            enabled: true,
+            id: "cf-edit",
+            provider: "cloudflared",
+            publicUrl: "https://edited.example.test/",
+            target: "mcp",
+        });
+        assert.equal(runtime.get("cf-edit")?.hasToken, true);
+        assert.equal(runtime.get("cf-edit")?.publicUrl, "https://edited.example.test/");
+
+        // Dispose unsubscribes public URL listener so later events do not publish
+        const activeSession = cfProvider.sessions[cfProvider.sessions.length - 1]!;
+        await runtime.dispose();
+        await config.update({ "mcp.publicBaseUrl": "http://127.0.0.1:47123" });
+        activeSession.setPublicUrl("https://after-dispose.example.test/");
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.equal(config.values.get("mcp.publicBaseUrl"), "http://127.0.0.1:47123");
+    } finally {
+        await runtime.dispose();
+        await rm(directory, { force: true, recursive: true });
+    }
+});

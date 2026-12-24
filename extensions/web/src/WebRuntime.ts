@@ -196,7 +196,12 @@ export class WebRuntime {
 
         if (input.render === "browser") {
             await this.#assertSafeUrl(session, input.url, cfg.allowPrivateHosts, requestOptions);
-            const rendered = await this.#tryBrowserRender(input.url, call, input.timeoutMs);
+            const rendered = await this.#tryBrowserRender(
+                input.url,
+                call,
+                cfg.allowPrivateHosts,
+                input.timeoutMs,
+            );
             if (!rendered.ok) {
                 throw new Error(
                     `Browser rendering was requested for ${input.url}, but browser.render-extract@1 is unavailable: ${rendered.reason}`,
@@ -239,33 +244,41 @@ export class WebRuntime {
                 input.render !== "http" && staged.meta.needsBrowser && cfg.defaultBrowserFallback;
 
             if (shouldAutoRender) {
+                const initialStagingPath = staged.stagingPath;
                 const rendered = await this.#tryBrowserRender(
                     staged.meta.finalUrl,
                     call,
+                    cfg.allowPrivateHosts,
                     input.timeoutMs,
                 );
                 if (rendered.ok) {
-                    if (rendered.finalUrl !== staged.meta.finalUrl) {
-                        await this.#assertSafeUrl(
-                            session,
-                            rendered.finalUrl,
-                            cfg.allowPrivateHosts,
+                    try {
+                        if (rendered.finalUrl !== staged.meta.finalUrl) {
+                            await this.#assertSafeUrl(
+                                session,
+                                rendered.finalUrl,
+                                cfg.allowPrivateHosts,
+                                requestOptions,
+                            );
+                        }
+                        staged = (await session.request(
+                            "stage-rendered-html",
+                            {
+                                finalUrl: rendered.finalUrl,
+                                html: rendered.html,
+                                noCache: input.noCache === true,
+                                redirects: staged.meta.redirects,
+                                status: rendered.status ?? staged.meta.status,
+                                title: rendered.title,
+                                url: input.url,
+                            },
                             requestOptions,
-                        );
+                        )) as unknown as HelperStagedFetchResult;
+                        await this.#cleanupStaging(session, initialStagingPath);
+                    } catch (error) {
+                        await this.#cleanupStaging(session, initialStagingPath);
+                        throw error;
                     }
-                    staged = (await session.request(
-                        "stage-rendered-html",
-                        {
-                            finalUrl: rendered.finalUrl,
-                            html: rendered.html,
-                            noCache: input.noCache === true,
-                            redirects: staged.meta.redirects,
-                            status: rendered.status ?? staged.meta.status,
-                            title: rendered.title,
-                            url: input.url,
-                        },
-                        requestOptions,
-                    )) as unknown as HelperStagedFetchResult;
                 } else {
                     browserFallbackNote = rendered.reason;
                 }
@@ -273,6 +286,7 @@ export class WebRuntime {
         }
 
         const artifact = await this.#commitArtifactDirectory(
+            session,
             call.instance,
             "web-fetch",
             staged.stagingPath,
@@ -337,6 +351,7 @@ export class WebRuntime {
         )) as unknown as HelperStagedSearchResult;
 
         const artifact = await this.#commitArtifactDirectory(
+            session,
             call.instance,
             "web-search",
             staged.stagingPath,
@@ -389,6 +404,7 @@ export class WebRuntime {
 
         if (result.overflowed && result.stagingPath) {
             const artifact = await this.#commitArtifactDirectory(
+                session,
                 call.instance,
                 "web-repo",
                 result.stagingPath,
@@ -434,7 +450,12 @@ export class WebRuntime {
         signal?.throwIfAborted();
         const cfg = await this.#readConfig();
         const runtime = await this.store.runtime(instance);
-        const secrets = await this.#readSecrets(["BRAVE_API_KEY", "GITHUB_TOKEN", "SEARXNG_URL"]);
+        const secrets = await this.#readSecrets([
+            "BRAVE_API_KEY",
+            "EXA_API_KEY",
+            "GITHUB_TOKEN",
+            "SEARXNG_URL",
+        ]);
         const searxngConfigured = Boolean(
             (cfg.searxngUrl && cfg.searxngUrl.length > 0) || secrets.SEARXNG_URL,
         );
@@ -465,6 +486,12 @@ export class WebRuntime {
                           generation: runtime.generation,
                       },
             searchBackends,
+            secrets: {
+                BRAVE_API_KEY: braveConfigured,
+                EXA_API_KEY: Boolean(secrets.EXA_API_KEY),
+                GITHUB_TOKEN: Boolean(secrets.GITHUB_TOKEN),
+                SEARXNG_URL: Boolean(secrets.SEARXNG_URL),
+            },
             sessionActive: this.#sessions.has(instance),
         };
     }
@@ -475,7 +502,12 @@ export class WebRuntime {
         const runtime = await this.store.runtime(instance);
         const cachedBundles =
             (await this.context.capabilities.assets?.listBundles().catch(() => [])) ?? [];
-        const secrets = await this.#readSecrets(["BRAVE_API_KEY", "GITHUB_TOKEN", "SEARXNG_URL"]);
+        const secrets = await this.#readSecrets([
+            "BRAVE_API_KEY",
+            "EXA_API_KEY",
+            "GITHUB_TOKEN",
+            "SEARXNG_URL",
+        ]);
         const browserServiceAvailable =
             (await this.context.capabilities.objects
                 ?.has(`/instances/${instance}/browser`, "renderExtract")
@@ -548,6 +580,7 @@ export class WebRuntime {
             searchBackends,
             secrets: {
                 BRAVE_API_KEY: braveConfigured,
+                EXA_API_KEY: Boolean(secrets.EXA_API_KEY),
                 GITHUB_TOKEN: Boolean(secrets.GITHUB_TOKEN),
                 SEARXNG_URL: Boolean(secrets.SEARXNG_URL),
             },
@@ -597,6 +630,7 @@ export class WebRuntime {
     async #tryBrowserRender(
         url: string,
         call: WebCallContext,
+        allowPrivateHosts: readonly string[],
         timeoutMs?: number,
     ): Promise<
         | { finalUrl: string; html: string; ok: true; status?: number; title: string }
@@ -626,6 +660,7 @@ export class WebRuntime {
                     ...(call.workspace === undefined ? {} : { workspace: call.workspace }),
                 },
                 input: {
+                    allowPrivateHosts: [...allowPrivateHosts],
                     ...(timeoutMs === undefined ? {} : { timeoutMs }),
                     url,
                 },
@@ -659,20 +694,31 @@ export class WebRuntime {
         }
     }
 
+    async #cleanupStaging(session: WebSession, stagingPath: string): Promise<void> {
+        if (!stagingPath || session.closed) return;
+        await session.request("staging-cleanup", { stagingPath }).catch(() => undefined);
+    }
+
     async #commitArtifactDirectory(
+        session: WebSession,
         instance: string,
         kind: string,
         stagingPath: string,
         ttlSeconds: number,
     ): Promise<ExtensionArtifactDirectoryRecord> {
         const artifacts = requireCapability(this.context.capabilities.artifacts, "artifacts");
-        return await artifacts.commitDirectory({
-            instance,
-            kind,
-            removeStaging: true,
-            stagingPath,
-            ttlSeconds,
-        });
+        try {
+            return await artifacts.commitDirectory({
+                instance,
+                kind,
+                removeStaging: true,
+                stagingPath,
+                ttlSeconds,
+            });
+        } catch (error) {
+            await this.#cleanupStaging(session, stagingPath);
+            throw error;
+        }
     }
 
     async #readSecrets(keys: readonly string[]): Promise<Record<string, string>> {

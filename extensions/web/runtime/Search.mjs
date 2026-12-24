@@ -218,9 +218,6 @@ async function searchBrave(ctx) {
 }
 
 async function searchExaMcp(ctx) {
-    const endpoint = ctx.exaApiKey
-        ? `${EXA_MCP_ENDPOINT}?exaApiKey=${encodeURIComponent(ctx.exaApiKey)}`
-        : EXA_MCP_ENDPOINT;
     const body = JSON.stringify({
         jsonrpc: "2.0",
         id: 1,
@@ -233,13 +230,14 @@ async function searchExaMcp(ctx) {
             },
         },
     });
-    const response = await safeFetch(endpoint, {
+    const response = await safeFetch(EXA_MCP_ENDPOINT, {
         allowPrivateHosts: ctx.allowPrivateHosts,
         body,
         fetch: ctx.fetch,
         headers: {
             accept: "application/json, text/event-stream",
             "content-type": "application/json",
+            ...(ctx.exaApiKey ? { "x-api-key": ctx.exaApiKey } : {}),
         },
         lookup: ctx.lookup,
         maxBytes: 4 * 1024 * 1024,

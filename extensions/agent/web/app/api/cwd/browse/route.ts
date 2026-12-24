@@ -1,14 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { stat } from "fs/promises";
+import { getDevshellWorkspacesRoot } from "@/lib/devshell/workspaces";
+import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
   createDirectory,
-  getBrowseStartDirectory,
   getParentDirectory,
   listDirectories,
-  listWindowsDrives,
   resolveDirectory,
-  shouldShowWindowsDrivePicker,
 } from "@/lib/directory-browser";
 
 // GET /api/cwd/browse?path=...：列出文件系统中的可读子目录。
@@ -16,22 +15,62 @@ export async function GET(request: NextRequest) {
   try {
     const requested = request.nextUrl.searchParams.get("path")?.trim();
 
-    if (shouldShowWindowsDrivePicker(requested)) {
+    const allowedRoots = await getAllowedFileRoots();
+
+    if (!requested) {
+      const workspacesRoot = getDevshellWorkspacesRoot();
+      const candidates: string[] = [];
+      if (workspacesRoot) candidates.push(workspacesRoot);
+      for (const root of allowedRoots) {
+        if (!candidates.includes(root)) candidates.push(root);
+      }
+
+      let resolvedDefault: string | undefined;
+      for (const candidateRoot of candidates) {
+        try {
+          const resolvedRoot = await resolveDirectory(candidateRoot);
+          const rootStat = await stat(resolvedRoot);
+          if (rootStat.isDirectory() && isExistingFilePathAllowed(resolvedRoot, allowedRoots)) {
+            resolvedDefault = resolvedRoot;
+            break;
+          }
+        } catch {
+          // Skip non-existent or inaccessible root candidates.
+        }
+      }
+
+      if (!resolvedDefault) {
+        return NextResponse.json({
+          path: "",
+          parentPath: null,
+          directories: [],
+        });
+      }
+
+      const directories = (await listDirectories(resolvedDefault)).filter((entry) =>
+        isExistingFilePathAllowed(entry.path, allowedRoots),
+      );
+      const rawParent = getParentDirectory(resolvedDefault);
+      const parentPath = rawParent && isExistingFilePathAllowed(rawParent, allowedRoots)
+        ? rawParent
+        : null;
+
       return NextResponse.json({
-        path: "",
-        parentPath: null,
-        drives: await listWindowsDrives(),
-        directories: [],
+        path: resolvedDefault,
+        parentPath,
+        directories,
       });
     }
 
-    const candidate = getBrowseStartDirectory(requested);
-
     let resolved: string;
     try {
-      resolved = await resolveDirectory(candidate);
+      resolved = await resolveDirectory(requested);
     } catch {
       return NextResponse.json({ error: "Directory does not exist" }, { status: 404 });
+    }
+
+    if (!isExistingFilePathAllowed(resolved, allowedRoots)) {
+      return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 
     const directoryStat = await stat(resolved);
@@ -39,11 +78,17 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Path is not a directory" }, { status: 400 });
     }
 
-    const directories = await listDirectories(resolved);
+    const directories = (await listDirectories(resolved)).filter((entry) =>
+      isExistingFilePathAllowed(entry.path, allowedRoots),
+    );
+    const rawParent = getParentDirectory(resolved);
+    const parentPath = rawParent && isExistingFilePathAllowed(rawParent, allowedRoots)
+      ? rawParent
+      : null;
 
     return NextResponse.json({
       path: resolved,
-      parentPath: getParentDirectory(resolved),
+      parentPath,
       directories,
     });
   } catch (error) {
@@ -73,7 +118,18 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Directory name is required" }, { status: 400 });
     }
 
-    const createdPath = await createDirectory(parentPath, name);
+    let resolvedParent: string;
+    try {
+      resolvedParent = await resolveDirectory(parentPath);
+    } catch {
+      return NextResponse.json({ error: "Parent directory does not exist" }, { status: 404 });
+    }
+    const allowedRoots = await getAllowedFileRoots();
+    if (!isExistingFilePathAllowed(resolvedParent, allowedRoots)) {
+      return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    }
+
+    const createdPath = await createDirectory(resolvedParent, name);
     return NextResponse.json({ success: true, path: createdPath });
   } catch (error) {
     const code = error && typeof error === "object" && "code" in error

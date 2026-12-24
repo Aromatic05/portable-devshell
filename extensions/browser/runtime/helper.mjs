@@ -107,6 +107,7 @@ const queued = new Map();
 function enqueue(request) {
     const lane =
         request.op === "cli" ||
+        request.op === "render-extract" ||
         (request.op === "input" && ["tab", "newTab", "closeTab"].includes(request.args?.type))
             ? "cli"
             : request.op === "input"

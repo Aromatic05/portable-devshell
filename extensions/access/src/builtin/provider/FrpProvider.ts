@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { AccessBinaryManager } from "../binary/AccessBinaryManager.js";
@@ -9,7 +9,6 @@ import type {
     AccessProviderOpenInput,
     AccessProviderSession,
 } from "./AccessProvider.js";
-import { managedProviderSession } from "./AccessProvider.js";
 
 export class FrpProvider implements AccessProvider {
     readonly kind = "frp" as const;
@@ -25,29 +24,83 @@ export class FrpProvider implements AccessProvider {
         if (input.endpoint.provider !== this.kind)
             throw new TypeError("FrpProvider received a non-FRP endpoint.");
         const endpoint: FrpAccessEndpoint = input.endpoint;
+        const resolvedToken = await resolveFrpToken(endpoint, this.#context);
         const command = await this.#binaries.resolve(this.kind, endpoint.binary);
         await mkdir(this.#context.runtimeDirectory, { mode: 0o700, recursive: true });
         const configFile = join(this.#context.runtimeDirectory, `frpc-${endpoint.id}.toml`);
-        await writeFile(configFile, renderFrpConfig(endpoint, input.target.origin), {
+        await writeFile(configFile, renderFrpConfig(endpoint, input.target.origin, resolvedToken), {
             mode: 0o600,
         });
-        const process = await this.#context.processes.start({
-            args: ["-c", configFile, ...(endpoint.arguments ?? [])],
-            command,
+        if (process.platform !== "win32") {
+            await chmod(configFile, 0o600).catch(() => undefined);
+        }
+        const removeConfig = async (): Promise<void> => {
+            await rm(configFile, { force: true }).catch(() => undefined);
+        };
+        let proc;
+        try {
+            proc = await this.#context.processes.start({
+                args: ["-c", configFile, ...(endpoint.arguments ?? [])],
+                command,
+            });
+        } catch (error) {
+            await removeConfig();
+            throw error;
+        }
+        let cleanupPromise: Promise<void> | undefined;
+        const cleanup = (): Promise<void> => {
+            cleanupPromise ??= removeConfig();
+            return cleanupPromise;
+        };
+        const closed = proc.closed.finally(async () => {
+            await cleanup();
         });
-        return managedProviderSession(process, () => endpoint.publicUrl);
+        return Object.freeze({
+            closed: closed.then(() => undefined),
+            process: proc,
+            publicUrl: () => endpoint.publicUrl,
+            stop: async () => {
+                try {
+                    await proc.terminate();
+                    await proc.closed;
+                } finally {
+                    await cleanup();
+                }
+            },
+        });
     }
 }
 
-export function renderFrpConfig(endpoint: FrpAccessEndpoint, origin: URL): string {
+async function resolveFrpToken(
+    endpoint: FrpAccessEndpoint,
+    context: AccessProviderContext,
+): Promise<string | undefined> {
+    if (endpoint.tokenSecret !== undefined) {
+        const secret = await context.secrets?.get(endpoint.tokenSecret);
+        if (secret?.utf8 === undefined || secret.utf8.length === 0) {
+            throw new Error(
+                `FRP secret slot "${endpoint.tokenSecret}" is not configured for endpoint "${endpoint.id}".`,
+            );
+        }
+        return secret.utf8;
+    }
+    return endpoint.token !== undefined && endpoint.token.length > 0 ? endpoint.token : undefined;
+}
+
+export function renderFrpConfig(
+    endpoint: FrpAccessEndpoint,
+    origin: URL,
+    resolvedToken?: string,
+): string {
     const host = stripIpv6Brackets(origin.hostname);
-    const port = Number(origin.port);
+    const port = Number(origin.port || (origin.protocol === "https:" ? 443 : 80));
     const lines = [
         `serverAddr = ${tomlString(endpoint.serverHost)}`,
         `serverPort = ${endpoint.serverPort}`,
     ];
-    if (endpoint.token !== undefined) {
-        lines.push('auth.method = "token"', `auth.token = ${tomlString(endpoint.token)}`);
+    const token = resolvedToken ?? endpoint.token;
+    if (token !== undefined && token.length > 0) {
+        lines.push('auth.method = "token"', `auth.token = ${tomlString(token)}`);
     }
     lines.push(
         "",
