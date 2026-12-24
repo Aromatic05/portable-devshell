@@ -355,8 +355,15 @@ function Wait-ControlProcessExit([int]$ControlProcessId, [int]$TimeoutMillisecon
 function Stop-InstalledControl([string]$CurrentCli, [string]$DevshellHome) {
     $pidFile = Join-Path $DevshellHome "control\control.pid"
     if (-not [string]::IsNullOrWhiteSpace($CurrentCli) -and (Test-Path -LiteralPath $CurrentCli -PathType Leaf)) {
-        & node $CurrentCli stop *> $null
-        if ($LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath $pidFile)) { return }
+        $previousErrorAction = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = "Continue"
+            & node $CurrentCli stop *> $null
+            $stopExitCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $previousErrorAction
+        }
+        if ($stopExitCode -eq 0 -and -not (Test-Path -LiteralPath $pidFile)) { return }
         Write-Warning "当前 CLI 未能完整停止 control，尝试使用经过验证的 PID 恢复。"
     }
 
@@ -405,8 +412,15 @@ function Get-InstalledRuntimeState([string]$CurrentCli) {
         return $stopped
     }
 
-    $statusOutput = (& node $CurrentCli status 2>&1 | Out-String)
-    if ($LASTEXITCODE -ne 0) {
+    $previousErrorAction = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        $statusOutput = (& node $CurrentCli status 2>&1 | Out-String)
+        $statusExitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousErrorAction
+    }
+    if ($statusExitCode -ne 0) {
         throw "无法读取安装前的 control 状态；为避免丢失运行实例，安装已取消。`n$statusOutput"
     }
     $runtimePid = $null
@@ -417,8 +431,15 @@ function Get-InstalledRuntimeState([string]$CurrentCli) {
         return [PSCustomObject]@{ ControlRunning = $false; Pid = $runtimePid; Instances = @() }
     }
 
-    $overviewOutput = (& node $CurrentCli overview 2>&1 | Out-String)
-    if ($LASTEXITCODE -ne 0) {
+    $previousErrorAction = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        $overviewOutput = (& node $CurrentCli overview 2>&1 | Out-String)
+        $overviewExitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousErrorAction
+    }
+    if ($overviewExitCode -ne 0) {
         throw "无法捕获安装前正在运行的实例；安装已取消。`n$overviewOutput"
     }
     try {
@@ -474,11 +495,14 @@ function Restore-InstalledControl([string]$Cli, $RuntimeState) {
     if (-not $RuntimeState.ControlRunning) { return }
     $resolvedCli = [IO.Path]::GetFullPath($Cli)
     $stableDirectory = Resolve-StableWorkingDirectory $resolvedCli
+    $previousErrorAction = $ErrorActionPreference
     Push-Location -LiteralPath $stableDirectory
     try {
+        $ErrorActionPreference = "Continue"
         & node $resolvedCli start *> $null
         $exitCode = $LASTEXITCODE
     } finally {
+        $ErrorActionPreference = $previousErrorAction
         Pop-Location
     }
     if ($exitCode -ne 0) {
@@ -491,8 +515,10 @@ function Restore-InstalledInstances([string]$Cli, $RuntimeState) {
     $resolvedCli = [IO.Path]::GetFullPath($Cli)
     $stableDirectory = Resolve-StableWorkingDirectory $resolvedCli
     $failedInstances = @()
+    $previousErrorAction = $ErrorActionPreference
     Push-Location -LiteralPath $stableDirectory
     try {
+        $ErrorActionPreference = "Continue"
         foreach ($instance in $RuntimeState.Instances) {
             & node $resolvedCli instance start $instance *> $null
             if ($LASTEXITCODE -ne 0) {
@@ -500,6 +526,7 @@ function Restore-InstalledInstances([string]$Cli, $RuntimeState) {
             }
         }
     } finally {
+        $ErrorActionPreference = $previousErrorAction
         Pop-Location
     }
     if ($failedInstances.Count -gt 0) {
