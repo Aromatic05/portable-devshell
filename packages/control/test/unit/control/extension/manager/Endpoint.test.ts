@@ -707,3 +707,85 @@ test("Extension installFromCatalog enforces expectedExtensionId, surfaces runtim
         ["portable-devshell-web.dsext.sha256", "portable-devshell-web.dsext"],
     );
 });
+
+test("/extensions lifecycle methods accept { id } and /config/network#update returns restartControlRequired", async () => {
+    const { parseConfigBatchUpdateRequest } = await import("@portable-devshell/shared");
+    const { createConfigSectionControlObjects } =
+        await import("../../../../../src/config/Route.ts");
+    const ops: string[] = [];
+    const rec: ExtensionRuntimeRecord = {
+        activeGeneration: "g1",
+        enabled: true,
+        id: "access",
+        retired: [],
+        selectedGeneration: "g1",
+        state: "active",
+        version: "1.0.0",
+    };
+    const spec = createExtensionControlObject({
+        ...createPort(),
+        async disable(id, opts) {
+            ops.push(`disable:${id}:${opts?.cascade === true}`);
+        },
+        async enable(id) {
+            ops.push(`enable:${id}`);
+        },
+        async list() {
+            return [rec];
+        },
+        async reload(id) {
+            ops.push(`reload:${id}`);
+        },
+        async remove(id, purge) {
+            ops.push(`remove:${id}:${purge}`);
+            return { id, purged: purge, removed: true };
+        },
+    });
+    const h = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/extensions" };
+    const ctx = {
+        portContext: { peer: "web", subject: { id: "s1", kind: "web-session" } } as never,
+        signal: new AbortController().signal,
+    };
+    assert.equal(
+        ((await spec.handler(h, "get", { id: "access" }, ctx)) as { id: string }).id,
+        "access",
+    );
+    await spec.handler(h, "enable", { id: "access" }, ctx);
+    await spec.handler(h, "disable", { cascade: true, id: "access" }, ctx);
+    await spec.handler(h, "reload", { id: "access" }, ctx);
+    await spec.handler(h, "remove", { id: "access", purge: true }, ctx);
+    assert.deepEqual(ops, [
+        "enable:access",
+        "disable:access:true",
+        "reload:access",
+        "remove:access:true",
+    ]);
+
+    // /config/network#update preserves network fields and includes restartControlRequired
+    const sections = createConfigSectionControlObjects({
+        getConfigView: () => ({
+            network: { listenPort: 17890, mode: "unified" },
+            restartControlRequired: true,
+        }),
+        updateConfig: async () => ({}),
+        updateCorePaths: async () => {},
+        validateConfigDraft: () => ({}),
+    });
+    const netSpec = sections.find((s) => s.objectId === "/config/network")!;
+    const netOut = (await netSpec.handler(
+        {
+            definitionId: netSpec.definition.id,
+            objectId: netSpec.objectId,
+            path: "/config/network",
+        },
+        "update",
+        { mode: "unified" },
+        ctx,
+    )) as Record<string, unknown>;
+    assert.equal(netOut.mode, "unified");
+    assert.equal(netOut.restartControlRequired, true);
+
+    // ConfigBatchUpdateRequestSchema accepts network
+    const batch = parseConfigBatchUpdateRequest({ network: { mode: "unified" } });
+    assert.equal(batch.network?.mode, "unified");
+});

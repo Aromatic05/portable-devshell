@@ -235,8 +235,8 @@ function requireLifecycleManagement(context: ControlObjectInvocationContext): vo
 
 function readExtensionId(payload: JsonValue | undefined): string {
     const value = readRecord(payload, "Extension request");
-    assertOnlyKeys(value, ["extensionId"], "Extension request");
-    return readExtensionIdValue(value.extensionId);
+    assertOnlyKeys(value, ["extensionId", "id"], "Extension request");
+    return pickExtensionId(value);
 }
 
 function readOptionalBool(value: JsonValue | undefined, label: string): boolean {
@@ -303,11 +303,22 @@ function readExtensionFlag(
     flag: boolean;
 } {
     const value = readRecord(payload, label);
-    assertOnlyKeys(value, ["extensionId", flagKey], label);
+    assertOnlyKeys(value, ["extensionId", "id", flagKey], label);
     return {
-        extensionId: readExtensionIdValue(value.extensionId),
+        extensionId: pickExtensionId(value),
         flag: readOptionalBool(value[flagKey], `${label} ${flagKey}`),
     };
+}
+
+function pickExtensionId(value: Record<string, JsonValue>): string {
+    if (
+        value.extensionId !== undefined &&
+        value.id !== undefined &&
+        value.extensionId !== value.id
+    ) {
+        throw invalid("Specify either extensionId or id, not conflicting values.");
+    }
+    return readExtensionIdValue(value.extensionId ?? value.id);
 }
 
 function readExtensionIdValue(value: JsonValue | undefined): string {

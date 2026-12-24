@@ -59,6 +59,7 @@ export class ConfigBatchEditor {
     }> {
         if (request.control !== undefined) this.#engine.requireDomain("control");
         if (request.mcp !== undefined) this.#engine.requireDomain("mcp");
+        if (request.network !== undefined) this.#engine.requireDomain("network");
         if (request.web !== undefined) this.#engine.requireDomain("web");
         const currentConfig = this.#engine.current;
         const plan =
@@ -72,11 +73,15 @@ export class ConfigBatchEditor {
                   })();
         plan?.assertReady();
 
+        const mergedNetwork =
+            request.network === undefined
+                ? currentConfig.network
+                : { ...(currentConfig.network ?? {}), ...request.network };
         const global = this.#engine.readInput(() =>
             normalizeConfigGlobalDraft({
                 control: applyConfigControlPatch(currentConfig.control, request.control ?? {}),
                 mcp: applyConfigMcpPatch(currentConfig.mcp, request.mcp ?? {}),
-                ...(currentConfig.network === undefined ? {} : { network: currentConfig.network }),
+                ...(mergedNetwork === undefined ? {} : { network: mergedNetwork }),
                 web: applyConfigWebPatch(currentConfig.web, request.web ?? {}),
             }),
         );
@@ -90,6 +95,7 @@ export class ConfigBatchEditor {
                           entry.name === plan.target ? plan.instance : entry,
                       ),
             mcp: global.mcp,
+            ...(global.network === undefined ? {} : { network: global.network }),
             web: global.web,
         };
         const changes = [
@@ -102,6 +108,9 @@ export class ConfigBatchEditor {
             ...(request.mcp === undefined
                 ? []
                 : [{ kind: "mcp.endpoint.updated" as const, target: "mcp" }]),
+            ...(request.network === undefined
+                ? []
+                : [{ kind: "network.updated" as const, target: "network" }]),
             ...(request.web === undefined ? [] : [{ kind: "web.updated" as const, target: "web" }]),
         ];
         return await this.#commit(
@@ -111,9 +120,10 @@ export class ConfigBatchEditor {
             {
                 instanceAuth: plan?.authChanged ?? false,
                 mcp: request.mcp !== undefined,
+                network: request.network !== undefined,
                 web: request.web !== undefined,
             },
-            request.mcp !== undefined || request.web !== undefined,
+            request.mcp !== undefined || request.network !== undefined || request.web !== undefined,
             plan,
         );
     }
