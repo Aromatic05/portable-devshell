@@ -196,6 +196,7 @@ test("Extension Web proxy authenticates one generic namespace, strips credential
                 headers: {
                     authorization: "Bearer must-not-reach-extension",
                     cookie,
+                    origin: baseUrl,
                 },
             },
         );
@@ -223,7 +224,7 @@ test("Extension Web proxy authenticates one generic namespace, strips credential
 
         const abrupt = new WebSocket(
             `ws://127.0.0.1:${address.port}/web/extensions/example/socket?mode=abrupt`,
-            { headers: { cookie } },
+            { headers: { cookie, origin: baseUrl } },
         );
         await new Promise<void>((resolve, reject) => {
             abrupt.once("error", reject);
@@ -364,7 +365,7 @@ for (const revocation of [
             const connect = async (cookie: string) => {
                 const socket = new WebSocket(
                     `${baseUrl.replace("http:", "ws:")}/web/extensions/example/socket`,
-                    { headers: { cookie } },
+                    { headers: { cookie, origin: baseUrl } },
                 );
                 clients.push(socket);
                 await new Promise<void>((resolve, reject) => {
@@ -901,16 +902,64 @@ test("Extension Web gateway enforces same-origin verification on HTTP and WebSoc
         },
     });
     assert.equal(crossOriginGet.status, 403);
-    assert.equal(upstreamRequests, 0);
-
-    // Normal browser GET navigation (no Origin, cross-site) still allowed
-    const navGet = await fetch(`${baseUrl}/web/extensions/example/page`, {
+    // Cross-site API GET rejected with 403
+    const crossSiteApiGet = await fetch(`${baseUrl}/web/extensions/example/api/info`, {
         headers: {
             cookie,
             "sec-fetch-site": "cross-site",
         },
     });
-    assert.equal(navGet.status, 200);
+    assert.equal(crossSiteApiGet.status, 403);
+
+    // Cross-site subresource/fetch GET (sec-fetch-mode: cors) rejected with 403
+    const crossSiteFetchGet = await fetch(`${baseUrl}/web/extensions/example/page`, {
+        headers: {
+            cookie,
+            "sec-fetch-mode": "cors",
+            "sec-fetch-site": "cross-site",
+        },
+    });
+    assert.equal(crossSiteFetchGet.status, 403);
+
+    // Scheme mismatch on Origin (https vs http) rejected with 403
+    const schemeMismatchGet = await fetch(`${baseUrl}/web/extensions/example/page`, {
+        headers: {
+            cookie,
+            origin: baseUrl.replace(/^http:/u, "https:"),
+        },
+    });
+    assert.equal(schemeMismatchGet.status, 403);
+    assert.equal(upstreamRequests, 0);
+
+    // Normal browser top-level GET navigation (no Origin, cross-site navigate/document) still allowed
+    const navGetStatus = await new Promise<number>((resolve, reject) => {
+        const req = httpRequest(
+            `${baseUrl}/web/extensions/example/page`,
+            {
+                headers: {
+                    cookie,
+                    "sec-fetch-dest": "document",
+                    "sec-fetch-mode": "navigate",
+                    "sec-fetch-site": "cross-site",
+                },
+            },
+            (res) => {
+                res.resume();
+                resolve(res.statusCode ?? 0);
+            },
+        );
+        req.once("error", reject);
+        req.end();
+    });
+    assert.equal(navGetStatus, 200);
+
+    // Cookie-authenticated WebSocket upgrade with missing Origin rejected with 403
+    const missingOriginWs = await requestUpgradeFailure(
+        `${baseUrl}/web/extensions/example/socket`,
+        cookie,
+        { origin: undefined },
+    );
+    assert.equal(missingOriginWs.statusCode, 403);
 
     // Same-origin HTTP POST accepted
     const sameOriginPost = await fetch(`${baseUrl}/web/extensions/example/api/new`, {
@@ -959,6 +1008,160 @@ test("Extension Web gateway enforces same-origin verification on HTTP and WebSoc
     sameOriginWs.terminate();
 });
 
+test("Extension Web gateway strips upstream userinfo and injects x-devshell-gateway-token on HTTP and WS", async (t) => {
+    const seenHttp: Array<{ authorization?: string; token?: string }> = [];
+    const seenWs: Array<{ authorization?: string; token?: string }> = [];
+    const upstreamServer = createServer((request, response) => {
+        seenHttp.push({
+            ...(typeof request.headers.authorization === "string"
+                ? { authorization: request.headers.authorization }
+                : {}),
+            ...(typeof request.headers["x-devshell-gateway-token"] === "string"
+                ? { token: request.headers["x-devshell-gateway-token"] }
+                : {}),
+        });
+        response.statusCode = 200;
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify({ ok: true }));
+    });
+    const upstreamWss = new WebSocketServer({ server: upstreamServer });
+    upstreamWss.on("connection", (socket, request) => {
+        seenWs.push({
+            ...(typeof request.headers.authorization === "string"
+                ? { authorization: request.headers.authorization }
+                : {}),
+            ...(typeof request.headers["x-devshell-gateway-token"] === "string"
+                ? { token: request.headers["x-devshell-gateway-token"] }
+                : {}),
+        });
+        socket.on("message", (msg) => socket.send(`gw:${msg.toString()}`));
+    });
+    await new Promise<void>((resolve, reject) => {
+        upstreamServer.once("error", reject);
+        upstreamServer.listen(0, "127.0.0.1", resolve);
+    });
+    t.after(async () => {
+        upstreamWss.close();
+        await new Promise<void>((resolve, reject) =>
+            upstreamServer.close((error) => (error ? reject(error) : resolve())),
+        );
+    });
+    const upstreamAddr = upstreamServer.address();
+    assert.ok(typeof upstreamAddr === "object" && upstreamAddr !== null);
+    const rawToken = "secret/gw+token=42";
+    const upstream = new URL(
+        `http://devshell:${encodeURIComponent(rawToken)}@127.0.0.1:${upstreamAddr.port}/`,
+    );
+    const extensions = {
+        listDeclarations: () => [{ extensionId: "agent", generation: "g1", id: "agent" }],
+        acquireRegistration: () => ({
+            extensionId: "agent",
+            lease: { generation: "g1", release() {} },
+            registration: {
+                binding: { source: { kind: "endpoint" as const, resolve: () => upstream } },
+                declaration: { id: "agent", title: "Agent" },
+                id: "agent",
+                pointId: "web.applications",
+            },
+        }),
+    };
+    const http = new HttpHost({ listenHost: "127.0.0.1", listenPort: 0 });
+    const sessions = new ControlWebSessionService({ auth: { mode: "none" }, basePath: "/web" });
+    const removeSessions = sessions.install(http);
+    const removeGateway = new ExtensionWebGateway({
+        basePath: "/web/extensions",
+        extensions: extensions as never,
+        loginPath: "/web/",
+        publicBaseUrl: "https://public.example.test/web",
+        trustProxy: true,
+    }).install(http, sessions);
+    await http.start();
+    t.after(async () => {
+        removeGateway();
+        removeSessions();
+        await http.stop();
+    });
+
+    const address = http.address;
+    assert.ok(typeof address === "object" && address !== null);
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const sessionRes = await fetch(`${baseUrl}/web/session`, { method: "POST" });
+    const cookie = sessionCookie(sessionRes.headers.get("set-cookie"));
+
+    // Public HTTPS origin matches configured publicBaseUrl; client-supplied gateway token is overwritten
+    const httpRes = await fetch(`${baseUrl}/web/extensions/agent/api/ping`, {
+        headers: {
+            cookie,
+            origin: "https://public.example.test",
+            "x-devshell-gateway-token": "spoofed-token",
+        },
+    });
+    assert.equal(httpRes.status, 200);
+    assert.deepEqual(seenHttp, [{ token: rawToken }]);
+
+    // Spoofed X-Forwarded-Host outside non-loopback publicBaseUrl MUST be rejected (403)
+    const spoofedForwarded = await fetch(`${baseUrl}/web/extensions/agent/api/ping`, {
+        headers: {
+            cookie,
+            origin: "https://evil.example.test",
+            "x-forwarded-host": "evil.example.test",
+            "x-forwarded-proto": "https",
+        },
+    });
+    assert.equal(spoofedForwarded.status, 403);
+
+    const ws = new WebSocket(`ws://127.0.0.1:${address.port}/web/extensions/agent/ws`, {
+        headers: {
+            cookie,
+            origin: "https://public.example.test",
+            "x-devshell-gateway-token": "spoofed-ws-token",
+        },
+    });
+    await new Promise<void>((resolve, reject) => {
+        ws.once("error", reject);
+        ws.once("open", resolve);
+    });
+    assert.equal(await echoMessage(ws, "hi"), "gw:hi");
+    ws.terminate();
+    assert.deepEqual(seenWs, [{ token: rawToken }]);
+});
+
+test("hasSameOrigin rejects spoofed X-Forwarded-Host when trustProxy is false, peer is non-loopback, or non-loopback publicBaseUrl is set", async () => {
+    const { hasSameOrigin } = await import("../../../../../src/server/web/Socket.ts");
+    const makeReq = (remoteAddress: string, headers: Record<string, string>) =>
+        ({
+            headers,
+            socket: { encrypted: false, remoteAddress },
+        }) as unknown as IncomingMessage;
+
+    const spoofHeaders = {
+        host: "127.0.0.1:8080",
+        origin: "https://evil.example.test",
+        "x-forwarded-host": "evil.example.test",
+        "x-forwarded-proto": "https",
+    };
+
+    // trustProxy: false rejects spoofed X-Forwarded-Host even from loopback
+    assert.equal(hasSameOrigin(makeReq("127.0.0.1", spoofHeaders), { trustProxy: false }), false);
+    // trustProxy: true from non-loopback peer rejects spoofed X-Forwarded-Host
+    assert.equal(hasSameOrigin(makeReq("203.0.113.10", spoofHeaders), { trustProxy: true }), false);
+    // trustProxy: true from loopback with non-loopback publicBaseUrl rejects arbitrary X-Forwarded-Host
+    assert.equal(
+        hasSameOrigin(makeReq("127.0.0.1", spoofHeaders), {
+            publicBaseUrl: "https://public.example.test",
+            trustProxy: true,
+        }),
+        false,
+    );
+    // trustProxy: true from loopback with no publicBaseUrl accepts forwarded host
+    assert.equal(hasSameOrigin(makeReq("127.0.0.1", spoofHeaders), { trustProxy: true }), true);
+    // trustProxy: true from IPv4-mapped loopback ::ffff:127.0.0.1 accepts forwarded host
+    assert.equal(
+        hasSameOrigin(makeReq("::ffff:127.0.0.1", spoofHeaders), { trustProxy: true }),
+        true,
+    );
+});
+
 function sessionCookie(setCookie: string | null): string {
     assert.ok(setCookie !== null);
     return setCookie.split(";", 1)[0]!;
@@ -1005,17 +1208,20 @@ async function unusedLoopbackUrl(): Promise<URL> {
 async function requestUpgradeFailure(
     url: string,
     cookie: string,
-    extraHeaders: Record<string, string> = {},
+    extraHeaders: Record<string, string | undefined> = {},
 ): Promise<{ body: string; statusCode: number }> {
     return await new Promise((resolve, reject) => {
-        const request = httpRequest(url, {
-            headers: {
-                connection: "Upgrade",
-                cookie,
-                upgrade: "websocket",
-                ...extraHeaders,
-            },
-        });
+        const headers: Record<string, string> = {
+            connection: "Upgrade",
+            cookie,
+            origin: new URL(url).origin,
+            upgrade: "websocket",
+        };
+        for (const [key, value] of Object.entries(extraHeaders)) {
+            if (value === undefined) delete headers[key];
+            else headers[key] = value;
+        }
+        const request = httpRequest(url, { headers });
         request.once("upgrade", (_response, socket) => {
             socket.destroy();
             reject(new Error("Expected Extension WebSocket upgrade to fail."));

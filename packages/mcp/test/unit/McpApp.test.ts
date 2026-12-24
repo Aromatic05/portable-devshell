@@ -206,4 +206,32 @@ test("MCP App can shut down with historical Context cleanup debt", async (t) => 
         presence.revokeInstance("demo");
         assert.equal(presence.has("demo", "ctx-b"), false);
     });
+
+    test("McpAppRuntime.bootstrap falls back to local loopback liveBaseUrl when publicBaseUrl is unset", async () => {
+        const app = new McpAppRuntime({});
+        await app.initialize();
+        try {
+            const result = await app.bootstrap({
+                context: {
+                    resolve: async () =>
+                        ({
+                            ctxId: "ctx-local",
+                            environments: [{ instance: "demo", workspace: "/tmp/demo" }],
+                            status: "active",
+                        }) as never,
+                },
+                fallbackBaseUrl: "http://127.0.0.1:43210",
+                instance: "demo",
+                request: {
+                    principal: "local-owner",
+                    requestMeta: { "openai/session": "sess-local" },
+                } as never,
+            });
+            assert.ok(result !== undefined);
+            assert.equal(result.ctxId, "ctx-local");
+            assert.equal(result.liveBaseUrl, "http://127.0.0.1:43210/api/live/demo/workspace");
+        } finally {
+            await app.close();
+        }
+    });
 }

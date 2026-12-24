@@ -241,3 +241,64 @@ test("ControlWebSocketListener clamps >32-bit authorization expiry timers withou
     assert.equal(ws.readyState, WebSocket.OPEN);
     ws.terminate();
 });
+
+test("ControlWebSocketListener rejects cookie-authenticated WS upgrades with missing Origin or cross-site Sec-Fetch-Site", async (t) => {
+    const http = new HttpHost({ listenHost: "127.0.0.1", listenPort: 0 });
+    const sessions = new ControlWebSessionService({ auth: { mode: "none" }, basePath: "/web" });
+    const listener = new ControlWebSocketListener({ http, sessions });
+    await listener.start(() => undefined);
+    await http.start();
+    t.after(async () => {
+        await listener.close();
+        await http.stop();
+    });
+
+    const address = http.address;
+    assert.ok(address && typeof address !== "string");
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const login = await fetch(`${baseUrl}/web/session`, { method: "POST" });
+    assert.equal(login.status, 200);
+    const cookie = login.headers.get("set-cookie")!.split(";", 1)[0]!;
+
+    const expectUpgradeStatus = (headers: Record<string, string>) =>
+        new Promise<number>((resolve, reject) => {
+            const ws = new WebSocket(
+                `ws://127.0.0.1:${address.port}/web/rpc`,
+                [CONTROL_REMOTE_RPC_SUBPROTOCOL],
+                { headers },
+            );
+            ws.once("open", () => {
+                ws.terminate();
+                reject(new Error("Expected WS upgrade rejection"));
+            });
+            ws.once("unexpected-response", (_req, res) => {
+                res.resume();
+                resolve(res.statusCode ?? 0);
+            });
+            ws.once("error", () => undefined);
+        });
+
+    // Missing Origin on cookie-authenticated WS upgrade -> 403
+    assert.equal(await expectUpgradeStatus({ cookie }), 403);
+    // Cross-site Sec-Fetch-Site -> 403
+    assert.equal(
+        await expectUpgradeStatus({ cookie, origin: baseUrl, "sec-fetch-site": "cross-site" }),
+        403,
+    );
+    // Scheme mismatch on Origin -> 403
+    assert.equal(
+        await expectUpgradeStatus({ cookie, origin: baseUrl.replace(/^http:/u, "https:") }),
+        403,
+    );
+    // Valid Origin -> 101 open
+    const okWs = new WebSocket(
+        `ws://127.0.0.1:${address.port}/web/rpc`,
+        [CONTROL_REMOTE_RPC_SUBPROTOCOL],
+        { headers: { cookie, origin: baseUrl } },
+    );
+    await new Promise<void>((resolve, reject) => {
+        okWs.once("error", reject);
+        okWs.once("open", resolve);
+    });
+    okWs.terminate();
+});

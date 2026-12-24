@@ -41,11 +41,15 @@ export interface McpOAuthInteractionOptions {
     provider: () => Provider | Promise<Provider>;
 }
 
+const MAX_TOKEN_APPROVAL_ATTEMPTS = 5;
+const MAX_TRACKED_TOKEN_ATTEMPT_UIDS = 1024;
+
 export class McpOAuthInteraction {
     readonly #accountId: string;
     readonly #approval: McpOAuthApprovalConfig;
     readonly #approvals: McpOAuthApprovalService;
     readonly #basePath: string;
+    readonly #failedTokenAttempts = new Map<string, number>();
     readonly #provider: () => Provider | Promise<Provider>;
 
     constructor(options: McpOAuthInteractionOptions) {
@@ -59,13 +63,16 @@ export class McpOAuthInteraction {
     install(app: Express): void {
         const parseForm = express.urlencoded({ extended: false });
         app.get(`${this.#basePath}/oauth/approvals/:approvalId`, async (request, response) => {
+            applyInteractionSecurityHeaders(response);
             const approval = await this.#approvals.get(request.params.approvalId);
             response.json({ status: approval?.status ?? "missing" });
         });
         app.get(this.interactionRoute, async (request, response) => {
+            applyInteractionSecurityHeaders(response);
             await this.#renderInteraction(request, response);
         });
         app.post(this.interactionRoute, parseForm, async (request, response) => {
+            applyInteractionSecurityHeaders(response);
             await this.#submitInteraction(request, response);
         });
     }
@@ -261,6 +268,24 @@ export class McpOAuthInteraction {
                 return;
             }
             if (!tokensEqual(configuredToken, suppliedToken)) {
+                const uid = String(interaction.uid);
+                const attempts = (this.#failedTokenAttempts.get(uid) ?? 0) + 1;
+                if (attempts >= MAX_TOKEN_APPROVAL_ATTEMPTS) {
+                    this.#failedTokenAttempts.delete(uid);
+                    await this.#approvals
+                        .decide(approval.approvalId, "deny", "web")
+                        .catch(() => undefined);
+                    await this.#finishDeniedInteraction(provider, request, response, "denied");
+                    return;
+                }
+                if (
+                    !this.#failedTokenAttempts.has(uid) &&
+                    this.#failedTokenAttempts.size >= MAX_TRACKED_TOKEN_ATTEMPT_UIDS
+                ) {
+                    const oldest = this.#failedTokenAttempts.keys().next().value;
+                    if (oldest !== undefined) this.#failedTokenAttempts.delete(oldest);
+                }
+                this.#failedTokenAttempts.set(uid, attempts);
                 response
                     .status(403)
                     .type("html")
@@ -276,6 +301,7 @@ export class McpOAuthInteraction {
                     );
                 return;
             }
+            this.#failedTokenAttempts.delete(String(interaction.uid));
             if (approval.status === "pending") {
                 approval = await this.#approvals.decide(approval.approvalId, "approve", "web");
             }
@@ -448,6 +474,12 @@ export class McpOAuthInteraction {
             { mergeWithLastSubmission: false },
         );
     }
+}
+
+function applyInteractionSecurityHeaders(response: Response): void {
+    response.setHeader("X-Frame-Options", "DENY");
+    response.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+    response.setHeader("Cache-Control", "no-store");
 }
 
 function authorizationTransactionId(

@@ -101,6 +101,35 @@ test("Objectified operational views cover approvals, tasks, terminals, workspace
             "grant-1",
         );
     });
+    // Also populate standalone Web OAuth2 DB (<oauthDir>/web/adapter/oidc.sqlite3)
+    const webOauthDb = createMcpOAuthOidcDatabase(join(oauthDir, "web"));
+    await webOauthDb.prepare();
+    await webOauthDb.run("Client", (db) => {
+        db.prepare(
+            "INSERT INTO oidc_records (model, id, payload, expires_at) VALUES ('Client', ?, ?, NULL)",
+        ).run(
+            "web-client",
+            JSON.stringify({
+                client_id: "web-client",
+                client_name: "Standalone Web Client",
+                grant_types: ["authorization_code"],
+                redirect_uris: ["https://web.example/cb"],
+            }),
+        );
+    });
+    await webOauthDb.run("Grant", (db) => {
+        db.prepare(
+            "INSERT INTO oidc_records (model, id, payload, expires_at, grant_id) VALUES ('Grant', ?, ?, NULL, ?)",
+        ).run(
+            "web-grant-1",
+            JSON.stringify({
+                accountId: "owner",
+                clientId: "web-client",
+                openid: { scope: "openid web" },
+            }),
+            "web-grant-1",
+        );
+    });
 
     // Verify McpControlModule reads/revokes the real <oauthDir>/adapter/oidc.sqlite3 database
     const mcpModule = new McpControlModule({
@@ -288,8 +317,10 @@ test("Objectified operational views cover approvals, tasks, terminals, workspace
         "listOAuthClients",
         {},
     )) as Array<{ clientId: string; clientName?: string }>;
-    assert.equal(clients.length, 1);
-    assert.equal(clients[0]?.clientId, "cli-client");
+    assert.deepEqual(
+        clients.map((c) => c.clientId),
+        ["cli-client", "web-client"],
+    );
     assert.equal(JSON.stringify(clients).includes("TOP_SECRET_CLIENT_CRED"), false);
 
     const grants = (await objectCore.dispatcher.invoke(
@@ -298,8 +329,10 @@ test("Objectified operational views cover approvals, tasks, terminals, workspace
         "listOAuthGrants",
         {},
     )) as Array<{ grantId: string; scope?: string }>;
-    assert.equal(grants.length, 1);
-    assert.equal(grants[0]?.grantId, "grant-1");
+    assert.deepEqual(
+        grants.map((g) => g.grantId),
+        ["grant-1", "web-grant-1"],
+    );
     // Revoking a non-existent grant returns revoked: false and does not pollute revoked_grants
     assert.deepEqual(
         await objectCore.dispatcher.invoke(OWNER, "/control/auth", "revokeOAuthGrant", {
@@ -308,12 +341,19 @@ test("Objectified operational views cover approvals, tasks, terminals, workspace
         { grantId: "nonexistent-grant", revoked: false },
     );
     assert.deepEqual(oauthDb.revocationsSince(0), []);
+    assert.deepEqual(webOauthDb.revocationsSince(0), []);
 
     assert.deepEqual(
         await objectCore.dispatcher.invoke(OWNER, "/control/auth", "revokeOAuthGrant", {
             grantId: "grant-1",
         }),
         { grantId: "grant-1", revoked: true },
+    );
+    assert.deepEqual(
+        await objectCore.dispatcher.invoke(OWNER, "/control/auth", "revokeOAuthGrant", {
+            grantId: "web-grant-1",
+        }),
+        { grantId: "web-grant-1", revoked: true },
     );
     assert.deepEqual(
         await objectCore.dispatcher.invoke(OWNER, "/control/auth", "listOAuthGrants", {}),
