@@ -4,7 +4,17 @@ import { Errors, Input, runInstanceProcess, type JsonValue } from "@portable-dev
 import { useWebDomains } from "../../../../app/domain/Context.js";
 import { useUnsavedChangesGuard } from "../../../../app/UnsavedChanges.js";
 import type { ExplorerNodeContext } from "./Registry.js";
-import { ChevronIcon, InlineConfirmButton, SummaryStrip } from "../shell/Primitives.js";
+import {
+    ActionBanners,
+    ActionBtn,
+    Banner,
+    ChevronIcon,
+    CompactInput,
+    ConfirmAction,
+    ExplorerSection,
+    SummaryStrip,
+    useAsyncAction,
+} from "../shell/Primitives.js";
 
 interface SchemaProp {
     readonly additionalProperties?: boolean | SchemaProp;
@@ -507,11 +517,8 @@ export function ConfigEditorView({
         cloneRecord(effectiveSnapshot),
     );
     const [jsonErrors, setJsonErrors] = useState<Readonly<Record<string, string>>>({});
-    const [saving, setSaving] = useState(false);
-    const [restartingControl, setRestartingControl] = useState(false);
-    const [restartingInstance, setRestartingInstance] = useState(false);
-    const [saveError, setSaveError] = useState<string | undefined>(undefined);
-    const [saveNotice, setSaveNotice] = useState<string | undefined>(undefined);
+    const action = useAsyncAction();
+    const saving = action.busyKey === "save" || action.busyKey === "validate";
     const [restartRequired, setRestartRequired] = useState(false);
     const [instanceReloadRequired, setInstanceReloadRequired] = useState(false);
     const [extensionConfigDomains, setExtensionConfigDomains] = useState<readonly string[]>([]);
@@ -586,8 +593,8 @@ export function ConfigEditorView({
             baseRef.current = nextBase;
             setDraft(nextBase);
             setJsonErrors({});
-            setSaveError(undefined);
-            setSaveNotice(undefined);
+            action.setError(undefined);
+            action.setNotice(undefined);
             setRestartRequired(false);
             setInstanceReloadRequired(false);
             setSectionOpenOverrides({});
@@ -639,37 +646,33 @@ export function ConfigEditorView({
             ctxRef.current.disabled
         )
             return;
-        setSaving(true);
-        setSaveError(undefined);
-        setSaveNotice(undefined);
         setRestartRequired(false);
         setInstanceReloadRequired(false);
         const submittedDraft = cloneRecord(draftRef.current);
-        try {
-            const payload = isExtensionConfig ? submittedDraft : patch;
-            const result = await ctxRef.current.invoke(configPath, "update", payload);
-            baseRef.current = submittedDraft;
-            const restartNeeded = Input.isRecord(result) && result.restartControlRequired === true;
-            const reloadNeeded = Input.isRecord(result) && result.reloadRequired === true;
-            setRestartRequired(restartNeeded);
-            setInstanceReloadRequired(Boolean(isInstanceConfig && reloadNeeded));
-            const suffix = restartNeeded
-                ? " Restart Control to apply listener/network changes."
-                : reloadNeeded
-                  ? " Restart the instance to apply changes."
-                  : "";
-            setSaveNotice(
-                `Saved ${dirtyCount} changed field${dirtyCount === 1 ? "" : "s"}.${suffix}`,
-            );
-            if (embedded) await loadEmbeddedSnapshot();
-            void domains.config.refresh();
-            await ctxRef.current.refresh();
-        } catch (err) {
-            setSaveError(Errors.message(err));
-        } finally {
-            setSaving(false);
-        }
+        await action.run(
+            "save",
+            async () => {
+                const payload = isExtensionConfig ? submittedDraft : patch;
+                const result = await ctxRef.current.invoke(configPath, "update", payload);
+                baseRef.current = submittedDraft;
+                const restartNeeded =
+                    Input.isRecord(result) && result.restartControlRequired === true;
+                const reloadNeeded = Input.isRecord(result) && result.reloadRequired === true;
+                setRestartRequired(restartNeeded);
+                setInstanceReloadRequired(Boolean(isInstanceConfig && reloadNeeded));
+                if (embedded) await loadEmbeddedSnapshot();
+                void domains.config.refresh();
+                await ctxRef.current.refresh();
+                return restartNeeded
+                    ? " Restart Control to apply listener/network changes."
+                    : reloadNeeded
+                      ? " Restart the instance to apply changes."
+                      : "";
+            },
+            (suffix) => `Saved ${dirtyCount} changed field${dirtyCount === 1 ? "" : "s"}.${suffix}`,
+        );
     }, [
+        action,
         configPath,
         dirtyCount,
         domains.config,
@@ -682,37 +685,6 @@ export function ConfigEditorView({
         patch,
         saving,
     ]);
-
-    const handleRestartControl = useCallback(async () => {
-        setRestartingControl(true);
-        setSaveError(undefined);
-        try {
-            await ctxRef.current.invoke("/control/server", "restart", {});
-            setRestartRequired(false);
-            setSaveNotice("Control server restart requested.");
-        } catch (err) {
-            setSaveError(Errors.message(err));
-        } finally {
-            setRestartingControl(false);
-        }
-    }, []);
-
-    const handleRestartInstance = useCallback(async () => {
-        if (!instanceConfigName) return;
-        setRestartingInstance(true);
-        setSaveError(undefined);
-        try {
-            await runInstanceProcess(domains, instanceConfigName, "restart");
-            setInstanceReloadRequired(false);
-            setSaveNotice(`Instance "${instanceConfigName}" restarted.`);
-            await domains.instances.refresh();
-            await ctxRef.current.refresh();
-        } catch (err) {
-            setSaveError(Errors.message(err));
-        } finally {
-            setRestartingInstance(false);
-        }
-    }, [domains, instanceConfigName]);
 
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
@@ -912,7 +884,7 @@ export function ConfigEditorView({
             cursor[path[path.length - 1]!] = value;
             return next;
         });
-        setSaveNotice(undefined);
+        action.setNotice(undefined);
     };
 
     const deleteAtPath = (path: readonly string[]) => {
@@ -927,7 +899,7 @@ export function ConfigEditorView({
             delete cursor[path[path.length - 1]!];
             return next;
         });
-        setSaveNotice(undefined);
+        action.setNotice(undefined);
     };
 
     const setFieldJsonError = (fieldKey: string, err?: string) => {
@@ -943,24 +915,20 @@ export function ConfigEditorView({
     const handleReset = () => {
         setDraft(cloneRecord(effectiveSnapshot));
         setJsonErrors({});
-        setSaveError(undefined);
-        setSaveNotice(undefined);
+        action.setError(undefined);
+        action.setNotice(undefined);
     };
 
-    const handleValidate = async () => {
+    const handleValidate = () => {
         if (hasJsonErrors) return;
-        setSaving(true);
-        setSaveError(undefined);
-        setSaveNotice(undefined);
-        try {
-            const payload = isExtensionConfig ? draft : dirtyCount > 0 ? patch : draft;
-            await ctx.invoke(configPath, "validate", payload);
-            setSaveNotice("Configuration is valid.");
-        } catch (err) {
-            setSaveError(Errors.message(err));
-        } finally {
-            setSaving(false);
-        }
+        void action.run(
+            "validate",
+            async () => {
+                const payload = isExtensionConfig ? draft : dirtyCount > 0 ? patch : draft;
+                await ctx.invoke(configPath, "validate", payload);
+            },
+            "Configuration is valid.",
+        );
     };
 
     const readOnly = !hasUpdateMethod || saving || Boolean(ctx.disabled);
@@ -1273,84 +1241,80 @@ export function ConfigEditorView({
                 {hasUpdateMethod || hasValidateMethod ? (
                     <div className="explorer-method-actions">
                         {hasValidateMethod ? (
-                            <button
-                                className="explorer-tonal-btn"
+                            <ActionBtn
                                 disabled={saving || hasJsonErrors || Boolean(ctx.disabled)}
-                                onClick={() => void handleValidate()}
-                                type="button"
-                            >
-                                Validate
-                            </button>
+                                label="Validate"
+                                onClick={handleValidate}
+                                variant="tonal"
+                            />
                         ) : null}
                         {dirtyCount > 0 ? (
-                            <button
-                                className="explorer-tonal-btn"
+                            <ActionBtn
                                 disabled={saving}
+                                label="Reset"
                                 onClick={handleReset}
-                                type="button"
-                            >
-                                Reset
-                            </button>
+                                variant="tonal"
+                            />
                         ) : null}
                         {hasUpdateMethod ? (
-                            <button
-                                className="explorer-exec-btn"
+                            <ActionBtn
+                                busy={saving}
+                                busyLabel="Saving…"
                                 disabled={
-                                    saving ||
-                                    dirtyCount === 0 ||
-                                    hasJsonErrors ||
-                                    Boolean(ctx.disabled)
+                                    dirtyCount === 0 || hasJsonErrors || Boolean(ctx.disabled)
                                 }
+                                label="Save Changes"
                                 onClick={() => void handleSave()}
-                                type="button"
-                            >
-                                {saving ? "Saving…" : "Save Changes"}
-                            </button>
+                                variant="exec"
+                            />
                         ) : null}
                     </div>
                 ) : null}
             </div>
-            {saveError ? (
-                <div className="explorer-banner deny" role="alert">
-                    {saveError}
-                </div>
-            ) : null}
-            {saveNotice ? (
-                <div className="explorer-banner allow" role="status">
-                    {saveNotice}
-                </div>
-            ) : null}
+            <ActionBanners error={action.error} notice={action.notice} />
             {effectiveRestartRequired ? (
-                <div className="explorer-banner warn explorer-banner-row" role="status">
+                <Banner className="explorer-banner-row" tone="warn">
                     <span>
                         Control server restart is required for these configuration changes to take
                         effect.
                     </span>
-                    <InlineConfirmButton
+                    <ConfirmAction
+                        action={action}
+                        actionKey="restart-control"
                         busyLabel="Restarting…"
                         confirmLabel="Confirm Restart"
-                        disabled={restartingControl || Boolean(ctx.disabled)}
-                        isBusy={restartingControl}
+                        disabled={ctx.disabled}
                         label="Restart Control"
-                        onConfirm={() => void handleRestartControl()}
+                        notice="Control server restart requested."
+                        task={async () => {
+                            await ctxRef.current.invoke("/control/server", "restart", {});
+                            setRestartRequired(false);
+                        }}
                     />
-                </div>
+                </Banner>
             ) : null}
             {instanceReloadRequired && instanceConfigName ? (
-                <div className="explorer-banner warn explorer-banner-row" role="status">
+                <Banner className="explorer-banner-row" tone="warn">
                     <span>
                         Restart instance <code>{instanceConfigName}</code> to apply these
                         configuration changes.
                     </span>
-                    <InlineConfirmButton
+                    <ConfirmAction
+                        action={action}
+                        actionKey="restart-instance"
                         busyLabel="Restarting…"
                         confirmLabel="Confirm Restart"
-                        disabled={restartingInstance || Boolean(ctx.disabled)}
-                        isBusy={restartingInstance}
+                        disabled={ctx.disabled}
                         label="Restart Instance"
-                        onConfirm={() => void handleRestartInstance()}
+                        notice={`Instance "${instanceConfigName}" restarted.`}
+                        task={async () => {
+                            await runInstanceProcess(domains, instanceConfigName, "restart");
+                            setInstanceReloadRequired(false);
+                            await domains.instances.refresh();
+                            await ctxRef.current.refresh();
+                        }}
                     />
-                </div>
+                </Banner>
             ) : null}
             {categorizedSections.length > 1 ? (
                 <div aria-label="Config sections" className="explorer-config-jump-bar">
@@ -1489,28 +1453,19 @@ function StringListFieldInput({
                 </div>
             ) : null}
             <div className="explorer-chip-add">
-                <input
-                    className="explorer-compact-input"
+                <CompactInput
                     disabled={disabled}
-                    onChange={(e) => setDraftItem(e.target.value)}
-                    onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                            e.preventDefault();
-                            commitItem();
-                        }
-                    }}
+                    onChange={setDraftItem}
+                    onEnter={commitItem}
                     placeholder={placeholder}
-                    type="text"
                     value={draftItem}
                 />
-                <button
-                    className="explorer-tonal-btn"
+                <ActionBtn
                     disabled={disabled || !draftItem.trim()}
+                    label="+ Add"
                     onClick={commitItem}
-                    type="button"
-                >
-                    + Add
-                </button>
+                    variant="tonal"
+                />
             </div>
         </div>
     );
@@ -1534,12 +1489,6 @@ function KeyValueFieldInput({
         onChange({ ...values, [k]: newVal });
         setNewKey("");
         setNewVal("");
-    };
-    const onEnter = (e: React.KeyboardEvent) => {
-        if (e.key === "Enter") {
-            e.preventDefault();
-            addPair();
-        }
     };
     return (
         <div className="explorer-kv-editor">
@@ -1577,32 +1526,26 @@ function KeyValueFieldInput({
                 </div>
             ) : null}
             <div className="explorer-chip-add">
-                <input
-                    className="explorer-compact-input"
+                <CompactInput
                     disabled={disabled}
-                    onChange={(e) => setNewKey(e.target.value)}
-                    onKeyDown={onEnter}
+                    onChange={setNewKey}
+                    onEnter={addPair}
                     placeholder="KEY"
-                    type="text"
                     value={newKey}
                 />
-                <input
-                    className="explorer-compact-input"
+                <CompactInput
                     disabled={disabled}
-                    onChange={(e) => setNewVal(e.target.value)}
-                    onKeyDown={onEnter}
+                    onChange={setNewVal}
+                    onEnter={addPair}
                     placeholder="value"
-                    type="text"
                     value={newVal}
                 />
-                <button
-                    className="explorer-tonal-btn"
+                <ActionBtn
                     disabled={disabled || !newKey.trim()}
+                    label="+ Add"
                     onClick={addPair}
-                    type="button"
-                >
-                    + Add
-                </button>
+                    variant="tonal"
+                />
             </div>
         </div>
     );
@@ -1704,27 +1647,8 @@ const DEFAULT_CONFIG_SECTIONS = [
 
 export function ConfigRootView({ ctx }: { ctx: ExplorerNodeContext }) {
     const domains = useWebDomains();
-    const [reloading, setReloading] = useState(false);
-    const [notice, setNotice] = useState<string | undefined>(undefined);
-    const [error, setError] = useState<string | undefined>(undefined);
+    const action = useAsyncAction();
     const canReload = Boolean(ctx.detail?.methods.some((m) => m.name === "reload" && m.allowed));
-
-    const handleReload = async () => {
-        setReloading(true);
-        setError(undefined);
-        setNotice(undefined);
-        try {
-            await ctx.invoke("/config", "reload", {});
-            setNotice("Reloaded configuration from disk.");
-            void domains.config.refresh();
-            await ctx.refresh();
-        } catch (err) {
-            setError(Errors.message(err));
-        } finally {
-            setReloading(false);
-        }
-    };
-
     const childPaths = new Set(ctx.node.children.map((c) => c.path));
     const extraChildren = ctx.node.children.filter(
         (c) =>
@@ -1736,57 +1660,56 @@ export function ConfigRootView({ ctx }: { ctx: ExplorerNodeContext }) {
         <div className="explorer-overview-stack">
             <div className="explorer-action-bar">
                 {canReload ? (
-                    <button
-                        className="explorer-btn primary"
-                        disabled={reloading || Boolean(ctx.disabled)}
-                        onClick={() => void handleReload()}
-                        type="button"
-                    >
-                        {reloading ? "Reloading…" : "Reload from disk"}
-                    </button>
+                    <ActionBtn
+                        busy={action.busyKey === "reload"}
+                        busyLabel="Reloading…"
+                        disabled={Boolean(ctx.disabled)}
+                        label="Reload from disk"
+                        onClick={() =>
+                            void action.run(
+                                "reload",
+                                async () => {
+                                    await ctx.invoke("/config", "reload", {});
+                                    void domains.config.refresh();
+                                    await ctx.refresh();
+                                },
+                                "Reloaded configuration from disk.",
+                            )
+                        }
+                        primary
+                        variant="btn"
+                    />
                 ) : null}
             </div>
-            {error ? (
-                <div className="explorer-banner deny" role="alert">
-                    {error}
-                </div>
-            ) : null}
-            {notice ? (
-                <div className="explorer-banner allow" role="status">
-                    {notice}
-                </div>
-            ) : null}
-            <section className="explorer-flat-section">
-                <h3 className="explorer-section-heading">Configuration Sections</h3>
+            <ActionBanners error={action.error} notice={action.notice} />
+            <ExplorerSection flat title="Configuration Sections">
                 <div className="explorer-cap-pills">
                     {DEFAULT_CONFIG_SECTIONS.map((sec) => (
-                        <button
-                            className="explorer-cap-pill"
+                        <ActionBtn
                             key={sec.path}
                             onClick={() => ctx.navigate(sec.path)}
                             title={sec.description}
-                            type="button"
+                            variant="pill"
                         >
                             <span>{sec.title}</span>
                             {childPaths.has(sec.path) ? null : (
                                 <span className="explorer-muted">·</span>
                             )}
                             <span className="explorer-muted">→</span>
-                        </button>
+                        </ActionBtn>
                     ))}
                     {extraChildren.map((child) => (
-                        <button
-                            className="explorer-cap-pill"
+                        <ActionBtn
                             key={child.path}
                             onClick={() => ctx.navigate(child.path)}
-                            type="button"
+                            variant="pill"
                         >
                             <span>{child.name}</span>
                             <span className="explorer-muted">→</span>
-                        </button>
+                        </ActionBtn>
                     ))}
                 </div>
-            </section>
+            </ExplorerSection>
         </div>
     );
 }

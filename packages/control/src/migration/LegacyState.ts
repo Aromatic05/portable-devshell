@@ -34,8 +34,6 @@ import { openRegistryState } from "../object/Public.js";
  * @compat legacy-control-file-state-v1
  * One-way, idempotent startup migration from pre-1.4 file stores under
  * `~/.devshell/control/` into `ObjectRegistry` (`control.sqlite3`).
- * Existing SQLite entries always take precedence; migrated legacy files are
- * removed only after the SQLite transaction commits.
  */
 export async function migrateLegacyControlState(
     controlHomeDir: string,
@@ -89,14 +87,11 @@ export async function migrateLegacyControlState(
     await migrateCleanupDebt(join(controlHomeDir, "lifecycle-cleanup.json"), registry);
 }
 
-async function migrateDirMap<T>(
+function scanDir<T>(
     dir: string,
     suffix: string,
-    registry: ObjectRegistry,
-    path: string,
-    definitionId: string,
     parse: (filePath: string, fileName: string) => readonly [string, T] | undefined,
-): Promise<void> {
+): { files: string[]; records: Record<string, T> } {
     const records: Record<string, T> = {};
     const files: string[] = [];
     for (const name of readDirOrEmpty(dir)) {
@@ -107,6 +102,18 @@ async function migrateDirMap<T>(
         records[entry[0]] = entry[1];
         files.push(filePath);
     }
+    return { files, records };
+}
+
+async function migrateDirMap<T>(
+    dir: string,
+    suffix: string,
+    registry: ObjectRegistry,
+    path: string,
+    definitionId: string,
+    parse: (filePath: string, fileName: string) => readonly [string, T] | undefined,
+): Promise<void> {
+    const { files, records } = scanDir(dir, suffix, parse);
     if (files.length === 0) return;
     await mergeMissingMap(registry, path, definitionId, records);
     removeFiles(files);
@@ -119,9 +126,9 @@ async function mergeMissingMap<T>(
     incoming: Record<string, T>,
 ): Promise<void> {
     const state = openRegistryState<Record<string, T>>(registry, path, definitionId, {});
-    await state.update((current) => {
-        const merged = mergeRecord(current, incoming);
-        return merged.changed ? merged.next : current;
+    await state.update((cur) => {
+        const merged = mergeRecord(cur, incoming);
+        return merged.changed ? merged.next : cur;
     });
 }
 
@@ -141,10 +148,7 @@ function mergeRecord<T>(
     return { changed, next };
 }
 
-async function migrateExtensionRegistry(
-    registryFile: string,
-    registry: ObjectRegistry,
-): Promise<void> {
+async function migrateExtensionRegistry(registryFile: string, registry: ObjectRegistry) {
     const raw = readJsonFile(registryFile);
     if (raw === undefined) return;
     let legacy: ExtensionRegistrySnapshot;
@@ -159,54 +163,47 @@ async function migrateExtensionRegistry(
         "extensions.registry",
         emptyExtensionRegistry(),
     );
-    await state.update((current) => {
-        const merged = mergeRecord(current.extensions, legacy.extensions);
-        return merged.changed ? { ...current, extensions: merged.next } : current;
+    await state.update((cur) => {
+        const merged = mergeRecord(cur.extensions, legacy.extensions);
+        return merged.changed ? { ...cur, extensions: merged.next } : cur;
     });
     removeFiles([registryFile]);
 }
 
-async function migrateArtifactRecords(
-    artifactsDir: string,
-    registry: ObjectRegistry,
-): Promise<void> {
-    const shares: Record<string, StoredArtifactShare> = {};
-    const transfers: Record<string, StoredArtifactTransfer> = {};
-    const files: string[] = [];
-    for (const name of readDirOrEmpty(join(artifactsDir, "shares"))) {
-        if (!name.endsWith(".json")) continue;
-        const filePath = join(artifactsDir, "shares", name);
-        const parsed = readJsonFile(filePath) as Partial<StoredArtifactShare> | undefined;
-        if (parsed?.version === ARTIFACT_RECORD_VERSION && parsed.result?.shareId) {
-            shares[parsed.result.shareId] = parsed as StoredArtifactShare;
-            files.push(filePath);
-        }
-    }
-    for (const name of readDirOrEmpty(join(artifactsDir, "transfers"))) {
-        if (!name.endsWith(".json")) continue;
-        const filePath = join(artifactsDir, "transfers", name);
-        const parsed = readJsonFile(filePath) as Partial<StoredArtifactTransfer> | undefined;
-        if (parsed?.version === ARTIFACT_RECORD_VERSION && parsed.record?.transferId) {
-            transfers[parsed.record.transferId] = parsed as StoredArtifactTransfer;
-            files.push(filePath);
-        }
-    }
+async function migrateArtifactRecords(artifactsDir: string, registry: ObjectRegistry) {
+    const shares = scanDir<StoredArtifactShare>(join(artifactsDir, "shares"), ".json", (f) => {
+        const p = readJsonFile(f) as Partial<StoredArtifactShare> | undefined;
+        return p?.version === ARTIFACT_RECORD_VERSION && p.result?.shareId
+            ? [p.result.shareId, p as StoredArtifactShare]
+            : undefined;
+    });
+    const transfers = scanDir<StoredArtifactTransfer>(
+        join(artifactsDir, "transfers"),
+        ".json",
+        (f) => {
+            const p = readJsonFile(f) as Partial<StoredArtifactTransfer> | undefined;
+            return p?.version === ARTIFACT_RECORD_VERSION && p.record?.transferId
+                ? [p.record.transferId, p as StoredArtifactTransfer]
+                : undefined;
+        },
+    );
+    const files = [...shares.files, ...transfers.files];
     if (files.length === 0) return;
     const state = openRegistryState<{
         shares: Record<string, StoredArtifactShare>;
         transfers: Record<string, StoredArtifactTransfer>;
     }>(registry, "/artifacts/state", "artifacts.state", { shares: {}, transfers: {} });
-    await state.update((current) => {
-        const nextShares = mergeRecord(current.shares, shares);
-        const nextTransfers = mergeRecord(current.transfers, transfers);
+    await state.update((cur) => {
+        const nextShares = mergeRecord(cur.shares, shares.records);
+        const nextTransfers = mergeRecord(cur.transfers, transfers.records);
         return nextShares.changed || nextTransfers.changed
             ? { shares: nextShares.next, transfers: nextTransfers.next }
-            : current;
+            : cur;
     });
     removeFiles(files);
 }
 
-async function migrateContexts(contextsFile: string, registry: ObjectRegistry): Promise<void> {
+async function migrateContexts(contextsFile: string, registry: ObjectRegistry) {
     const archivePath = `${contextsFile}.identity.sqlite3`;
     const live: Record<string, ContextStoredRecord> = {};
     const archived: Record<string, ContextStoredRecord> = {};
@@ -220,7 +217,6 @@ async function migrateContexts(contextsFile: string, registry: ObjectRegistry): 
         }
         cleanupFiles.push(contextsFile);
     }
-
     if (existsSync(archivePath)) {
         try {
             const db = new DatabaseSync(archivePath, { readOnly: true });
@@ -243,26 +239,22 @@ async function migrateContexts(contextsFile: string, registry: ObjectRegistry): 
             // Skip unreadable legacy context archive.
         }
     }
-
     if (cleanupFiles.length === 0) return;
     const state = openRegistryState<{
         archived: Record<string, ContextStoredRecord>;
         live: Record<string, ContextStoredRecord>;
     }>(registry, "/contexts/state", "contexts.state", { archived: {}, live: {} });
-    await state.update((current) => {
-        const nextLive = mergeRecord(current.live, live);
-        const nextArchived = mergeRecord(current.archived, archived, (id) => id in nextLive.next);
+    await state.update((cur) => {
+        const nextLive = mergeRecord(cur.live, live);
+        const nextArchived = mergeRecord(cur.archived, archived, (id) => id in nextLive.next);
         return nextLive.changed || nextArchived.changed
             ? { archived: nextArchived.next, live: nextLive.next }
-            : current;
+            : cur;
     });
     removeFiles(cleanupFiles);
 }
 
-async function migrateReverseMigration(
-    migrationFile: string,
-    registry: ObjectRegistry,
-): Promise<void> {
+async function migrateReverseMigration(migrationFile: string, registry: ObjectRegistry) {
     const parsed = readJsonFile(migrationFile);
     const directive =
         Input.isRecord(parsed) &&
@@ -279,14 +271,11 @@ async function migrateReverseMigration(
         "network.reverse.migration",
         null,
     );
-    await state.update((current) => (current === null ? directive : current));
+    await state.update((cur) => (cur === null ? directive : cur));
     removeFiles([migrationFile]);
 }
 
-async function migrateExtensionConfigs(
-    stateRootDir: string,
-    registry: ObjectRegistry,
-): Promise<void> {
+async function migrateExtensionConfigs(stateRootDir: string, registry: ObjectRegistry) {
     for (const id of readDirOrEmpty(stateRootDir)) {
         if (!/^[a-z][a-z0-9-]*$/u.test(id)) continue;
         const configFile = join(stateRootDir, id, "config.json");
@@ -299,16 +288,16 @@ async function migrateExtensionConfigs(
             "config.extension",
             null,
         );
-        await state.update((current) =>
-            current === null || (isEmptyExtensionConfig(current) && !isEmptyExtensionConfig(legacy))
+        await state.update((cur) =>
+            cur === null || (isEmptyExtensionConfig(cur) && !isEmptyExtensionConfig(legacy))
                 ? legacy
-                : current,
+                : cur,
         );
         removeFiles([configFile]);
     }
 }
 
-async function migrateCleanupDebt(debtFile: string, registry: ObjectRegistry): Promise<void> {
+async function migrateCleanupDebt(debtFile: string, registry: ObjectRegistry) {
     const parsed = readJsonFile(debtFile);
     if (!Array.isArray(parsed)) return;
     const records: Record<string, Record<string, JsonValue>> = {};
@@ -329,39 +318,33 @@ async function migrateCleanupDebt(debtFile: string, registry: ObjectRegistry): P
     if (invalidEntries === 0) removeFiles([debtFile]);
 }
 
-const isReverseCredentialRecord = (value: unknown): value is ReverseCredentialRecord =>
-    Input.isRecord(value) &&
-    value.version === 1 &&
-    typeof value.instance === "string" &&
-    value.instance.length > 0 &&
-    (value.enrollmentState === "pending" ||
-        value.enrollmentState === "enrolled" ||
-        value.enrollmentState === "revoked");
+const isNonEmptyStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+const isReverseCredentialRecord = (v: unknown): v is ReverseCredentialRecord =>
+    Input.isRecord(v) &&
+    v.version === 1 &&
+    isNonEmptyStr(v.instance) &&
+    (v.enrollmentState === "pending" ||
+        v.enrollmentState === "enrolled" ||
+        v.enrollmentState === "revoked");
+const isReverseInviteRecord = (v: unknown): v is Record<string, JsonValue> & { inviteId: string } =>
+    Input.isRecord(v) &&
+    v.version === 1 &&
+    isNonEmptyStr(v.inviteId) &&
+    isNonEmptyStr(v.codeHash) &&
+    Array.isArray(v.enrolledInstances);
+const isReverseMigrationDirective = (v: unknown): v is ReverseMigrationDirective =>
+    Input.isRecord(v) && isNonEmptyStr(v.migrationId) && isNonEmptyStr(v.controllerUrl);
 
-const isReverseInviteRecord = (
-    value: unknown,
-): value is Record<string, JsonValue> & { inviteId: string } =>
-    Input.isRecord(value) &&
-    value.version === 1 &&
-    typeof value.inviteId === "string" &&
-    value.inviteId.length > 0 &&
-    typeof value.codeHash === "string" &&
-    value.codeHash.length > 0 &&
-    Array.isArray(value.enrolledInstances);
+const isEmptyExtensionConfig = (v: unknown): boolean =>
+    v === null ||
+    v === undefined ||
+    v === "" ||
+    (Array.isArray(v)
+        ? v.length === 0
+        : Input.isRecord(v) && Object.values(v).every(isEmptyExtensionConfig));
 
-const isReverseMigrationDirective = (value: unknown): value is ReverseMigrationDirective =>
-    Input.isRecord(value) &&
-    typeof value.migrationId === "string" &&
-    value.migrationId.length > 0 &&
-    typeof value.controllerUrl === "string" &&
-    value.controllerUrl.length > 0;
-
-function isEmptyExtensionConfig(value: unknown): boolean {
-    if (value === null || value === undefined || value === "") return true;
-    if (Array.isArray(value)) return value.length === 0;
-    if (Input.isRecord(value)) return Object.values(value).every(isEmptyExtensionConfig);
-    return false;
-}
+const DEBT_BOOL_KEYS = ["skipRuntimeRetirement", "remoteAbandoned", "orphaned"] as const;
+const DEBT_STR_KEYS = ["createdAt", "lastFailure"] as const;
 
 function parseLegacyCleanupDebtRecord(
     value: unknown,
@@ -386,14 +369,9 @@ function parseLegacyCleanupDebtRecord(
         return undefined;
     }
     if (
-        (value.skipRuntimeRetirement !== undefined &&
-            typeof value.skipRuntimeRetirement !== "boolean") ||
-        (value.generationId !== undefined &&
-            (typeof value.generationId !== "string" || value.generationId.length === 0)) ||
-        (value.remoteAbandoned !== undefined && typeof value.remoteAbandoned !== "boolean") ||
-        (value.orphaned !== undefined && typeof value.orphaned !== "boolean") ||
-        (value.createdAt !== undefined && typeof value.createdAt !== "string") ||
-        (value.lastFailure !== undefined && typeof value.lastFailure !== "string") ||
+        DEBT_BOOL_KEYS.some((k) => value[k] !== undefined && typeof value[k] !== "boolean") ||
+        DEBT_STR_KEYS.some((k) => value[k] !== undefined && typeof value[k] !== "string") ||
+        (value.generationId !== undefined && !isNonEmptyStr(value.generationId)) ||
         (value.abandonedContextAlerts !== undefined &&
             (!Array.isArray(value.abandonedContextAlerts) ||
                 !value.abandonedContextAlerts.every((w) => typeof w === "string")))
@@ -436,6 +414,6 @@ function readDirOrEmpty(dir: string): string[] {
     }
 }
 
-function removeFiles(files: readonly string[]): void {
+const removeFiles = (files: readonly string[]) => {
     for (const file of files) rmSync(file, { force: true });
-}
+};

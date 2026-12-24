@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
 import { Instance } from "@portable-devshell/core";
 import {
@@ -49,57 +49,55 @@ function workerInstance(
     name = "worker-a",
     options: { runtime?: ToolCallRuntime; target?: ToolCallTarget } = {},
 ) {
-    const calls: WorkerCall[] = [];
-    const opened: string[] = [];
-    const released: string[] = [];
-    const releaseAttempts: string[] = [];
-    const owned = new Set<string>();
-    const supervisionClosed: string[] = [];
+    const calls: WorkerCall[] = [],
+        opened: string[] = [],
+        released: string[] = [],
+        releaseAttempts: string[] = [],
+        supervisionClosed: string[] = [],
+        owned = new Set<string>();
     let invoke: (signal?: AbortSignal) => Promise<void> = async () => undefined;
     let prepare: () => Promise<void> = async () => undefined;
     let release: () => Promise<void> = async () => undefined;
-    const tools = [{ name: "file_read", description: "Read", inputSchema: { type: "object" } }];
+    const tools = [{ description: "Read", inputSchema: { type: "object" }, name: "file_read" }];
     const target: ToolCallTarget = options.target ?? {
-        async dispatch(request) {
-            const context = request.value.context;
+        async dispatch(req) {
+            const c = req.value.context;
             calls.push({
-                ctxId: context.ctxId,
-                extensionId: context.extensionId,
-                input: request.value.payload,
-                operationId: context.operationId,
-                recording: request.recording,
-                source: context.source,
-                toolName: request.value.toolName,
-                workspace: context.workspace,
+                ctxId: c.ctxId,
+                extensionId: c.extensionId,
+                input: req.value.payload,
+                operationId: c.operationId,
+                recording: req.recording,
+                source: c.source,
+                toolName: req.value.toolName,
+                workspace: c.workspace,
             });
-            await invoke(request.signal);
-            request.signal?.throwIfAborted();
-            request.onProgress?.({ step: "read" });
-            return { input: request.value.payload };
+            await invoke(req.signal);
+            req.signal?.throwIfAborted();
+            req.onProgress?.({ step: "read" });
+            return { input: req.value.payload };
         },
     };
     const runtime = options.runtime ?? createToolCallRuntime({ resolveTarget: () => target });
     const instance = new Instance({
-        config: { name, enabled: true, provider: "local" },
+        config: { enabled: true, name, provider: "local" },
         eventLog: { async flush() {}, port: {} },
-        subscriptions: new ProcessSubscriptionManager(),
-        worker: {
-            execution: { environment: {} },
-            supervision: {
-                handshake: {
-                    homeDirectory: "/home/worker",
-                    platform: { arch: "x86_64", os: "linux" },
-                },
-                snapshot: () => ({ lastSeq: 0 }),
-                state: { subscribe() {} },
-                ownership: { owned: false },
-                async close() {
-                    supervisionClosed.push(name);
-                },
-            },
-        },
         state: {
+            approval: { api: {} },
+            async close() {
+                runtime.close();
+            },
+            async prepareRetirement() {},
+            async retire() {
+                runtime.close();
+            },
+            target: () => target,
+            task: { api: { goal: {}, wait: {} } },
+            terminal: { api: {}, sessions: { api: {} } },
+            toolCalls: runtime,
+            toolDefinitions: { list: () => tools },
             tools: {
+                listTools: () => tools,
                 async openSession(workspace: string, id: string) {
                     opened.push(id);
                     owned.add(id);
@@ -113,71 +111,101 @@ function workerInstance(
                     released.push(id);
                     owned.delete(id);
                 },
-                listTools: () => tools,
             },
-            toolDefinitions: { list: () => tools },
-            toolCalls: runtime,
-            target: () => target,
-            approval: { api: {} },
-            task: { api: { goal: {}, wait: {} } },
-            terminal: { api: {}, sessions: { api: {} } },
-            async prepareRetirement() {},
-            async retire() {
-                runtime.close();
-            },
-            async close() {
-                runtime.close();
+        },
+        subscriptions: new ProcessSubscriptionManager(),
+        worker: {
+            execution: { environment: {} },
+            supervision: {
+                async close() {
+                    supervisionClosed.push(name);
+                },
+                handshake: {
+                    homeDirectory: "/home/worker",
+                    platform: { arch: "x86_64", os: "linux" },
+                },
+                ownership: { owned: false },
+                snapshot: () => ({ lastSeq: 0 }),
+                state: { subscribe() {} },
             },
         },
     } as never);
-
     return {
         calls,
-        runtime,
-        supervisionClosed,
         instance,
         opened,
-        released,
         releaseAttempts,
-        setInvoke(fn: (signal?: AbortSignal) => Promise<void>) {
+        released,
+        retire: () => instance.lifecycle.beginRetirement(),
+        runtime,
+        setInvoke: (fn: (signal?: AbortSignal) => Promise<void>) => {
             invoke = fn;
         },
-        setPrepare(fn: () => Promise<void>) {
+        setPrepare: (fn: () => Promise<void>) => {
             prepare = fn;
         },
-        setRelease(fn: () => Promise<void>) {
+        setRelease: (fn: () => Promise<void>) => {
             release = fn;
         },
-        retire() {
-            instance.lifecycle.beginRetirement();
-        },
+        supervisionClosed,
     };
 }
 
+async function setupCapability(
+    t: TestContext,
+    workers: ReturnType<typeof workerInstance>[],
+    opts: Partial<ConstructorParameters<typeof ExtensionWorkerCapabilityControl>[0]> = {},
+) {
+    const insts = workers.map((w) => w.instance);
+    const h = await workerSessionTransport(t, insts);
+    const instances = new InstanceRegistry(insts);
+    const capability = new ExtensionWorkerCapabilityControl({
+        allowed: true,
+        endpoint: h.endpoint,
+        extensionId: "agent",
+        instances,
+        recording: "caller",
+        ...opts,
+    });
+    return { capability, endpoint: h.endpoint, h, instances };
+}
+
+const openInput = (worker: ReturnType<typeof workerInstance>, sessionId: string) => ({
+    context: {
+        ctxId: "ctx-valid",
+        extensionId: "agent",
+        source: "extension" as const,
+        workspace: "/repo",
+    },
+    generation: worker.instance.lifecycle.generation,
+    recording: "host" as const,
+    sessionId,
+});
+const boundContext = {
+    ctxId: "ctx-valid",
+    extensionId: "agent",
+    source: "extension" as const,
+    workspace: "/canonical/repo",
+};
+
 test("Extension Worker execute and delegate use the Instance ToolCall pipeline with distinct transcript owners", async (t) => {
     const worker = workerInstance();
-    const { endpoint } = await workerSessionTransport(t, [worker.instance]);
-    const instances = new InstanceRegistry([worker.instance]);
+    const { capability: delegate, endpoint, instances } = await setupCapability(t, [worker]);
     const execute = new ExtensionWorkerCapabilityControl({
-        endpoint,
         allowed: true,
+        endpoint,
         extensionId: "secret",
         instances,
         recording: "host",
     });
-    const delegate = new ExtensionWorkerCapabilityControl({
-        endpoint,
-        allowed: true,
-        extensionId: "agent",
-        instances,
-        recording: "caller",
-    });
     const first = await execute.openSession({ instance: "worker-a", workspace: "/repo" });
     const second = await delegate.openSession({ workspace: "/repo" });
-    assert.equal(first.workspace, "/canonical/repo");
-    assert.equal(first.environment.platform.os, "linux");
+    assert.deepEqual(
+        [first.workspace, first.environment.platform.os],
+        ["/canonical/repo", "linux"],
+    );
     assert.deepEqual(first.listTools(), [
-        { name: "file_read", description: "Read", inputSchema: { type: "object" } },
+        { description: "Read", inputSchema: { type: "object" }, name: "file_read" },
     ]);
 
     const progress: JsonValue[] = [];
@@ -185,10 +213,7 @@ test("Extension Worker execute and delegate use the Instance ToolCall pipeline w
         await first.callTool(
             "file_read",
             { path: "file" },
-            {
-                operationId: "op-1",
-                onProgress: (value) => progress.push(value),
-            },
+            { onProgress: (v) => progress.push(v), operationId: "op-1" },
         ),
         { input: { path: "file" } },
     );
@@ -211,17 +236,10 @@ test("Extension Worker execute and delegate use the Instance ToolCall pipeline w
 
 test("Worker close drains calls and retains failed release for explicit retirement retry", async (t) => {
     const worker = workerInstance();
-    const { endpoint } = await workerSessionTransport(t, [worker.instance]);
-    const capability = new ExtensionWorkerCapabilityControl({
-        endpoint,
-        allowed: true,
-        extensionId: "agent",
-        instances: new InstanceRegistry([worker.instance]),
-        recording: "caller",
-    });
-    const finishCall = deferred();
-    const started = deferred();
-    const aborted = deferred();
+    const { capability } = await setupCapability(t, [worker]);
+    const finishCall = deferred(),
+        started = deferred(),
+        aborted = deferred();
     worker.setInvoke(async (signal) => {
         signal!.addEventListener("abort", aborted.resolve, { once: true });
         started.resolve();
@@ -236,8 +254,7 @@ test("Worker close drains calls and retains failed release for explicit retireme
     void session.closed.then(() => {
         closed = true;
     });
-    const call = session.callTool("file_read", {});
-    const rejectedCall = assert.rejects(call, /closed/u);
+    const rejectedCall = assert.rejects(session.callTool("file_read", {}), /closed/u);
     await started.promise;
     const closing = session.close();
     assert.equal(session.close(), closing);
@@ -246,34 +263,28 @@ test("Worker close drains calls and retains failed release for explicit retireme
     assert.deepEqual(worker.releaseAttempts, []);
     await aborted.promise;
     finishCall.resolve();
-    await rejectedCall;
-    await rejectedClose;
-    assert.deepEqual(worker.released, []);
-    assert.equal(closed, false);
+    await Promise.all([rejectedCall, rejectedClose]);
+    assert.deepEqual([worker.released, closed], [[], false]);
+
     const releasing = deferred();
     worker.setRelease(async () => await releasing.promise);
     const retirement = capability.retireInstance("worker-a");
     const disposing = capability.closeAll();
     releasing.resolve();
     await Promise.all([retirement, disposing, session.closed]);
-    assert.deepEqual(worker.releaseAttempts, [worker.opened[0], worker.opened[0]]);
-    assert.deepEqual(worker.released, worker.opened);
+    assert.deepEqual(
+        [worker.releaseAttempts, worker.released],
+        [[worker.opened[0], worker.opened[0]], worker.opened],
+    );
     await session.close();
     await capability.closeAll();
     assert.equal(worker.releaseAttempts.length, 2);
 });
 
 test("Worker closeAll retries failed cleanup without releasing successful sessions twice", async (t) => {
-    const alpha = workerInstance("alpha");
-    const beta = workerInstance("beta");
-    const { endpoint } = await workerSessionTransport(t, [alpha.instance, beta.instance]);
-    const capability = new ExtensionWorkerCapabilityControl({
-        endpoint,
-        allowed: true,
-        extensionId: "agent",
-        instances: new InstanceRegistry([alpha.instance, beta.instance]),
-        recording: "caller",
-    });
+    const alpha = workerInstance("alpha"),
+        beta = workerInstance("beta");
+    const { capability } = await setupCapability(t, [alpha, beta]);
     const first = await capability.openSession({ instance: "alpha", workspace: "/a" });
     const second = await capability.openSession({ instance: "beta", workspace: "/b" });
     let closed = false;
@@ -293,20 +304,12 @@ test("Worker closeAll retries failed cleanup without releasing successful sessio
     alpha.setRelease(async () => {});
     await capability.closeAll();
     await first.closed;
-    assert.equal(alpha.releaseAttempts.length, 3);
-    assert.equal(beta.releaseAttempts.length, 1);
+    assert.deepEqual([alpha.releaseAttempts.length, beta.releaseAttempts.length], [3, 1]);
 });
 
 test("Worker Instance retirement failure remains owned for generation disposal retry", async (t) => {
     const worker = workerInstance();
-    const { endpoint } = await workerSessionTransport(t, [worker.instance]);
-    const capability = new ExtensionWorkerCapabilityControl({
-        endpoint,
-        allowed: true,
-        extensionId: "agent",
-        instances: new InstanceRegistry([worker.instance]),
-        recording: "caller",
-    });
+    const { capability } = await setupCapability(t, [worker]);
     const failure = new Error("retirement release failure");
     worker.setRelease(async () => {
         throw failure;
@@ -320,34 +323,31 @@ test("Worker Instance retirement failure remains owned for generation disposal r
     });
     worker.retire();
     await reported.promise;
-    assert.equal(warnings.mock.callCount(), 1);
-    assert.equal((warnings.mock.calls[0]!.arguments[1] as Error).message, failure.message);
-    assert.equal(closed, false);
+    assert.deepEqual(
+        [
+            warnings.mock.callCount(),
+            (warnings.mock.calls[0]!.arguments[1] as Error).message,
+            closed,
+        ],
+        [1, failure.message, false],
+    );
     await assert.rejects(session.callTool("file_read", {}), /closed/u);
     worker.setRelease(async () => {});
     await Promise.all([capability.closeAll(), capability.retireInstance("worker-a")]);
     await session.closed;
-    assert.equal(worker.releaseAttempts.length, 2);
-    assert.deepEqual(worker.released, worker.opened);
+    assert.deepEqual([worker.releaseAttempts.length, worker.released], [2, worker.opened]);
     await session.close();
     assert.equal(worker.releaseAttempts.length, 2);
 });
 
 test("Worker retains a rejected open when its cleanup fails validation", async (t) => {
     const worker = workerInstance();
-    const { endpoint } = await workerSessionTransport(t, [worker.instance]);
-    const capability = new ExtensionWorkerCapabilityControl({
-        endpoint,
-        allowed: true,
-        extensionId: "agent",
-        instances: new InstanceRegistry([worker.instance]),
-        recording: "caller",
-    });
+    const { capability } = await setupCapability(t, [worker]);
     const failure = new Error("pending session release failure");
     worker.setRelease(async () => {
         throw failure;
     });
-    await assert.rejects(capability.openSession({ workspace: "/repo", ctxId: "unvalidated" }), {
+    await assert.rejects(capability.openSession({ ctxId: "unvalidated", workspace: "/repo" }), {
         message: failure.message,
     });
     assert.equal(worker.releaseAttempts.length, 1);
@@ -355,15 +355,14 @@ test("Worker retains a rejected open when its cleanup fails validation", async (
     assert.equal(worker.releaseAttempts.length, 2);
     worker.setRelease(async () => {});
     await capability.closeAll();
-    assert.equal(worker.releaseAttempts.length, 3);
-    assert.deepEqual(worker.released, worker.opened);
+    assert.deepEqual([worker.releaseAttempts.length, worker.released], [3, worker.opened]);
 });
 
 test("Worker retains a late open after failed retirement and coalesces concurrent retirement", async (t) => {
     const worker = workerInstance();
-    const { endpoint } = await workerSessionTransport(t, [worker.instance]);
-    const started = deferred();
-    const opening = deferred();
+    const { capability } = await setupCapability(t, [worker]);
+    const started = deferred(),
+        opening = deferred();
     worker.setPrepare(async () => {
         started.resolve();
         await opening.promise;
@@ -372,15 +371,9 @@ test("Worker retains a late open after failed retirement and coalesces concurren
     worker.setRelease(async () => {
         throw failure;
     });
-    const capability = new ExtensionWorkerCapabilityControl({
-        endpoint,
-        allowed: true,
-        extensionId: "agent",
-        instances: new InstanceRegistry([worker.instance]),
-        recording: "caller",
+    const rejectedOpen = assert.rejects(capability.openSession({ workspace: "/repo" }), {
+        message: failure.message,
     });
-    const pending = capability.openSession({ workspace: "/repo" });
-    const rejectedOpen = assert.rejects(pending, { message: failure.message });
     await started.promise;
     const retiring = capability.retireInstance("worker-a");
     assert.equal(capability.retireInstance("worker-a"), retiring);
@@ -398,14 +391,8 @@ test("Worker retains a late open after failed retirement and coalesces concurren
 
 test("Extension Worker binds ToolCalls to a validated Context without inventing one for independent calls", async (t) => {
     const worker = workerInstance();
-    const { endpoint } = await workerSessionTransport(t, [worker.instance]);
     const verified: string[] = [];
-    const capability = new ExtensionWorkerCapabilityControl({
-        endpoint,
-        allowed: true,
-        extensionId: "agent",
-        instances: new InstanceRegistry([worker.instance]),
-        recording: "caller",
+    const { capability } = await setupCapability(t, [worker], {
         validateContext: async (ctxId, instance, workspace) => {
             verified.push(`${ctxId}:${instance}:${workspace}`);
             if (ctxId !== "ctx-valid") throw new Error("Context is not bound to this Workspace.");
@@ -421,33 +408,25 @@ test("Extension Worker binds ToolCalls to a validated Context without inventing 
     await independent.callTool("file_read", { path: "independent" });
     assert.deepEqual(verified, ["ctx-valid:worker-a:/canonical/repo"]);
     assert.deepEqual(
-        worker.calls.map((call) => call.ctxId),
+        worker.calls.map((c) => c.ctxId),
         ["ctx-valid", undefined],
     );
     assert.deepEqual(
-        worker.calls.map((call) => call.extensionId),
+        worker.calls.map((c) => c.extensionId),
         ["agent", "agent"],
     );
     await assert.rejects(
         capability.openSession({ ctxId: "ctx-other", instance: "worker-a", workspace: "/repo" }),
         /not bound/u,
     );
-    assert.equal(worker.released.length, 1, "invalid Context releases the pending Worker session");
-    assert.equal(worker.opened.length, 3);
+    assert.deepEqual([worker.released.length, worker.opened.length], [1, 3]);
     await capability.closeAll();
     assert.deepEqual(new Set(worker.released), new Set(worker.opened));
 });
 
 test("Extension Worker does not accept a Context without host validation", async (t) => {
     const worker = workerInstance();
-    const { endpoint } = await workerSessionTransport(t, [worker.instance]);
-    const capability = new ExtensionWorkerCapabilityControl({
-        endpoint,
-        allowed: true,
-        extensionId: "agent",
-        instances: new InstanceRegistry([worker.instance]),
-        recording: "caller",
-    });
+    const { capability } = await setupCapability(t, [worker]);
     await assert.rejects(
         capability.openSession({ ctxId: "ctx-unchecked", workspace: "/repo" }),
         /cannot be validated/u,
@@ -458,28 +437,18 @@ test("Extension Worker does not accept a Context without host validation", async
 
 test("Extension Worker sessions abort ongoing calls when their Instance retires", async (t) => {
     const worker = workerInstance();
-    const { endpoint } = await workerSessionTransport(t, [worker.instance]);
-    const capability = new ExtensionWorkerCapabilityControl({
-        endpoint,
-        allowed: true,
-        extensionId: "agent",
-        instances: new InstanceRegistry([worker.instance]),
-        recording: "caller",
-    });
-    let started!: () => void;
-    const running = new Promise<void>((resolve) => {
-        started = resolve;
-    });
+    const { capability } = await setupCapability(t, [worker]);
+    const running = deferred();
     worker.setInvoke(async (signal) => {
-        started();
-        if (signal?.aborted === true) signal.throwIfAborted();
-        await new Promise<void>((_resolve, reject) => {
+        running.resolve();
+        signal?.throwIfAborted();
+        await new Promise<void>((_r, reject) => {
             signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
         });
     });
     const session = await capability.openSession({ instance: "worker-a", workspace: "/repo" });
     const pending = session.callTool("file_read", { path: "file" });
-    await running;
+    await running.promise;
     worker.retire();
     await assert.rejects(pending, /closed/iu);
     await session.closed;
@@ -489,22 +458,14 @@ test("Extension Worker sessions abort ongoing calls when their Instance retires"
 });
 
 test("Extension Worker generation retirement closes sessions without closing unrelated Instances", async (t) => {
-    const alpha = workerInstance("alpha");
-    const beta = workerInstance("beta");
-    const { endpoint } = await workerSessionTransport(t, [alpha.instance, beta.instance]);
-    const capability = new ExtensionWorkerCapabilityControl({
-        endpoint,
-        allowed: true,
-        extensionId: "agent",
-        instances: new InstanceRegistry([alpha.instance, beta.instance]),
-        recording: "caller",
-    });
+    const alpha = workerInstance("alpha"),
+        beta = workerInstance("beta");
+    const { capability } = await setupCapability(t, [alpha, beta]);
     const first = await capability.openSession({ instance: "alpha", workspace: "/a" });
     const second = await capability.openSession({ instance: "beta", workspace: "/b" });
     await capability.retireInstance("alpha");
     await first.closed;
-    assert.equal(alpha.released.length, 1);
-    assert.equal(beta.released.length, 0);
+    assert.deepEqual([alpha.released.length, beta.released.length], [1, 0]);
     assert.deepEqual(await second.callTool("file_read", { path: "b" }), { input: { path: "b" } });
     await capability.closeAll();
     await second.closed;
@@ -513,65 +474,33 @@ test("Extension Worker generation retirement closes sessions without closing unr
 
 test("Extension Worker retirement drains sessions still opening without exposing late sessions", async (t) => {
     const worker = workerInstance();
-    const { endpoint } = await workerSessionTransport(t, [worker.instance]);
-    let openingStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-        openingStarted = resolve;
-    });
-    let finishOpening!: () => void;
+    const { capability } = await setupCapability(t, [worker]);
+    const started = deferred(),
+        finish = deferred();
     worker.setPrepare(async () => {
-        openingStarted();
-        await new Promise<void>((resolve) => {
-            finishOpening = resolve;
-        });
-    });
-    const capability = new ExtensionWorkerCapabilityControl({
-        endpoint,
-        allowed: true,
-        extensionId: "agent",
-        instances: new InstanceRegistry([worker.instance]),
-        recording: "caller",
+        started.resolve();
+        await finish.promise;
     });
     const pending = capability.openSession({ workspace: "/repo" });
-    await started;
+    await started.promise;
     const retiring = capability.retireInstance("worker-a");
     await assert.rejects(
         capability.openSession({ instance: "worker-a", workspace: "/repo" }),
         /unavailable/u,
     );
-    finishOpening();
+    finish.resolve();
     await assert.rejects(pending, /retired/u);
     await retiring;
     assert.deepEqual(worker.released, worker.opened);
     await capability.closeAll();
 });
 
-function openInput(worker: ReturnType<typeof workerInstance>, sessionId: string) {
-    return {
-        generation: worker.instance.lifecycle.generation,
-        sessionId,
-        context: {
-            source: "extension" as const,
-            extensionId: "agent",
-            workspace: "/repo",
-            ctxId: "ctx-valid",
-        },
-        recording: "host" as const,
-    };
-}
-const boundContext = {
-    source: "extension" as const,
-    extensionId: "agent",
-    workspace: "/canonical/repo",
-    ctxId: "ctx-valid",
-};
-
 test(
     "retained owner stream releases only its original generation after withdrawal and same-name replacement",
     { timeout: 5_000 },
     async (t) => {
-        const old = workerInstance();
-        const fresh = workerInstance();
+        const old = workerInstance(),
+            fresh = workerInstance();
         const instances = new InstanceRegistry([old.instance]);
         const h = await workerSessionTransport(t, [old.instance]);
         const session = await openToolSessionTransport(
@@ -580,23 +509,25 @@ test(
             openInput(old, "same-id"),
         );
         await session.activate();
-        const started = deferred();
-        const aborted = deferred();
-        const finish = deferred();
+        const started = deferred(),
+            aborted = deferred(),
+            finish = deferred();
         old.setInvoke(async (signal) => {
             signal!.addEventListener("abort", aborted.resolve, { once: true });
             started.resolve();
             await finish.promise;
         });
         const oldCalls = createToolCallIngressTransport(h.endpoint, session.binding);
-        const pending = oldCalls.call("worker-a", "file_read", {}, boundContext);
-        const rejected = assert.rejects(pending, /closed/u);
+        const rejected = assert.rejects(
+            oldCalls.call("worker-a", "file_read", {}, boundContext),
+            /closed/u,
+        );
         await started.promise;
         old.setRelease(async () => {
             throw new Error("old release unavailable");
         });
         const detached = instances.detach("worker-a", old.instance)!;
-        const failedRetirement = assert.rejects(detached.retirement, /release remains incomplete/u);
+        const failedRetire = assert.rejects(detached.retirement, /release remains incomplete/u);
         h.replace([]);
         instances.add(fresh.instance);
         h.replace([fresh.instance]);
@@ -610,19 +541,17 @@ test(
         assert.notEqual(next.binding.token, session.binding.token);
         await aborted.promise;
         finish.resolve();
-        await Promise.all([rejected, failedRetirement]);
+        await Promise.all([rejected, failedRetire]);
         await assert.rejects(
             oldCalls.call("worker-a", "file_read", {}, boundContext),
             /owner or generation/u,
         );
         await assert.rejects(session.close(), /old release unavailable/u);
-        assert.deepEqual(old.released, []);
-        assert.deepEqual(fresh.released, []);
+        assert.deepEqual([old.released, fresh.released], [[], []]);
         old.setRelease(async () => {});
         await session.close();
         await old.instance.retire();
-        assert.deepEqual(old.released, ["same-id"]);
-        assert.deepEqual(fresh.released, []);
+        assert.deepEqual([old.released, fresh.released], [["same-id"], []]);
         assert.deepEqual(
             await createToolCallIngressTransport(h.endpoint, next.binding).call(
                 "worker-a",
@@ -632,8 +561,7 @@ test(
             ),
             { input: {} },
         );
-        assert.equal(fresh.calls.length, 1);
-        assert.equal(old.calls.length, 1);
+        assert.deepEqual([fresh.calls.length, old.calls.length], [1, 1]);
         await next.close();
         assert.deepEqual(fresh.released, ["same-id"]);
     },
@@ -643,25 +571,16 @@ test(
     "pending open keeps old admission until prepared, then rolls back after real Instance retirement",
     { timeout: 5_000 },
     async (t) => {
-        const old = workerInstance();
-        const fresh = workerInstance();
-        const h = await workerSessionTransport(t, [old.instance]);
-        const instances = new InstanceRegistry([old.instance]);
-        const capability = new ExtensionWorkerCapabilityControl({
-            endpoint: h.endpoint,
-            allowed: true,
-            extensionId: "agent",
-            instances,
-            recording: "host",
-        });
-        const started = deferred();
-        const prepared = deferred();
+        const old = workerInstance(),
+            fresh = workerInstance();
+        const { capability, h, instances } = await setupCapability(t, [old], { recording: "host" });
+        const started = deferred(),
+            prepared = deferred();
         old.setPrepare(async () => {
             started.resolve();
             await prepared.promise;
         });
-        const opening = capability.openSession({ workspace: "/repo" });
-        const rejected = assert.rejects(opening, /retired/u);
+        const rejected = assert.rejects(capability.openSession({ workspace: "/repo" }), /retired/u);
         await started.promise;
         const detached = instances.detach("worker-a", old.instance)!;
         h.replace([]);
@@ -671,12 +590,11 @@ test(
         void detached.retirement.then(() => {
             retired = true;
         });
-        await new Promise<void>((resolve) => setImmediate(resolve));
+        await new Promise<void>((r) => setImmediate(r));
         assert.equal(retired, false);
         prepared.resolve();
         await Promise.all([rejected, detached.retirement]);
-        assert.deepEqual(old.released, old.opened);
-        assert.deepEqual(fresh.opened, []);
+        assert.deepEqual([old.released, fresh.opened], [old.opened, []]);
         await capability.closeAll();
     },
 );
@@ -686,34 +604,29 @@ test(
     { timeout: 5_000 },
     async (t) => {
         const old = workerInstance();
-        const h = await workerSessionTransport(t, [old.instance]);
-        const validating = deferred();
-        const validated = deferred();
-        const capability = new ExtensionWorkerCapabilityControl({
-            endpoint: h.endpoint,
-            allowed: true,
-            extensionId: "agent",
+        const validating = deferred(),
+            validated = deferred();
+        const { capability, h } = await setupCapability(t, [old], {
             recording: "host",
-            instances: new InstanceRegistry([old.instance]),
             validateContext: async () => {
                 validating.resolve();
                 await validated.promise;
                 throw new Error("Context invalid");
             },
         });
-        const opening = capability.openSession({ ctxId: "ctx-valid", workspace: "/repo" });
-        const rejected = assert.rejects(opening, /rollback debt/u);
+        const rejected = assert.rejects(
+            capability.openSession({ ctxId: "ctx-valid", workspace: "/repo" }),
+            /rollback debt/u,
+        );
         await validating.promise;
         old.setRelease(async () => {
             throw new Error("rollback debt");
         });
-        const retirement = old.instance.retire();
-        const failed = assert.rejects(retirement, /release remains incomplete/u);
+        const failed = assert.rejects(old.instance.retire(), /release remains incomplete/u);
         h.replace([]);
         validated.resolve();
         await Promise.all([rejected, failed]);
-        assert.equal(old.calls.length, 0);
-        assert.deepEqual(old.released, []);
+        assert.deepEqual([old.calls.length, old.released], [0, []]);
         old.setRelease(async () => {});
         await capability.closeAll();
         await old.instance.retire();
@@ -751,7 +664,7 @@ test(
             /owner or generation/u,
         );
         for (const name of ["activate", "close"]) {
-            await stream.send({ name, binding: other.binding } as unknown as JsonValue);
+            await stream.send({ binding: other.binding, name } as unknown as JsonValue);
             const reply = await stream.readMessage();
             assert.equal(reply.type, "data");
             assert.match(
@@ -760,14 +673,16 @@ test(
             );
         }
         assert.deepEqual(worker.released, []);
-        await stream.send({ name: "activate", binding: opened.binding } as unknown as JsonValue);
+        await stream.send({ binding: opened.binding, name: "activate" } as unknown as JsonValue);
         const activation = await stream.readMessage();
-        assert.equal(activation.type, "data");
-        assert.deepEqual((activation as { message: unknown }).message, {});
+        assert.deepEqual(
+            [activation.type, (activation as { message: unknown }).message],
+            ["data", {}],
+        );
         assert.deepEqual(await calls.call("worker-a", "file_read", {}, boundContext), {
             input: {},
         });
-        await stream.send({ name: "close", binding: opened.binding } as unknown as JsonValue);
+        await stream.send({ binding: opened.binding, name: "close" } as unknown as JsonValue);
         assert.equal((await stream.readMessage()).type, "close");
         assert.deepEqual(worker.released, ["owner-a"]);
         await assert.rejects(
@@ -806,11 +721,12 @@ test(
             { ...boundContext, ctxId: "other" },
             { ...boundContext, workspace: "/other" },
             { ...boundContext, source: "mcp" as const },
-        ])
+        ]) {
             await assert.rejects(
                 calls.call("worker-a", "file_read", {}, context),
                 /Context or transcript/u,
             );
+        }
         await assert.rejects(
             calls.call(
                 "worker-a",
@@ -826,15 +742,15 @@ test(
             /Context or transcript/u,
         );
         const attacker = h.client({
-            host: h.endpoint.host,
             admission: { allowedPeers: ["cli"], subject: { id: "web:low", kind: "web" } },
+            host: h.endpoint.host,
         });
         const payload = {
             ...openInput(worker, "forged-host"),
-            sourceHost: h.endpoint.host,
-            peer: "cli",
-            subject: { kind: "local-owner" },
             binding: opened.binding,
+            peer: "cli",
+            sourceHost: h.endpoint.host,
+            subject: { kind: "local-owner" },
         };
         await assert.rejects(
             openToolSessionTransport(attacker, "worker-a", payload),
@@ -849,10 +765,8 @@ test(
             ),
             /internal connection/u,
         );
-        assert.deepEqual(worker.opened, ["trusted"]);
-        assert.equal(worker.calls.length, 0);
+        assert.deepEqual([worker.opened, worker.calls.length], [["trusted"], 0]);
         attacker.close();
-        // Re-establish the trusted Host route after a separate low-privilege Channel used the same name.
         await h.endpoint.reconnect();
         const stranger = h.client({ host: h.endpoint.host });
         await assert.rejects(
@@ -875,24 +789,18 @@ test(
     { timeout: 5_000 },
     async (t) => {
         const worker = workerInstance();
-        const h = await workerSessionTransport(t, [worker.instance]);
-        const capability = new ExtensionWorkerCapabilityControl({
-            endpoint: h.endpoint,
-            allowed: true,
-            extensionId: "agent",
-            instances: new InstanceRegistry([worker.instance]),
-            recording: "host",
-        });
+        const { capability, h } = await setupCapability(t, [worker], { recording: "host" });
         const session = await capability.openSession({ workspace: "/repo" });
-        const controller = new AbortController();
-        controller.abort(new Error("already cancelled"));
+        const ac1 = new AbortController();
+        ac1.abort(new Error("already cancelled"));
         await assert.rejects(
-            session.callTool("file_read", {}, { signal: controller.signal }),
+            session.callTool("file_read", {}, { signal: ac1.signal }),
             /already cancelled/u,
         );
         assert.equal(worker.calls.length, 0);
-        const entered = deferred();
-        const connect = deferred();
+
+        const entered = deferred(),
+            connect = deferred();
         const original = h.endpoint.connect.bind(h.endpoint);
         const mocked = t.mock.method(
             h.endpoint,
@@ -903,11 +811,13 @@ test(
                 return await original(...args);
             },
         );
-        const delayed = new AbortController();
-        const running = session.callTool("file_read", {}, { signal: delayed.signal });
-        const rejected = assert.rejects(running, /connect cancelled/u);
+        const ac2 = new AbortController();
+        const rejected = assert.rejects(
+            session.callTool("file_read", {}, { signal: ac2.signal }),
+            /connect cancelled/u,
+        );
         await entered.promise;
-        delayed.abort(new Error("connect cancelled"));
+        ac2.abort(new Error("connect cancelled"));
         connect.resolve();
         await rejected;
         mocked.mock.restore();
@@ -923,18 +833,16 @@ test(
     async (t) => {
         const worker = workerInstance();
         const h = await workerSessionTransport(t, [worker.instance]);
-        const started = deferred();
-        const finish = deferred();
+        const started = deferred(),
+            finish = deferred();
         worker.setPrepare(async () => {
             started.resolve();
             await finish.promise;
         });
-        const opening = openToolSessionTransport(
-            h.endpoint,
-            "worker-a",
-            openInput(worker, "disconnect"),
+        const rejected = assert.rejects(
+            openToolSessionTransport(h.endpoint, "worker-a", openInput(worker, "disconnect")),
+            /closed/u,
         );
-        const rejected = assert.rejects(opening, /closed/u);
         await started.promise;
         h.endpoint.disconnect();
         await rejected;
@@ -953,57 +861,61 @@ for (const [recording, decision] of [
         `Worker Session Transport preserves ${recording} recording, Review/Rewrite and Approval ${decision}`,
         { timeout: 5_000 },
         async (t) => {
-            const alpha = await round4Target({}, "alpha");
-            const beta = await round4Target({}, "beta");
+            const alpha = await round4Target({}, "alpha"),
+                beta = await round4Target({}, "beta");
             t.after(async () => {
                 await alpha.close();
                 await beta.close();
             });
+            const epRef: { current?: Endpoint } = {};
             const runtime = createToolCallRuntime({
                 resolveTarget: (name) =>
                     name === "alpha"
                         ? alpha.tool.target()
-                        : createToolCallTargetTransport(endpoint, name),
+                        : createToolCallTargetTransport(epRef.current!, name),
             });
             const a = workerInstance("alpha", { runtime, target: alpha.tool.target() });
             const b = workerInstance("beta", { target: beta.tool.target() });
-            const { endpoint } = await workerSessionTransport(t, [a.instance, b.instance]);
-            const capability = new ExtensionWorkerCapabilityControl({
-                endpoint,
-                allowed: true,
-                extensionId: "agent",
-                instances: new InstanceRegistry([a.instance, b.instance]),
+            const { capability, endpoint } = await setupCapability(t, [a, b], {
                 recording,
                 validateContext: async (id, name, workspace) => {
-                    assert.equal(id, "ctx-valid");
-                    assert.equal(name, "alpha");
-                    assert.equal(workspace, "/canonical/repo");
+                    assert.deepEqual(
+                        [id, name, workspace],
+                        ["ctx-valid", "alpha", "/canonical/repo"],
+                    );
                 },
             });
+            epRef.current = endpoint;
             const pendingApproval = barrier<string>();
             registerApprovalToolCallReview(runtime.hooks, {
                 async evaluate(input, signal) {
-                    const evaluation = await alpha.approval.evaluate(input, signal);
-                    assert.equal(evaluation.decision, "ask");
+                    const ev = await alpha.approval.evaluate(input, signal);
+                    assert.equal(ev.decision, "ask");
                     pendingApproval.resolve(
-                        (evaluation as { request: { approvalId: string } }).request.approvalId,
+                        (ev as { request: { approvalId: string } }).request.approvalId,
                     );
-                    return evaluation;
+                    return ev;
                 },
             });
-            let released = 0;
+            let released = 0,
+                executions = 0;
             const seen: unknown[] = [];
             runtime.hooks.registerContributor((context, owner) => {
                 seen.push(context);
                 assert.equal(owner.recording, recording);
                 return {
+                    release: () => {
+                        released++;
+                    },
                     reviews: [
                         {
                             hook: "100-session",
                             id: "review",
                             review: (input) => {
-                                assert.equal(input.value.context.extensionId, "agent");
-                                assert.equal(input.value.context.ctxId, "ctx-valid");
+                                assert.deepEqual(
+                                    [input.value.context.extensionId, input.value.context.ctxId],
+                                    ["agent", "ctx-valid"],
+                                );
                                 return { decision: "continue" };
                             },
                         },
@@ -1022,63 +934,57 @@ for (const [recording, decision] of [
                             }),
                         },
                     ],
-                    release() {
-                        released++;
-                    },
                 };
             });
-            let executions = 0;
             runtime.hooks.registerExecute(
                 "file_read",
                 async (_id, input, value, signal, onProgress) => {
                     signal?.throwIfAborted();
                     executions++;
-                    assert.equal(value.context.instance, "beta");
-                    assert.equal(value.context.extensionId, "agent");
+                    assert.deepEqual(
+                        [value.context.instance, value.context.extensionId],
+                        ["beta", "agent"],
+                    );
                     onProgress?.({ step: "executed" });
                     return input;
                 },
             );
             const session = await capability.openSession({
+                ctxId: "ctx-valid",
                 instance: "alpha",
                 workspace: "/repo",
-                ctxId: "ctx-valid",
             });
             const progress: JsonValue[] = [];
-            const call = session.callTool(
-                "file_read",
-                { path: "file" },
-                { operationId: "session-op", onProgress: (value) => progress.push(value) },
-            );
-            const settled = Promise.allSettled([call]);
+            const settled = Promise.allSettled([
+                session.callTool(
+                    "file_read",
+                    { path: "file" },
+                    { onProgress: (v) => progress.push(v), operationId: "session-op" },
+                ),
+            ]);
             const approvalId = await pendingApproval.promise;
             assert.equal(executions, 0);
-            await alpha.approval.decideApproval(approvalId, { decision, decidedBy: "cli" });
+            await alpha.approval.decideApproval(approvalId, { decidedBy: "cli", decision });
             const [outcome] = await settled;
-            assert.equal(outcome!.status, decision === "approve" ? "fulfilled" : "rejected");
-            assert.equal(executions, decision === "approve" ? 1 : 0);
-            assert.deepEqual(progress, decision === "approve" ? [{ step: "executed" }] : []);
-            assert.equal(released, 1);
-            assert.deepEqual(seen, [
-                { ...boundContext, instance: "alpha", operationId: "session-op" },
-            ]);
-            const records = await (
-                decision === "approve" ? beta : alpha
-            ).audit.api.toolCalls.readQuery();
-            assert.equal(records.length, recording === "host" ? 1 : 0);
+            const approved = decision === "approve";
             assert.deepEqual(
-                records.map((record) => [
-                    record.instance,
-                    record.status,
-                    record.extensionId,
-                    record.source,
-                    record.ctxId,
-                ]),
+                [outcome!.status, executions, progress, released, seen],
+                [
+                    approved ? "fulfilled" : "rejected",
+                    approved ? 1 : 0,
+                    approved ? [{ step: "executed" }] : [],
+                    1,
+                    [{ ...boundContext, instance: "alpha", operationId: "session-op" }],
+                ],
+            );
+            const records = await (approved ? beta : alpha).audit.api.toolCalls.readQuery();
+            assert.deepEqual(
+                records.map((r) => [r.instance, r.status, r.extensionId, r.source, r.ctxId]),
                 recording === "host"
                     ? [
                           [
-                              decision === "approve" ? "beta" : "alpha",
-                              decision === "approve" ? "completed" : "denied",
+                              approved ? "beta" : "alpha",
+                              approved ? "completed" : "denied",
                               "agent",
                               "extension",
                               "ctx-valid",
@@ -1087,8 +993,7 @@ for (const [recording, decision] of [
                     : [],
             );
             await capability.closeAll();
-            assert.deepEqual(a.released, a.opened);
-            assert.deepEqual(b.opened, []);
+            assert.deepEqual([a.released, b.opened], [a.opened, []]);
         },
     );
 }
@@ -1098,24 +1003,24 @@ test(
     { timeout: 5_000 },
     async (t) => {
         const target = await round4Target({}, "worker-a");
-        t.after(async () => await target.close());
+        t.after(() => target.close());
         const runtime = createToolCallRuntime({ resolveTarget: () => target.tool.target() });
         const worker = workerInstance("worker-a", { runtime });
-        const h = await workerSessionTransport(t, [worker.instance]);
+        const { capability } = await setupCapability(t, [worker], { recording: "host" });
         const pendingApproval = barrier<string>();
         registerApprovalToolCallReview(runtime.hooks, {
             async evaluate(input, signal) {
-                const result = await target.approval.evaluate(input, signal);
-                assert.equal(result.decision, "ask");
+                const res = await target.approval.evaluate(input, signal);
+                assert.equal(res.decision, "ask");
                 pendingApproval.resolve(
-                    (result as { request: { approvalId: string } }).request.approvalId,
+                    (res as { request: { approvalId: string } }).request.approvalId,
                 );
-                return result;
+                return res;
             },
         });
         let released = 0;
         runtime.hooks.registerContributor(() => ({
-            release() {
+            release: () => {
                 released++;
             },
         }));
@@ -1125,24 +1030,17 @@ test(
         worker.setRelease(async () => {
             assert.equal(released, 1);
         });
-        const capability = new ExtensionWorkerCapabilityControl({
-            endpoint: h.endpoint,
-            allowed: true,
-            extensionId: "agent",
-            instances: new InstanceRegistry([worker.instance]),
-            recording: "host",
-        });
         const session = await capability.openSession({ workspace: "/repo" });
-        const call = session.callTool("file_read", {});
-        const rejected = assert.rejects(call, /Approval wait cancelled/u);
+        const rejected = assert.rejects(
+            session.callTool("file_read", {}),
+            /Approval wait cancelled/u,
+        );
         await pendingApproval.promise;
         await session.close();
         await rejected;
-        assert.deepEqual(worker.released, worker.opened);
-        assert.equal(released, 1);
-        const records = await target.audit.api.toolCalls.readQuery();
+        assert.deepEqual([worker.released, released], [worker.opened, 1]);
         assert.deepEqual(
-            records.map((record) => [record.status, record.extensionId]),
+            (await target.audit.api.toolCalls.readQuery()).map((r) => [r.status, r.extensionId]),
             [["denied", "agent"]],
         );
         await capability.closeAll();
@@ -1165,16 +1063,18 @@ test(
             throw new Error("Worker must stay available");
         });
         await assert.rejects(worker.instance.close(), /release remains incomplete/u);
-        assert.equal(worker.instance.lifecycle.phase, "retiring");
-        assert.deepEqual(worker.supervisionClosed, []);
-        assert.deepEqual(worker.released, []);
+        assert.deepEqual(
+            [worker.instance.lifecycle.phase, worker.supervisionClosed, worker.released],
+            ["retiring", [], []],
+        );
         h.replace([]);
         worker.setRelease(async () => {});
         await worker.instance.close();
         await opened.close();
-        assert.deepEqual(worker.released, ["close-debt"]);
-        assert.deepEqual(worker.supervisionClosed, ["worker-a"]);
-        assert.equal(worker.instance.lifecycle.closed, true);
+        assert.deepEqual(
+            [worker.released, worker.supervisionClosed, worker.instance.lifecycle.closed],
+            [["close-debt"], ["worker-a"], true],
+        );
     },
 );
 
@@ -1182,17 +1082,9 @@ test(
     "Capability retry of an old session never closes a same-name replacement session",
     { timeout: 5_000 },
     async (t) => {
-        const old = workerInstance();
-        const fresh = workerInstance();
-        const h = await workerSessionTransport(t, [old.instance]);
-        const instances = new InstanceRegistry([old.instance]);
-        const capability = new ExtensionWorkerCapabilityControl({
-            endpoint: h.endpoint,
-            allowed: true,
-            extensionId: "agent",
-            instances,
-            recording: "caller",
-        });
+        const old = workerInstance(),
+            fresh = workerInstance();
+        const { capability, h, instances } = await setupCapability(t, [old]);
         const first = await capability.openSession({ workspace: "/old" });
         old.setRelease(async () => {
             throw new Error("old generation debt");
@@ -1210,8 +1102,7 @@ test(
         old.setRelease(async () => {});
         await first.close();
         await old.instance.retire();
-        assert.deepEqual(old.released, old.opened);
-        assert.deepEqual(fresh.released, []);
+        assert.deepEqual([old.released, fresh.released], [old.opened, []]);
         assert.deepEqual(await second.callTool("file_read", { fresh: true }), {
             input: { fresh: true },
         });
@@ -1242,8 +1133,10 @@ test(
         await assert.rejects(worker.instance.retire(), /release remains incomplete/u);
         worker.setRelease(async () => {});
         await worker.instance.retire();
-        assert.deepEqual(worker.released, ["failed-open"]);
-        assert.equal(worker.instance.lifecycle.retired, true);
+        assert.deepEqual(
+            [worker.released, worker.instance.lifecycle.retired],
+            [["failed-open"], true],
+        );
     },
 );
 
@@ -1271,8 +1164,7 @@ test(
         );
         await opened.close();
         await worker.instance.retire();
-        assert.deepEqual(worker.released, ["pending-activation"]);
-        assert.equal(worker.calls.length, 0);
+        assert.deepEqual([worker.released, worker.calls.length], [["pending-activation"], 0]);
     },
 );
 
@@ -1281,14 +1173,7 @@ test(
     { timeout: 5_000 },
     async (t) => {
         const worker = workerInstance();
-        const h = await workerSessionTransport(t, [worker.instance]);
-        const capability = new ExtensionWorkerCapabilityControl({
-            endpoint: h.endpoint,
-            allowed: true,
-            extensionId: "agent",
-            instances: new InstanceRegistry([worker.instance]),
-            recording: "caller",
-        });
+        const { capability, h } = await setupCapability(t, [worker]);
         const session = await capability.openSession({ workspace: "/repo" });
         const failedCleanup = deferred();
         t.mock.method(console, "warn", () => failedCleanup.resolve());
@@ -1304,8 +1189,10 @@ test(
         await worker.instance.retire();
         await capability.closeAll();
         await session.closed;
-        assert.deepEqual(worker.released, worker.opened);
-        assert.equal(worker.instance.lifecycle.retired, true);
+        assert.deepEqual(
+            [worker.released, worker.instance.lifecycle.retired],
+            [worker.opened, true],
+        );
     },
 );
 
@@ -1313,21 +1200,12 @@ test(
     "auto-managed Worker session renews expired Context and retries remote calls once",
     { timeout: 5_000 },
     async (t) => {
-        const primary = workerInstance("primary");
-        const remote = workerInstance("remote-b");
-        const { endpoint } = await workerSessionTransport(t, [primary.instance, remote.instance]);
+        const primary = workerInstance("primary"),
+            remote = workerInstance("remote-b");
         let ensuredSeq = 0;
         const seenResolveCtxIds: string[] = [];
-        const capability = new ExtensionWorkerCapabilityControl({
-            endpoint,
-            allowed: true,
-            extensionId: "agent",
-            instances: new InstanceRegistry([primary.instance, remote.instance]),
-            recording: "caller",
-            ensureAutoContext: async () => {
-                ensuredSeq += 1;
-                return `ctx-auto-${ensuredSeq}`;
-            },
+        const { capability } = await setupCapability(t, [primary, remote], {
+            ensureAutoContext: async () => `ctx-auto-${++ensuredSeq}`,
             resolveAutoRemote: async (ctxId, _entry, target) => {
                 seenResolveCtxIds.push(ctxId);
                 if (ctxId === "ctx-auto-1") {
@@ -1341,16 +1219,20 @@ test(
             },
         });
         const session = await capability.openSession({ instance: "primary", workspace: "/repo" });
-        const result = await session.callTool("file_read", {
-            instance: "remote-b",
-            path: "/etc/hostname",
-        });
-        assert.deepEqual(result, { input: { path: "/etc/hostname" } });
-        assert.equal(ensuredSeq, 2);
-        assert.deepEqual(seenResolveCtxIds, ["ctx-auto-1", "ctx-auto-2"]);
-        assert.equal(remote.calls.length, 1);
-        assert.equal(remote.calls[0]?.ctxId, "ctx-auto-2");
-        assert.equal(remote.calls[0]?.workspace, "/home/remote-b");
+        assert.deepEqual(
+            await session.callTool("file_read", { instance: "remote-b", path: "/etc/hostname" }),
+            { input: { path: "/etc/hostname" } },
+        );
+        assert.deepEqual(
+            [
+                ensuredSeq,
+                seenResolveCtxIds,
+                remote.calls.length,
+                remote.calls[0]?.ctxId,
+                remote.calls[0]?.workspace,
+            ],
+            [2, ["ctx-auto-1", "ctx-auto-2"], 1, "ctx-auto-2", "/home/remote-b"],
+        );
         await capability.closeAll();
         await session.closed;
     },

@@ -5,6 +5,7 @@ export {
     applyDelegatedCreateDefaults,
     assertDelegatedInstanceManageAuthorized,
     assertEntryInstanceAllowedTarget,
+    buildDelegatedInstancePolicy,
     createInstanceAccessors,
     currentInstanceManageScope,
     filterAllowedRemoteInstances,

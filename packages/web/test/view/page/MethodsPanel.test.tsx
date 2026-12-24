@@ -3,13 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 import type { JsonValue } from "@portable-devshell/shared";
 
 import { MethodsPanel } from "../../../src/view/page/explorer/shell/MethodsPanel.js";
+import { clickConfirmed } from "./ExplorerTestSupport.js";
 
 describe("MethodsPanel", () => {
     it("renders raw JSON input for schema-less ControlObject methods and passes parsed JSON or undefined", async () => {
         const onInvoke = vi.fn(async (_method: string, input?: JsonValue) => ({
             echo: input ?? null,
         }));
-
         render(
             <MethodsPanel
                 allowWorkspace={false}
@@ -23,37 +23,29 @@ describe("MethodsPanel", () => {
             />,
         );
 
-        // Open schema-less mutating method -> requires confirmation before running
         fireEvent.click(screen.getByRole("button", { name: /disable/i }));
-        const disableInput = screen.getByLabelText("disable JSON input");
-        fireEvent.change(disableInput, {
+        fireEvent.change(screen.getByLabelText("disable JSON input"), {
             target: { value: '{"extensionId":"web","cascade":true}' },
         });
         fireEvent.click(screen.getByRole("button", { name: "Run disable" }));
         expect(onInvoke).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole("button", { name: "Confirm Run disable" }));
-
-        await waitFor(() => {
+        await waitFor(() =>
             expect(onInvoke).toHaveBeenCalledWith(
                 "disable",
                 { cascade: true, extensionId: "web" },
                 undefined,
-            );
-        });
+            ),
+        );
 
-        // Open schema-less zero-arg read-only method and run immediately with empty textarea
         fireEvent.click(screen.getByRole("button", { name: /ping/i }));
         expect(screen.getByLabelText("ping JSON input")).toBeInTheDocument();
         fireEvent.click(screen.getByRole("button", { name: "Run ping" }));
-
-        await waitFor(() => {
-            expect(onInvoke).toHaveBeenCalledWith("ping", undefined, undefined);
-        });
+        await waitFor(() => expect(onInvoke).toHaveBeenCalledWith("ping", undefined, undefined));
     });
 
     it("preserves Raw JSON edits when switching back to Form view", async () => {
         const onInvoke = vi.fn(async () => ({ ok: true }));
-
         render(
             <MethodsPanel
                 allowWorkspace={false}
@@ -61,10 +53,7 @@ describe("MethodsPanel", () => {
                     {
                         allowed: true,
                         inputSchema: {
-                            properties: {
-                                enabled: { type: "boolean" },
-                                name: { type: "string" },
-                            },
+                            properties: { enabled: { type: "boolean" }, name: { type: "string" } },
                             type: "object",
                         },
                         mutating: true,
@@ -80,29 +69,22 @@ describe("MethodsPanel", () => {
 
         fireEvent.click(screen.getByRole("button", { name: /updateItem/i }));
         fireEvent.click(screen.getByRole("button", { name: "Raw JSON" }));
-
-        const textarea = screen.getByLabelText("updateItem JSON input");
-        fireEvent.change(textarea, {
+        fireEvent.change(screen.getByLabelText("updateItem JSON input"), {
             target: { value: '{"name":"alpha","enabled":true}' },
         });
-
         fireEvent.click(screen.getByRole("button", { name: "Form view" }));
-
         expect(screen.getByDisplayValue("alpha")).toBeInTheDocument();
-        fireEvent.click(screen.getByRole("button", { name: "Run updateItem" }));
-        fireEvent.click(screen.getByRole("button", { name: "Confirm Run updateItem" }));
-
-        await waitFor(() => {
+        clickConfirmed("Run updateItem");
+        await waitFor(() =>
             expect(onInvoke).toHaveBeenCalledWith(
                 "updateItem",
                 { enabled: true, name: "alpha" },
                 undefined,
-            );
-        });
+            ),
+        );
     });
 
     it("warns instead of discarding invalid Raw JSON on Form switch, pre-seeds schema skeleton, and keeps dirty config edits across snapshot updates", async () => {
-        const onInvoke = vi.fn(async () => ({ ok: true }));
         const method = {
             allowed: true,
             inputSchema: {
@@ -117,33 +99,21 @@ describe("MethodsPanel", () => {
             name: "update",
             visibility: "owner",
         };
+        const base = {
+            allowWorkspace: false,
+            methods: [method],
+            mode: "config" as const,
+            onInvoke: vi.fn(async () => ({ ok: true })),
+            path: "/instances/demo",
+        };
         const { rerender } = render(
-            <MethodsPanel
-                allowWorkspace={false}
-                methods={[method]}
-                mode="config"
-                onInvoke={onInvoke}
-                path="/instances/demo"
-                stateSnapshot={{ count: 5, mode: "fast" }}
-            />,
+            <MethodsPanel {...base} stateSnapshot={{ count: 5, mode: "fast" }} />,
         );
 
-        // Clearing required number emits undefined (not 0), and background stateSnapshot refresh does NOT wipe dirty edit
-        const countInput = screen.getByDisplayValue("5");
-        fireEvent.change(countInput, { target: { value: "" } });
-        rerender(
-            <MethodsPanel
-                allowWorkspace={false}
-                methods={[method]}
-                mode="config"
-                onInvoke={onInvoke}
-                path="/instances/demo"
-                stateSnapshot={{ count: 99, mode: "safe" }}
-            />,
-        );
+        fireEvent.change(screen.getByDisplayValue("5"), { target: { value: "" } });
+        rerender(<MethodsPanel {...base} stateSnapshot={{ count: 99, mode: "safe" }} />);
         expect(screen.queryByDisplayValue("99")).not.toBeInTheDocument();
 
-        // Invalid Raw JSON refuses switch to Form view and displays error
         fireEvent.click(screen.getByRole("button", { name: "Raw JSON" }));
         const textarea = screen.getByLabelText("update JSON input") as HTMLTextAreaElement;
         fireEvent.change(textarea, { target: { value: "{bad json" } });

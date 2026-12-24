@@ -26,12 +26,25 @@ import { SystemResources } from "../../../component/SystemResources.js";
 import { configInstances } from "../../ConfigDraft.js";
 import { findExplorerNode, findMountedExtensionCapabilities } from "../model/Tree.js";
 import {
+    ActionBanners,
+    ActionBtn,
+    asRecord,
+    asRecords,
+    asStrings,
+    Banner,
+    CellStack,
+    CompactInput,
+    ConfirmAction,
     CopyButton,
+    DataTable,
     encodeUtf8Base64,
+    ExplorerSection,
+    extractRecords,
     FilterBar,
     formatLocalTime,
     formatMb,
     InlineConfirmButton,
+    nonEmptyStr,
     PaginatedTable,
     StatusTag,
     str,
@@ -118,9 +131,9 @@ export function InstanceActionControls({
 }) {
     const busy = actions.busyKey !== undefined || Boolean(disabled);
     const isDisabled = enabled === false;
-    const btn = compact ? "explorer-tonal-btn sm" : "explorer-btn";
     const primaryBtn = compact ? "explorer-tonal-btn sm" : "explorer-btn primary";
     const dangerBtn = compact ? "explorer-tonal-btn sm danger" : "explorer-btn danger";
+    const variant = compact ? "tonal-sm" : "btn";
     return (
         <>
             {isRunning ? (
@@ -131,14 +144,14 @@ export function InstanceActionControls({
                     >
                         {compact ? "Terminal" : "Open Terminal"}
                     </a>
-                    <button
-                        className={btn}
+                    <ActionBtn
+                        busy={actions.busyKey === `${name}:restart`}
+                        busyLabel="Restarting…"
                         disabled={busy || isDisabled}
+                        label="Restart"
                         onClick={() => void actions.runProcess(name, "restart")}
-                        type="button"
-                    >
-                        {actions.busyKey === `${name}:restart` ? "Restarting…" : "Restart"}
-                    </button>
+                        variant={variant}
+                    />
                     <InlineConfirmButton
                         busyLabel="Stopping…"
                         className={dangerBtn}
@@ -150,15 +163,16 @@ export function InstanceActionControls({
                     />
                 </>
             ) : (
-                <button
-                    className={primaryBtn}
+                <ActionBtn
+                    busy={actions.busyKey === `${name}:start`}
+                    busyLabel="Starting…"
                     disabled={busy || isDisabled}
+                    label="Start"
                     onClick={() => void actions.runProcess(name, "start")}
+                    primary={!compact}
                     title={isDisabled ? "Enable instance before starting" : undefined}
-                    type="button"
-                >
-                    {actions.busyKey === `${name}:start` ? "Starting…" : "Start"}
-                </button>
+                    variant={variant}
+                />
             )}
             {compact ? (
                 <InstanceConfigActions
@@ -200,14 +214,14 @@ export function InstanceConfigActions({
                     onConfirm={() => void actions.setEnabled(name, false)}
                 />
             ) : enabled === false ? (
-                <button
-                    className="explorer-tonal-btn sm active"
+                <ActionBtn
+                    active
+                    busy={actions.busyKey === `${name}:enable`}
+                    busyLabel="Enabling…"
                     disabled={busy}
+                    label="Enable"
                     onClick={() => void actions.setEnabled(name, true)}
-                    type="button"
-                >
-                    {actions.busyKey === `${name}:enable` ? "Enabling…" : "Enable"}
-                </button>
+                />
             ) : null}
             <InlineConfirmButton
                 busyLabel="Deleting…"
@@ -226,14 +240,11 @@ export function ControlOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const domains = useWebDomains();
     const instances = useDomainSnapshot(domains.instances);
     const extension = useDomainSnapshot(domains.extension);
-
-    const snap = Input.isRecord(ctx.stateSnapshot) ? ctx.stateSnapshot : undefined;
-    const counts = snap && Input.isRecord(snap.counts) ? snap.counts : undefined;
+    const snap = asRecord(ctx.stateSnapshot);
+    const counts = asRecord(snap?.counts);
     const health = str(snap?.health, "unknown");
     const alerts = Array.isArray(snap?.alerts)
-        ? overviewAlerts({
-              alerts: snap.alerts,
-          } as unknown as Parameters<typeof overviewAlerts>[0])
+        ? overviewAlerts({ alerts: snap.alerts } as unknown as Parameters<typeof overviewAlerts>[0])
         : [];
     const readyInst = instances.instances.filter((i) => i.snapshot.status === "ready").length;
     const totalInst = instances.instances.length;
@@ -251,95 +262,56 @@ export function ControlOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                 ]}
             />
             <div className="explorer-action-row">
-                <button
-                    className="explorer-tonal-btn sm"
-                    onClick={() => ctx.navigate("/control/server")}
-                    type="button"
-                >
-                    Server Controls →
-                </button>
-                <button
-                    className="explorer-tonal-btn sm"
-                    onClick={() => ctx.navigate("/instances")}
-                    type="button"
-                >
-                    Instances →
-                </button>
-                <button
-                    className="explorer-tonal-btn sm"
-                    onClick={() => ctx.navigate("/extensions")}
-                    type="button"
-                >
-                    Extensions →
-                </button>
-                <button
-                    className="explorer-tonal-btn sm"
-                    onClick={() => ctx.navigate("/config/control")}
-                    type="button"
-                >
-                    Config →
-                </button>
+                {(
+                    [
+                        ["/control/server", "Server Controls →"],
+                        ["/instances", "Instances →"],
+                        ["/extensions", "Extensions →"],
+                        ["/config/control", "Config →"],
+                    ] as const
+                ).map(([path, label]) => (
+                    <ActionBtn key={path} label={label} onClick={() => ctx.navigate(path)} />
+                ))}
             </div>
-            <section className="explorer-section">
-                <div className="explorer-section-head">
-                    <h3>Instances ({totalInst})</h3>
-                </div>
-                {totalInst === 0 ? (
-                    <p className="explorer-empty-hint">No instances configured.</p>
-                ) : (
-                    <table className="explorer-table">
-                        <thead>
-                            <tr>
-                                <th>Instance</th>
-                                <th>Runtime</th>
-                                <th>Daemon / Link</th>
-                                <th>Action</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {instances.instances.map((inst) => (
-                                <tr key={inst.name}>
-                                    <td className="explorer-mono">{inst.name}</td>
-                                    <td>
-                                        <StatusTag status={inst.snapshot.status} />
-                                    </td>
-                                    <td className="explorer-muted">
-                                        {inst.snapshot.daemonState} ·{" "}
-                                        {inst.snapshot.connectionState}
-                                    </td>
-                                    <td>
-                                        <div className="explorer-inline-form">
-                                            <a
-                                                className="explorer-tonal-btn sm"
-                                                href={webRouteHref({
-                                                    instance: inst.name,
-                                                    page: "terminal",
-                                                    tab: "instances",
-                                                })}
-                                            >
-                                                Terminal
-                                            </a>
-                                            <button
-                                                className="explorer-link-btn"
-                                                onClick={() =>
-                                                    ctx.navigate(`/instances/${inst.name}`)
-                                                }
-                                                type="button"
-                                            >
-                                                Inspect →
-                                            </button>
-                                        </div>
-                                    </td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                )}
-            </section>
-            <section className="explorer-section">
-                <div className="explorer-section-head">
-                    <h3>Active Alerts ({alerts.length})</h3>
-                </div>
+            <ExplorerSection title={`Instances (${totalInst})`}>
+                <DataTable
+                    columns={["Instance", "Runtime", "Daemon / Link", "Action"]}
+                    empty="No instances configured."
+                    items={instances.instances}
+                    keyOf={(inst) => inst.name}
+                    renderRow={(inst) => (
+                        <>
+                            <td className="explorer-mono">{inst.name}</td>
+                            <td>
+                                <StatusTag status={inst.snapshot.status} />
+                            </td>
+                            <td className="explorer-muted">
+                                {inst.snapshot.daemonState} · {inst.snapshot.connectionState}
+                            </td>
+                            <td>
+                                <div className="explorer-inline-form">
+                                    <a
+                                        className="explorer-tonal-btn sm"
+                                        href={webRouteHref({
+                                            instance: inst.name,
+                                            page: "terminal",
+                                            tab: "instances",
+                                        })}
+                                    >
+                                        Terminal
+                                    </a>
+                                    <ActionBtn
+                                        label="Inspect →"
+                                        onClick={() => ctx.navigate(`/instances/${inst.name}`)}
+                                        variant="link"
+                                    />
+                                </div>
+                            </td>
+                        </>
+                    )}
+                />
+            </ExplorerSection>
+            <ExplorerSection title={`Active Alerts (${alerts.length})`}>
                 {alerts.length === 0 ? (
                     <p className="explorer-empty-hint">No active alerts.</p>
                 ) : (
@@ -354,7 +326,7 @@ export function ControlOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                         ))}
                     </ul>
                 )}
-            </section>
+            </ExplorerSection>
         </div>
     );
 }
@@ -367,28 +339,23 @@ export function ControlServerView({ ctx }: { ctx: ExplorerNodeContext }) {
             ctx.invoke(ctx.node.path, "status", { includeMemory: true }),
             ctx.invoke("/debug/runtime", "get", {}).catch(() => undefined),
         ]);
-        const status = Input.isRecord(statusRes) ? statusRes : undefined;
-        const uptimeSeconds =
-            Input.isRecord(runtimeRes) && typeof runtimeRes.uptimeSeconds === "number"
-                ? runtimeRes.uptimeSeconds
-                : undefined;
+        const status = asRecord(statusRes);
+        const rt = asRecord(runtimeRes);
         return status
-            ? { ...status, ...(uptimeSeconds !== undefined ? { uptimeSeconds } : {}) }
+            ? {
+                  ...status,
+                  ...(typeof rt?.uptimeSeconds === "number"
+                      ? { uptimeSeconds: rt.uptimeSeconds }
+                      : {}),
+              }
             : undefined;
     }, [ctx.node.path, ctx.activeSpace.id]);
     const action = useAsyncAction();
     const status = query.data;
-    const mem = status && Input.isRecord(status.memory) ? status.memory : undefined;
-    const rss =
-        mem && Input.isRecord(mem.control) ? mem.control.rssBytes : (mem?.rssBytes ?? mem?.rss);
-    const degradedServices = Array.isArray(status?.degradedServices)
-        ? status.degradedServices.filter((s): s is string => typeof s === "string")
-        : [];
-    const instanceLoadFailures = Array.isArray(status?.instanceLoadFailures)
-        ? status.instanceLoadFailures.filter((item): item is Record<string, JsonValue> =>
-              Input.isRecord(item),
-          )
-        : [];
+    const mem = asRecord(status?.memory);
+    const rss = asRecord(mem?.control)?.rssBytes ?? mem?.rssBytes ?? mem?.rss;
+    const degradedServices = asStrings(status?.degradedServices);
+    const instanceLoadFailures = asRecords(status?.instanceLoadFailures);
     const runtimeStale = status?.runtimeStale === true;
     const serverStatusTag =
         status?.ready === true
@@ -401,14 +368,8 @@ export function ControlServerView({ ctx }: { ctx: ExplorerNodeContext }) {
                 ? "starting"
                 : "degraded";
     const uptime = typeof status?.uptimeSeconds === "number" ? status.uptimeSeconds : undefined;
-    const webUrl =
-        Input.isRecord(config.view?.web) && typeof config.view.web.publicBaseUrl === "string"
-            ? config.view.web.publicBaseUrl
-            : undefined;
-    const mcpUrl =
-        Input.isRecord(config.view?.mcp) && typeof config.view.mcp.publicBaseUrl === "string"
-            ? config.view.mcp.publicBaseUrl
-            : undefined;
+    const webUrl = nonEmptyStr(asRecord(config.view?.web)?.publicBaseUrl);
+    const mcpUrl = nonEmptyStr(asRecord(config.view?.mcp)?.publicBaseUrl);
 
     return (
         <div className="explorer-overview-stack">
@@ -420,10 +381,7 @@ export function ControlServerView({ ctx }: { ctx: ExplorerNodeContext }) {
                         value: <StatusTag status={serverStatusTag} />,
                     },
                     { label: "PID", mono: true, value: str(status?.pid) },
-                    {
-                        label: "Instances",
-                        value: str(status?.instanceCount),
-                    },
+                    { label: "Instances", value: str(status?.instanceCount) },
                     {
                         label: "Sandbox",
                         value: status?.sandboxEnabled === false ? "disabled" : "enabled",
@@ -432,106 +390,77 @@ export function ControlServerView({ ctx }: { ctx: ExplorerNodeContext }) {
                 ]}
             />
             {runtimeStale ? (
-                <div className="explorer-banner warn" role="status">
+                <Banner tone="warn">
                     Control runtime files have changed on disk since startup. Restart Control to
                     load the latest build.
-                </div>
+                </Banner>
             ) : null}
             {degradedServices.length > 0 ? (
-                <div className="explorer-banner warn" role="status">
-                    Degraded services: {degradedServices.join(", ")}
-                </div>
+                <Banner tone="warn">Degraded services: {degradedServices.join(", ")}</Banner>
             ) : null}
             {instanceLoadFailures.length > 0 ? (
-                <section className="explorer-section">
-                    <div className="explorer-section-head">
-                        <h3>Instance Load Failures ({instanceLoadFailures.length})</h3>
-                    </div>
-                    <table className="explorer-table">
-                        <thead>
-                            <tr>
-                                <th>Instance</th>
-                                <th>Error</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {instanceLoadFailures.map((item, idx) => (
-                                <tr key={str(item.instance, String(idx))}>
-                                    <td className="explorer-mono">
-                                        <button
-                                            className="explorer-link-btn"
-                                            onClick={() =>
-                                                ctx.navigate(
-                                                    `/config/instances/${str(item.instance)}`,
-                                                )
-                                            }
-                                            type="button"
-                                        >
-                                            {str(item.instance)}
-                                        </button>
-                                    </td>
-                                    <td className="explorer-muted">{str(item.message)}</td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                </section>
+                <ExplorerSection title={`Instance Load Failures (${instanceLoadFailures.length})`}>
+                    <DataTable
+                        columns={["Instance", "Error"]}
+                        items={instanceLoadFailures}
+                        keyOf={(item, idx) => str(item.instance, String(idx))}
+                        renderRow={(item) => (
+                            <>
+                                <td className="explorer-mono">
+                                    <ActionBtn
+                                        label={str(item.instance)}
+                                        onClick={() =>
+                                            ctx.navigate(`/config/instances/${str(item.instance)}`)
+                                        }
+                                        variant="link"
+                                    />
+                                </td>
+                                <td className="explorer-muted">{str(item.message)}</td>
+                            </>
+                        )}
+                    />
+                </ExplorerSection>
             ) : null}
             <div className="explorer-action-row">
-                <button
-                    className="explorer-tonal-btn sm"
-                    disabled={query.loading || action.busyKey !== undefined}
+                <ActionBtn
+                    busy={query.loading}
+                    busyLabel="Refreshing…"
+                    disabled={action.busyKey !== undefined}
+                    label="Refresh"
                     onClick={() => void query.reload()}
-                    type="button"
-                >
-                    {query.loading ? "Refreshing…" : "Refresh"}
-                </button>
-                <InlineConfirmButton
+                />
+                <ConfirmAction
+                    action={action}
+                    actionKey="restart"
                     busyLabel="Restarting…"
                     className="explorer-tonal-btn sm"
                     confirmLabel="Confirm Restart"
-                    disabled={action.busyKey !== undefined || ctx.disabled}
-                    isBusy={action.busyKey === "restart"}
+                    disabled={ctx.disabled}
                     label="Restart Control"
-                    onConfirm={() =>
-                        void action.run("restart", () => ctx.invoke(ctx.node.path, "restart", {}))
-                    }
+                    task={() => ctx.invoke(ctx.node.path, "restart", {})}
                 />
-                <InlineConfirmButton
+                <ConfirmAction
+                    action={action}
+                    actionKey="shutdown"
                     busyLabel="Stopping…"
-                    confirmLabel="Confirm Shutdown"
-                    disabled={action.busyKey !== undefined || ctx.disabled}
-                    isBusy={action.busyKey === "shutdown"}
+                    disabled={ctx.disabled}
                     label="Shutdown"
-                    onConfirm={() =>
-                        void action.run("shutdown", () => ctx.invoke(ctx.node.path, "shutdown", {}))
-                    }
+                    task={() => ctx.invoke(ctx.node.path, "shutdown", {})}
                 />
-                <button
-                    className="explorer-link-btn"
+                <ActionBtn
+                    label="Server Config →"
                     onClick={() => ctx.navigate("/config/control")}
-                    type="button"
-                >
-                    Server Config →
-                </button>
-                <button
-                    className="explorer-link-btn"
+                    variant="link"
+                />
+                <ActionBtn
+                    label="Runtime Diagnostics →"
                     onClick={() => ctx.navigate("/debug/runtime")}
-                    type="button"
-                >
-                    Runtime Diagnostics →
-                </button>
+                    variant="link"
+                />
             </div>
-            {query.error || action.error ? (
-                <div className="explorer-banner deny" role="alert">
-                    {action.error ?? query.error}
-                </div>
-            ) : null}
+            <ActionBanners error={action.error ?? query.error} />
             {webUrl || mcpUrl ? (
-                <section className="explorer-section">
-                    <div className="explorer-section-head">
-                        <h3>Listeners</h3>
-                    </div>
+                <ExplorerSection title="Listeners">
                     <table className="explorer-table">
                         <tbody>
                             {webUrl ? (
@@ -548,7 +477,7 @@ export function ControlServerView({ ctx }: { ctx: ExplorerNodeContext }) {
                             ) : null}
                         </tbody>
                     </table>
-                </section>
+                </ExplorerSection>
             ) : null}
         </div>
     );
@@ -568,9 +497,7 @@ export function InstancesListView({ ctx }: { ctx: ExplorerNodeContext }) {
 
     const cleanupDebtsQuery = useRpcQuery(async () => {
         try {
-            const res = await ctx.invoke("/instances", "listCleanupDebts", {});
-            const arr = Array.isArray(res) ? res : [];
-            return arr.filter((x): x is Record<string, JsonValue> => Input.isRecord(x));
+            return asRecords(await ctx.invoke("/instances", "listCleanupDebts", {}));
         } catch {
             return [] as Record<string, JsonValue>[];
         }
@@ -617,8 +544,7 @@ export function InstancesListView({ ctx }: { ctx: ExplorerNodeContext }) {
             if (statusFilter === "stopped" && inst.snapshot.daemonState === "running") return false;
             if (statusFilter === "disabled" && !isDisabled) return false;
             if (statusFilter === "issues" && !isIssue(inst.snapshot.status)) return false;
-            if (q && !inst.name.toLowerCase().includes(q)) return false;
-            return true;
+            return !q || inst.name.toLowerCase().includes(q);
         });
     }, [enabledByName, instances, query, statusFilter]);
 
@@ -635,115 +561,86 @@ export function InstancesListView({ ctx }: { ctx: ExplorerNodeContext }) {
                     ]}
                 />
                 <div className="explorer-inline-form">
-                    <button
-                        className="explorer-link-btn"
+                    <ActionBtn
+                        label="Workspace Envs →"
                         onClick={() => ctx.navigate("/instances/workspace-envs")}
-                        type="button"
-                    >
-                        Workspace Envs →
-                    </button>
+                        variant="link"
+                    />
                     {ctx.onConnectDevice ? (
-                        <button
-                            className="explorer-tonal-btn"
+                        <ActionBtn
                             disabled={ctx.disabled}
+                            label="Connect device"
                             onClick={ctx.onConnectDevice}
-                            type="button"
-                        >
-                            Connect device
-                        </button>
+                            variant="tonal"
+                        />
                     ) : null}
                     {ctx.onNewInstance ? (
-                        <button
-                            className="explorer-exec-btn"
+                        <ActionBtn
                             disabled={ctx.disabled}
+                            label="New instance"
                             onClick={ctx.onNewInstance}
-                            type="button"
-                        >
-                            New instance
-                        </button>
+                            variant="exec"
+                        />
                     ) : null}
                 </div>
             </div>
             {cleanupDebts.length > 0 ? (
-                <section className="explorer-section">
-                    <div className="explorer-section-head">
-                        <h3>Pending Cleanup Debts ({cleanupDebts.length})</h3>
-                    </div>
-                    <table className="explorer-table">
-                        <thead>
-                            <tr>
-                                <th>Instance</th>
-                                <th>Provider / Target</th>
-                                <th>State</th>
-                                <th>Action</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {cleanupDebts.map((debt, idx) => {
-                                const instName = str(debt.instance, String(idx));
-                                const st = str(debt.state, "pending");
-                                return (
-                                    <tr key={`${instName}:${idx}`}>
-                                        <td className="explorer-mono">{instName}</td>
-                                        <td className="explorer-mono explorer-muted">
-                                            {[str(debt.provider, ""), str(debt.target, "")]
-                                                .filter(Boolean)
-                                                .join(" · ") || "—"}
-                                        </td>
-                                        <td>
-                                            <StatusTag status={st} />
-                                        </td>
-                                        <td>
-                                            {st === "orphaned" ? (
-                                                <span className="explorer-muted">
-                                                    Manual cleanup required
-                                                </span>
-                                            ) : (
-                                                <button
-                                                    className="explorer-tonal-btn sm"
-                                                    disabled={
-                                                        debtAction.busyKey !== undefined ||
-                                                        ctx.disabled
-                                                    }
-                                                    onClick={() =>
-                                                        void debtAction.run(
-                                                            `retry:${instName}`,
-                                                            async () => {
-                                                                await ctx.invoke(
-                                                                    "/instances",
-                                                                    "retryCleanupDebt",
-                                                                    { instanceName: instName },
-                                                                );
-                                                                await cleanupDebtsQuery.reload();
-                                                            },
-                                                            `Retried cleanup for ${instName}.`,
-                                                        )
-                                                    }
-                                                    type="button"
-                                                >
-                                                    {debtAction.busyKey === `retry:${instName}`
-                                                        ? "Retrying…"
-                                                        : "Retry Cleanup"}
-                                                </button>
-                                            )}
-                                        </td>
-                                    </tr>
-                                );
-                            })}
-                        </tbody>
-                    </table>
-                </section>
+                <ExplorerSection title={`Pending Cleanup Debts (${cleanupDebts.length})`}>
+                    <DataTable
+                        columns={["Instance", "Provider / Target", "State", "Action"]}
+                        items={cleanupDebts}
+                        keyOf={(debt, idx) => `${str(debt.instance, String(idx))}:${idx}`}
+                        renderRow={(debt, idx) => {
+                            const instName = str(debt.instance, String(idx));
+                            const st = str(debt.state, "pending");
+                            return (
+                                <>
+                                    <td className="explorer-mono">{instName}</td>
+                                    <td className="explorer-mono explorer-muted">
+                                        {[str(debt.provider, ""), str(debt.target, "")]
+                                            .filter(Boolean)
+                                            .join(" · ") || "—"}
+                                    </td>
+                                    <td>
+                                        <StatusTag status={st} />
+                                    </td>
+                                    <td>
+                                        {st === "orphaned" ? (
+                                            <span className="explorer-muted">
+                                                Manual cleanup required
+                                            </span>
+                                        ) : (
+                                            <ActionBtn
+                                                busy={debtAction.busyKey === `retry:${instName}`}
+                                                busyLabel="Retrying…"
+                                                disabled={
+                                                    debtAction.busyKey !== undefined || ctx.disabled
+                                                }
+                                                label="Retry Cleanup"
+                                                onClick={() =>
+                                                    void debtAction.run(
+                                                        `retry:${instName}`,
+                                                        async () => {
+                                                            await ctx.invoke(
+                                                                "/instances",
+                                                                "retryCleanupDebt",
+                                                                { instanceName: instName },
+                                                            );
+                                                            await cleanupDebtsQuery.reload();
+                                                        },
+                                                        `Retried cleanup for ${instName}.`,
+                                                    )
+                                                }
+                                            />
+                                        )}
+                                    </td>
+                                </>
+                            );
+                        }}
+                    />
+                </ExplorerSection>
             ) : null}
-            {debtAction.error ? (
-                <div className="explorer-banner deny" role="alert">
-                    {debtAction.error}
-                </div>
-            ) : null}
-            {debtAction.notice ? (
-                <div className="explorer-banner allow" role="status">
-                    {debtAction.notice}
-                </div>
-            ) : null}
+            <ActionBanners error={debtAction.error} notice={debtAction.notice} />
             {instances.length > 0 ? (
                 <FilterBar
                     activeFilter={statusFilter}
@@ -763,138 +660,114 @@ export function InstancesListView({ ctx }: { ctx: ExplorerNodeContext }) {
                     query={query}
                 />
             ) : null}
-            {actions.error ? (
-                <div className="explorer-banner deny" role="alert">
-                    {actions.error}
-                </div>
-            ) : null}
-            {actions.notice ? (
-                <div className="explorer-banner allow" role="status">
-                    {actions.notice}
-                </div>
-            ) : null}
-            {instances.length === 0 ? (
-                <p className="explorer-empty-hint">No instances configured yet.</p>
-            ) : filtered.length === 0 ? (
-                <p className="explorer-empty-hint">No instances match the current filter.</p>
-            ) : (
-                <table className="explorer-table">
-                    <thead>
-                        <tr>
-                            <th>Instance</th>
-                            <th>Type / Link</th>
-                            <th>Runtime</th>
-                            <th>Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {filtered.map((inst) => {
-                            const isRunning = inst.snapshot.daemonState === "running";
-                            const cfgEnabled = enabledByName.get(inst.name);
-                            const isDisabled = cfgEnabled === false;
-                            const selfManaged =
-                                inst.snapshot.reverse?.managementMode === "selfManaged";
-                            const worker = workerByName.get(inst.name);
-                            const busy = actions.busyKey !== undefined || Boolean(ctx.disabled);
-                            return (
-                                <tr key={inst.name}>
-                                    <td>
-                                        <div className="explorer-cell-stack">
-                                            <button
-                                                className="explorer-link-btn explorer-mono"
-                                                onClick={() =>
-                                                    ctx.navigate(`/instances/${inst.name}`)
-                                                }
-                                                type="button"
-                                            >
-                                                {inst.name}
-                                            </button>
-                                            {isDisabled ? (
-                                                <span className="explorer-tag warn">disabled</span>
-                                            ) : worker ? (
-                                                <span className="explorer-muted explorer-mono">
-                                                    {worker.platform.os}/{worker.platform.arch} · v
-                                                    {worker.version}
-                                                </span>
-                                            ) : null}
-                                        </div>
-                                    </td>
-                                    <td>
-                                        <div className="explorer-inline-form">
-                                            <span className="explorer-tag neutral">
-                                                {inst.provider ??
-                                                    (inst.snapshot.reverse ? "reverse" : "local")}
+            <ActionBanners error={actions.error} notice={actions.notice} />
+            <DataTable
+                columns={["Instance", "Type / Link", "Runtime", "Actions"]}
+                empty={
+                    instances.length === 0
+                        ? "No instances configured yet."
+                        : "No instances match the current filter."
+                }
+                items={filtered}
+                keyOf={(inst) => inst.name}
+                renderRow={(inst) => {
+                    const isRunning = inst.snapshot.daemonState === "running";
+                    const isDisabled = enabledByName.get(inst.name) === false;
+                    const selfManaged = inst.snapshot.reverse?.managementMode === "selfManaged";
+                    const worker = workerByName.get(inst.name);
+                    const busy = actions.busyKey !== undefined || Boolean(ctx.disabled);
+                    return (
+                        <>
+                            <td>
+                                <CellStack
+                                    primary={
+                                        <ActionBtn
+                                            className="explorer-mono"
+                                            label={inst.name}
+                                            onClick={() => ctx.navigate(`/instances/${inst.name}`)}
+                                            variant="link"
+                                        />
+                                    }
+                                    secondary={
+                                        isDisabled ? (
+                                            <span className="explorer-tag warn">disabled</span>
+                                        ) : worker ? (
+                                            <span className="explorer-mono">
+                                                {worker.platform.os}/{worker.platform.arch} · v
+                                                {worker.version}
                                             </span>
-                                            {inst.snapshot.reverse ? (
-                                                <ReverseLinkBadge reverse={inst.snapshot.reverse} />
-                                            ) : null}
-                                        </div>
-                                    </td>
-                                    <td>
-                                        <div className="explorer-inline-form">
-                                            <StatusTag status={inst.snapshot.status} />
-                                            <span className="explorer-muted">
-                                                {inst.snapshot.daemonState} ·{" "}
-                                                {inst.snapshot.connectionState}
-                                            </span>
-                                        </div>
-                                    </td>
-                                    <td>
-                                        <div className="explorer-inline-form">
-                                            {isRunning ? (
-                                                <a
-                                                    className="explorer-tonal-btn sm active"
-                                                    href={webRouteHref({
-                                                        instance: inst.name,
-                                                        page: "terminal",
-                                                        tab: "instances",
-                                                    })}
-                                                >
-                                                    Terminal
-                                                </a>
-                                            ) : !selfManaged ? (
-                                                <button
-                                                    className="explorer-tonal-btn sm active"
-                                                    disabled={busy || isDisabled}
-                                                    onClick={() =>
-                                                        void actions.runProcess(inst.name, "start")
-                                                    }
-                                                    type="button"
-                                                >
-                                                    {actions.busyKey === `${inst.name}:start`
-                                                        ? "Starting…"
-                                                        : "Start"}
-                                                </button>
-                                            ) : null}
-                                            {isRunning && !selfManaged ? (
-                                                <InlineConfirmButton
-                                                    busyLabel="Stopping…"
-                                                    confirmLabel="Confirm Stop"
-                                                    disabled={busy}
-                                                    isBusy={actions.busyKey === `${inst.name}:stop`}
-                                                    label="Stop"
-                                                    onConfirm={() =>
-                                                        void actions.runProcess(inst.name, "stop")
-                                                    }
-                                                />
-                                            ) : null}
-                                            <button
-                                                className="explorer-link-btn"
-                                                onClick={() =>
-                                                    ctx.navigate(`/instances/${inst.name}`)
-                                                }
-                                                type="button"
-                                            >
-                                                Details →
-                                            </button>
-                                        </div>
-                                    </td>
-                                </tr>
-                            );
-                        })}
-                    </tbody>
-                </table>
-            )}
+                                        ) : undefined
+                                    }
+                                />
+                            </td>
+                            <td>
+                                <div className="explorer-inline-form">
+                                    <span className="explorer-tag neutral">
+                                        {inst.provider ??
+                                            (inst.snapshot.reverse ? "reverse" : "local")}
+                                    </span>
+                                    {inst.snapshot.reverse ? (
+                                        <ReverseLinkBadge reverse={inst.snapshot.reverse} />
+                                    ) : null}
+                                </div>
+                            </td>
+                            <td>
+                                <div className="explorer-inline-form">
+                                    <StatusTag status={inst.snapshot.status} />
+                                    <span className="explorer-muted">
+                                        {inst.snapshot.daemonState} ·{" "}
+                                        {inst.snapshot.connectionState}
+                                    </span>
+                                </div>
+                            </td>
+                            <td>
+                                <div className="explorer-inline-form">
+                                    {isRunning ? (
+                                        <a
+                                            className="explorer-tonal-btn sm active"
+                                            href={webRouteHref({
+                                                instance: inst.name,
+                                                page: "terminal",
+                                                tab: "instances",
+                                            })}
+                                        >
+                                            Terminal
+                                        </a>
+                                    ) : !selfManaged ? (
+                                        <ActionBtn
+                                            active
+                                            busy={actions.busyKey === `${inst.name}:start`}
+                                            busyLabel="Starting…"
+                                            disabled={busy || isDisabled}
+                                            label="Start"
+                                            onClick={() =>
+                                                void actions.runProcess(inst.name, "start")
+                                            }
+                                        />
+                                    ) : null}
+                                    {isRunning && !selfManaged ? (
+                                        <InlineConfirmButton
+                                            busyLabel="Stopping…"
+                                            confirmLabel="Confirm Stop"
+                                            disabled={busy}
+                                            isBusy={actions.busyKey === `${inst.name}:stop`}
+                                            label="Stop"
+                                            onConfirm={() =>
+                                                void actions.runProcess(inst.name, "stop")
+                                            }
+                                        />
+                                    ) : null}
+                                    <ActionBtn
+                                        label="Details →"
+                                        onClick={() => ctx.navigate(`/instances/${inst.name}`)}
+                                        variant="link"
+                                    />
+                                </div>
+                            </td>
+                        </>
+                    );
+                }}
+            />
         </div>
     );
 }
@@ -918,20 +791,14 @@ export function InstanceLogsView({
 
     const query = useRpcQuery(async () => {
         const res = await ctx.invoke(logsPath, "read", { limit: 150 });
-        if (!Array.isArray(res)) return [] as InstanceLogEntry[];
-        return res.filter(
-            (item): item is Record<string, JsonValue> =>
-                Input.isRecord(item) &&
-                typeof item.seq === "number" &&
-                typeof item.message === "string",
+        return asRecords(res).filter(
+            (item) => typeof item.seq === "number" && typeof item.message === "string",
         ) as unknown as InstanceLogEntry[];
     }, [logsPath, ctx.activeSpace.id]);
 
     useEffect(() => {
         if (!live) return;
-        const timer = window.setInterval(() => {
-            void query.reload();
-        }, 3_000);
+        const timer = window.setInterval(() => void query.reload(), 3_000);
         return () => window.clearInterval(timer);
     }, [live, query.reload]);
 
@@ -954,22 +821,23 @@ export function InstanceLogsView({
             .filter((entry) => {
                 if (streamFilter !== "all" && entry.stream !== streamFilter) return false;
                 if (sourceFilter !== "all" && entry.source !== sourceFilter) return false;
-                if (!q) return true;
-                return `${entry.message} ${entry.source ?? ""} ${entry.toolName ?? ""} ${entry.ctxId ?? ""}`
-                    .toLowerCase()
-                    .includes(q);
+                return (
+                    !q ||
+                    `${entry.message} ${entry.source ?? ""} ${entry.toolName ?? ""} ${entry.ctxId ?? ""}`
+                        .toLowerCase()
+                        .includes(q)
+                );
             })
             .reverse();
     }, [entries, search, sourceFilter, streamFilter]);
 
-    const toggleRow = (key: string) => {
+    const toggleRow = (key: string) =>
         setExpanded((prev) => {
             const next = new Set(prev);
             if (next.has(key)) next.delete(key);
             else next.add(key);
             return next;
         });
-    };
 
     return (
         <div className="explorer-overview-stack">
@@ -1007,11 +875,11 @@ export function InstanceLogsView({
                         ))}
                     </select>
                 ) : null}
-                <input
-                    aria-label="Filter instance logs"
-                    className="explorer-compact-input explorer-stream-search"
-                    onChange={(e) => {
-                        setSearch(e.target.value);
+                <CompactInput
+                    ariaLabel="Filter instance logs"
+                    className="explorer-stream-search"
+                    onChange={(v) => {
+                        setSearch(v);
                         setPage(0);
                     }}
                     placeholder="Filter message, tool, context…"
@@ -1029,21 +897,16 @@ export function InstanceLogsView({
                     >
                         {live ? "Live" : "Auto-refresh"}
                     </button>
-                    <button
-                        className="explorer-tonal-btn"
-                        disabled={query.loading}
+                    <ActionBtn
+                        busy={query.loading}
+                        busyLabel="Loading…"
+                        label="Refresh"
                         onClick={() => void query.reload()}
-                        type="button"
-                    >
-                        {query.loading ? "Loading…" : "Refresh"}
-                    </button>
+                        variant="tonal"
+                    />
                 </div>
             </div>
-            {query.error ? (
-                <div className="explorer-banner deny" role="alert">
-                    {query.error}
-                </div>
-            ) : null}
+            <ActionBanners error={query.error} />
             {query.loading && entries.length === 0 ? (
                 <p className="explorer-empty-hint">Loading instance logs…</p>
             ) : (
@@ -1152,30 +1015,18 @@ function extensionStatusPresentation(record: {
     failure?: unknown;
     state?: string;
     status?: unknown;
-}): {
-    label: string;
-    tone: "active" | "disabled" | "failed" | "ready";
-} {
+}): { label: string; tone: "active" | "disabled" | "failed" | "ready" } {
     const state = typeof record.state === "string" ? record.state : undefined;
     if (record.failure !== undefined || state === "failed" || record.status === "error") {
         return { label: "Failed", tone: "failed" };
     }
-    if (record.enabled === false) {
-        return { label: "Disabled", tone: "disabled" };
-    }
-    if (state === "installed") {
-        return { label: "Ready (lazy)", tone: "ready" };
-    }
+    if (record.enabled === false) return { label: "Disabled", tone: "disabled" };
+    if (state === "installed") return { label: "Ready (lazy)", tone: "ready" };
     return { label: "Active", tone: "active" };
 }
 
 function matchesInstalledExtensionQuery(
-    record: {
-        failure?: { message?: string };
-        id: string;
-        name?: string;
-        state?: string;
-    },
+    record: { failure?: { message?: string }; id: string; name?: string; state?: string },
     query: string,
 ): boolean {
     if (!query) return true;
@@ -1194,11 +1045,13 @@ function matchesInstalledExtensionQuery(
 }
 
 function matchesOfficialCatalogQuery(entry: OfficialExtensionCatalogEntry, query: string): boolean {
-    if (!query) return true;
-    return [entry.id, entry.name, entry.category, entry.description]
-        .join(" ")
-        .toLowerCase()
-        .includes(query);
+    return (
+        !query ||
+        [entry.id, entry.name, entry.category, entry.description]
+            .join(" ")
+            .toLowerCase()
+            .includes(query)
+    );
 }
 
 export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
@@ -1207,15 +1060,7 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
     const isRootSpace = ctx.activeSpace.kind === "root";
     const useDomain = isRootSpace;
     const rpcQuery = useRpcQuery(
-        async () => {
-            const res = await ctx.invoke("/extensions", "list", {});
-            const arr = Array.isArray(res)
-                ? res
-                : Input.isRecord(res) && Array.isArray(res.extensions)
-                  ? res.extensions
-                  : [];
-            return arr.filter((x): x is Record<string, JsonValue> => Input.isRecord(x));
-        },
+        async () => extractRecords(await ctx.invoke("/extensions", "list", {}), "extensions"),
         [ctx.activeSpace.id],
         !useDomain,
     );
@@ -1245,65 +1090,59 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
     const failedExtensions = items.filter(isFailed);
     const failedCount = failedExtensions.length;
     const normalizedQuery = query.trim().toLowerCase();
-
     const installedIds = useMemo(() => new Set(items.map((e) => str(e.id, ""))), [items]);
 
-    const filtered = useMemo(() => {
-        return items.filter((ext) => {
-            const id = str(ext.id, "");
-            const enabled = ext.enabled !== false;
-            const failed = isFailed(ext);
-            if (filter === "enabled" && !enabled) return false;
-            if (filter === "disabled" && enabled) return false;
-            if (filter === "failed" && !failed) return false;
-            return matchesInstalledExtensionQuery(
-                {
-                    failure: readFailure(ext),
-                    id,
-                    name: typeof ext.name === "string" ? ext.name : undefined,
-                    state: typeof ext.state === "string" ? ext.state : undefined,
-                },
-                normalizedQuery,
-            );
-        });
-    }, [filter, items, normalizedQuery]);
-
-    const optionalItems = useMemo(
+    const filtered = useMemo(
         () =>
-            filtered
-                .filter((e) => !isBuiltinExtensionId(str(e.id, "")))
-                .sort((left, right) => str(left.id, "").localeCompare(str(right.id, ""))),
+            items.filter((ext) => {
+                const enabled = ext.enabled !== false;
+                if (filter === "enabled" && !enabled) return false;
+                if (filter === "disabled" && enabled) return false;
+                if (filter === "failed" && !isFailed(ext)) return false;
+                return matchesInstalledExtensionQuery(
+                    {
+                        failure: readFailure(ext),
+                        id: str(ext.id, ""),
+                        name: typeof ext.name === "string" ? ext.name : undefined,
+                        state: typeof ext.state === "string" ? ext.state : undefined,
+                    },
+                    normalizedQuery,
+                );
+            }),
+        [filter, items, normalizedQuery],
+    );
+
+    const sortById = (arr: typeof filtered) =>
+        [...arr].sort((a, b) => str(a.id, "").localeCompare(str(b.id, "")));
+    const optionalItems = useMemo(
+        () => sortById(filtered.filter((e) => !isBuiltinExtensionId(str(e.id, "")))),
         [filtered],
     );
     const builtinItems = useMemo(
-        () =>
-            filtered
-                .filter((e) => isBuiltinExtensionId(str(e.id, "")))
-                .sort((left, right) => str(left.id, "").localeCompare(str(right.id, ""))),
+        () => sortById(filtered.filter((e) => isBuiltinExtensionId(str(e.id, "")))),
         [filtered],
     );
     const availableOfficial = useMemo(
         () =>
             isRootSpace && (filter === "all" || filter === "enabled")
-                ? OFFICIAL_EXTENSION_CATALOG.filter((entry) => !installedIds.has(entry.id)).filter(
-                      (entry) => matchesOfficialCatalogQuery(entry, normalizedQuery),
+                ? OFFICIAL_EXTENSION_CATALOG.filter(
+                      (entry) =>
+                          !installedIds.has(entry.id) &&
+                          matchesOfficialCatalogQuery(entry, normalizedQuery),
                   )
                 : [],
         [filter, installedIds, isRootSpace, normalizedQuery],
     );
-    const hasBuiltinFailure = builtinItems.some(isFailed);
-    const builtinExpanded = showBuiltin || normalizedQuery.length > 0 || hasBuiltinFailure;
+    const builtinExpanded =
+        showBuiltin || normalizedQuery.length > 0 || builtinItems.some(isFailed);
 
     async function handleRefresh(): Promise<void> {
         if (ctx.disabled || refreshing) return;
         setRefreshing(true);
         setFeedback(undefined);
         try {
-            if (useDomain) {
-                await domains.extension.refreshCatalogs();
-            } else {
-                await rpcQuery.reload();
-            }
+            if (useDomain) await domains.extension.refreshCatalogs();
+            else await rpcQuery.reload();
             await ctx.refresh();
         } catch (error) {
             setFeedback({ kind: "error", text: Errors.message(error) });
@@ -1322,11 +1161,11 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
         setFeedback(undefined);
         try {
             const result = await actionFn();
-            const message =
+            setFeedback(
                 typeof formatResult === "string"
-                    ? { kind: "notice" as const, text: formatResult }
-                    : formatResult(result);
-            setFeedback(message);
+                    ? { kind: "notice", text: formatResult }
+                    : formatResult(result),
+            );
             setPendingRemoval(undefined);
             await ctx.refresh();
             if (!useDomain) await rpcQuery.reload();
@@ -1337,12 +1176,21 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
         }
     }
 
+    const runExtOp = (op: "disable" | "enable" | "reload", id: string) => {
+        const past = op === "reload" ? "Reloaded" : op === "disable" ? "Disabled" : "Enabled";
+        return runMutation(
+            `${op}:${id}`,
+            async () => {
+                if (useDomain) await domains.extension[op](id);
+                else await ctx.invoke("/extensions", op, { extensionId: id });
+            },
+            `${past} extension "${id}".`,
+        );
+    };
+
     const openExtensionPage = (pageId: string) => {
-        if (ctx.navigateRoute) {
-            ctx.navigateRoute({ id: pageId, page: "extension" });
-        } else {
-            window.location.hash = webRouteHref({ id: pageId, page: "extension" });
-        }
+        if (ctx.navigateRoute) ctx.navigateRoute({ id: pageId, page: "extension" });
+        else window.location.hash = webRouteHref({ id: pageId, page: "extension" });
     };
 
     const renderExtTable = (
@@ -1381,11 +1229,7 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                         (app) => app.extensionId === id,
                     );
                     const extRec = ext as Record<string, unknown>;
-                    const extSecretSlots = Array.isArray(extRec.secretSlots)
-                        ? extRec.secretSlots.filter((s): s is Record<string, JsonValue> =>
-                              Input.isRecord(s),
-                          )
-                        : [];
+                    const extSecretSlots = asRecords(extRec.secretSlots);
                     const missingRequiredSecrets = extSecretSlots.filter(
                         (s) => s.configured !== true && s.optional !== true,
                     ).length;
@@ -1400,25 +1244,24 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                         >
                             <td className="explorer-ext-name-cell">
                                 <div className="explorer-ext-title-row">
-                                    <button
-                                        className="explorer-link-btn explorer-ext-name"
+                                    <ActionBtn
+                                        className="explorer-ext-name"
+                                        label={name}
                                         onClick={() => ctx.navigate(`/extensions/${id}`)}
-                                        type="button"
-                                    >
-                                        {name}
-                                    </button>
+                                        variant="link"
+                                    />
                                     {name !== id ? (
                                         <code className="explorer-ext-id">{id}</code>
                                     ) : null}
-                                    {selectedGeneration === undefined ? null : (
+                                    {selectedGeneration ? (
                                         <span className="explorer-ext-gen explorer-mono">
                                             {selectedGeneration.slice(0, 12)}
                                         </span>
-                                    )}
+                                    ) : null}
                                 </div>
-                                {catalog?.description === undefined ? null : (
+                                {catalog?.description ? (
                                     <p className="explorer-ext-sub">{catalog.description}</p>
-                                )}
+                                ) : null}
                                 {catalog?.runtime.kind === "on-demand" ? (
                                     <p className="explorer-ext-sub">
                                         Runtime: <code>{catalog.runtime.prepareCommand}</code>{" "}
@@ -1438,11 +1281,11 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                                         />
                                     </p>
                                 ) : null}
-                                {failure === undefined ? null : (
+                                {failure ? (
                                     <p className="explorer-ext-error" role="alert">
                                         {failure.message}
                                     </p>
-                                )}
+                                ) : null}
                             </td>
                             <td>
                                 <span className={`extension-pill ${status.tone}`}>
@@ -1455,25 +1298,19 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                             <td className="explorer-ext-actions-col">
                                 <div className="explorer-ext-actions">
                                     {extHasConfig ? (
-                                        <button
-                                            className="explorer-tonal-btn sm"
+                                        <ActionBtn
                                             disabled={ctx.disabled}
+                                            label="Configure"
                                             onClick={() => ctx.navigate(`/extensions/${id}`)}
-                                            type="button"
-                                        >
-                                            Configure
-                                        </button>
+                                        />
                                     ) : null}
                                     {webPages.map((page) => (
-                                        <button
-                                            className="explorer-tonal-btn sm"
+                                        <ActionBtn
                                             disabled={ctx.disabled}
                                             key={`page:${page.id}`}
+                                            label={`Open ${page.title}`}
                                             onClick={() => openExtensionPage(page.id)}
-                                            type="button"
-                                        >
-                                            Open {page.title}
-                                        </button>
+                                        />
                                     ))}
                                     {webApps.map((app) => (
                                         <a
@@ -1486,104 +1323,42 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                                             Open {app.title} Web UI
                                         </a>
                                     ))}
-
                                     {enabled ? (
                                         <>
-                                            <button
-                                                className="explorer-tonal-btn sm"
+                                            <ActionBtn
+                                                busy={busyId === `reload:${id}`}
+                                                busyLabel="Reloading…"
                                                 disabled={ctx.disabled || isBusy}
-                                                onClick={() =>
-                                                    void runMutation(
-                                                        `reload:${id}`,
-                                                        async () => {
-                                                            if (useDomain) {
-                                                                await domains.extension.reload(id);
-                                                            } else {
-                                                                await ctx.invoke(
-                                                                    "/extensions",
-                                                                    "reload",
-                                                                    {
-                                                                        extensionId: id,
-                                                                    },
-                                                                );
-                                                            }
-                                                        },
-                                                        `Reloaded extension "${id}".`,
-                                                    )
-                                                }
-                                                type="button"
-                                            >
-                                                {busyId === `reload:${id}`
-                                                    ? "Reloading…"
-                                                    : "Reload"}
-                                            </button>
+                                                label="Reload"
+                                                onClick={() => void runExtOp("reload", id)}
+                                            />
                                             {id === "comment" ? null : (
-                                                <button
-                                                    className="explorer-tonal-btn sm"
+                                                <ActionBtn
+                                                    busy={busyId === `disable:${id}`}
+                                                    busyLabel="Disabling…"
                                                     disabled={ctx.disabled || isBusy}
-                                                    onClick={() =>
-                                                        void runMutation(
-                                                            `disable:${id}`,
-                                                            async () => {
-                                                                if (useDomain) {
-                                                                    await domains.extension.disable(
-                                                                        id,
-                                                                    );
-                                                                } else {
-                                                                    await ctx.invoke(
-                                                                        "/extensions",
-                                                                        "disable",
-                                                                        {
-                                                                            extensionId: id,
-                                                                        },
-                                                                    );
-                                                                }
-                                                            },
-                                                            `Disabled extension "${id}".`,
-                                                        )
-                                                    }
-                                                    type="button"
-                                                >
-                                                    {busyId === `disable:${id}`
-                                                        ? "Disabling…"
-                                                        : "Disable"}
-                                                </button>
+                                                    label="Disable"
+                                                    onClick={() => void runExtOp("disable", id)}
+                                                />
                                             )}
                                         </>
                                     ) : (
-                                        <button
-                                            className="explorer-exec-btn sm"
+                                        <ActionBtn
+                                            busy={busyId === `enable:${id}`}
+                                            busyLabel="Enabling…"
+                                            className="sm"
                                             disabled={ctx.disabled || isBusy}
-                                            onClick={() =>
-                                                void runMutation(
-                                                    `enable:${id}`,
-                                                    async () => {
-                                                        if (useDomain) {
-                                                            await domains.extension.enable(id);
-                                                        } else {
-                                                            await ctx.invoke(
-                                                                "/extensions",
-                                                                "enable",
-                                                                {
-                                                                    extensionId: id,
-                                                                },
-                                                            );
-                                                        }
-                                                    },
-                                                    `Enabled extension "${id}".`,
-                                                )
-                                            }
-                                            type="button"
-                                        >
-                                            {busyId === `enable:${id}` ? "Enabling…" : "Enable"}
-                                        </button>
+                                            label="Enable"
+                                            onClick={() => void runExtOp("enable", id)}
+                                            variant="exec"
+                                        />
                                     )}
-
                                     {builtin ? null : (
                                         <>
-                                            <button
-                                                className="explorer-tonal-btn sm danger"
+                                            <ActionBtn
+                                                danger
                                                 disabled={ctx.disabled || isBusy}
+                                                label="Remove"
                                                 onClick={() =>
                                                     setPendingRemoval({
                                                         extensionId: id,
@@ -1591,13 +1366,11 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                         purge: false,
                                                     })
                                                 }
-                                                type="button"
-                                            >
-                                                Remove
-                                            </button>
-                                            <button
-                                                className="explorer-tonal-btn sm danger"
+                                            />
+                                            <ActionBtn
+                                                danger
                                                 disabled={ctx.disabled || isBusy}
+                                                label="Purge"
                                                 onClick={() =>
                                                     setPendingRemoval({
                                                         extensionId: id,
@@ -1605,10 +1378,7 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                         purge: true,
                                                     })
                                                 }
-                                                type="button"
-                                            >
-                                                Purge
-                                            </button>
+                                            />
                                         </>
                                     )}
                                 </div>
@@ -1631,14 +1401,14 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                         { label: "Failed", value: failedCount },
                     ]}
                 />
-                <button
-                    className="explorer-tonal-btn"
-                    disabled={ctx.disabled || refreshing || busyId !== undefined}
+                <ActionBtn
+                    busy={refreshing}
+                    busyLabel="Refreshing…"
+                    disabled={ctx.disabled || busyId !== undefined}
+                    label="Refresh"
                     onClick={() => void handleRefresh()}
-                    type="button"
-                >
-                    {refreshing ? "Refreshing…" : "Refresh"}
-                </button>
+                    variant="tonal"
+                />
             </div>
 
             <FilterBar
@@ -1658,26 +1428,13 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                 query={query}
             />
 
-            {feedback === undefined ? null : (
-                <div
-                    className={`explorer-banner ${feedback.kind === "error" ? "deny" : "allow"}`}
-                    role={feedback.kind === "error" ? "alert" : "status"}
-                >
-                    {feedback.text}
-                </div>
-            )}
-            {extDomain.extensionsFailure === undefined ? null : (
-                <div className="explorer-banner deny" role="alert">
-                    {extDomain.extensionsFailure.message}
-                </div>
-            )}
-            {rpcQuery.error ? (
-                <div className="explorer-banner deny" role="alert">
-                    {rpcQuery.error}
-                </div>
+            {feedback ? (
+                <Banner tone={feedback.kind === "error" ? "deny" : "allow"}>{feedback.text}</Banner>
             ) : null}
+            <ActionBanners error={extDomain.extensionsFailure?.message} />
+            <ActionBanners error={rpcQuery.error} />
 
-            {failedExtensions.length === 0 ? null : (
+            {failedExtensions.length > 0 ? (
                 <div className="extensions-banner-failed" role="alert">
                     <strong>
                         {failedExtensions.length}{" "}
@@ -1688,49 +1445,31 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                     <ul>
                         {failedExtensions.map((record) => {
                             const id = str(record.id, "");
-                            const failure = readFailure(record);
                             return (
                                 <li key={id}>
                                     <span>
-                                        <code>{id}</code>: {failure?.message ?? "Runtime faulted."}
+                                        <code>{id}</code>:{" "}
+                                        {readFailure(record)?.message ?? "Runtime faulted."}
                                     </span>
-                                    <button
-                                        className="explorer-tonal-btn sm"
+                                    <ActionBtn
+                                        busy={busyId === `reload:${id}`}
+                                        busyLabel="Reloading…"
                                         disabled={ctx.disabled || busyId !== undefined}
-                                        onClick={() =>
-                                            void runMutation(
-                                                `reload:${id}`,
-                                                async () => {
-                                                    if (useDomain) {
-                                                        await domains.extension.reload(id);
-                                                    } else {
-                                                        await ctx.invoke("/extensions", "reload", {
-                                                            extensionId: id,
-                                                        });
-                                                    }
-                                                },
-                                                `Reloaded extension "${id}".`,
-                                            )
-                                        }
-                                        type="button"
-                                    >
-                                        {busyId === `reload:${id}` ? "Reloading…" : "Reload"}
-                                    </button>
+                                        label="Reload"
+                                        onClick={() => void runExtOp("reload", id)}
+                                    />
                                 </li>
                             );
                         })}
                     </ul>
                 </div>
-            )}
+            ) : null}
 
             {!useDomain && rpcQuery.loading && items.length === 0 ? (
                 <p className="explorer-empty-hint">Loading extensions…</p>
             ) : (
                 <>
-                    <section className="explorer-flat-section">
-                        <h3 className="explorer-section-heading">
-                            Installed Extensions ({optionalItems.length})
-                        </h3>
+                    <ExplorerSection flat title={`Installed Extensions (${optionalItems.length})`}>
                         {optionalItems.length === 0 ? (
                             <p className="explorer-empty-hint">
                                 {normalizedQuery.length > 0
@@ -1740,13 +1479,13 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                         ) : (
                             renderExtTable(optionalItems, false)
                         )}
-                    </section>
+                    </ExplorerSection>
 
                     {isRootSpace ? (
-                        <section className="explorer-flat-section">
-                            <h3 className="explorer-section-heading">
-                                Official Extensions ({availableOfficial.length})
-                            </h3>
+                        <ExplorerSection
+                            flat
+                            title={`Official Extensions (${availableOfficial.length})`}
+                        >
                             {availableOfficial.length === 0 ? (
                                 <p className="explorer-empty-hint">
                                     {normalizedQuery.length > 0
@@ -1808,11 +1547,14 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                 </td>
                                                 <td className="explorer-ext-actions-col">
                                                     <div className="explorer-ext-actions">
-                                                        <button
-                                                            className="explorer-exec-btn sm"
+                                                        <ActionBtn
+                                                            busy={busyId === `install:${entry.id}`}
+                                                            busyLabel="Installing…"
+                                                            className="sm"
                                                             disabled={
                                                                 ctx.disabled || busyId !== undefined
                                                             }
+                                                            label="Install"
                                                             onClick={() =>
                                                                 void runMutation(
                                                                     `install:${entry.id}`,
@@ -1821,48 +1563,38 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                                             entry.id as OfficialExtensionId,
                                                                         ),
                                                                     (result) => {
-                                                                        const runtime =
+                                                                        const rt =
                                                                             result.runtimeInstall;
                                                                         if (
-                                                                            runtime?.status ===
-                                                                            "skipped"
+                                                                            rt?.status === "skipped"
                                                                         ) {
                                                                             return {
                                                                                 kind: "error",
-                                                                                text: `Installed "${entry.id}", but runtime install was skipped (${runtime.reason ?? "unknown error"}). ${runtime.hint ?? ""}`.trim(),
+                                                                                text: `Installed "${entry.id}", but runtime install was skipped (${rt.reason ?? "unknown error"}). ${rt.hint ?? ""}`.trim(),
                                                                             };
                                                                         }
                                                                         if (
-                                                                            runtime?.status ===
+                                                                            rt?.status ===
                                                                             "on-demand"
                                                                         ) {
                                                                             return {
                                                                                 kind: "notice",
-                                                                                text: `Installed official extension "${entry.id}". ${runtime.hint ?? ""}`.trim(),
-                                                                            };
-                                                                        }
-                                                                        if (
-                                                                            runtime?.status ===
-                                                                            "installed"
-                                                                        ) {
-                                                                            return {
-                                                                                kind: "notice",
-                                                                                text: `Installed official extension "${entry.id}" and its runtime.`,
+                                                                                text: `Installed official extension "${entry.id}". ${rt.hint ?? ""}`.trim(),
                                                                             };
                                                                         }
                                                                         return {
                                                                             kind: "notice",
-                                                                            text: `Installed official extension "${entry.id}".`,
+                                                                            text:
+                                                                                rt?.status ===
+                                                                                "installed"
+                                                                                    ? `Installed official extension "${entry.id}" and its runtime.`
+                                                                                    : `Installed official extension "${entry.id}".`,
                                                                         };
                                                                     },
                                                                 )
                                                             }
-                                                            type="button"
-                                                        >
-                                                            {busyId === `install:${entry.id}`
-                                                                ? "Installing…"
-                                                                : "Install"}
-                                                        </button>
+                                                            variant="exec"
+                                                        />
                                                     </div>
                                                 </td>
                                             </tr>
@@ -1870,7 +1602,7 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                                     </tbody>
                                 </table>
                             )}
-                        </section>
+                        </ExplorerSection>
                     ) : null}
 
                     <section className="explorer-flat-section">
@@ -1896,7 +1628,7 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                 </>
             )}
 
-            {pendingRemoval === undefined ? null : (
+            {pendingRemoval ? (
                 <ConfirmationDialog
                     actionLabel={pendingRemoval.purge ? "Remove & Purge" : "Remove"}
                     busy={busyId === `remove:${pendingRemoval.extensionId}`}
@@ -1931,7 +1663,7 @@ export function ExtensionsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                     }}
                     variant="destructive"
                 />
-            )}
+            ) : null}
         </div>
     );
 }
@@ -1945,9 +1677,8 @@ const EXT_FIELD_LABELS: Readonly<Record<string, string>> = {
     selectedGeneration: "Selected Generation",
 };
 
-function compactHash(value: string): string {
-    return value.length > 30 ? `${value.slice(0, 16)}…${value.slice(-8)}` : value;
-}
+const compactHash = (value: string) =>
+    value.length > 30 ? `${value.slice(0, 16)}…${value.slice(-8)}` : value;
 
 const ACCESS_EXTENSION_PATH = "/extensions/access";
 
@@ -1975,58 +1706,84 @@ interface AccessEndpointRow {
     readonly user?: string;
 }
 
+const optStr = (v: unknown) => (typeof v === "string" && v.length > 0 ? v : undefined);
+const optNum = (v: unknown) => (typeof v === "number" ? v : undefined);
+
 function parseAccessEndpoints(raw: JsonValue | undefined): AccessEndpointRow[] {
-    if (!Array.isArray(raw)) return [];
-    const rows: AccessEndpointRow[] = [];
-    for (const item of raw) {
-        if (!Input.isRecord(item) || typeof item.id !== "string") continue;
-        rows.push({
-            arguments: Array.isArray(item.arguments)
-                ? item.arguments.filter((x): x is string => typeof x === "string")
-                : undefined,
-            binary:
-                typeof item.binary === "string" && item.binary.length > 0 ? item.binary : undefined,
+    return asRecords(raw)
+        .filter((item) => typeof item.id === "string")
+        .map((item) => ({
+            arguments: Array.isArray(item.arguments) ? asStrings(item.arguments) : undefined,
+            binary: optStr(item.binary),
             enabled: item.enabled !== false,
-            error: typeof item.error === "string" && item.error.length > 0 ? item.error : undefined,
+            error: optStr(item.error),
             hasToken: item.hasToken === true,
-            host: typeof item.host === "string" && item.host.length > 0 ? item.host : undefined,
-            id: item.id,
-            identityFile:
-                typeof item.identityFile === "string" && item.identityFile.length > 0
-                    ? item.identityFile
-                    : undefined,
-            options: Array.isArray(item.options)
-                ? item.options.filter((x): x is string => typeof x === "string")
-                : undefined,
-            origin:
-                typeof item.origin === "string" && item.origin.length > 0 ? item.origin : undefined,
-            port: typeof item.port === "number" ? item.port : undefined,
+            host: optStr(item.host),
+            id: item.id as string,
+            identityFile: optStr(item.identityFile),
+            options: Array.isArray(item.options) ? asStrings(item.options) : undefined,
+            origin: optStr(item.origin),
+            port: optNum(item.port),
             provider: str(item.provider, "unknown"),
-            publicUrl:
-                typeof item.publicUrl === "string" && item.publicUrl.length > 0
-                    ? item.publicUrl
-                    : undefined,
-            remoteBindHost:
-                typeof item.remoteBindHost === "string" && item.remoteBindHost.length > 0
-                    ? item.remoteBindHost
-                    : undefined,
-            remotePort: typeof item.remotePort === "number" ? item.remotePort : undefined,
-            serverHost:
-                typeof item.serverHost === "string" && item.serverHost.length > 0
-                    ? item.serverHost
-                    : undefined,
-            serverPort: typeof item.serverPort === "number" ? item.serverPort : undefined,
+            publicUrl: optStr(item.publicUrl),
+            remoteBindHost: optStr(item.remoteBindHost),
+            remotePort: optNum(item.remotePort),
+            serverHost: optStr(item.serverHost),
+            serverPort: optNum(item.serverPort),
             state: str(item.state, item.enabled === false ? "disabled" : "waiting"),
             target: str(item.target, "mcp"),
-            tokenSecret:
-                typeof item.tokenSecret === "string" && item.tokenSecret.length > 0
-                    ? item.tokenSecret
-                    : undefined,
-            user: typeof item.user === "string" && item.user.length > 0 ? item.user : undefined,
-        });
-    }
-    return rows;
+            tokenSecret: optStr(item.tokenSecret),
+            user: optStr(item.user),
+        }));
 }
+
+interface EndpointFormState {
+    binary: string;
+    editingHasToken: boolean;
+    enabled: boolean;
+    endpointId: string;
+    extraArgs: string;
+    host: string;
+    identityFile: string;
+    provider: "cloudflared" | "frp" | "ssh";
+    publicUrl: string;
+    remoteBindHost: string;
+    remotePort: string;
+    serverHost: string;
+    serverPort: string;
+    sshOptions: string;
+    sshPort: string;
+    target: "mcp" | "web";
+    token: string;
+    tokenSecret: string;
+    user: string;
+}
+
+const DEFAULT_ENDPOINT_FORM: EndpointFormState = {
+    binary: "",
+    editingHasToken: false,
+    enabled: true,
+    endpointId: "",
+    extraArgs: "",
+    host: "",
+    identityFile: "",
+    provider: "cloudflared",
+    publicUrl: "",
+    remoteBindHost: "127.0.0.1",
+    remotePort: "",
+    serverHost: "",
+    serverPort: "7000",
+    sshOptions: "",
+    sshPort: "22",
+    target: "mcp",
+    token: "",
+    tokenSecret: "",
+    user: "",
+};
+
+type EndpointStringKey = {
+    [K in keyof EndpointFormState]: EndpointFormState[K] extends string ? K : never;
+}[keyof EndpointFormState];
 
 export function AccessEndpointsView({
     ctx,
@@ -2043,66 +1800,21 @@ export function AccessEndpointsView({
     const [search, setSearch] = useState("");
     const [stateFilter, setStateFilter] = useState("all");
     const [showAdd, setShowAdd] = useState(false);
+    const [form, setForm] = useState<EndpointFormState>(DEFAULT_ENDPOINT_FORM);
 
-    // Add / upsert endpoint form state
-    const [endpointId, setEndpointId] = useState("");
-    const [provider, setProvider] = useState<"cloudflared" | "frp" | "ssh">("cloudflared");
-    const [target, setTarget] = useState<"mcp" | "web">("mcp");
-    const [enabled, setEnabled] = useState(true);
-    const [token, setToken] = useState("");
-    const [tokenSecret, setTokenSecret] = useState("");
-    const [editingHasToken, setEditingHasToken] = useState(false);
-    const [publicUrl, setPublicUrl] = useState("");
-    const [host, setHost] = useState("");
-    const [user, setUser] = useState("");
-    const [sshPort, setSshPort] = useState("22");
-    const [remoteBindHost, setRemoteBindHost] = useState("127.0.0.1");
-    const [serverHost, setServerHost] = useState("");
-    const [serverPort, setServerPort] = useState("7000");
-    const [remotePort, setRemotePort] = useState("");
-    const [binary, setBinary] = useState("");
-    const [extraArgs, setExtraArgs] = useState("");
-    const [identityFile, setIdentityFile] = useState("");
-    const [sshOptions, setSshOptions] = useState("");
+    const setField = <K extends keyof EndpointFormState>(k: K, v: EndpointFormState[K]) =>
+        setForm((prev) => ({ ...prev, [k]: v }));
 
-    const resetForm = () => {
-        setEndpointId("");
-        setProvider("cloudflared");
-        setTarget("mcp");
-        setEnabled(true);
-        setToken("");
-        setTokenSecret("");
-        setEditingHasToken(false);
-        setPublicUrl("");
-        setHost("");
-        setUser("");
-        setSshPort("22");
-        setRemoteBindHost("127.0.0.1");
-        setServerHost("");
-        setServerPort("7000");
-        setRemotePort("");
-        setBinary("");
-        setExtraArgs("");
-        setIdentityFile("");
-        setSshOptions("");
-    };
-
-    const handleProviderChange = (next: "cloudflared" | "frp" | "ssh") => {
-        setProvider(next);
-        setToken("");
-        setTokenSecret("");
-        setEditingHasToken(false);
-        setHost("");
-        setUser("");
-        setSshPort("22");
-        setRemoteBindHost("127.0.0.1");
-        setServerHost("");
-        setServerPort("7000");
-        setRemotePort("");
-        setExtraArgs("");
-        setIdentityFile("");
-        setSshOptions("");
-    };
+    const handleProviderChange = (next: "cloudflared" | "frp" | "ssh") =>
+        setForm((prev) => ({
+            ...DEFAULT_ENDPOINT_FORM,
+            binary: prev.binary,
+            enabled: prev.enabled,
+            endpointId: prev.endpointId,
+            provider: next,
+            publicUrl: prev.publicUrl,
+            target: prev.target,
+        }));
 
     const rows = useMemo(() => parseAccessEndpoints(query.data), [query.data]);
     const runningCount = rows.filter((r) => r.state === "running").length;
@@ -2115,15 +1827,13 @@ export function AccessEndpointsView({
             if (stateFilter === "running" && r.state !== "running") return false;
             if (stateFilter === "error" && r.state !== "error") return false;
             if (stateFilter === "disabled" && r.enabled && r.state !== "disabled") return false;
-            if (!needle) return true;
             return (
-                r.id.toLowerCase().includes(needle) ||
-                r.provider.toLowerCase().includes(needle) ||
-                r.target.toLowerCase().includes(needle) ||
-                r.state.toLowerCase().includes(needle) ||
-                (r.origin ?? "").toLowerCase().includes(needle) ||
-                (r.publicUrl ?? "").toLowerCase().includes(needle) ||
-                (r.error ?? "").toLowerCase().includes(needle)
+                !needle ||
+                [r.id, r.provider, r.target, r.state, r.origin, r.publicUrl, r.error]
+                    .filter(Boolean)
+                    .join(" ")
+                    .toLowerCase()
+                    .includes(needle)
             );
         });
     }, [rows, search, stateFilter]);
@@ -2150,81 +1860,63 @@ export function AccessEndpointsView({
         );
 
     const handleUpsert = () => {
-        const id = endpointId.trim();
+        const id = form.endpointId.trim();
         if (!id) return;
-        const trimmedPublicUrl = publicUrl.trim();
-        const parsedArgs = extraArgs
+        const parsedArgs = form.extraArgs
             .split(/\s+/u)
             .map((s) => s.trim())
             .filter(Boolean);
-        const parsedOpts = sshOptions
+        const parsedOpts = form.sshOptions
             .split(/\r?\n/u)
             .map((s) => s.trim())
             .filter(Boolean);
-        const commonOptional: Record<string, JsonValue> = {
-            ...(binary.trim() ? { binary: binary.trim() } : {}),
-            ...(provider !== "ssh" && parsedArgs.length > 0 ? { arguments: parsedArgs } : {}),
+        const base: Record<string, JsonValue> = {
+            enabled: form.enabled,
+            id,
+            provider: form.provider,
+            target: form.target,
+            ...(form.binary.trim() ? { binary: form.binary.trim() } : {}),
+            ...(form.provider !== "ssh" && parsedArgs.length > 0 ? { arguments: parsedArgs } : {}),
+            ...(form.publicUrl.trim() ? { publicUrl: form.publicUrl.trim() } : {}),
         };
-        const trimmedToken = token.trim();
-        const trimmedTokenSecret = tokenSecret.trim();
+        const tokenFields: Record<string, JsonValue> = form.token.trim()
+            ? { token: form.token.trim() }
+            : form.tokenSecret.trim()
+              ? { tokenSecret: form.tokenSecret.trim() }
+              : {};
         let payload: Record<string, JsonValue>;
-        if (provider === "cloudflared") {
+        if (form.provider === "cloudflared") {
+            payload = { ...base, ...tokenFields };
+        } else if (form.provider === "ssh") {
+            const parsedPort = Number(form.sshPort);
             payload = {
-                ...commonOptional,
-                enabled,
-                id,
-                provider: "cloudflared",
-                target,
-                ...(trimmedToken
-                    ? { token: trimmedToken }
-                    : trimmedTokenSecret
-                      ? { tokenSecret: trimmedTokenSecret }
-                      : {}),
-                ...(trimmedPublicUrl ? { publicUrl: trimmedPublicUrl } : {}),
-            };
-        } else if (provider === "ssh") {
-            const parsedPort = Number(sshPort);
-            const parsedRemotePort = Number(remotePort);
-            payload = {
-                ...commonOptional,
-                enabled,
-                host: host.trim(),
-                id,
-                ...(identityFile.trim() ? { identityFile: identityFile.trim() } : {}),
+                ...base,
+                host: form.host.trim(),
+                ...(form.identityFile.trim() ? { identityFile: form.identityFile.trim() } : {}),
                 ...(parsedOpts.length > 0 ? { options: parsedOpts } : {}),
                 ...(Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535
                     ? { port: parsedPort }
                     : {}),
-                provider: "ssh",
-                ...(trimmedPublicUrl ? { publicUrl: trimmedPublicUrl } : {}),
-                ...(remoteBindHost.trim() ? { remoteBindHost: remoteBindHost.trim() } : {}),
-                remotePort: parsedRemotePort,
-                target,
-                ...(user.trim() ? { user: user.trim() } : {}),
+                ...(form.remoteBindHost.trim()
+                    ? { remoteBindHost: form.remoteBindHost.trim() }
+                    : {}),
+                remotePort: Number(form.remotePort),
+                ...(form.user.trim() ? { user: form.user.trim() } : {}),
             };
         } else {
             payload = {
-                ...commonOptional,
-                enabled,
-                id,
-                provider: "frp",
-                ...(trimmedPublicUrl ? { publicUrl: trimmedPublicUrl } : {}),
-                remotePort: Number(remotePort),
-                serverHost: serverHost.trim(),
-                serverPort: Number(serverPort),
-                target,
-                ...(trimmedToken
-                    ? { token: trimmedToken }
-                    : trimmedTokenSecret
-                      ? { tokenSecret: trimmedTokenSecret }
-                      : {}),
+                ...base,
+                ...tokenFields,
+                remotePort: Number(form.remotePort),
+                serverHost: form.serverHost.trim(),
+                serverPort: Number(form.serverPort),
             };
         }
         void action.run(
             "upsert",
             async () => {
                 await ctx.invoke(ACCESS_EXTENSION_PATH, "set", payload);
-                resetForm();
+                setForm(DEFAULT_ENDPOINT_FORM);
                 setShowAdd(false);
                 await query.reload();
                 await ctx.refresh();
@@ -2233,45 +1925,117 @@ export function AccessEndpointsView({
         );
     };
 
-    const startEditRow = (row: (typeof rows)[number]) => {
-        resetForm();
-        setEndpointId(row.id);
-        if (row.provider === "cloudflared" || row.provider === "ssh" || row.provider === "frp") {
-            setProvider(row.provider);
-        }
-        if (row.target === "mcp" || row.target === "web") {
-            setTarget(row.target);
-        }
-        setEnabled(row.enabled);
-        setPublicUrl(row.publicUrl ?? "");
-        setHost(row.host ?? "");
-        setUser(row.user ?? "");
-        setSshPort(row.port !== undefined ? String(row.port) : "22");
-        setRemoteBindHost(row.remoteBindHost ?? "127.0.0.1");
-        setRemotePort(row.remotePort !== undefined ? String(row.remotePort) : "");
-        setServerHost(row.serverHost ?? "");
-        setServerPort(row.serverPort !== undefined ? String(row.serverPort) : "7000");
-        setBinary(row.binary ?? "");
-        setExtraArgs(row.arguments?.join(" ") ?? "");
-        setIdentityFile(row.identityFile ?? "");
-        setSshOptions(row.options?.join("\n") ?? "");
-        setToken("");
-        setTokenSecret(row.tokenSecret ?? "");
-        setEditingHasToken(row.hasToken === true);
+    const startEditRow = (row: AccessEndpointRow) => {
+        setForm({
+            ...DEFAULT_ENDPOINT_FORM,
+            binary: row.binary ?? "",
+            editingHasToken: row.hasToken === true,
+            enabled: row.enabled,
+            endpointId: row.id,
+            extraArgs: row.arguments?.join(" ") ?? "",
+            host: row.host ?? "",
+            identityFile: row.identityFile ?? "",
+            provider:
+                row.provider === "cloudflared" || row.provider === "ssh" || row.provider === "frp"
+                    ? row.provider
+                    : "cloudflared",
+            publicUrl: row.publicUrl ?? "",
+            remoteBindHost: row.remoteBindHost ?? "127.0.0.1",
+            remotePort: row.remotePort !== undefined ? String(row.remotePort) : "",
+            serverHost: row.serverHost ?? "",
+            serverPort: row.serverPort !== undefined ? String(row.serverPort) : "7000",
+            sshOptions: row.options?.join("\n") ?? "",
+            sshPort: row.port !== undefined ? String(row.port) : "22",
+            target: row.target === "mcp" || row.target === "web" ? row.target : "mcp",
+            tokenSecret: row.tokenSecret ?? "",
+            user: row.user ?? "",
+        });
         setShowAdd(true);
     };
 
+    const validPort = (s: string) => Number(s) >= 1 && Number(s) <= 65535;
     const canSubmitAdd =
-        endpointId.trim().length > 0 &&
-        (provider === "cloudflared"
-            ? token.trim().length > 0 || tokenSecret.trim().length > 0 || editingHasToken
-            : provider === "ssh"
-              ? host.trim().length > 0 && Number(remotePort) >= 1 && Number(remotePort) <= 65535
-              : serverHost.trim().length > 0 &&
-                Number(serverPort) >= 1 &&
-                Number(serverPort) <= 65535 &&
-                Number(remotePort) >= 1 &&
-                Number(remotePort) <= 65535);
+        form.endpointId.trim().length > 0 &&
+        (form.provider === "cloudflared"
+            ? form.token.trim().length > 0 ||
+              form.tokenSecret.trim().length > 0 ||
+              form.editingHasToken
+            : form.provider === "ssh"
+              ? form.host.trim().length > 0 && validPort(form.remotePort)
+              : form.serverHost.trim().length > 0 &&
+                validPort(form.serverPort) &&
+                validPort(form.remotePort));
+
+    const renderInputField = (
+        key: EndpointStringKey,
+        label: string,
+        opts?: { autoComplete?: string; placeholder?: string; type?: string },
+    ) => (
+        <label className="explorer-config-field" key={key}>
+            <span>{label}</span>
+            <input
+                autoComplete={opts?.autoComplete}
+                onChange={(e) => setField(key, e.target.value)}
+                placeholder={opts?.placeholder}
+                type={opts?.type ?? "text"}
+                value={form[key]}
+            />
+        </label>
+    );
+
+    const providerFields: readonly [
+        EndpointStringKey,
+        string,
+        { autoComplete?: string; placeholder?: string; type?: string }?,
+    ][] =
+        form.provider === "cloudflared"
+            ? [
+                  [
+                      "token",
+                      `Tunnel Token${form.editingHasToken ? " (leave blank to keep existing)" : ""}`,
+                      {
+                          autoComplete: "off",
+                          placeholder: form.editingHasToken
+                              ? "Stored token retained unless changed"
+                              : "Cloudflare tunnel token",
+                          type: "password",
+                      },
+                  ],
+                  [
+                      "tokenSecret",
+                      "Token Secret Slot (optional)",
+                      { placeholder: "e.g. cloudflaredToken" },
+                  ],
+              ]
+            : form.provider === "ssh"
+              ? [
+                    ["host", "SSH Host", { placeholder: "gateway.example.com" }],
+                    ["user", "SSH User", { placeholder: "optional" }],
+                    ["sshPort", "SSH Port", { type: "number" }],
+                    ["remoteBindHost", "Remote Bind Host"],
+                    ["remotePort", "Remote Port", { placeholder: "8443", type: "number" }],
+                ]
+              : [
+                    ["serverHost", "Server Host", { placeholder: "frp.example.com" }],
+                    ["serverPort", "Server Port", { type: "number" }],
+                    ["remotePort", "Remote Port", { placeholder: "8443", type: "number" }],
+                    [
+                        "token",
+                        `Auth Token (optional${form.editingHasToken ? ", leave blank to keep existing" : ""})`,
+                        {
+                            autoComplete: "off",
+                            placeholder: form.editingHasToken
+                                ? "Stored token retained unless changed"
+                                : undefined,
+                            type: "password",
+                        },
+                    ],
+                    [
+                        "tokenSecret",
+                        "Token Secret Slot (optional)",
+                        { placeholder: "e.g. frpToken" },
+                    ],
+                ];
 
     return (
         <div className="explorer-overview-stack">
@@ -2285,25 +2049,20 @@ export function AccessEndpointsView({
                     ]}
                 />
                 <div className="explorer-inline-form">
-                    <button
-                        className={`explorer-tonal-btn sm${showAdd ? " active" : ""}`}
+                    <ActionBtn
+                        active={showAdd}
                         disabled={ctx.disabled || action.busyKey !== undefined}
+                        label={showAdd ? "Close Form" : "+ Add Endpoint"}
                         onClick={() => {
-                            if (showAdd) {
-                                resetForm();
-                                setShowAdd(false);
-                            } else {
-                                resetForm();
-                                setShowAdd(true);
-                            }
+                            setForm(DEFAULT_ENDPOINT_FORM);
+                            setShowAdd((v) => !v);
                         }}
-                        type="button"
-                    >
-                        {showAdd ? "Close Form" : "+ Add Endpoint"}
-                    </button>
-                    <button
-                        className="explorer-tonal-btn sm"
+                    />
+                    <ActionBtn
+                        busy={action.busyKey === "reload"}
+                        busyLabel="Reloading…"
                         disabled={ctx.disabled || action.busyKey !== undefined}
+                        label="Reload"
                         onClick={() =>
                             void runEndpointOp(
                                 "reload",
@@ -2312,61 +2071,33 @@ export function AccessEndpointsView({
                                 "Reloaded access endpoints.",
                             )
                         }
-                        type="button"
-                    >
-                        {action.busyKey === "reload" ? "Reloading…" : "Reload"}
-                    </button>
-                    <button
-                        className="explorer-tonal-btn sm"
-                        disabled={query.loading || action.busyKey !== undefined}
+                    />
+                    <ActionBtn
+                        busy={query.loading}
+                        busyLabel="Refreshing…"
+                        disabled={action.busyKey !== undefined}
+                        label="Refresh"
                         onClick={() => void query.reload()}
-                        type="button"
-                    >
-                        {query.loading ? "Refreshing…" : "Refresh"}
-                    </button>
+                    />
                     {!embedded ? (
-                        <button
-                            className="explorer-link-btn"
+                        <ActionBtn
+                            label="Edit Config →"
                             onClick={() => ctx.navigate(configPath)}
-                            type="button"
-                        >
-                            Edit Config →
-                        </button>
+                            variant="link"
+                        />
                     ) : null}
                 </div>
             </div>
 
-            {action.error ? (
-                <div className="explorer-banner deny" role="alert">
-                    {action.error}
-                </div>
-            ) : null}
-            {action.notice ? (
-                <div className="explorer-banner allow" role="status">
-                    {action.notice}
-                </div>
-            ) : null}
-            {query.error ? (
-                <div className="explorer-banner deny" role="alert">
-                    {query.error}
-                </div>
-            ) : null}
+            <ActionBanners error={action.error} notice={action.notice} />
+            <ActionBanners error={query.error} />
 
             {showAdd ? (
-                <section className="explorer-section">
-                    <div className="explorer-section-head">
-                        <h3>Configure Remote Access Endpoint</h3>
-                    </div>
+                <ExplorerSection title="Configure Remote Access Endpoint">
                     <div className="explorer-access-upsert-grid">
-                        <label className="explorer-config-field">
-                            <span>Endpoint ID</span>
-                            <input
-                                onChange={(e) => setEndpointId(e.target.value)}
-                                placeholder="cloudflare-mcp"
-                                type="text"
-                                value={endpointId}
-                            />
-                        </label>
+                        {renderInputField("endpointId", "Endpoint ID", {
+                            placeholder: "cloudflare-mcp",
+                        })}
                         <label className="explorer-config-field">
                             <span>Provider</span>
                             <select
@@ -2375,7 +2106,7 @@ export function AccessEndpointsView({
                                         e.target.value as "cloudflared" | "frp" | "ssh",
                                     )
                                 }
-                                value={provider}
+                                value={form.provider}
                             >
                                 <option value="cloudflared">cloudflared</option>
                                 <option value="ssh">ssh</option>
@@ -2385,204 +2116,49 @@ export function AccessEndpointsView({
                         <label className="explorer-config-field">
                             <span>Target</span>
                             <select
-                                onChange={(e) => setTarget(e.target.value as "mcp" | "web")}
-                                value={target}
+                                onChange={(e) =>
+                                    setField("target", e.target.value as "mcp" | "web")
+                                }
+                                value={form.target}
                             >
                                 <option value="mcp">mcp</option>
                                 <option value="web">web</option>
                             </select>
                         </label>
-
-                        {provider === "cloudflared" ? (
-                            <>
-                                <label className="explorer-config-field">
-                                    <span>
-                                        Tunnel Token
-                                        {editingHasToken ? " (leave blank to keep existing)" : ""}
-                                    </span>
-                                    <input
-                                        autoComplete="off"
-                                        onChange={(e) => setToken(e.target.value)}
-                                        placeholder={
-                                            editingHasToken
-                                                ? "Stored token retained unless changed"
-                                                : "Cloudflare tunnel token"
-                                        }
-                                        type="password"
-                                        value={token}
-                                    />
-                                </label>
-                                <label className="explorer-config-field">
-                                    <span>Token Secret Slot (optional)</span>
-                                    <input
-                                        onChange={(e) => setTokenSecret(e.target.value)}
-                                        placeholder="e.g. cloudflaredToken"
-                                        type="text"
-                                        value={tokenSecret}
-                                    />
-                                </label>
-                            </>
-                        ) : null}
-
-                        {provider === "ssh" ? (
-                            <>
-                                <label className="explorer-config-field">
-                                    <span>SSH Host</span>
-                                    <input
-                                        onChange={(e) => setHost(e.target.value)}
-                                        placeholder="gateway.example.com"
-                                        type="text"
-                                        value={host}
-                                    />
-                                </label>
-                                <label className="explorer-config-field">
-                                    <span>SSH User</span>
-                                    <input
-                                        onChange={(e) => setUser(e.target.value)}
-                                        placeholder="optional"
-                                        type="text"
-                                        value={user}
-                                    />
-                                </label>
-                                <label className="explorer-config-field">
-                                    <span>SSH Port</span>
-                                    <input
-                                        onChange={(e) => setSshPort(e.target.value)}
-                                        type="number"
-                                        value={sshPort}
-                                    />
-                                </label>
-                                <label className="explorer-config-field">
-                                    <span>Remote Bind Host</span>
-                                    <input
-                                        onChange={(e) => setRemoteBindHost(e.target.value)}
-                                        type="text"
-                                        value={remoteBindHost}
-                                    />
-                                </label>
-                                <label className="explorer-config-field">
-                                    <span>Remote Port</span>
-                                    <input
-                                        onChange={(e) => setRemotePort(e.target.value)}
-                                        placeholder="8443"
-                                        type="number"
-                                        value={remotePort}
-                                    />
-                                </label>
-                            </>
-                        ) : null}
-
-                        {provider === "frp" ? (
-                            <>
-                                <label className="explorer-config-field">
-                                    <span>Server Host</span>
-                                    <input
-                                        onChange={(e) => setServerHost(e.target.value)}
-                                        placeholder="frp.example.com"
-                                        type="text"
-                                        value={serverHost}
-                                    />
-                                </label>
-                                <label className="explorer-config-field">
-                                    <span>Server Port</span>
-                                    <input
-                                        onChange={(e) => setServerPort(e.target.value)}
-                                        type="number"
-                                        value={serverPort}
-                                    />
-                                </label>
-                                <label className="explorer-config-field">
-                                    <span>Remote Port</span>
-                                    <input
-                                        onChange={(e) => setRemotePort(e.target.value)}
-                                        placeholder="8443"
-                                        type="number"
-                                        value={remotePort}
-                                    />
-                                </label>
-                                <label className="explorer-config-field">
-                                    <span>
-                                        Auth Token (optional
-                                        {editingHasToken ? ", leave blank to keep existing" : ""})
-                                    </span>
-                                    <input
-                                        autoComplete="off"
-                                        onChange={(e) => setToken(e.target.value)}
-                                        placeholder={
-                                            editingHasToken
-                                                ? "Stored token retained unless changed"
-                                                : undefined
-                                        }
-                                        type="password"
-                                        value={token}
-                                    />
-                                </label>
-                                <label className="explorer-config-field">
-                                    <span>Token Secret Slot (optional)</span>
-                                    <input
-                                        onChange={(e) => setTokenSecret(e.target.value)}
-                                        placeholder="e.g. frpToken"
-                                        type="text"
-                                        value={tokenSecret}
-                                    />
-                                </label>
-                            </>
-                        ) : null}
-
-                        <label className="explorer-config-field">
-                            <span>Public URL (optional)</span>
-                            <input
-                                onChange={(e) => setPublicUrl(e.target.value)}
-                                placeholder="https://mcp.example.com"
-                                type="url"
-                                value={publicUrl}
-                            />
-                        </label>
+                        {providerFields.map(([k, lbl, opts]) => renderInputField(k, lbl, opts))}
+                        {renderInputField("publicUrl", "Public URL (optional)", {
+                            placeholder: "https://mcp.example.com",
+                            type: "url",
+                        })}
                     </div>
                     <details className="explorer-collapsible-section">
                         <summary className="explorer-collapsible-summary">
                             <span>Advanced options (binary, arguments, SSH identity/options)</span>
                         </summary>
                         <div className="explorer-collapsible-body explorer-access-upsert-grid">
-                            <label className="explorer-config-field">
-                                <span>Binary path (optional)</span>
-                                <input
-                                    onChange={(e) => setBinary(e.target.value)}
-                                    placeholder="cloudflared / ssh / frpc"
-                                    type="text"
-                                    value={binary}
-                                />
-                            </label>
-                            {provider !== "ssh" ? (
-                                <label className="explorer-config-field">
-                                    <span>Extra arguments (space-separated)</span>
-                                    <input
-                                        onChange={(e) => setExtraArgs(e.target.value)}
-                                        placeholder="--protocol http2"
-                                        type="text"
-                                        value={extraArgs}
-                                    />
-                                </label>
-                            ) : null}
-                            {provider === "ssh" ? (
+                            {renderInputField("binary", "Binary path (optional)", {
+                                placeholder: "cloudflared / ssh / frpc",
+                            })}
+                            {form.provider !== "ssh"
+                                ? renderInputField(
+                                      "extraArgs",
+                                      "Extra arguments (space-separated)",
+                                      { placeholder: "--protocol http2" },
+                                  )
+                                : null}
+                            {form.provider === "ssh" ? (
                                 <>
-                                    <label className="explorer-config-field">
-                                        <span>Identity file</span>
-                                        <input
-                                            onChange={(e) => setIdentityFile(e.target.value)}
-                                            placeholder="~/.ssh/id_ed25519"
-                                            type="text"
-                                            value={identityFile}
-                                        />
-                                    </label>
+                                    {renderInputField("identityFile", "Identity file", {
+                                        placeholder: "~/.ssh/id_ed25519",
+                                    })}
                                     <label className="explorer-config-field">
                                         <span>SSH options (one per line)</span>
                                         <textarea
                                             className="explorer-try-textarea"
-                                            onChange={(e) => setSshOptions(e.target.value)}
+                                            onChange={(e) => setField("sshOptions", e.target.value)}
                                             placeholder="ServerAliveInterval=30"
                                             rows={2}
-                                            value={sshOptions}
+                                            value={form.sshOptions}
                                         />
                                     </label>
                                 </>
@@ -2592,22 +2168,23 @@ export function AccessEndpointsView({
                     <div className="explorer-action-row">
                         <label className="explorer-config-switch-row">
                             <input
-                                checked={enabled}
-                                onChange={(e) => setEnabled(e.target.checked)}
+                                checked={form.enabled}
+                                onChange={(e) => setField("enabled", e.target.checked)}
                                 type="checkbox"
                             />
                             <span>Enable immediately</span>
                         </label>
-                        <button
-                            className="explorer-exec-btn sm"
-                            disabled={ctx.disabled || !canSubmitAdd || action.busyKey === "upsert"}
+                        <ActionBtn
+                            busy={action.busyKey === "upsert"}
+                            busyLabel="Saving…"
+                            className="sm"
+                            disabled={ctx.disabled || !canSubmitAdd}
+                            label="Save Endpoint"
                             onClick={handleUpsert}
-                            type="button"
-                        >
-                            {action.busyKey === "upsert" ? "Saving…" : "Save Endpoint"}
-                        </button>
+                            variant="exec"
+                        />
                     </div>
-                </section>
+                </ExplorerSection>
             ) : null}
 
             {rows.length > 0 ? (
@@ -2631,10 +2208,7 @@ export function AccessEndpointsView({
                 />
             ) : null}
 
-            <section className="explorer-flat-section">
-                <h3 className="explorer-section-heading">
-                    Remote Access Endpoints ({filtered.length})
-                </h3>
+            <ExplorerSection flat title={`Remote Access Endpoints (${filtered.length})`}>
                 {query.loading && rows.length === 0 ? (
                     <p className="explorer-empty-hint">Loading access endpoints…</p>
                 ) : rows.length === 0 ? (
@@ -2649,14 +2223,18 @@ export function AccessEndpointsView({
                     <table className="explorer-table">
                         <thead>
                             <tr>
-                                <th>Endpoint</th>
-                                <th>Provider</th>
-                                <th>Target</th>
-                                <th>State</th>
-                                <th>Service URL</th>
-                                <th>Public URL</th>
-                                <th>Error</th>
-                                <th>Actions</th>
+                                {[
+                                    "Endpoint",
+                                    "Provider",
+                                    "Target",
+                                    "State",
+                                    "Service URL",
+                                    "Public URL",
+                                    "Error",
+                                    "Actions",
+                                ].map((h) => (
+                                    <th key={h}>{h}</th>
+                                ))}
                             </tr>
                         </thead>
                         <tbody>
@@ -2710,14 +2288,11 @@ export function AccessEndpointsView({
                                         </td>
                                         <td>
                                             <div className="explorer-inline-form">
-                                                <button
-                                                    className="explorer-tonal-btn sm"
+                                                <ActionBtn
                                                     disabled={ctx.disabled || busy}
+                                                    label="Edit"
                                                     onClick={() => startEditRow(row)}
-                                                    type="button"
-                                                >
-                                                    Edit
-                                                </button>
+                                                />
                                                 {row.enabled ? (
                                                     <InlineConfirmButton
                                                         busyLabel="Disabling…"
@@ -2738,9 +2313,12 @@ export function AccessEndpointsView({
                                                         }
                                                     />
                                                 ) : (
-                                                    <button
-                                                        className="explorer-exec-btn sm"
+                                                    <ActionBtn
+                                                        busy={action.busyKey === `toggle:${row.id}`}
+                                                        busyLabel="Enabling…"
+                                                        className="sm"
                                                         disabled={ctx.disabled || busy}
+                                                        label="Enable"
                                                         onClick={() =>
                                                             void runEndpointOp(
                                                                 `toggle:${row.id}`,
@@ -2749,12 +2327,8 @@ export function AccessEndpointsView({
                                                                 `Enabled endpoint "${row.id}".`,
                                                             )
                                                         }
-                                                        type="button"
-                                                    >
-                                                        {action.busyKey === `toggle:${row.id}`
-                                                            ? "Enabling…"
-                                                            : "Enable"}
-                                                    </button>
+                                                        variant="exec"
+                                                    />
                                                 )}
                                                 <InlineConfirmButton
                                                     busyLabel="Removing…"
@@ -2779,20 +2353,31 @@ export function AccessEndpointsView({
                         </tbody>
                     </table>
                 )}
-            </section>
+            </ExplorerSection>
         </div>
     );
 }
+
+const EXT_HIDDEN_META_KEYS = new Set([
+    "assets",
+    "capabilities",
+    "configPath",
+    "contributions",
+    "enabled",
+    "failure",
+    "hasConfig",
+    "id",
+    "secretSlots",
+    "state",
+    "version",
+]);
 
 export function ExtensionDetailView({
     ctx,
     customTab,
 }: {
     ctx: ExplorerNodeContext;
-    customTab?: {
-        readonly label: string;
-        readonly render: () => ReactNode;
-    };
+    customTab?: { readonly label: string; readonly render: () => ReactNode };
 }) {
     const domains = useWebDomains();
     const extDomain = useDomainSnapshot(domains.extension);
@@ -2806,13 +2391,11 @@ export function ExtensionDetailView({
     const [slotValue, setSlotValue] = useState("");
     const action = useAsyncAction();
 
-    useEffect(() => {
-        setSubTab(customTab ? "custom" : "runtime");
-    }, [customTab?.label, extId]);
+    useEffect(() => setSubTab(customTab ? "custom" : "runtime"), [customTab?.label, extId]);
 
     const metaQuery = useRpcQuery(async () => {
-        const res = await ctx.invoke("/extensions", "get", { extensionId: extId });
-        return Input.isRecord(res) && (typeof res.id === "string" || typeof res.state === "string")
+        const res = asRecord(await ctx.invoke("/extensions", "get", { extensionId: extId }));
+        return res && (typeof res.id === "string" || typeof res.state === "string")
             ? res
             : undefined;
     }, [extId, ctx.activeSpace.id]);
@@ -2826,12 +2409,12 @@ export function ExtensionDetailView({
         record?.state,
         ctx.node.header?.status ?? (enabled ? "active" : "disabled"),
     );
-    const hasConfig = record?.hasConfig === true;
-    const configTarget = hasConfig
-        ? typeof record?.configPath === "string"
-            ? record.configPath
-            : `/config/extensions/${extId}`
-        : undefined;
+    const configTarget =
+        record?.hasConfig === true
+            ? typeof record.configPath === "string"
+                ? record.configPath
+                : `/config/extensions/${extId}`
+            : undefined;
     const mountedCaps = useMemo(
         () => findMountedExtensionCapabilities(ctx.root, extId),
         [ctx.root, extId],
@@ -2840,23 +2423,20 @@ export function ExtensionDetailView({
     const webApps = extDomain.webApplications.filter((a) => a.extensionId === extId);
 
     const act = (method: "disable" | "enable" | "reload" | "remove") => {
-        const verb =
-            method === "enable"
-                ? "Enabled"
-                : method === "disable"
-                  ? "Disabled"
-                  : method === "remove"
-                    ? "Removed"
-                    : "Reloaded";
+        const verb = {
+            disable: "Disabled",
+            enable: "Enabled",
+            reload: "Reloaded",
+            remove: "Removed",
+        }[method];
         return action.run(
             method,
             async () => {
-                const payload: Record<string, JsonValue> = {
+                await ctx.invoke("/extensions", method, {
                     extensionId: extId,
                     ...(method === "disable" && cascadeDisable ? { cascade: true } : {}),
                     ...(method === "remove" && purgeRemove ? { purge: true } : {}),
-                };
-                await ctx.invoke("/extensions", method, payload);
+                });
                 await ctx.refresh();
                 if (method === "remove") ctx.navigate("/extensions");
                 else await metaQuery.reload();
@@ -2865,51 +2445,29 @@ export function ExtensionDetailView({
         );
     };
 
-    const failure = record && Input.isRecord(record.failure) ? record.failure : undefined;
+    const failure = asRecord(record?.failure);
     const contributions =
         record && Input.isRecord(record.contributions)
             ? Object.entries(record.contributions).filter(
                   ([, items]) => Array.isArray(items) && items.length > 0,
               )
             : [];
-    const secretSlots = Array.isArray(record?.secretSlots)
-        ? record.secretSlots.filter((s): s is Record<string, JsonValue> => Input.isRecord(s))
-        : [];
-    const assets = record && Input.isRecord(record.assets) ? record.assets : undefined;
-    const assetBundles = Array.isArray(assets?.bundles)
-        ? assets.bundles.filter((b): b is Record<string, JsonValue> => Input.isRecord(b))
-        : [];
+    const secretSlots = asRecords(record?.secretSlots);
+    const assets = asRecord(record?.assets);
+    const assetBundles = asRecords(assets?.bundles);
     const extraEntries = record
-        ? Object.entries(record).filter(
-              ([k]) =>
-                  ![
-                      "assets",
-                      "capabilities",
-                      "configPath",
-                      "contributions",
-                      "enabled",
-                      "failure",
-                      "hasConfig",
-                      "id",
-                      "secretSlots",
-                      "state",
-                      "version",
-                  ].includes(k),
-          )
+        ? Object.entries(record).filter(([k]) => !EXT_HIDDEN_META_KEYS.has(k))
         : [];
-
     const builtin = isBuiltinExtensionId(extId);
     const catalog = findOfficialExtensionById(extId);
+    const busy = action.busyKey !== undefined || ctx.disabled;
 
     return (
         <div className="explorer-overview-stack">
             <SummaryStrip
                 items={[
                     { label: "State", value: <StatusTag status={extState} /> },
-                    {
-                        label: "Type",
-                        value: builtin ? "Built-in" : "Installed",
-                    },
+                    { label: "Type", value: builtin ? "Built-in" : "Installed" },
                     { label: "Version", mono: true, value: str(record?.version) },
                     { label: "Capabilities", value: mountedCaps.length },
                 ]}
@@ -2932,9 +2490,9 @@ export function ExtensionDetailView({
                 </p>
             ) : null}
             {failure ? (
-                <div className="explorer-banner deny" role="alert">
+                <Banner tone="deny">
                     <strong>Runtime failure</strong> — {str(failure.message)}
-                </div>
+                </Banner>
             ) : null}
             <div className="explorer-action-row">
                 {enabled ? (
@@ -2953,38 +2511,29 @@ export function ExtensionDetailView({
                             busyLabel="Disabling…"
                             className="explorer-tonal-btn sm"
                             confirmLabel="Confirm Disable"
-                            disabled={action.busyKey !== undefined || ctx.disabled}
+                            disabled={busy}
                             isBusy={action.busyKey === "disable"}
                             label={customTab ? "Disable Extension" : "Disable"}
                             onConfirm={() => void act("disable")}
                         />
                     )
                 ) : (
-                    <button
-                        className="explorer-tonal-btn sm active"
-                        disabled={action.busyKey !== undefined || ctx.disabled}
+                    <ActionBtn
+                        active
+                        busy={action.busyKey === "enable"}
+                        busyLabel="Enabling…"
+                        disabled={busy}
+                        label={customTab ? "Enable Extension" : "Enable"}
                         onClick={() => void act("enable")}
-                        type="button"
-                    >
-                        {action.busyKey === "enable"
-                            ? "Enabling…"
-                            : customTab
-                              ? "Enable Extension"
-                              : "Enable"}
-                    </button>
+                    />
                 )}
-                <button
-                    className="explorer-tonal-btn sm"
-                    disabled={action.busyKey !== undefined || ctx.disabled}
+                <ActionBtn
+                    busy={action.busyKey === "reload"}
+                    busyLabel="Reloading…"
+                    disabled={busy}
+                    label={customTab ? "Reload Extension" : "Reload"}
                     onClick={() => void act("reload")}
-                    type="button"
-                >
-                    {action.busyKey === "reload"
-                        ? "Reloading…"
-                        : customTab
-                          ? "Reload Extension"
-                          : "Reload"}
-                </button>
+                />
                 {!builtin ? (
                     <InlineConfirmButton
                         armedContent={
@@ -2999,58 +2548,46 @@ export function ExtensionDetailView({
                         }
                         busyLabel="Removing…"
                         confirmLabel={purgeRemove ? "Confirm Remove + Purge" : "Confirm Remove"}
-                        disabled={action.busyKey !== undefined || ctx.disabled}
+                        disabled={busy}
                         isBusy={action.busyKey === "remove"}
                         label={customTab ? "Remove Extension" : "Remove"}
                         onConfirm={() => void act("remove")}
                     />
                 ) : null}
                 {configTarget ? (
-                    <button
-                        className="explorer-link-btn"
+                    <ActionBtn
+                        label="Edit Config →"
                         onClick={() => ctx.navigate(configTarget)}
-                        type="button"
-                    >
-                        Edit Config →
-                    </button>
+                        variant="link"
+                    />
                 ) : null}
             </div>
             {metaQuery.error && !record && !customTab ? (
-                <div className="explorer-banner warn" role="status">
+                <Banner tone="warn">
                     Extension lifecycle metadata unavailable: {metaQuery.error}
-                </div>
+                </Banner>
             ) : null}
-            {action.error ? (
-                <div className="explorer-banner deny" role="alert">
-                    {action.error}
-                </div>
-            ) : null}
-            {action.notice ? (
-                <div className="explorer-banner allow" role="status">
-                    {action.notice}
-                </div>
-            ) : null}
+            <ActionBanners error={action.error} notice={action.notice} />
 
             {customTab ? (
                 <div aria-label="Extension sub-views" className="explorer-chips" role="tablist">
-                    <button
-                        aria-selected={subTab === "custom"}
-                        className={`explorer-toggle-chip${subTab === "custom" ? " active" : ""}`}
-                        onClick={() => setSubTab("custom")}
-                        role="tab"
-                        type="button"
-                    >
-                        {customTab.label}
-                    </button>
-                    <button
-                        aria-selected={subTab === "runtime"}
-                        className={`explorer-toggle-chip${subTab === "runtime" ? " active" : ""}`}
-                        onClick={() => setSubTab("runtime")}
-                        role="tab"
-                        type="button"
-                    >
-                        Extension & Runtime
-                    </button>
+                    {(
+                        [
+                            ["custom", customTab.label],
+                            ["runtime", "Extension & Runtime"],
+                        ] as const
+                    ).map(([id, lbl]) => (
+                        <button
+                            aria-selected={subTab === id}
+                            className={`explorer-toggle-chip${subTab === id ? " active" : ""}`}
+                            key={id}
+                            onClick={() => setSubTab(id)}
+                            role="tab"
+                            type="button"
+                        >
+                            {lbl}
+                        </button>
+                    ))}
                 </div>
             ) : null}
 
@@ -3059,91 +2596,73 @@ export function ExtensionDetailView({
             ) : (
                 <>
                     {contributions.length > 0 ? (
-                        <section className="explorer-section">
-                            <div className="explorer-section-head">
-                                <h3>
-                                    Extension Point Contributions ({contributions.length} points)
-                                </h3>
-                            </div>
-                            <table className="explorer-table">
-                                <thead>
-                                    <tr>
-                                        <th>Extension Point</th>
-                                        <th>Contributions</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {contributions.map(([point, items]) => (
-                                        <tr key={point}>
-                                            <td className="explorer-mono">{point}</td>
-                                            <td>
-                                                <div className="explorer-cap-pills">
-                                                    {(items as JsonValue[]).map((item, idx) => {
-                                                        const rec = Input.isRecord(item)
-                                                            ? item
+                        <ExplorerSection
+                            title={`Extension Point Contributions (${contributions.length} points)`}
+                        >
+                            <DataTable
+                                columns={["Extension Point", "Contributions"]}
+                                items={contributions}
+                                keyOf={([point]) => point}
+                                renderRow={([point, items]) => (
+                                    <>
+                                        <td className="explorer-mono">{point}</td>
+                                        <td>
+                                            <div className="explorer-cap-pills">
+                                                {(items as JsonValue[]).map((item, idx) => {
+                                                    const rec = asRecord(item);
+                                                    const id = str(rec?.id ?? item, String(idx));
+                                                    const scope =
+                                                        typeof rec?.scopeLevel === "string"
+                                                            ? rec.scopeLevel
                                                             : undefined;
-                                                        const id = str(
-                                                            rec?.id ?? item,
-                                                            String(idx),
-                                                        );
-                                                        const scope =
-                                                            typeof rec?.scopeLevel === "string"
-                                                                ? rec.scopeLevel
-                                                                : undefined;
-                                                        const desc =
-                                                            typeof rec?.summary === "string"
-                                                                ? rec.summary
-                                                                : undefined;
-                                                        return (
-                                                            <span
-                                                                className="explorer-tag neutral explorer-mono"
-                                                                key={`${point}:${id}:${idx}`}
-                                                                title={desc}
-                                                            >
-                                                                {id}
-                                                                {scope ? ` (${scope})` : ""}
-                                                            </span>
-                                                        );
-                                                    })}
-                                                </div>
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </section>
+                                                    return (
+                                                        <span
+                                                            className="explorer-tag neutral explorer-mono"
+                                                            key={`${point}:${id}:${idx}`}
+                                                            title={
+                                                                typeof rec?.summary === "string"
+                                                                    ? rec.summary
+                                                                    : undefined
+                                                            }
+                                                        >
+                                                            {id}
+                                                            {scope ? ` (${scope})` : ""}
+                                                        </span>
+                                                    );
+                                                })}
+                                            </div>
+                                        </td>
+                                    </>
+                                )}
+                            />
+                        </ExplorerSection>
                     ) : null}
 
                     {secretSlots.length > 0 ? (
-                        <section className="explorer-section">
-                            <div className="explorer-section-head">
-                                <h3>Secret Slots ({secretSlots.length})</h3>
-                                <button
-                                    className="explorer-link-btn"
+                        <ExplorerSection
+                            actions={
+                                <ActionBtn
+                                    label="Open Secret Vault →"
                                     onClick={() => ctx.navigate("/control/secret")}
-                                    type="button"
-                                >
-                                    Open Secret Vault →
-                                </button>
-                            </div>
+                                    variant="link"
+                                />
+                            }
+                            title={`Secret Slots (${secretSlots.length})`}
+                        >
                             {slotEditor ? (
                                 <div className="explorer-card-panel explorer-inline-form">
                                     <span className="explorer-mono">{slotEditor.key}</span>
-                                    <input
-                                        aria-label={`Secret value for ${slotEditor.key}`}
-                                        className="explorer-compact-input"
-                                        onChange={(e) => setSlotValue(e.target.value)}
+                                    <CompactInput
+                                        ariaLabel={`Secret value for ${slotEditor.key}`}
+                                        onChange={setSlotValue}
                                         placeholder="Enter secret value"
                                         type="password"
                                         value={slotValue}
                                     />
-                                    <button
-                                        className="explorer-exec-btn sm"
-                                        disabled={
-                                            !slotValue ||
-                                            action.busyKey !== undefined ||
-                                            ctx.disabled
-                                        }
+                                    <ActionBtn
+                                        className="sm"
+                                        disabled={!slotValue || busy}
+                                        label="Save Slot"
                                         onClick={() =>
                                             void action.run(
                                                 `slot:${slotEditor.key}`,
@@ -3171,99 +2690,78 @@ export function ExtensionDetailView({
                                                 `Saved secret slot ${slotEditor.key}.`,
                                             )
                                         }
-                                        type="button"
-                                    >
-                                        Save Slot
-                                    </button>
-                                    <button
-                                        className="explorer-tonal-btn sm"
+                                        variant="exec"
+                                    />
+                                    <ActionBtn
+                                        label="Cancel"
                                         onClick={() => {
                                             setSlotEditor(undefined);
                                             setSlotValue("");
                                         }}
-                                        type="button"
-                                    >
-                                        Cancel
-                                    </button>
+                                    />
                                 </div>
                             ) : null}
-                            <table className="explorer-table">
-                                <thead>
-                                    <tr>
-                                        <th>Key</th>
-                                        <th>Summary</th>
-                                        <th>Status</th>
-                                        <th>Action</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {secretSlots.map((slot) => {
-                                        const key = str(slot.key, "");
-                                        const configured = slot.configured === true;
-                                        const rawVis =
-                                            typeof slot.visibility === "string"
-                                                ? slot.visibility
-                                                : undefined;
-                                        const visibility =
-                                            rawVis === "model-hidden" ||
-                                            rawVis === "model-blind" ||
-                                            rawVis === "user-only"
-                                                ? rawVis
-                                                : undefined;
-                                        return (
-                                            <tr key={key}>
-                                                <td className="explorer-mono">{key}</td>
-                                                <td className="explorer-muted">
-                                                    {str(slot.summary)}
-                                                    {slot.optional === true ? " (optional)" : ""}
-                                                </td>
-                                                <td>
-                                                    <StatusTag
-                                                        label={
-                                                            configured ? "configured" : "missing"
-                                                        }
-                                                        status={
-                                                            configured
-                                                                ? "active"
-                                                                : slot.optional === true
-                                                                  ? "neutral"
-                                                                  : "warn"
-                                                        }
-                                                    />
-                                                </td>
-                                                <td>
-                                                    <button
-                                                        className="explorer-tonal-btn sm"
-                                                        disabled={ctx.disabled}
-                                                        onClick={() => {
-                                                            setSlotEditor({
-                                                                key,
-                                                                scope: `extension:${extId}`,
-                                                                visibility,
-                                                            });
-                                                            setSlotValue("");
-                                                        }}
-                                                        type="button"
-                                                    >
-                                                        {configured ? "Update" : "Configure"}
-                                                    </button>
-                                                </td>
-                                            </tr>
-                                        );
-                                    })}
-                                </tbody>
-                            </table>
-                        </section>
+                            <DataTable
+                                columns={["Key", "Summary", "Status", "Action"]}
+                                items={secretSlots}
+                                keyOf={(slot) => str(slot.key, "")}
+                                renderRow={(slot) => {
+                                    const key = str(slot.key, "");
+                                    const configured = slot.configured === true;
+                                    const rawVis =
+                                        typeof slot.visibility === "string"
+                                            ? slot.visibility
+                                            : undefined;
+                                    const visibility =
+                                        rawVis === "model-hidden" ||
+                                        rawVis === "model-blind" ||
+                                        rawVis === "user-only"
+                                            ? rawVis
+                                            : undefined;
+                                    return (
+                                        <>
+                                            <td className="explorer-mono">{key}</td>
+                                            <td className="explorer-muted">
+                                                {str(slot.summary)}
+                                                {slot.optional === true ? " (optional)" : ""}
+                                            </td>
+                                            <td>
+                                                <StatusTag
+                                                    label={configured ? "configured" : "missing"}
+                                                    status={
+                                                        configured
+                                                            ? "active"
+                                                            : slot.optional === true
+                                                              ? "neutral"
+                                                              : "warn"
+                                                    }
+                                                />
+                                            </td>
+                                            <td>
+                                                <ActionBtn
+                                                    disabled={ctx.disabled}
+                                                    label={configured ? "Update" : "Configure"}
+                                                    onClick={() => {
+                                                        setSlotEditor({
+                                                            key,
+                                                            scope: `extension:${extId}`,
+                                                            visibility,
+                                                        });
+                                                        setSlotValue("");
+                                                    }}
+                                                />
+                                            </td>
+                                        </>
+                                    );
+                                }}
+                            />
+                        </ExplorerSection>
                     ) : null}
 
                     {assets?.declared === true || assetBundles.length > 0 ? (
-                        <section className="explorer-section">
-                            <div className="explorer-section-head">
-                                <h3>
-                                    Assets ({assetBundles.length} bundle
-                                    {assetBundles.length === 1 ? "" : "s"})
-                                </h3>
-                            </div>
+                        <ExplorerSection
+                            title={`Assets (${assetBundles.length} bundle${assetBundles.length === 1 ? "" : "s"})`}
+                        >
                             {assetBundles.length === 0 ? (
                                 <p className="explorer-empty-hint">
                                     Assets declared; no materialized bundles cached yet.
@@ -3280,13 +2778,10 @@ export function ExtensionDetailView({
                                     ))}
                                 </div>
                             )}
-                        </section>
+                        </ExplorerSection>
                     ) : null}
 
-                    <section className="explorer-section">
-                        <div className="explorer-section-head">
-                            <h3>Mounted Capabilities ({mountedCaps.length})</h3>
-                        </div>
+                    <ExplorerSection title={`Mounted Capabilities (${mountedCaps.length})`}>
                         {mountedCaps.length === 0 ? (
                             <p className="explorer-empty-hint">
                                 No runtime capability objects are currently mounted for {extId}.
@@ -3294,28 +2789,24 @@ export function ExtensionDetailView({
                         ) : (
                             <div className="explorer-cap-pills">
                                 {mountedCaps.map((cap) => (
-                                    <button
-                                        className="explorer-cap-pill"
+                                    <ActionBtn
                                         key={cap.path}
                                         onClick={() => ctx.navigate(cap.path)}
                                         title={`Open ${cap.path}`}
-                                        type="button"
+                                        variant="pill"
                                     >
                                         <span className={`explorer-dot ${cap.status}`} />
                                         <span className="explorer-tag neutral">{cap.scope}</span>
                                         <span>{cap.label}</span>
                                         <span className="explorer-muted">→</span>
-                                    </button>
+                                    </ActionBtn>
                                 ))}
                             </div>
                         )}
-                    </section>
+                    </ExplorerSection>
 
                     {webPages.length > 0 || webApps.length > 0 ? (
-                        <section className="explorer-section">
-                            <div className="explorer-section-head">
-                                <h3>Extension Pages</h3>
-                            </div>
+                        <ExplorerSection title="Extension Pages">
                             <div className="explorer-cap-pills">
                                 {webPages.map((p) => (
                                     <a
@@ -3340,7 +2831,7 @@ export function ExtensionDetailView({
                                     </a>
                                 ))}
                             </div>
-                        </section>
+                        </ExplorerSection>
                     ) : null}
 
                     {extraEntries.length > 0 ? (
@@ -3352,47 +2843,32 @@ export function ExtensionDetailView({
                                 </span>
                             </summary>
                             <div className="explorer-collapsible-body">
-                                <table className="explorer-table">
-                                    <thead>
-                                        <tr>
-                                            <th>Field</th>
-                                            <th>Value</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {extraEntries.map(([k, v]) => {
-                                            const isLongStr =
-                                                typeof v === "string" && v.length > 30;
-                                            const isEmptyArr = Array.isArray(v) && v.length === 0;
-                                            return (
-                                                <tr key={k}>
-                                                    <td className="explorer-muted">
-                                                        {EXT_FIELD_LABELS[k] ?? k}
-                                                    </td>
-                                                    <td>
-                                                        {isLongStr ? (
-                                                            <div className="explorer-inline-form">
-                                                                <code
-                                                                    className="explorer-mono"
-                                                                    title={v}
-                                                                >
-                                                                    {compactHash(v)}
-                                                                </code>
-                                                                <CopyButton value={v} />
-                                                            </div>
-                                                        ) : isEmptyArr ? (
-                                                            <span className="explorer-muted">
-                                                                None
-                                                            </span>
-                                                        ) : (
-                                                            <StructuredJson value={v} />
-                                                        )}
-                                                    </td>
-                                                </tr>
-                                            );
-                                        })}
-                                    </tbody>
-                                </table>
+                                <DataTable
+                                    columns={["Field", "Value"]}
+                                    items={extraEntries}
+                                    keyOf={([k]) => k}
+                                    renderRow={([k, v]) => (
+                                        <>
+                                            <td className="explorer-muted">
+                                                {EXT_FIELD_LABELS[k] ?? k}
+                                            </td>
+                                            <td>
+                                                {typeof v === "string" && v.length > 30 ? (
+                                                    <div className="explorer-inline-form">
+                                                        <code className="explorer-mono" title={v}>
+                                                            {compactHash(v)}
+                                                        </code>
+                                                        <CopyButton value={v} />
+                                                    </div>
+                                                ) : Array.isArray(v) && v.length === 0 ? (
+                                                    <span className="explorer-muted">None</span>
+                                                ) : (
+                                                    <StructuredJson value={v} />
+                                                )}
+                                            </td>
+                                        </>
+                                    )}
+                                />
                             </div>
                         </details>
                     ) : null}
@@ -3414,8 +2890,8 @@ export function ContextsListView({ ctx }: { ctx: ExplorerNodeContext }) {
         return contexts.filter((c) => {
             if (statusFilter === "active" && c.status !== "active") return false;
             if (statusFilter === "disabled" && c.status === "active") return false;
-            if (!q) return true;
             return (
+                !q ||
                 c.ctxId.toLowerCase().includes(q) ||
                 c.environments.some((e) => e.instance.toLowerCase().includes(q))
             );
@@ -3434,131 +2910,94 @@ export function ContextsListView({ ctx }: { ctx: ExplorerNodeContext }) {
                         ["active", "Active"],
                         ["disabled", "Disabled"],
                     ]}
-                    onFilterChange={setStatusFilter}
+                    onFilterChange={(next) => setStatusFilter(next)}
                     onQueryChange={setSearch}
                     placeholder="Filter by context ID or instance…"
                     query={search}
                 />
             ) : null}
-            {action.error ? (
-                <div className="explorer-banner deny" role="alert">
-                    {action.error}
-                </div>
-            ) : null}
-            {action.notice ? (
-                <div className="explorer-banner allow" role="status">
-                    {action.notice}
-                </div>
-            ) : null}
-            {contexts.length === 0 ? (
-                <p className="explorer-empty-hint">
-                    No active contexts. Persistent execution contexts created by agents or CLI
-                    sessions appear here.
-                </p>
-            ) : filtered.length === 0 ? (
-                <p className="explorer-empty-hint">No contexts match the current filter.</p>
-            ) : (
-                <table className="explorer-table">
-                    <thead>
-                        <tr>
-                            <th>Context</th>
-                            <th>Instances</th>
-                            <th>Updated</th>
-                            <th>Status</th>
-                            <th>Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {filtered.map((c) => {
-                            const updated = formatLocalTime(c.lastAccessedAt ?? c.createdAt);
-                            const shortId =
-                                c.ctxId.length > 22
-                                    ? `${c.ctxId.slice(0, 14)}…${c.ctxId.slice(-4)}`
-                                    : c.ctxId;
-                            return (
-                                <tr key={c.ctxId}>
-                                    <td>
-                                        <div className="explorer-inline-form">
-                                            <code className="explorer-mono" title={c.ctxId}>
-                                                {shortId}
-                                            </code>
-                                            <CopyButton label="Copy" value={c.ctxId} />
-                                        </div>
-                                    </td>
-                                    <td className="explorer-mono explorer-muted">
-                                        {c.environments.map((e) => e.instance).join(", ") || "—"}
-                                    </td>
-                                    <td className="explorer-mono explorer-muted">
-                                        <time dateTime={updated.full} title={updated.full}>
-                                            {updated.short}
-                                        </time>
-                                    </td>
-                                    <td>
-                                        <StatusTag status={c.status} />
-                                    </td>
-                                    <td>
-                                        <div className="explorer-inline-form">
-                                            <button
-                                                className="explorer-link-btn"
-                                                onClick={() => ctx.navigate(`/contexts/${c.ctxId}`)}
-                                                type="button"
-                                            >
-                                                Open →
-                                            </button>
-                                            <button
-                                                className="explorer-tonal-btn sm"
-                                                disabled={
-                                                    action.busyKey !== undefined || ctx.disabled
-                                                }
-                                                onClick={() =>
-                                                    void action.run(
-                                                        `renew:${c.ctxId}`,
-                                                        async () => {
-                                                            await ctx.invoke("/contexts", "renew", {
-                                                                ctxId: c.ctxId,
-                                                            });
-                                                            await ctx.refresh();
-                                                        },
-                                                        `Renewed ${shortId}.`,
-                                                    )
-                                                }
-                                                type="button"
-                                            >
-                                                Renew
-                                            </button>
-                                            {c.status === "active" ? (
-                                                <InlineConfirmButton
-                                                    busyLabel="Disabling…"
-                                                    confirmLabel="Confirm Disable"
-                                                    disabled={
-                                                        action.busyKey !== undefined || ctx.disabled
-                                                    }
-                                                    isBusy={action.busyKey === `disable:${c.ctxId}`}
-                                                    label="Disable"
-                                                    onConfirm={() =>
-                                                        void action.run(
-                                                            `disable:${c.ctxId}`,
-                                                            async () => {
-                                                                await ctx.invoke(
-                                                                    "/contexts",
-                                                                    "disable",
-                                                                    { ctxId: c.ctxId },
-                                                                );
-                                                                await ctx.refresh();
-                                                            },
-                                                            `Disabled ${shortId}.`,
-                                                        )
-                                                    }
-                                                />
-                                            ) : null}
-                                        </div>
-                                    </td>
-                                </tr>
-                            );
-                        })}
-                    </tbody>
-                </table>
-            )}
+            <ActionBanners error={action.error} notice={action.notice} />
+            <DataTable
+                columns={["Context", "Instances", "Updated", "Status", "Actions"]}
+                empty={
+                    contexts.length === 0
+                        ? "No active contexts. Persistent execution contexts created by agents or CLI sessions appear here."
+                        : "No contexts match the current filter."
+                }
+                items={filtered}
+                keyOf={(c) => c.ctxId}
+                renderRow={(c) => {
+                    const updated = formatLocalTime(c.lastAccessedAt ?? c.createdAt);
+                    const shortId =
+                        c.ctxId.length > 22
+                            ? `${c.ctxId.slice(0, 14)}…${c.ctxId.slice(-4)}`
+                            : c.ctxId;
+                    return (
+                        <>
+                            <td>
+                                <div className="explorer-inline-form">
+                                    <code className="explorer-mono" title={c.ctxId}>
+                                        {shortId}
+                                    </code>
+                                    <CopyButton label="Copy" value={c.ctxId} />
+                                </div>
+                            </td>
+                            <td className="explorer-mono explorer-muted">
+                                {c.environments.map((e) => e.instance).join(", ") || "—"}
+                            </td>
+                            <td className="explorer-mono explorer-muted">
+                                <time dateTime={updated.full} title={updated.full}>
+                                    {updated.short}
+                                </time>
+                            </td>
+                            <td>
+                                <StatusTag status={c.status} />
+                            </td>
+                            <td>
+                                <div className="explorer-inline-form">
+                                    <ActionBtn
+                                        label="Open →"
+                                        onClick={() => ctx.navigate(`/contexts/${c.ctxId}`)}
+                                        variant="link"
+                                    />
+                                    <ActionBtn
+                                        disabled={action.busyKey !== undefined || ctx.disabled}
+                                        label="Renew"
+                                        onClick={() =>
+                                            void action.run(
+                                                `renew:${c.ctxId}`,
+                                                async () => {
+                                                    await ctx.invoke("/contexts", "renew", {
+                                                        ctxId: c.ctxId,
+                                                    });
+                                                    await ctx.refresh();
+                                                },
+                                                `Renewed ${shortId}.`,
+                                            )
+                                        }
+                                    />
+                                    {c.status === "active" ? (
+                                        <ConfirmAction
+                                            action={action}
+                                            actionKey={`disable:${c.ctxId}`}
+                                            busyLabel="Disabling…"
+                                            disabled={ctx.disabled}
+                                            label="Disable"
+                                            notice={`Disabled ${shortId}.`}
+                                            task={async () => {
+                                                await ctx.invoke("/contexts", "disable", {
+                                                    ctxId: c.ctxId,
+                                                });
+                                                await ctx.refresh();
+                                            }}
+                                        />
+                                    ) : null}
+                                </div>
+                            </td>
+                        </>
+                    );
+                }}
+            />
         </div>
     );
 }
@@ -3579,22 +3018,16 @@ export function NetworkReverseView({ ctx }: { ctx: ExplorerNodeContext }) {
     const [ttlSeconds, setTtlSeconds] = useState("");
     const action = useAsyncAction();
 
-    const query = useRpcQuery(async () => {
-        const res = await ctx.invoke("/network/reverse", "listInvites", {});
-        const arr = Array.isArray(res)
-            ? res
-            : Input.isRecord(res) && Array.isArray(res.invites)
-              ? res.invites
-              : [];
-        return arr.filter((x): x is Record<string, JsonValue> => Input.isRecord(x));
-    }, [ctx.activeSpace.id]);
+    const query = useRpcQuery(
+        async () =>
+            extractRecords(await ctx.invoke("/network/reverse", "listInvites", {}), "invites"),
+        [ctx.activeSpace.id],
+    );
 
     const unavailable = Boolean(query.error?.toLowerCase().includes("not available"));
     const invites = query.data ?? [];
-    const controllerUrl =
-        Input.isRecord(config.view?.mcp) && typeof config.view.mcp.publicBaseUrl === "string"
-            ? config.view.mcp.publicBaseUrl
-            : undefined;
+    const controllerUrl = nonEmptyStr(asRecord(config.view?.mcp)?.publicBaseUrl);
+    const busy = action.busyKey !== undefined || ctx.disabled;
 
     return (
         <div className="explorer-overview-stack">
@@ -3605,56 +3038,49 @@ export function NetworkReverseView({ ctx }: { ctx: ExplorerNodeContext }) {
                 ]}
             />
             {unavailable ? (
-                <div className="explorer-banner warn explorer-banner-row">
+                <Banner className="explorer-banner-row" tone="warn">
                     <span>
                         Reverse connection management is disabled on this server. Enable it in
                         network configuration to issue remote worker invites.
                     </span>
-                    <button
-                        className="explorer-tonal-btn sm"
+                    <ActionBtn
+                        label="Configure Network →"
                         onClick={() => ctx.navigate("/config/network")}
-                        type="button"
-                    >
-                        Configure Network →
-                    </button>
-                </div>
+                    />
+                </Banner>
             ) : (
                 <>
                     <div className="explorer-inline-form">
-                        <input
-                            aria-label="Invite label"
-                            className="explorer-compact-input"
-                            disabled={action.busyKey !== undefined || ctx.disabled}
-                            onChange={(e) => setLabel(e.target.value)}
+                        <CompactInput
+                            ariaLabel="Invite label"
+                            disabled={busy}
+                            onChange={setLabel}
                             placeholder="Optional invite label (e.g. macbook)"
-                            type="text"
                             value={label}
                         />
-                        <input
-                            aria-label="Max uses"
-                            className="explorer-compact-input"
-                            disabled={action.busyKey !== undefined || ctx.disabled}
-                            min={1}
-                            onChange={(e) => setMaxUses(e.target.value)}
+                        <CompactInput
+                            ariaLabel="Max uses"
+                            disabled={busy}
+                            onChange={setMaxUses}
                             placeholder="Max uses"
                             style={{ maxWidth: "110px" }}
                             type="number"
                             value={maxUses}
                         />
-                        <input
-                            aria-label="TTL seconds"
-                            className="explorer-compact-input"
-                            disabled={action.busyKey !== undefined || ctx.disabled}
-                            min={60}
-                            onChange={(e) => setTtlSeconds(e.target.value)}
+                        <CompactInput
+                            ariaLabel="TTL seconds"
+                            disabled={busy}
+                            onChange={setTtlSeconds}
                             placeholder="TTL (sec)"
                             style={{ maxWidth: "110px" }}
                             type="number"
                             value={ttlSeconds}
                         />
-                        <button
-                            className="explorer-exec-btn"
-                            disabled={action.busyKey !== undefined || ctx.disabled}
+                        <ActionBtn
+                            busy={action.busyKey === "create"}
+                            busyLabel="Creating…"
+                            disabled={busy}
+                            label="+ Create Invite"
                             onClick={() =>
                                 void action.run("create", async () => {
                                     const payload: Record<string, JsonValue> = {};
@@ -3675,51 +3101,40 @@ export function NetworkReverseView({ ctx }: { ctx: ExplorerNodeContext }) {
                                     ) {
                                         payload.ttlSeconds = Math.floor(parsedTtl);
                                     }
-                                    const res = await ctx.invoke(
-                                        "/network/reverse",
-                                        "createInvite",
-                                        payload,
+                                    const res = asRecord(
+                                        await ctx.invoke(
+                                            "/network/reverse",
+                                            "createInvite",
+                                            payload,
+                                        ),
                                     );
-                                    if (Input.isRecord(res)) {
-                                        const code =
-                                            typeof res.inviteCode === "string"
-                                                ? res.inviteCode
-                                                : typeof res.code === "string"
-                                                  ? res.code
-                                                  : undefined;
-                                        if (code) {
-                                            const commands: Record<string, string> = {};
-                                            if (Input.isRecord(res.commands)) {
-                                                for (const plat of [
-                                                    "linux",
-                                                    "macos",
-                                                    "windows",
-                                                ] as const) {
-                                                    const val = res.commands[plat];
-                                                    if (typeof val === "string" && val.trim()) {
-                                                        commands[plat] = val;
-                                                    }
-                                                }
+                                    const code = nonEmptyStr(res?.inviteCode, res?.code);
+                                    if (res && code) {
+                                        const commands: Record<string, string> = {};
+                                        const cmdMap = asRecord(res.commands);
+                                        if (cmdMap) {
+                                            for (const plat of [
+                                                "linux",
+                                                "macos",
+                                                "windows",
+                                            ] as const) {
+                                                const v = nonEmptyStr(cmdMap[plat]);
+                                                if (v) commands[plat] = v;
                                             }
-                                            if (Object.keys(commands).length === 0) {
-                                                commands.cli =
-                                                    typeof res.command === "string"
-                                                        ? res.command
-                                                        : controllerUrl
-                                                          ? `devshell connect --controller ${controllerUrl} --invite ${code}`
-                                                          : `devshell connect --invite ${code}`;
-                                            }
-                                            const inviteRec = Input.isRecord(res.invite)
-                                                ? res.invite
-                                                : undefined;
-                                            const expiresAt =
-                                                typeof inviteRec?.expiresAt === "string"
-                                                    ? inviteRec.expiresAt
-                                                    : typeof res.expiresAt === "string"
-                                                      ? res.expiresAt
-                                                      : undefined;
-                                            setCreatedInvite({ code, commands, expiresAt });
                                         }
+                                        if (Object.keys(commands).length === 0) {
+                                            commands.cli =
+                                                typeof res.command === "string"
+                                                    ? res.command
+                                                    : controllerUrl
+                                                      ? `devshell connect --controller ${controllerUrl} --invite ${code}`
+                                                      : `devshell connect --invite ${code}`;
+                                        }
+                                        const expiresAt = nonEmptyStr(
+                                            asRecord(res.invite)?.expiresAt,
+                                            res.expiresAt,
+                                        );
+                                        setCreatedInvite({ code, commands, expiresAt });
                                     }
                                     setLabel("");
                                     setMaxUses("");
@@ -3727,10 +3142,8 @@ export function NetworkReverseView({ ctx }: { ctx: ExplorerNodeContext }) {
                                     await query.reload();
                                 })
                             }
-                            type="button"
-                        >
-                            {action.busyKey === "create" ? "Creating…" : "+ Create Invite"}
-                        </button>
+                            variant="exec"
+                        />
                     </div>
                     {createdInvite ? (
                         <div className="explorer-banner allow">
@@ -3764,76 +3177,51 @@ export function NetworkReverseView({ ctx }: { ctx: ExplorerNodeContext }) {
                                 : null}
                         </div>
                     ) : null}
-                    {(!unavailable && query.error) || action.error ? (
-                        <div className="explorer-banner deny" role="alert">
-                            {action.error ?? query.error}
-                        </div>
-                    ) : null}
-                    {invites.length === 0 ? (
-                        <p className="explorer-empty-hint">No active reverse invites.</p>
-                    ) : (
-                        <table className="explorer-table">
-                            <thead>
-                                <tr>
-                                    <th>Invite ID</th>
-                                    <th>Label</th>
-                                    <th>Uses</th>
-                                    <th>Expires</th>
-                                    <th>Action</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {invites.map((inv) => {
-                                    const id = str(inv.inviteId ?? inv.id);
-                                    return (
-                                        <tr key={id}>
-                                            <td className="explorer-mono">{id}</td>
-                                            <td>{str(inv.label)}</td>
-                                            <td className="explorer-muted">
-                                                {str(inv.usedCount, "0")} / {str(inv.maxUses, "∞")}
-                                            </td>
-                                            <td
-                                                className="explorer-muted"
-                                                title={
-                                                    typeof inv.expiresAt === "string"
-                                                        ? formatLocalTime(inv.expiresAt).full
-                                                        : undefined
-                                                }
-                                            >
-                                                {typeof inv.expiresAt === "string"
-                                                    ? formatLocalTime(inv.expiresAt).short
-                                                    : "—"}
-                                            </td>
-                                            <td>
-                                                <InlineConfirmButton
-                                                    busyLabel="Revoking…"
-                                                    confirmLabel="Confirm Revoke"
-                                                    disabled={
-                                                        action.busyKey !== undefined || ctx.disabled
-                                                    }
-                                                    isBusy={action.busyKey === `revoke:${id}`}
-                                                    label="Revoke"
-                                                    onConfirm={() =>
-                                                        void action.run(
-                                                            `revoke:${id}`,
-                                                            async () => {
-                                                                await ctx.invoke(
-                                                                    "/network/reverse",
-                                                                    "revokeInvite",
-                                                                    { inviteId: id },
-                                                                );
-                                                                await query.reload();
-                                                            },
-                                                        )
-                                                    }
-                                                />
-                                            </td>
-                                        </tr>
-                                    );
-                                })}
-                            </tbody>
-                        </table>
-                    )}
+                    <ActionBanners
+                        error={action.error ?? (!unavailable ? query.error : undefined)}
+                    />
+                    <DataTable
+                        columns={["Invite ID", "Label", "Uses", "Expires", "Action"]}
+                        empty="No active reverse invites."
+                        items={invites}
+                        keyOf={(inv) => str(inv.inviteId ?? inv.id)}
+                        renderRow={(inv) => {
+                            const id = str(inv.inviteId ?? inv.id);
+                            const exp =
+                                typeof inv.expiresAt === "string"
+                                    ? formatLocalTime(inv.expiresAt)
+                                    : undefined;
+                            return (
+                                <>
+                                    <td className="explorer-mono">{id}</td>
+                                    <td>{str(inv.label)}</td>
+                                    <td className="explorer-muted">
+                                        {str(inv.usedCount, "0")} / {str(inv.maxUses, "∞")}
+                                    </td>
+                                    <td className="explorer-muted" title={exp?.full}>
+                                        {exp ? exp.short : "—"}
+                                    </td>
+                                    <td>
+                                        <ConfirmAction
+                                            action={action}
+                                            actionKey={`revoke:${id}`}
+                                            busyLabel="Revoking…"
+                                            disabled={ctx.disabled}
+                                            label="Revoke"
+                                            task={async () => {
+                                                await ctx.invoke(
+                                                    "/network/reverse",
+                                                    "revokeInvite",
+                                                    { inviteId: id },
+                                                );
+                                                await query.reload();
+                                            }}
+                                        />
+                                    </td>
+                                </>
+                            );
+                        }}
+                    />
                     <ReverseMigrationPanel disabled={Boolean(ctx.disabled)} store={ctx.store} />
                 </>
             )}
@@ -3845,16 +3233,13 @@ export function NetworkPeersView({ ctx }: { ctx: ExplorerNodeContext }) {
     const action = useAsyncAction();
     const [initiatorHost, setInitiatorHost] = useState("");
     const [targetHost, setTargetHost] = useState("");
-    const query = useRpcQuery(async () => {
-        const res = await ctx.invoke("/network/peers", "list", {});
-        const arr = Input.isRecord(res) && Array.isArray(res.nodes) ? res.nodes : [];
-        return arr.filter((x): x is Record<string, JsonValue> => Input.isRecord(x));
-    }, [ctx.activeSpace.id]);
+    const query = useRpcQuery(
+        async () => extractRecords(await ctx.invoke("/network/peers", "list", {}), "nodes"),
+        [ctx.activeSpace.id],
+    );
     const grantsQuery = useRpcQuery(async () => {
         try {
-            const res = await ctx.invoke("/network/peers", "grants", {});
-            const arr = Input.isRecord(res) && Array.isArray(res.grants) ? res.grants : [];
-            return arr.filter((x): x is Record<string, JsonValue> => Input.isRecord(x));
+            return extractRecords(await ctx.invoke("/network/peers", "grants", {}), "grants");
         } catch {
             return [] as Record<string, JsonValue>[];
         }
@@ -3871,53 +3256,42 @@ export function NetworkPeersView({ ctx }: { ctx: ExplorerNodeContext }) {
                         { label: "Active Grants", value: grants.length },
                     ]}
                 />
-                <button
-                    className="explorer-tonal-btn sm"
-                    disabled={query.loading || grantsQuery.loading}
+                <ActionBtn
+                    busy={query.loading}
+                    busyLabel="Refreshing…"
+                    disabled={grantsQuery.loading}
+                    label="Refresh"
                     onClick={() => {
                         void query.reload();
                         void grantsQuery.reload();
                     }}
-                    type="button"
-                >
-                    {query.loading ? "Refreshing…" : "Refresh"}
-                </button>
+                />
             </div>
-            {query.error || action.error ? (
-                <div className="explorer-banner deny" role="alert">
-                    {action.error ?? query.error}
-                </div>
-            ) : null}
-            {action.notice ? (
-                <div className="explorer-banner allow" role="status">
-                    {action.notice}
-                </div>
-            ) : null}
+            <ActionBanners error={action.error ?? query.error} notice={action.notice} />
             <div className="explorer-inline-form">
-                <input
-                    aria-label="Initiator host"
-                    className="explorer-compact-input"
-                    onChange={(e) => setInitiatorHost(e.target.value)}
+                <CompactInput
+                    ariaLabel="Initiator host"
+                    onChange={setInitiatorHost}
                     placeholder="Initiator worker host"
-                    type="text"
                     value={initiatorHost}
                 />
-                <input
-                    aria-label="Target host"
-                    className="explorer-compact-input"
-                    onChange={(e) => setTargetHost(e.target.value)}
+                <CompactInput
+                    ariaLabel="Target host"
+                    onChange={setTargetHost}
                     placeholder="Target host"
-                    type="text"
                     value={targetHost}
                 />
-                <button
-                    className="explorer-exec-btn sm"
+                <ActionBtn
+                    busy={action.busyKey === "connect"}
+                    busyLabel="Connecting…"
+                    className="sm"
                     disabled={
                         !initiatorHost.trim() ||
                         !targetHost.trim() ||
                         action.busyKey !== undefined ||
                         ctx.disabled
                     }
+                    label="Connect Peers"
                     onClick={() =>
                         void action.run(
                             "connect",
@@ -3931,148 +3305,105 @@ export function NetworkPeersView({ ctx }: { ctx: ExplorerNodeContext }) {
                             `Connected ${initiatorHost.trim()} → ${targetHost.trim()}.`,
                         )
                     }
-                    type="button"
-                >
-                    {action.busyKey === "connect" ? "Connecting…" : "Connect Peers"}
-                </button>
+                    variant="exec"
+                />
             </div>
             {query.loading && nodes.length === 0 ? (
                 <p className="explorer-empty-hint">Loading peers…</p>
-            ) : nodes.length === 0 ? (
-                <p className="explorer-empty-hint">
-                    No peer nodes registered. Peers appear when mesh networking or cross-host
-                    federation is configured.
-                </p>
             ) : (
-                <table className="explorer-table">
-                    <thead>
-                        <tr>
-                            <th>Host</th>
-                            <th>Status</th>
-                            <th>Kind / Instance</th>
-                            <th>Transport</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {nodes.map((n, i) => {
-                            const status =
-                                typeof n.status === "string"
-                                    ? n.status
-                                    : n.online === true
-                                      ? "online"
-                                      : n.online === false
-                                        ? "offline"
-                                        : "unknown";
-                            const kindInst = [
-                                typeof n.kind === "string" ? n.kind : "",
-                                typeof n.instance === "string" ? n.instance : "",
-                            ]
-                                .filter(Boolean)
-                                .join(" · ");
-                            const transport =
-                                typeof n.url === "string"
-                                    ? n.url
-                                    : typeof n.endpoint === "string"
-                                      ? n.endpoint
-                                      : typeof n.transport === "string"
-                                        ? n.transport
-                                        : n.peerDirect === true
-                                          ? "direct"
-                                          : n.peerDirect === false
-                                            ? "relay"
-                                            : "—";
-                            return (
-                                <tr key={str(n.host ?? n.id, String(i))}>
-                                    <td className="explorer-mono">{str(n.host ?? n.id)}</td>
-                                    <td>
-                                        <StatusTag status={status} />
-                                    </td>
-                                    <td className="explorer-mono explorer-muted">
-                                        {kindInst || "—"}
-                                    </td>
-                                    <td className="explorer-mono explorer-muted">{transport}</td>
-                                </tr>
-                            );
-                        })}
-                    </tbody>
-                </table>
+                <DataTable
+                    columns={["Host", "Status", "Kind / Instance", "Transport"]}
+                    empty="No peer nodes registered. Peers appear when mesh networking or cross-host federation is configured."
+                    items={nodes}
+                    keyOf={(n, i) => str(n.host ?? n.id, String(i))}
+                    renderRow={(n) => {
+                        const status =
+                            typeof n.status === "string"
+                                ? n.status
+                                : n.online === true
+                                  ? "online"
+                                  : n.online === false
+                                    ? "offline"
+                                    : "unknown";
+                        const kindInst = [
+                            typeof n.kind === "string" ? n.kind : "",
+                            typeof n.instance === "string" ? n.instance : "",
+                        ]
+                            .filter(Boolean)
+                            .join(" · ");
+                        const transport =
+                            nonEmptyStr(n.url, n.endpoint, n.transport) ??
+                            (n.peerDirect === true
+                                ? "direct"
+                                : n.peerDirect === false
+                                  ? "relay"
+                                  : "—");
+                        return (
+                            <>
+                                <td className="explorer-mono">{str(n.host ?? n.id)}</td>
+                                <td>
+                                    <StatusTag status={status} />
+                                </td>
+                                <td className="explorer-mono explorer-muted">{kindInst || "—"}</td>
+                                <td className="explorer-mono explorer-muted">{transport}</td>
+                            </>
+                        );
+                    }}
+                />
             )}
-            <section className="explorer-section">
-                <div className="explorer-section-head">
-                    <h3>Peer Grants ({grants.length})</h3>
-                </div>
-                {grants.length === 0 ? (
-                    <p className="explorer-empty-hint">No active peer grants.</p>
-                ) : (
-                    <table className="explorer-table">
-                        <thead>
-                            <tr>
-                                <th>Grant ID</th>
-                                <th>Kind</th>
-                                <th>Route</th>
-                                <th>Expires</th>
-                                <th>Action</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {grants.map((g, idx) => {
-                                const gid = str(g.grantId, String(idx));
-                                return (
-                                    <tr key={gid}>
-                                        <td className="explorer-mono">{gid}</td>
-                                        <td>
-                                            <span className="explorer-tag neutral">
-                                                {str(g.kind, "grant")}
-                                            </span>
-                                        </td>
-                                        <td className="explorer-mono explorer-muted">
-                                            {str(g.initiatorHost)} → {str(g.targetHost)}
-                                        </td>
-                                        <td className="explorer-muted">
-                                            {typeof g.expiresAt === "string" ||
-                                            typeof g.expiresAt === "number"
-                                                ? formatLocalTime(g.expiresAt).short
-                                                : "—"}
-                                        </td>
-                                        <td>
-                                            <InlineConfirmButton
-                                                busyLabel="Revoking…"
-                                                confirmLabel="Confirm Revoke"
-                                                disabled={
-                                                    action.busyKey !== undefined || ctx.disabled
-                                                }
-                                                isBusy={action.busyKey === `revoke:${gid}`}
-                                                label="Revoke"
-                                                onConfirm={() =>
-                                                    void action.run(
-                                                        `revoke:${gid}`,
-                                                        async () => {
-                                                            await ctx.invoke(
-                                                                "/network/peers",
-                                                                "revoke",
-                                                                { grantId: gid },
-                                                            );
-                                                            await grantsQuery.reload();
-                                                        },
-                                                        `Revoked peer grant ${gid}.`,
-                                                    )
-                                                }
-                                            />
-                                        </td>
-                                    </tr>
-                                );
-                            })}
-                        </tbody>
-                    </table>
-                )}
-            </section>
+            <ExplorerSection title={`Peer Grants (${grants.length})`}>
+                <DataTable
+                    columns={["Grant ID", "Kind", "Route", "Expires", "Action"]}
+                    empty="No active peer grants."
+                    items={grants}
+                    keyOf={(g, idx) => str(g.grantId, String(idx))}
+                    renderRow={(g, idx) => {
+                        const gid = str(g.grantId, String(idx));
+                        return (
+                            <>
+                                <td className="explorer-mono">{gid}</td>
+                                <td>
+                                    <span className="explorer-tag neutral">
+                                        {str(g.kind, "grant")}
+                                    </span>
+                                </td>
+                                <td className="explorer-mono explorer-muted">
+                                    {str(g.initiatorHost)} → {str(g.targetHost)}
+                                </td>
+                                <td className="explorer-muted">
+                                    {typeof g.expiresAt === "string" ||
+                                    typeof g.expiresAt === "number"
+                                        ? formatLocalTime(g.expiresAt).short
+                                        : "—"}
+                                </td>
+                                <td>
+                                    <ConfirmAction
+                                        action={action}
+                                        actionKey={`revoke:${gid}`}
+                                        busyLabel="Revoking…"
+                                        disabled={ctx.disabled}
+                                        label="Revoke"
+                                        notice={`Revoked peer grant ${gid}.`}
+                                        task={async () => {
+                                            await ctx.invoke("/network/peers", "revoke", {
+                                                grantId: gid,
+                                            });
+                                            await grantsQuery.reload();
+                                        }}
+                                    />
+                                </td>
+                            </>
+                        );
+                    }}
+                />
+            </ExplorerSection>
         </div>
     );
 }
 
 export function NetworkDirectView({ ctx }: { ctx: ExplorerNodeContext }) {
     const action = useAsyncAction();
-    const snap = Input.isRecord(ctx.stateSnapshot) ? ctx.stateSnapshot : undefined;
+    const snap = asRecord(ctx.stateSnapshot);
     const port = snap?.listeningPort;
     const spki = typeof snap?.spkiSha256 === "string" ? snap.spkiSha256 : undefined;
     const endpoints =
@@ -4092,9 +3423,11 @@ export function NetworkDirectView({ ctx }: { ctx: ExplorerNodeContext }) {
                         { label: "Endpoints", value: endpoints.length },
                     ]}
                 />
-                <button
-                    className="explorer-tonal-btn sm"
+                <ActionBtn
+                    busy={action.busyKey === "reprobe"}
+                    busyLabel="Re-probing…"
                     disabled={action.busyKey !== undefined || ctx.disabled}
+                    label="Re-probe"
                     onClick={() =>
                         void action.run(
                             "reprobe",
@@ -4114,84 +3447,71 @@ export function NetworkDirectView({ ctx }: { ctx: ExplorerNodeContext }) {
                             },
                         )
                     }
-                    type="button"
-                >
-                    {action.busyKey === "reprobe" ? "Re-probing…" : "Re-probe"}
-                </button>
+                />
             </div>
-            {action.error ? (
-                <div className="explorer-banner deny" role="alert">
-                    {action.error}
-                </div>
-            ) : null}
-            {action.notice ? (
-                <div className="explorer-banner allow" role="status">
-                    {action.notice}
-                </div>
-            ) : null}
+            <ActionBanners error={action.error} notice={action.notice} />
             {spki ? (
-                <section className="explorer-section">
-                    <div className="explorer-section-head">
-                        <h3>TLS Pinning Fingerprint (SPKI SHA-256)</h3>
-                        <CopyButton value={spki} />
-                    </div>
+                <ExplorerSection
+                    actions={<CopyButton value={spki} />}
+                    title="TLS Pinning Fingerprint (SPKI SHA-256)"
+                >
                     <p className="explorer-muted">
                         Used by remote workers to verify this controller&apos;s identity during
                         direct P2P / LAN handshakes.
                     </p>
                     <code className="explorer-mono">{spki}</code>
-                </section>
+                </ExplorerSection>
             ) : (
                 <p className="explorer-empty-hint">
                     Direct transport is not listening on this host.
                 </p>
             )}
             {endpoints.length > 0 ? (
-                <section className="explorer-section">
-                    <div className="explorer-section-head">
-                        <h3>Advertised Endpoints ({endpoints.length})</h3>
-                    </div>
+                <ExplorerSection title={`Advertised Endpoints (${endpoints.length})`}>
                     <div className="explorer-compact-list">
                         {endpoints.map((ep, idx) => {
+                            const rec = asRecord(ep);
+                            const hostPort =
+                                typeof rec?.host === "string" && typeof rec.port === "number"
+                                    ? `${rec.host}:${rec.port}`
+                                    : undefined;
                             const text =
                                 typeof ep === "string"
                                     ? ep
-                                    : Input.isRecord(ep)
-                                      ? typeof ep.host === "string" && typeof ep.port === "number"
-                                          ? `${ep.host}:${ep.port}${typeof ep.source === "string" ? ` (${ep.source})` : ""}`
-                                          : str(ep.url ?? ep.address ?? ep.host, JSON.stringify(ep))
-                                      : String(ep);
-                            const copyValue =
-                                Input.isRecord(ep) &&
-                                typeof ep.host === "string" &&
-                                typeof ep.port === "number"
-                                    ? `${ep.host}:${ep.port}`
-                                    : text;
+                                    : hostPort
+                                      ? `${hostPort}${typeof rec?.source === "string" ? ` (${rec.source})` : ""}`
+                                      : rec
+                                        ? str(
+                                              rec.url ?? rec.address ?? rec.host,
+                                              JSON.stringify(ep),
+                                          )
+                                        : String(ep);
                             return (
                                 <div className="explorer-compact-row" key={`${idx}:${text}`}>
                                     <code className="explorer-mono">{text}</code>
-                                    <CopyButton label="Copy" value={copyValue} />
+                                    <CopyButton label="Copy" value={hostPort ?? text} />
                                 </div>
                             );
                         })}
                     </div>
-                </section>
+                </ExplorerSection>
             ) : null}
         </div>
     );
 }
 
 function formatLeaseDependencies(deps: JsonValue | undefined): string {
-    if (!Input.isRecord(deps)) return "—";
+    const rec = asRecord(deps);
+    if (!rec) return "—";
     const parts: string[] = [];
-    if (typeof deps.ctxId === "string" && deps.ctxId) parts.push(`ctx:${deps.ctxId}`);
-    if (Array.isArray(deps.instanceIds) && deps.instanceIds.length > 0) {
-        parts.push(`instances:[${deps.instanceIds.map(String).join(", ")}]`);
+    if (typeof rec.ctxId === "string" && rec.ctxId) parts.push(`ctx:${rec.ctxId}`);
+    if (Array.isArray(rec.instanceIds) && rec.instanceIds.length > 0) {
+        parts.push(`instances:[${rec.instanceIds.map(String).join(", ")}]`);
     }
-    if (Array.isArray(deps.extensionIds) && deps.extensionIds.length > 0) {
-        parts.push(`ext:[${deps.extensionIds.map(String).join(", ")}]`);
+    if (Array.isArray(rec.extensionIds) && rec.extensionIds.length > 0) {
+        parts.push(`ext:[${rec.extensionIds.map(String).join(", ")}]`);
     }
-    if (deps.policyScope === true) parts.push("policy");
+    if (rec.policyScope === true) parts.push("policy");
     return parts.length > 0 ? parts.join(" · ") : "—";
 }
 
@@ -4205,22 +3525,13 @@ export function LeasesSection({
     const [filterQuery, setFilterQuery] = useState("");
     const [page, setPage] = useState(0);
     const action = useAsyncAction();
-    const query = useRpcQuery(async () => {
-        const res = await ctx.invoke("/debug/leases", "list", {});
-        const items =
-            Input.isRecord(res) && Array.isArray(res.leases)
-                ? res.leases
-                : Array.isArray(res)
-                  ? res
-                  : [];
-        return items.filter((v): v is Record<string, JsonValue> => Input.isRecord(v));
-    }, [ctx.activeSpace.id]);
-
+    const query = useRpcQuery(
+        async () => extractRecords(await ctx.invoke("/debug/leases", "list", {}), "leases"),
+        [ctx.activeSpace.id],
+    );
     const appLeasesQuery = useRpcQuery(async () => {
         try {
-            const res = await ctx.invoke("/debug/leases", "mcpAppLeases", {});
-            const items = Array.isArray(res) ? res : [];
-            return items.filter((v): v is Record<string, JsonValue> => Input.isRecord(v));
+            return asRecords(await ctx.invoke("/debug/leases", "mcpAppLeases", {}));
         } catch {
             return [] as Record<string, JsonValue>[];
         }
@@ -4228,10 +3539,8 @@ export function LeasesSection({
 
     const leases = query.data ?? [];
     const appLeases = appLeasesQuery.data ?? [];
-    const filtered = leases.filter((l) => {
-        const q = filterQuery.trim().toLowerCase();
-        return !q || JSON.stringify(l).toLowerCase().includes(q);
-    });
+    const q = filterQuery.trim().toLowerCase();
+    const filtered = leases.filter((l) => !q || JSON.stringify(l).toLowerCase().includes(q));
 
     return (
         <div className="explorer-overview-stack">
@@ -4248,11 +3557,10 @@ export function LeasesSection({
                     <h3 className="explorer-section-heading">Active Leases ({leases.length})</h3>
                     <div className="explorer-inline-form">
                         {leases.length > 0 ? (
-                            <input
-                                aria-label="Filter leases"
-                                className="explorer-compact-input"
-                                onChange={(e) => {
-                                    setFilterQuery(e.target.value);
+                            <CompactInput
+                                ariaLabel="Filter leases"
+                                onChange={(v) => {
+                                    setFilterQuery(v);
                                     setPage(0);
                                 }}
                                 placeholder="Filter leases…"
@@ -4260,29 +3568,18 @@ export function LeasesSection({
                                 value={filterQuery}
                             />
                         ) : null}
-                        <button
-                            className="explorer-link-btn"
+                        <ActionBtn
                             disabled={query.loading || appLeasesQuery.loading}
+                            label="Refresh"
                             onClick={() => {
                                 void query.reload();
                                 void appLeasesQuery.reload();
                             }}
-                            type="button"
-                        >
-                            Refresh
-                        </button>
+                            variant="link"
+                        />
                     </div>
                 </div>
-                {query.error || action.error ? (
-                    <div className="explorer-banner deny" role="alert">
-                        {action.error ?? query.error}
-                    </div>
-                ) : null}
-                {action.notice ? (
-                    <div className="explorer-banner allow" role="status">
-                        {action.notice}
-                    </div>
-                ) : null}
+                <ActionBanners error={action.error ?? query.error} notice={action.notice} />
                 {leases.length === 0 ? (
                     <p className="explorer-empty-hint">No active revocation leases.</p>
                 ) : (
@@ -4292,83 +3589,69 @@ export function LeasesSection({
                         page={page}
                         pageSize={10}
                         renderTable={(rows) => (
-                            <table className="explorer-table">
-                                <thead>
-                                    <tr>
-                                        <th>Lease</th>
-                                        <th>Dependencies</th>
-                                        <th>State / Expires</th>
-                                        <th>Action</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {rows.map((lease, idx) => {
-                                        const id = str(lease.leaseId ?? lease.id, String(idx));
-                                        const depsText =
-                                            lease.dependencies !== undefined
-                                                ? formatLeaseDependencies(lease.dependencies)
-                                                : str(lease.targetPath ?? lease.path);
-                                        const expiresText =
-                                            typeof lease.expiresAtMs === "number"
-                                                ? formatLocalTime(
-                                                      new Date(lease.expiresAtMs).toISOString(),
-                                                  ).short
-                                                : undefined;
-                                        return (
-                                            <tr key={id}>
-                                                <td className="explorer-mono">{id}</td>
-                                                <td className="explorer-mono explorer-muted">
-                                                    {depsText}
-                                                </td>
-                                                <td>
-                                                    <div className="explorer-cell-stack">
-                                                        <StatusTag
-                                                            status={str(lease.state, "active")}
-                                                        />
-                                                        {expiresText ? (
-                                                            <span className="explorer-muted">
-                                                                exp {expiresText}
-                                                            </span>
-                                                        ) : null}
-                                                        {typeof lease.revocationReason ===
-                                                            "string" && lease.revocationReason ? (
-                                                            <span className="explorer-muted">
-                                                                {lease.revocationReason}
-                                                            </span>
-                                                        ) : null}
-                                                    </div>
-                                                </td>
-                                                <td>
-                                                    <InlineConfirmButton
-                                                        busyLabel="Revoking…"
-                                                        confirmLabel="Confirm Revoke"
-                                                        disabled={
-                                                            action.busyKey !== undefined ||
-                                                            ctx.disabled
-                                                        }
-                                                        isBusy={action.busyKey === id}
-                                                        label="Revoke"
-                                                        onConfirm={() =>
-                                                            void action.run(
-                                                                id,
-                                                                async () => {
-                                                                    await ctx.invoke(
-                                                                        "/debug/leases",
-                                                                        "revoke",
-                                                                        { leaseId: id },
-                                                                    );
-                                                                    await query.reload();
-                                                                },
-                                                                `Revoked lease ${id}.`,
-                                                            )
-                                                        }
+                            <DataTable
+                                columns={["Lease", "Dependencies", "State / Expires", "Action"]}
+                                items={rows}
+                                keyOf={(lease, idx) => str(lease.leaseId ?? lease.id, String(idx))}
+                                renderRow={(lease, idx) => {
+                                    const id = str(lease.leaseId ?? lease.id, String(idx));
+                                    const depsText =
+                                        lease.dependencies !== undefined
+                                            ? formatLeaseDependencies(lease.dependencies)
+                                            : str(lease.targetPath ?? lease.path);
+                                    const expiresText =
+                                        typeof lease.expiresAtMs === "number"
+                                            ? formatLocalTime(
+                                                  new Date(lease.expiresAtMs).toISOString(),
+                                              ).short
+                                            : undefined;
+                                    return (
+                                        <>
+                                            <td className="explorer-mono">{id}</td>
+                                            <td className="explorer-mono explorer-muted">
+                                                {depsText}
+                                            </td>
+                                            <td>
+                                                <div className="explorer-cell-stack">
+                                                    <StatusTag
+                                                        status={str(lease.state, "active")}
                                                     />
-                                                </td>
-                                            </tr>
-                                        );
-                                    })}
-                                </tbody>
-                            </table>
+                                                    {expiresText ? (
+                                                        <span className="explorer-muted">
+                                                            exp {expiresText}
+                                                        </span>
+                                                    ) : null}
+                                                    {nonEmptyStr(lease.revocationReason) ? (
+                                                        <span className="explorer-muted">
+                                                            {String(lease.revocationReason)}
+                                                        </span>
+                                                    ) : null}
+                                                </div>
+                                            </td>
+                                            <td>
+                                                <ConfirmAction
+                                                    action={action}
+                                                    actionKey={id}
+                                                    busyLabel="Revoking…"
+                                                    disabled={ctx.disabled}
+                                                    label="Revoke"
+                                                    notice={`Revoked lease ${id}.`}
+                                                    task={async () => {
+                                                        await ctx.invoke(
+                                                            "/debug/leases",
+                                                            "revoke",
+                                                            {
+                                                                leaseId: id,
+                                                            },
+                                                        );
+                                                        await query.reload();
+                                                    }}
+                                                />
+                                            </td>
+                                        </>
+                                    );
+                                }}
+                            />
                         )}
                     />
                 )}
@@ -4380,59 +3663,41 @@ export function LeasesSection({
                         MCP App Leases ({appLeases.length})
                     </h3>
                 </div>
-                {appLeases.length === 0 ? (
-                    <p className="explorer-empty-hint">No active MCP App leases.</p>
-                ) : (
-                    <table className="explorer-table">
-                        <thead>
-                            <tr>
-                                <th>Instance</th>
-                                <th>Context</th>
-                                <th>Tokens</th>
-                                <th>Action</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {appLeases.map((entry, idx) => {
-                                const inst = str(entry.instance);
-                                const ctxId = str(entry.ctxId);
-                                const rowKey = `${inst}:${ctxId}:${idx}`;
-                                return (
-                                    <tr key={rowKey}>
-                                        <td className="explorer-mono">{inst}</td>
-                                        <td className="explorer-mono explorer-muted">{ctxId}</td>
-                                        <td>{str(entry.tokenCount, "0")}</td>
-                                        <td>
-                                            <InlineConfirmButton
-                                                busyLabel="Revoking…"
-                                                confirmLabel="Confirm Revoke"
-                                                disabled={
-                                                    action.busyKey !== undefined || ctx.disabled
-                                                }
-                                                isBusy={action.busyKey === `mcp:${rowKey}`}
-                                                label="Revoke"
-                                                onConfirm={() =>
-                                                    void action.run(
-                                                        `mcp:${rowKey}`,
-                                                        async () => {
-                                                            await ctx.invoke(
-                                                                "/debug/leases",
-                                                                "revokeMcpAppLease",
-                                                                { ctxId, instance: inst },
-                                                            );
-                                                            await appLeasesQuery.reload();
-                                                        },
-                                                        `Revoked MCP App lease for ${inst} (${ctxId}).`,
-                                                    )
-                                                }
-                                            />
-                                        </td>
-                                    </tr>
-                                );
-                            })}
-                        </tbody>
-                    </table>
-                )}
+                <DataTable
+                    columns={["Instance", "Context", "Tokens", "Action"]}
+                    empty="No active MCP App leases."
+                    items={appLeases}
+                    keyOf={(entry, idx) => `${str(entry.instance)}:${str(entry.ctxId)}:${idx}`}
+                    renderRow={(entry, idx) => {
+                        const inst = str(entry.instance);
+                        const ctxId = str(entry.ctxId);
+                        const rowKey = `${inst}:${ctxId}:${idx}`;
+                        return (
+                            <>
+                                <td className="explorer-mono">{inst}</td>
+                                <td className="explorer-mono explorer-muted">{ctxId}</td>
+                                <td>{str(entry.tokenCount, "0")}</td>
+                                <td>
+                                    <ConfirmAction
+                                        action={action}
+                                        actionKey={`mcp:${rowKey}`}
+                                        busyLabel="Revoking…"
+                                        disabled={ctx.disabled}
+                                        label="Revoke"
+                                        notice={`Revoked MCP App lease for ${inst} (${ctxId}).`}
+                                        task={async () => {
+                                            await ctx.invoke("/debug/leases", "revokeMcpAppLease", {
+                                                ctxId,
+                                                instance: inst,
+                                            });
+                                            await appLeasesQuery.reload();
+                                        }}
+                                    />
+                                </td>
+                            </>
+                        );
+                    }}
+                />
             </section>
         </div>
     );
@@ -4449,19 +3714,12 @@ export function DebugLeasesView({ ctx }: { ctx: ExplorerNodeContext }) {
 export function DebugPatchesView({ ctx }: { ctx: ExplorerNodeContext }) {
     const query = useRpcQuery(async () => {
         try {
-            const res = await ctx.invoke("/debug/patches", "list", {});
-            const arr = Array.isArray(res)
-                ? res
-                : Input.isRecord(res) && Array.isArray(res.patches)
-                  ? res.patches
-                  : [];
             return {
                 cliOnly: false as const,
-                items: arr.filter((x): x is Record<string, JsonValue> => Input.isRecord(x)),
+                items: extractRecords(await ctx.invoke("/debug/patches", "list", {}), "patches"),
             };
         } catch (err) {
-            const msg = Errors.message(err);
-            if (/restricted to the local owner cli|debugaccessdenied/iu.test(msg)) {
+            if (/restricted to the local owner cli|debugaccessdenied/iu.test(Errors.message(err))) {
                 return { cliOnly: true as const, items: [] as Record<string, JsonValue>[] };
             }
             throw err;
@@ -4473,41 +3731,29 @@ export function DebugPatchesView({ ctx }: { ctx: ExplorerNodeContext }) {
     return (
         <div className="explorer-overview-stack">
             <SummaryStrip
-                items={[
-                    {
-                        label: "Loaded Patches",
-                        value: cliOnly ? "CLI Only" : patches.length,
-                    },
-                ]}
+                items={[{ label: "Loaded Patches", value: cliOnly ? "CLI Only" : patches.length }]}
             />
             {cliOnly ? (
-                <div className="explorer-banner warn" role="status">
+                <Banner tone="warn">
                     Runtime debug patches are restricted to the local owner CLI for security. Use{" "}
                     <code>devshell debug</code> in a local terminal to inspect or load patches.
-                </div>
+                </Banner>
             ) : query.error ? (
                 <div className="explorer-banner deny">{query.error}</div>
-            ) : patches.length === 0 ? (
-                <p className="explorer-empty-hint">No runtime debug patches loaded.</p>
             ) : (
-                <table className="explorer-table">
-                    <thead>
-                        <tr>
-                            <th>Patch</th>
-                            <th>Target</th>
-                            <th>Scope</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {patches.map((p, i) => (
-                            <tr key={str(p.patchId ?? p.id, String(i))}>
-                                <td className="explorer-mono">{str(p.name ?? p.patchId)}</td>
-                                <td className="explorer-mono">{str(p.target)}</td>
-                                <td className="explorer-muted">{str(p.scope)}</td>
-                            </tr>
-                        ))}
-                    </tbody>
-                </table>
+                <DataTable
+                    columns={["Patch", "Target", "Scope"]}
+                    empty="No runtime debug patches loaded."
+                    items={patches}
+                    keyOf={(p, i) => str(p.patchId ?? p.id, String(i))}
+                    renderRow={(p) => (
+                        <>
+                            <td className="explorer-mono">{str(p.name ?? p.patchId)}</td>
+                            <td className="explorer-mono">{str(p.target)}</td>
+                            <td className="explorer-muted">{str(p.scope)}</td>
+                        </>
+                    )}
+                />
             )}
         </div>
     );
@@ -4524,12 +3770,9 @@ const MEMORY_METRIC_ORDER: readonly [string, string][] = [
 ];
 
 export function DebugRuntimeView({ ctx }: { ctx: ExplorerNodeContext }) {
-    const snap = Input.isRecord(ctx.stateSnapshot) ? ctx.stateSnapshot : undefined;
-    const mem = snap && Input.isRecord(snap.memory) ? snap.memory : undefined;
-    const system =
-        snap && Input.isRecord(snap.system)
-            ? (snap.system as unknown as OperationalOverviewSystem)
-            : undefined;
+    const snap = asRecord(ctx.stateSnapshot);
+    const mem = asRecord(snap?.memory);
+    const system = asRecord(snap?.system) as OperationalOverviewSystem | undefined;
     const runtimeStale = snap?.runtimeStale === true;
     const platformLabel =
         typeof snap?.platform === "string" || typeof snap?.arch === "string"
@@ -4549,9 +3792,7 @@ export function DebugRuntimeView({ ctx }: { ctx: ExplorerNodeContext }) {
         heapUsed !== undefined && heapLimit && heapLimit > 0
             ? Math.min(100, (heapUsed / heapLimit) * 100)
             : undefined;
-    const activeExts = Array.isArray(mem?.activeExtensions)
-        ? mem.activeExtensions.filter((x): x is string => typeof x === "string")
-        : [];
+    const activeExts = asStrings(mem?.activeExtensions);
     const orderedMemRows: readonly [string, string, JsonValue][] = mem
         ? [
               ...MEMORY_METRIC_ORDER.filter(([k]) => mem[k] !== undefined).map(
@@ -4595,20 +3836,19 @@ export function DebugRuntimeView({ ctx }: { ctx: ExplorerNodeContext }) {
                             : []),
                     ]}
                 />
-                <button
-                    className="explorer-tonal-btn sm"
+                <ActionBtn
+                    busy={action.busyKey === "refresh"}
+                    busyLabel="Refreshing…"
                     disabled={action.busyKey !== undefined}
+                    label="Refresh"
                     onClick={() => void action.run("refresh", () => ctx.refresh())}
-                    type="button"
-                >
-                    {action.busyKey === "refresh" ? "Refreshing…" : "Refresh"}
-                </button>
+                />
             </div>
             {runtimeStale ? (
-                <div className="explorer-banner warn" role="status">
+                <Banner tone="warn">
                     Control runtime files have changed on disk since startup. Restart Control to
                     load the latest build.
-                </div>
+                </Banner>
             ) : null}
             {system ? <SystemResources system={system} uptimeSeconds={uptimeSec} /> : null}
             {heapPct !== undefined ? (
@@ -4629,53 +3869,41 @@ export function DebugRuntimeView({ ctx }: { ctx: ExplorerNodeContext }) {
                 </div>
             ) : null}
             {orderedMemRows.length > 0 ? (
-                <section className="explorer-section">
-                    <div className="explorer-section-head">
-                        <h3>Memory Breakdown</h3>
-                    </div>
-                    <table className="explorer-table">
-                        <thead>
-                            <tr>
-                                <th>Metric</th>
-                                <th>Value</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {orderedMemRows.map(([k, label, v]) => (
-                                <tr key={k}>
-                                    <td className="explorer-muted">{label}</td>
-                                    <td className="explorer-mono">
-                                        {typeof v === "number" && k.endsWith("Bytes") ? (
-                                            formatMb(v)
-                                        ) : (
-                                            <StructuredJson value={v} />
-                                        )}
-                                    </td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                </section>
+                <ExplorerSection title="Memory Breakdown">
+                    <DataTable
+                        columns={["Metric", "Value"]}
+                        items={orderedMemRows}
+                        keyOf={([k]) => k}
+                        renderRow={([k, label, v]) => (
+                            <>
+                                <td className="explorer-muted">{label}</td>
+                                <td className="explorer-mono">
+                                    {typeof v === "number" && k.endsWith("Bytes") ? (
+                                        formatMb(v)
+                                    ) : (
+                                        <StructuredJson value={v} />
+                                    )}
+                                </td>
+                            </>
+                        )}
+                    />
+                </ExplorerSection>
             ) : null}
             {activeExts.length > 0 ? (
-                <section className="explorer-section">
-                    <div className="explorer-section-head">
-                        <h3>Active Runtime Extensions ({activeExts.length})</h3>
-                    </div>
+                <ExplorerSection title={`Active Runtime Extensions (${activeExts.length})`}>
                     <div className="explorer-cap-pills">
                         {activeExts.map((ext) => (
-                            <button
-                                className="explorer-cap-pill"
+                            <ActionBtn
                                 key={ext}
                                 onClick={() => ctx.navigate(`/extensions/${ext}`)}
-                                type="button"
+                                variant="pill"
                             >
                                 <span className="explorer-dot active" />
                                 <span className="explorer-mono">{ext}</span>
-                            </button>
+                            </ActionBtn>
                         ))}
                     </div>
-                </section>
+                </ExplorerSection>
             ) : null}
         </div>
     );

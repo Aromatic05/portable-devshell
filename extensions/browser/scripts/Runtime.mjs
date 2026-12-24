@@ -8,6 +8,7 @@ export const runtimeHelperFiles = [
     "Browser.mjs",
     "Attached.mjs",
     "Files.mjs",
+    "SsrfCore.js",
     "UrlGuard.mjs",
 ];
 
@@ -36,6 +37,10 @@ export async function stageRuntime(root) {
     for (const file of runtimeHelperFiles) {
         if (file === "UrlGuard.mjs") {
             await copyFile(new URL("../dist/UrlGuard.js", import.meta.url), join(root, file));
+            continue;
+        }
+        if (file === "SsrfCore.js") {
+            await copyFile(new URL("../dist/SsrfCore.js", import.meta.url), join(root, file));
             continue;
         }
         await copyFile(new URL("../runtime/" + file, import.meta.url), join(root, file));

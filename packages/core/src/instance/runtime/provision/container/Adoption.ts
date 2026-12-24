@@ -67,7 +67,7 @@ export class ContainerAdoptionStore {
             database =
                 this.#file === undefined
                     ? (this.#memory ??= new DatabaseSync(":memory:"))
-                    : new DatabaseSync(this.#file, { timeout: 5_000 });
+                    : new DatabaseSync(this.#file, { timeout: 500 });
             database.exec("BEGIN IMMEDIATE");
             began = true;
             database.exec(
