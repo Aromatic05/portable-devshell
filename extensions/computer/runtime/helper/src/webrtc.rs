@@ -239,7 +239,11 @@ async fn run_rtc_loop(
             loop {
                 match sock.recv_from(&mut buf).await {
                     Ok((n, source)) => {
-                        if tx.send((source, destination, buf[..n].to_vec())).await.is_err() {
+                        if tx
+                            .send((source, destination, buf[..n].to_vec()))
+                            .await
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -427,8 +431,8 @@ fn collect_unix_ipv4s(push: &mut impl FnMut(Ipv4Addr)) {
 fn collect_windows_ipv4s(push: &mut impl FnMut(Ipv4Addr)) {
     use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
     use windows::Win32::NetworkManagement::IpHelper::{
-        GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
-        GetAdaptersAddresses, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
+        GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+        GAA_FLAG_SKIP_MULTICAST, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
     };
     use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
     use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
@@ -798,7 +802,10 @@ mod tests {
             }
         }
 
-        assert!(opened, "WebRTC DataChannel 'frames' should open over local UDP");
+        assert!(
+            opened,
+            "WebRTC DataChannel 'frames' should open over local UDP"
+        );
         assert_eq!(received, test_payload);
         hub.close_all().await;
     }

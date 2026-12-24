@@ -445,6 +445,14 @@ export function createComputerCapabilityBinding(
             ctx.signal.throwIfAborted();
             assertNativeOwner(ctx, "run");
             const instance = requireInstance(ctx);
+            if (typeof args.file === "string" && (ctx.audience === "model" || !ctx.localOwner)) {
+                throw new ExtensionError({
+                    code: "control.ownerAccessDenied",
+                    message:
+                        'Method "computer.run" with "file" requires local Owner authority; pass inline "source" instead.',
+                    retryable: false,
+                });
+            }
             const source =
                 typeof args.file === "string"
                     ? await readFile(resolve(ctx.workingDirectory ?? ".", args.file), "utf8")

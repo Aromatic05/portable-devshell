@@ -148,6 +148,10 @@ fn char_to_xkb_keysym(ch: char) -> String {
     }
 }
 
+fn is_valid_xkb_keysym(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 fn normalize_named_key(name: &str) -> Result<String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -191,6 +195,9 @@ fn normalize_named_key(name: &str) -> Result<String> {
             if let (Some(ch), None) = (chars.next(), chars.next()) {
                 return Ok(char_to_xkb_keysym(ch));
             }
+            if !is_valid_xkb_keysym(trimmed) {
+                bail!("invalid XKB key name: {trimmed}");
+            }
             trimmed
         }
     };
@@ -223,7 +230,7 @@ pub fn parse_key_combo(combo: &str) -> Result<(u32, String)> {
     Ok((mods, key))
 }
 
-pub fn build_xkb_keymap(keysyms: &[String]) -> (String, HashMap<String, u32>) {
+pub fn build_xkb_keymap(keysyms: &[String]) -> Result<(String, HashMap<String, u32>)> {
     let mut keycodes = String::new();
     let mut symbols = String::new();
     let mut map = HashMap::new();
@@ -246,8 +253,16 @@ pub fn build_xkb_keymap(keysyms: &[String]) -> (String, HashMap<String, u32>) {
 
     let mut next_kc = 13u32;
     for sym in keysyms {
-        if map.contains_key(sym) || next_kc > 250 {
+        if !is_valid_xkb_keysym(sym) {
+            bail!("invalid XKB keysym: {sym}");
+        }
+        if map.contains_key(sym) {
             continue;
+        }
+        if next_kc > 250 {
+            bail!(
+                "Wayland virtual keyboard keymap supports at most 238 unique keysyms per call; split text into smaller chunks"
+            );
         }
         keycodes.push_str(&format!("        <K{next_kc}> = {next_kc};\n"));
         symbols.push_str(&format!("        key <K{next_kc}> {{ [ {sym} ] }};\n"));
@@ -279,7 +294,7 @@ pub fn build_xkb_keymap(keysyms: &[String]) -> (String, HashMap<String, u32>) {
 }};
 "#
     );
-    (keymap, map)
+    Ok((keymap, map))
 }
 
 fn send_sequence(events: &[(u32, String)]) -> Result<()> {
@@ -288,19 +303,20 @@ fn send_sequence(events: &[(u32, String)]) -> Result<()> {
     let qh = queue.handle();
     let _registry = conn.display().get_registry(&qh, ());
     let mut app = VkbdApp::default();
-    queue.roundtrip(&mut app).context("Wayland registry roundtrip")?;
+    queue
+        .roundtrip(&mut app)
+        .context("Wayland registry roundtrip")?;
 
     let seat = app
         .seat
         .as_ref()
         .ok_or_else(|| anyhow!("Wayland compositor has no wl_seat"))?;
-    let manager = app
-        .manager
-        .as_ref()
-        .ok_or_else(|| anyhow!("Wayland compositor does not advertise zwp_virtual_keyboard_manager_v1"))?;
+    let manager = app.manager.as_ref().ok_or_else(|| {
+        anyhow!("Wayland compositor does not advertise zwp_virtual_keyboard_manager_v1")
+    })?;
 
     let unique_syms: Vec<String> = events.iter().map(|(_, sym)| sym.clone()).collect();
-    let (keymap_str, sym_to_xkb) = build_xkb_keymap(&unique_syms);
+    let (keymap_str, sym_to_xkb) = build_xkb_keymap(&unique_syms)?;
     let mut keymap_bytes = keymap_str.into_bytes();
     keymap_bytes.push(0); // NUL terminator required by libxkbcommon.
 
@@ -329,13 +345,15 @@ fn send_sequence(events: &[(u32, String)]) -> Result<()> {
         file.as_fd(),
         keymap_bytes.len() as u32,
     );
-    queue.roundtrip(&mut app).context("upload virtual keyboard keymap")?;
+    queue
+        .roundtrip(&mut app)
+        .context("upload virtual keyboard keymap")?;
 
     let mut ts_ms = 1u32;
     for (mods, sym) in events {
-        let Some(&xkb_kc) = sym_to_xkb.get(sym) else {
-            continue;
-        };
+        let &xkb_kc = sym_to_xkb
+            .get(sym)
+            .ok_or_else(|| anyhow!("missing keycode in XKB keymap for keysym: {sym}"))?;
         let evdev_kc = xkb_kc.saturating_sub(8);
         if *mods != 0 {
             vkbd.modifiers(*mods, 0, 0, 0);
@@ -388,10 +406,24 @@ mod tests {
         assert_eq!(mods2, MOD_ALT);
         assert_eq!(key2, "Tab");
 
-        let (km, map) = build_xkb_keymap(&["c".to_string(), "U4E2D".to_string()]);
+        let (km, map) = build_xkb_keymap(&["c".to_string(), "U4E2D".to_string()]).unwrap();
         assert!(km.contains("key <K13> { [ c ] };"));
         assert!(km.contains("key <K14> { [ U4E2D ] };"));
         assert_eq!(map.get("c"), Some(&13));
         assert_eq!(map.get("U4E2D"), Some(&14));
+    }
+
+    #[test]
+    fn rejects_invalid_xkb_key_names_and_overflow_beyond_238_unique_keysyms() {
+        assert!(parse_key_combo("Return ] }; evil").is_err());
+        assert!(parse_key_combo("Ctrl+foo\nbar").is_err());
+        assert!(build_xkb_keymap(&["bad;sym".to_string()]).is_err());
+
+        let max_ok: Vec<String> = (0..238).map(|i| format!("U{:04X}", 0x4E00 + i)).collect();
+        assert!(build_xkb_keymap(&max_ok).is_ok());
+
+        let overflow: Vec<String> = (0..239).map(|i| format!("U{:04X}", 0x4E00 + i)).collect();
+        let err = build_xkb_keymap(&overflow).unwrap_err().to_string();
+        assert!(err.contains("238"), "unexpected error: {err}");
     }
 }

@@ -11,9 +11,8 @@ use windows::Win32::Foundation::{BOOL, HANDLE, HGLOBAL, HWND, LPARAM, POINT, REC
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-    EnumDisplayMonitors, GetDC, GetDIBits, GetMonitorInfoW, ReleaseDC, SelectObject,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HDC, HMONITOR,
-    MONITORINFOEXW, SRCCOPY,
+    EnumDisplayMonitors, GetDC, GetDIBits, GetMonitorInfoW, ReleaseDC, SelectObject, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HDC, HMONITOR, MONITORINFOEXW, SRCCOPY,
 };
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Com::{
@@ -22,12 +21,13 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Memory::{
+    GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
-    QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
@@ -40,9 +40,8 @@ use windows::Win32::UI::Accessibility::{
     UIA_MenuBarControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId,
     UIA_PaneControlTypeId, UIA_RadioButtonControlTypeId, UIA_ScrollBarControlTypeId,
     UIA_SelectionItemPatternId, UIA_SliderControlTypeId, UIA_TabControlTypeId,
-    UIA_TabItemControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId,
-    UIA_ToolBarControlTypeId, UIA_TreeControlTypeId, UIA_TreeItemControlTypeId,
-    UIA_ValuePatternId, UIA_WindowControlTypeId,
+    UIA_TabItemControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId, UIA_ToolBarControlTypeId,
+    UIA_TreeControlTypeId, UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_WindowControlTypeId,
 };
 use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -63,8 +62,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::backend::{
-    as_obj, coord_i32, extract_window_id, filter_windows, parse_ref_index, DesktopBackend,
-    RawScreenshot,
+    as_obj, coord_i32, extract_region, extract_window_id, filter_windows, parse_ref_index,
+    DesktopBackend, RawScreenshot,
 };
 
 const CF_UNICODETEXT_FMT: u32 = 13;
@@ -204,6 +203,10 @@ fn displays_to_json(displays: &[DisplayRecord]) -> Value {
         displays
             .iter()
             .map(|d| {
+                // Under Per-Monitor-V2 DPI awareness, Win32 coordinates (GetMonitorInfoW,
+                // GetWindowRect, UIA bounds, BitBlt, and SendInput) all operate in physical
+                // virtual-screen pixels, so coordinate scale is 1.0 while dpiScale carries
+                // the monitor's effective DPI factor.
                 json!({
                     "id": d.id,
                     "name": d.name,
@@ -211,7 +214,8 @@ fn displays_to_json(displays: &[DisplayRecord]) -> Value {
                     "y": d.y,
                     "width": d.width,
                     "height": d.height,
-                    "scale": d.scale,
+                    "scale": 1.0,
+                    "dpiScale": d.scale,
                     "primary": d.primary,
                 })
             })
@@ -370,7 +374,10 @@ fn list_windows_native() -> Vec<WinWindowRecord> {
 
 fn parse_hwnd(raw: &str) -> Result<HWND, String> {
     let trimmed = raw.trim();
-    let val = if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
+    let val = if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
         isize::from_str_radix(hex, 16).map_err(|_| format!("invalid Windows windowId: {raw}"))?
     } else {
         trimmed
@@ -504,7 +511,11 @@ fn observe_uia_native(
     let mut pid: u32 = 0;
     unsafe { GetWindowThreadProcessId(target_hwnd, Some(&mut pid)) };
     let app = process_image_basename(pid);
-    let win_title = unsafe { root.CurrentName().map(|b| b.to_string()).unwrap_or_default() };
+    let win_title = unsafe {
+        root.CurrentName()
+            .map(|b| b.to_string())
+            .unwrap_or_default()
+    };
 
     let mut json_nodes = Vec::new();
     let mut cached = Vec::new();
@@ -517,7 +528,11 @@ fn observe_uia_native(
         }
         let ct = unsafe { elem.CurrentControlType().map(|c| c.0).unwrap_or(0) };
         let role = normalize_uia_control_type(ct).to_string();
-        let name = unsafe { elem.CurrentName().map(|b| b.to_string()).unwrap_or_default() };
+        let name = unsafe {
+            elem.CurrentName()
+                .map(|b| b.to_string())
+                .unwrap_or_default()
+        };
         let automation_id = unsafe {
             elem.CurrentAutomationId()
                 .map(|b| b.to_string())
@@ -587,7 +602,10 @@ fn observe_uia_native(
             });
             if !automation_id.is_empty() {
                 if let Some(m) = obj.as_object_mut() {
-                    m.insert("automationId".to_string(), Value::String(automation_id.clone()));
+                    m.insert(
+                        "automationId".to_string(),
+                        Value::String(automation_id.clone()),
+                    );
                 }
             }
             json_nodes.push(obj);
@@ -638,7 +656,11 @@ fn find_uia_element_for_cached(
             y: (y + h / 2.0).round() as i32,
         };
         if let Ok(elem) = unsafe { uia.ElementFromPoint(pt) } {
-            let name = unsafe { elem.CurrentName().map(|b| b.to_string()).unwrap_or_default() };
+            let name = unsafe {
+                elem.CurrentName()
+                    .map(|b| b.to_string())
+                    .unwrap_or_default()
+            };
             let aid = unsafe {
                 elem.CurrentAutomationId()
                     .map(|b| b.to_string())
@@ -668,7 +690,11 @@ fn find_uia_element_for_cached(
                 .map(|b| b.to_string())
                 .unwrap_or_default()
         };
-        let name = unsafe { elem.CurrentName().map(|b| b.to_string()).unwrap_or_default() };
+        let name = unsafe {
+            elem.CurrentName()
+                .map(|b| b.to_string())
+                .unwrap_or_default()
+        };
         let ct = unsafe { elem.CurrentControlType().map(|c| c.0).unwrap_or(0) };
         let role = normalize_uia_control_type(ct);
         if (!entry.automation_id.is_empty() && aid == entry.automation_id)
@@ -814,12 +840,20 @@ fn send_scroll_native(x: Option<i32>, y: Option<i32>, dx: f64, dy: f64) -> Resul
     if dy.abs() > 0.0 {
         // Win32 WHEEL_DELTA = 120; positive scrolls UP, negative scrolls DOWN.
         let notches = ((dy.abs() / 120.0).ceil() as i32).clamp(1, 20);
-        let delta = if dy > 0.0 { -120 * notches } else { 120 * notches };
+        let delta = if dy > 0.0 {
+            -120 * notches
+        } else {
+            120 * notches
+        };
         inputs.push(mouse_input(0, 0, delta as u32, MOUSEEVENTF_WHEEL));
     }
     if dx.abs() > 0.0 {
         let notches = ((dx.abs() / 120.0).ceil() as i32).clamp(1, 20);
-        let delta = if dx > 0.0 { 120 * notches } else { -120 * notches };
+        let delta = if dx > 0.0 {
+            120 * notches
+        } else {
+            -120 * notches
+        };
         inputs.push(mouse_input(0, 0, delta as u32, MOUSEEVENTF_HWHEEL));
     }
     send_inputs(&inputs)
@@ -1003,7 +1037,12 @@ fn send_key_combo_native(combo: &str) -> Result<(), String> {
 // GDI BitBlt Screenshot & Cast
 // ---------------------------------------------------------------------------
 
-fn capture_region_rgba(x: i32, y: i32, width: i32, height: i32) -> Result<ImageBuffer<Rgba<u8>, Vec<u8>>, String> {
+fn capture_region_rgba(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) -> Result<ImageBuffer<Rgba<u8>, Vec<u8>>, String> {
     if width <= 0 || height <= 0 {
         return Err("capture region has non-positive dimensions".to_string());
     }
@@ -1127,12 +1166,15 @@ fn clipboard_set_native(text: &str) -> Result<(), String> {
                 .map_err(|e| format!("GlobalAlloc failed: {e}"))?;
             let dst = GlobalLock(hglobal) as *mut u16;
             if dst.is_null() {
+                let _ = GlobalFree(hglobal);
                 return Err("GlobalLock failed".to_string());
             }
             std::ptr::copy_nonoverlapping(utf16.as_ptr(), dst, utf16.len());
             let _ = GlobalUnlock(hglobal);
-            SetClipboardData(CF_UNICODETEXT_FMT, HANDLE(hglobal.0))
-                .map_err(|e| format!("SetClipboardData failed: {e}"))?;
+            if let Err(e) = SetClipboardData(CF_UNICODETEXT_FMT, HANDLE(hglobal.0)) {
+                let _ = GlobalFree(hglobal);
+                return Err(format!("SetClipboardData failed: {e}"));
+            }
             Ok(())
         })();
         let _ = CloseClipboard();
@@ -1309,6 +1351,12 @@ impl DesktopBackend for WindowsDesktopBackend {
             .unwrap_or_else(|_| json!([]))
     }
 
+    async fn primary_display_scale(&self) -> f64 {
+        // Under Per-Monitor-V2 DPI awareness, screenshot pixels and SendInput/UIA
+        // coordinates are 1:1 physical virtual-screen pixels.
+        1.0
+    }
+
     async fn windows(&self, obj: &Map<String, Value>) -> Result<Value, String> {
         let records = tokio::task::spawn_blocking(list_windows_native)
             .await
@@ -1339,15 +1387,20 @@ impl DesktopBackend for WindowsDesktopBackend {
     async fn focus(&self, window_id: &str) -> Result<Value, String> {
         let hwnd = parse_hwnd(window_id)?;
         let hwnd_raw = hwnd.0 as isize;
-        tokio::task::spawn_blocking(move || unsafe {
+        let focused = tokio::task::spawn_blocking(move || unsafe {
             let h = HWND(hwnd_raw as *mut std::ffi::c_void);
             if IsIconic(h).as_bool() {
                 let _ = ShowWindow(h, SW_RESTORE);
             }
-            let _ = SetForegroundWindow(h);
+            SetForegroundWindow(h).as_bool()
         })
         .await
         .map_err(|e| format!("focus task failed: {e}"))?;
+        if !focused {
+            return Err(format!(
+                "SetForegroundWindow failed for window {window_id} (focus lock or UIPI restriction)"
+            ));
+        }
         Ok(json!({ "ok": true, "windowId": window_id }))
     }
 
@@ -1481,13 +1534,16 @@ impl DesktopBackend for WindowsDesktopBackend {
             .to_string();
         let count = obj.get("count").and_then(Value::as_u64).unwrap_or(1);
         let (x, y) = if let Some(raw_ref) = obj.get("ref").and_then(Value::as_str) {
-            let entry = self
-                .resolve_cached_element(raw_ref)
-                .ok_or_else(|| format!("element ref '{raw_ref}' not found; call observe() first"))?;
+            let entry = self.resolve_cached_element(raw_ref).ok_or_else(|| {
+                format!("element ref '{raw_ref}' not found; call observe() first")
+            })?;
             let (ex, ey, ew, eh) = entry
                 .bounds
                 .ok_or_else(|| format!("element ref '{raw_ref}' has no bounds"))?;
-            ((ex + ew / 2.0).round() as i32, (ey + eh / 2.0).round() as i32)
+            (
+                (ex + ew / 2.0).round() as i32,
+                (ey + eh / 2.0).round() as i32,
+            )
         } else {
             let x = coord_i32(obj.get("x"))
                 .ok_or_else(|| "click requires ref or x/y coordinates".to_string())?;
@@ -1551,10 +1607,9 @@ impl DesktopBackend for WindowsDesktopBackend {
                 if let Some((x, y, w, h)) = entry.bounds {
                     let cx = (x + w / 2.0).round() as i32;
                     let cy = (y + h / 2.0).round() as i32;
-                    let _ = tokio::task::spawn_blocking(move || {
-                        send_click_native(cx, cy, "left", 1)
-                    })
-                    .await;
+                    let _ =
+                        tokio::task::spawn_blocking(move || send_click_native(cx, cy, "left", 1))
+                            .await;
                     tokio::time::sleep(Duration::from_millis(30)).await;
                 }
             }
@@ -1587,6 +1642,7 @@ impl DesktopBackend for WindowsDesktopBackend {
     }
 
     async fn capture_screenshot(&self, obj: &Map<String, Value>) -> Result<RawScreenshot, String> {
+        let region = extract_region(obj)?;
         let wid = extract_window_id(obj);
         let display_id = obj
             .get("display")
@@ -1594,7 +1650,7 @@ impl DesktopBackend for WindowsDesktopBackend {
             .map(|s| s.trim().to_string());
 
         tokio::task::spawn_blocking(move || {
-            let (x, y, w, h) = if let Some(ref raw_wid) = wid {
+            let (base_x, base_y, base_w, base_h) = if let Some(ref raw_wid) = wid {
                 let hwnd = parse_hwnd(raw_wid)?;
                 let mut rc = RECT::default();
                 unsafe {
@@ -1611,6 +1667,26 @@ impl DesktopBackend for WindowsDesktopBackend {
                     .or_else(|| displays.first())
                     .ok_or_else(|| "no active Windows display found".to_string())?;
                 (target.x, target.y, target.width, target.height)
+            };
+
+            let (x, y, w, h) = if let Some(reg) = region {
+                let rx = base_x + reg.x.round() as i32;
+                let ry = base_y + reg.y.round() as i32;
+                let rx2 = (rx + reg.width.round() as i32).min(base_x + base_w);
+                let ry2 = (ry + reg.height.round() as i32).min(base_y + base_h);
+                let cx = rx.max(base_x);
+                let cy = ry.max(base_y);
+                let cw = rx2 - cx;
+                let ch = ry2 - cy;
+                if cw <= 0 || ch <= 0 {
+                    return Err(format!(
+                        "screenshot region ({}, {}, {}x{}) is outside target bounds ({base_w}x{base_h})",
+                        reg.x, reg.y, reg.width, reg.height
+                    ));
+                }
+                (cx, cy, cw, ch)
+            } else {
+                (base_x, base_y, base_w, base_h)
             };
 
             let rgba = capture_region_rgba(x, y, w, h)?;
@@ -1644,7 +1720,8 @@ impl DesktopBackend for WindowsDesktopBackend {
                 .iter()
                 .find(|d| d.primary)
                 .or_else(|| displays.first())?;
-            let rgba = capture_region_rgba(primary.x, primary.y, primary.width, primary.height).ok()?;
+            let rgba =
+                capture_region_rgba(primary.x, primary.y, primary.width, primary.height).ok()?;
             let phys_w = rgba.width();
             let phys_h = rgba.height();
             let max_edge = phys_w.max(phys_h);
@@ -1791,7 +1868,11 @@ impl DesktopBackend for WindowsDesktopBackend {
                     .or_else(|| obj.get("key").and_then(Value::as_str))
                     .ok_or_else(|| format!("{kind} requires code or key"))?;
                 let vk = map_windows_vk(key_name)
-                    .or_else(|| obj.get("key").and_then(Value::as_str).and_then(map_windows_vk))
+                    .or_else(|| {
+                        obj.get("key")
+                            .and_then(Value::as_str)
+                            .and_then(map_windows_vk)
+                    })
                     .ok_or_else(|| format!("unsupported Windows viewer key: {key_name}"))?;
                 let is_up = kind == "keyUp";
                 if let Ok(mut guard) = self.viewer_input.lock() {

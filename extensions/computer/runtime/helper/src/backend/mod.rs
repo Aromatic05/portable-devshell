@@ -68,23 +68,42 @@ pub trait DesktopBackend: Send + Sync + 'static {
         }
     }
 
-    fn windows(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
+    fn windows(
+        &self,
+        args: &Map<String, Value>,
+    ) -> impl Future<Output = Result<Value, String>> + Send;
 
     fn focus(&self, window_id: &str) -> impl Future<Output = Result<Value, String>> + Send;
 
-    fn observe(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
+    fn observe(
+        &self,
+        args: &Map<String, Value>,
+    ) -> impl Future<Output = Result<Value, String>> + Send;
 
     fn act(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
 
-    fn click(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
+    fn click(
+        &self,
+        args: &Map<String, Value>,
+    ) -> impl Future<Output = Result<Value, String>> + Send;
 
-    fn drag(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
+    fn drag(&self, args: &Map<String, Value>)
+        -> impl Future<Output = Result<Value, String>> + Send;
 
-    fn scroll(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
+    fn scroll(
+        &self,
+        args: &Map<String, Value>,
+    ) -> impl Future<Output = Result<Value, String>> + Send;
 
-    fn type_text(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
+    fn type_text(
+        &self,
+        args: &Map<String, Value>,
+    ) -> impl Future<Output = Result<Value, String>> + Send;
 
-    fn press_key(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
+    fn press_key(
+        &self,
+        args: &Map<String, Value>,
+    ) -> impl Future<Output = Result<Value, String>> + Send;
 
     fn capture_screenshot(
         &self,
@@ -109,7 +128,10 @@ pub trait DesktopBackend: Send + Sync + 'static {
         }
     }
 
-    fn clipboard(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
+    fn clipboard(
+        &self,
+        args: &Map<String, Value>,
+    ) -> impl Future<Output = Result<Value, String>> + Send;
 
     fn viewer_input(&self, args: &Value) -> impl Future<Output = Result<Value, String>> + Send;
 }
@@ -188,7 +210,10 @@ impl DesktopBackend for UnsupportedBackend {
         Err("Only Linux and macOS backends are implemented in this build.".to_string())
     }
 
-    async fn capture_screenshot(&self, _args: &Map<String, Value>) -> Result<RawScreenshot, String> {
+    async fn capture_screenshot(
+        &self,
+        _args: &Map<String, Value>,
+    ) -> Result<RawScreenshot, String> {
         Err("Only Linux and macOS backends are implemented in this build.".to_string())
     }
 
@@ -234,8 +259,14 @@ pub fn as_obj(value: &Value) -> &Map<String, Value> {
 }
 
 pub fn filter_windows(res: Value, obj: &Map<String, Value>) -> Value {
-    let app_filter = obj.get("appId").and_then(Value::as_str).map(str::to_lowercase);
-    let title_filter = obj.get("title").and_then(Value::as_str).map(str::to_lowercase);
+    let app_filter = obj
+        .get("appId")
+        .and_then(Value::as_str)
+        .map(str::to_lowercase);
+    let title_filter = obj
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::to_lowercase);
     if app_filter.is_none() && title_filter.is_none() {
         return res;
     }
@@ -327,6 +358,98 @@ pub fn encode_jpeg_frame(raw_bytes: &[u8], mime_type: &str) -> Option<(u32, u32,
     let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 70);
     encoder.encode_image(&rgb).ok()?;
     Some((width, height, out.into_inner()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RegionRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+pub fn extract_region(obj: &Map<String, Value>) -> Result<Option<RegionRect>, String> {
+    let Some(val) = obj.get("region") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let reg = val
+        .as_object()
+        .ok_or_else(|| "screenshot region must be an object { x, y, width, height }".to_string())?;
+    let read_finite = |k: &str| -> Result<f64, String> {
+        reg.get(k)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| format!("screenshot region.{k} must be a finite number"))
+    };
+    let x = read_finite("x")?;
+    let y = read_finite("y")?;
+    let width = read_finite("width")?;
+    let height = read_finite("height")?;
+    if width <= 0.0 || height <= 0.0 {
+        return Err("screenshot region width and height must be positive".to_string());
+    }
+    Ok(Some(RegionRect {
+        x,
+        y,
+        width,
+        height,
+    }))
+}
+
+pub fn crop_screenshot_region(
+    raw: RawScreenshot,
+    region: RegionRect,
+    scale: f64,
+) -> Result<RawScreenshot, String> {
+    let eff_scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let img = image::load_from_memory(&raw.bytes)
+        .map_err(|e| format!("failed to decode screenshot for region crop: {e}"))?;
+    let img_w = img.width();
+    let img_h = img.height();
+    let x0 = (region.x * eff_scale).round() as i64;
+    let y0 = (region.y * eff_scale).round() as i64;
+    let x1 = ((region.x + region.width) * eff_scale).round() as i64;
+    let y1 = ((region.y + region.height) * eff_scale).round() as i64;
+    let cx0 = x0.clamp(0, img_w as i64) as u32;
+    let cy0 = y0.clamp(0, img_h as i64) as u32;
+    let cx1 = x1.clamp(0, img_w as i64) as u32;
+    let cy1 = y1.clamp(0, img_h as i64) as u32;
+    if cx1 <= cx0 || cy1 <= cy0 {
+        return Err(format!(
+            "screenshot region ({}, {}, {}x{}) is outside captured bounds ({img_w}x{img_h})",
+            region.x, region.y, region.width, region.height
+        ));
+    }
+    let cropped = img.crop_imm(cx0, cy0, cx1 - cx0, cy1 - cy0);
+    let out_w = cropped.width();
+    let out_h = cropped.height();
+    let mut out = Cursor::new(Vec::new());
+    let mime_type = if raw.mime_type == "image/jpeg" {
+        let rgb = cropped.to_rgb8();
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85);
+        enc.encode_image(&rgb)
+            .map_err(|e| format!("failed to encode cropped JPEG: {e}"))?;
+        "image/jpeg".to_string()
+    } else {
+        cropped
+            .write_to(&mut out, image::ImageFormat::Png)
+            .map_err(|e| format!("failed to encode cropped PNG: {e}"))?;
+        "image/png".to_string()
+    };
+    Ok(RawScreenshot {
+        bytes: out.into_inner(),
+        width: out_w,
+        height: out_h,
+        mime_type,
+        source: raw.source,
+    })
 }
 
 #[allow(dead_code)]
