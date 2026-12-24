@@ -30,8 +30,20 @@ import {
 import type { ExplorerStreamEntry, ExplorerStreamStatus } from "../model/ViewModel.js";
 import { AccessPanel } from "../shell/AccessPanel.js";
 import {
+    ActionBanners,
+    ActionBtn,
+    asRecord,
+    asRecords,
+    Banner,
+    CellStack,
+    CompactInput,
+    ConfirmAction,
+    ContextSecretsEditor,
     CopyButton,
+    DataTable,
     encodeUtf8Base64,
+    ExplorerSection,
+    extractRecords,
     formatLocalTime,
     InlineConfirmButton,
     PaginatedTable,
@@ -114,38 +126,36 @@ const ARTIFACT_PATH = "/extensions/artifact";
 function useArtifactActions(ctx: ExplorerNodeContext) {
     const domains = useWebDomains();
     const action = useAsyncAction();
-
-    const revokeShare = (shareId: string) =>
-        action.run(
-            `revoke:${shareId}`,
-            async () => {
-                await ctx.invoke(ARTIFACT_PATH, "revoke", { shareId });
-                void domains.artifact.refresh().catch(() => undefined);
-                await ctx.refresh();
-            },
-            "Share revoked.",
-        );
-
-    const resolveShareUrl = async (shareId: string): Promise<string> => {
-        const res = await ctx.invoke(ARTIFACT_PATH, "shareUrl", { shareId });
-        if (Input.isRecord(res) && typeof res.url === "string" && res.url.length > 0) {
-            return res.url;
-        }
-        throw new Error(`Download URL for share ${shareId} is unavailable.`);
+    const refreshArtifacts = async () => {
+        void domains.artifact.refresh().catch(() => undefined);
+        await ctx.refresh();
     };
-
-    const cancelTransfer = (transferId: string) =>
-        action.run(
-            `cancel:${transferId}`,
-            async () => {
-                await ctx.invoke(ARTIFACT_PATH, "cancelTransfer", { transferId });
-                void domains.artifact.refresh().catch(() => undefined);
-                await ctx.refresh();
-            },
-            "Transfer cancelled.",
-        );
-
-    return { ...action, cancelTransfer, resolveShareUrl, revokeShare };
+    return {
+        ...action,
+        cancelTransfer: (transferId: string) =>
+            action.run(
+                `cancel:${transferId}`,
+                async () => {
+                    await ctx.invoke(ARTIFACT_PATH, "cancelTransfer", { transferId });
+                    await refreshArtifacts();
+                },
+                "Transfer cancelled.",
+            ),
+        resolveShareUrl: async (shareId: string): Promise<string> => {
+            const res = asRecord(await ctx.invoke(ARTIFACT_PATH, "shareUrl", { shareId }));
+            if (typeof res?.url === "string" && res.url.length > 0) return res.url;
+            throw new Error(`Download URL for share ${shareId} is unavailable.`);
+        },
+        revokeShare: (shareId: string) =>
+            action.run(
+                `revoke:${shareId}`,
+                async () => {
+                    await ctx.invoke(ARTIFACT_PATH, "revoke", { shareId });
+                    await refreshArtifacts();
+                },
+                "Share revoked.",
+            ),
+    };
 }
 
 function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
@@ -177,38 +187,36 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
         : [];
     const shares = artifactState.shares.filter((s) => s.source.instance === instName);
     const cfgRecord = configInstances(configState.view).find((item) => item.name === instName);
-    const cfgEnabled = cfgRecord?.enabled;
-    const mcpGlobal = Input.isRecord(configState.view?.mcp) ? configState.view.mcp : undefined;
-    const mcpInstance = cfgRecord && Input.isRecord(cfgRecord.mcp) ? cfgRecord.mcp : undefined;
+    const mcpGlobal = asRecord(configState.view?.mcp);
+    const mcpInstance = asRecord(cfgRecord?.mcp);
     const mcpEnabled = mcpGlobal?.enabled !== false && mcpInstance?.enabled !== false;
     const mcpPath =
         typeof mcpInstance?.path === "string" && mcpInstance.path.length > 0
             ? mcpInstance.path
             : `/${instName}/mcp`;
-    const rawListenHost =
-        typeof mcpGlobal?.listenHost === "string" && mcpGlobal.listenHost.trim().length > 0
+    const rawHost =
+        typeof mcpGlobal?.listenHost === "string" && mcpGlobal.listenHost.trim()
             ? mcpGlobal.listenHost.trim()
             : "127.0.0.1";
-    const displayListenHost =
-        rawListenHost === "0.0.0.0" || rawListenHost === "::" || rawListenHost === "[::]"
+    const displayHost =
+        rawHost === "0.0.0.0" || rawHost === "::" || rawHost === "[::]"
             ? "127.0.0.1"
-            : rawListenHost.includes(":") && !rawListenHost.startsWith("[")
-              ? `[${rawListenHost}]`
-              : rawListenHost;
+            : rawHost.includes(":") && !rawHost.startsWith("[")
+              ? `[${rawHost}]`
+              : rawHost;
     const localMcpUrl =
         mcpEnabled && mcpGlobal !== undefined
-            ? `http://${displayListenHost}:${typeof mcpGlobal.listenPort === "number" ? mcpGlobal.listenPort : 0}${mcpPath}`
+            ? `http://${displayHost}:${typeof mcpGlobal.listenPort === "number" ? mcpGlobal.listenPort : 0}${mcpPath}`
             : undefined;
     const publicBase =
         typeof mcpGlobal?.publicBaseUrl === "string"
             ? mcpGlobal.publicBaseUrl.replace(/\/$/u, "")
             : "";
-    const publicMcpUrl =
-        mcpEnabled && publicBase.length > 0 ? `${publicBase}${mcpPath}` : undefined;
+    const publicMcpUrl = mcpEnabled && publicBase ? `${publicBase}${mcpPath}` : undefined;
     const instanceAuthMode = typeof mcpInstance?.auth === "string" ? mcpInstance.auth : "none";
     const enabled =
-        typeof cfgEnabled === "boolean"
-            ? cfgEnabled
+        typeof cfgRecord?.enabled === "boolean"
+            ? cfgRecord.enabled
             : typeof listEntry?.enabled === "boolean"
               ? listEntry.enabled
               : undefined;
@@ -233,10 +241,7 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
         { items: toolCaps, title: "Tools & Integrations" },
         { items: otherCaps, title: "Other" },
     ].filter((g) => g.items.length > 0);
-
     const busy = instActions.busyKey !== undefined || Boolean(ctx.disabled);
-    const errorMsg = instActions.error ?? shareActions.error;
-    const noticeMsg = instActions.notice ?? shareActions.notice;
 
     return (
         <div className="explorer-overview-stack">
@@ -292,10 +297,10 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                 ]}
             />
             {isDisabled ? (
-                <div className="explorer-banner warn" role="status">
+                <Banner tone="warn">
                     This instance is disabled in configuration; enable it before starting the
                     managed worker process.
-                </div>
+                </Banner>
             ) : null}
 
             <div className="explorer-action-bar">
@@ -319,14 +324,14 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                         Open Terminal
                     </a>
                 ) : null}
-                <button
-                    className="explorer-btn"
+                <ActionBtn
+                    busy={instActions.busyKey === `${instName}:refresh`}
+                    busyLabel="Refreshing…"
                     disabled={busy}
+                    label="Refresh"
                     onClick={() => void instActions.refreshInstance(instName)}
-                    type="button"
-                >
-                    {instActions.busyKey === `${instName}:refresh` ? "Refreshing…" : "Refresh"}
-                </button>
+                    variant="btn"
+                />
                 {enabled !== undefined ? (
                     <span className="explorer-action-spacer">
                         <InstanceConfigActions
@@ -340,16 +345,10 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                 ) : null}
             </div>
 
-            {errorMsg ? (
-                <div className="explorer-banner deny" role="alert">
-                    {errorMsg}
-                </div>
-            ) : null}
-            {noticeMsg ? (
-                <div className="explorer-banner allow" role="status">
-                    {noticeMsg}
-                </div>
-            ) : null}
+            <ActionBanners
+                error={instActions.error ?? shareActions.error}
+                notice={instActions.notice ?? shareActions.notice}
+            />
 
             {alerts.length > 0 ? (
                 <div className="explorer-alert-list">
@@ -365,53 +364,44 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
             ) : null}
 
             {snapshot?.reverse?.lastProbe ? (
-                <section className="explorer-flat-section">
-                    <h3 className="explorer-section-heading">Reverse Link & Direct Probes</h3>
+                <ExplorerSection flat title="Reverse Link & Direct Probes">
                     <ReverseDirectProbeDetails probe={snapshot.reverse.lastProbe} />
-                </section>
+                </ExplorerSection>
             ) : null}
 
             {localMcpUrl || publicMcpUrl ? (
-                <section className="explorer-section">
-                    <div className="explorer-section-head">
-                        <h3>MCP Connection</h3>
-                        <button
-                            className="explorer-link-btn"
+                <ExplorerSection
+                    actions={
+                        <ActionBtn
+                            label="Global MCP Config →"
                             onClick={() => ctx.navigate("/config/mcp")}
-                            type="button"
-                        >
-                            Global MCP Config →
-                        </button>
-                    </div>
+                            variant="link"
+                        />
+                    }
+                    title="MCP Connection"
+                >
                     <div className="explorer-compact-list">
-                        {localMcpUrl ? (
-                            <div className="explorer-compact-row">
-                                <span>
-                                    <span className="explorer-muted">Local MCP: </span>
-                                    <code className="explorer-mono">{localMcpUrl}</code>
-                                </span>
-                                <CopyButton
-                                    className="explorer-meta-copy"
-                                    copiedLabel="Copied"
-                                    label="Copy"
-                                    value={localMcpUrl}
-                                />
-                            </div>
-                        ) : null}
-                        {publicMcpUrl ? (
-                            <div className="explorer-compact-row">
-                                <span>
-                                    <span className="explorer-muted">Public MCP: </span>
-                                    <code className="explorer-mono">{publicMcpUrl}</code>
-                                </span>
-                                <CopyButton
-                                    className="explorer-meta-copy"
-                                    copiedLabel="Copied"
-                                    label="Copy"
-                                    value={publicMcpUrl}
-                                />
-                            </div>
-                        ) : null}
+                        {(
+                            [
+                                ["Local MCP: ", localMcpUrl],
+                                ["Public MCP: ", publicMcpUrl],
+                            ] as const
+                        ).map(([lbl, url]) =>
+                            url ? (
+                                <div className="explorer-compact-row" key={lbl}>
+                                    <span>
+                                        <span className="explorer-muted">{lbl}</span>
+                                        <code className="explorer-mono">{url}</code>
+                                    </span>
+                                    <CopyButton
+                                        className="explorer-meta-copy"
+                                        copiedLabel="Copied"
+                                        label="Copy"
+                                        value={url}
+                                    />
+                                </div>
+                            ) : null,
+                        )}
                         <div className="explorer-compact-row">
                             <span className="explorer-muted">
                                 Auth mode: <code className="explorer-mono">{instanceAuthMode}</code>
@@ -422,11 +412,10 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                             </span>
                         </div>
                     </div>
-                </section>
+                </ExplorerSection>
             ) : null}
 
-            <section className="explorer-flat-section">
-                <h3 className="explorer-section-heading">Mounted Capabilities</h3>
+            <ExplorerSection flat title="Mounted Capabilities">
                 {capabilities.length === 0 ? (
                     <p className="explorer-empty-hint">No capabilities mounted on this instance.</p>
                 ) : (
@@ -436,24 +425,23 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                 <span className="explorer-cap-group-label">{group.title}</span>
                                 <div className="explorer-cap-pills">
                                     {group.items.map((cap) => (
-                                        <button
-                                            className="explorer-cap-pill"
+                                        <ActionBtn
                                             key={cap.path}
                                             onClick={() => ctx.navigate(cap.path)}
-                                            type="button"
+                                            variant="pill"
                                         >
                                             <span
                                                 className={`explorer-dot ${cap.header?.status ?? "active"}`}
                                             />
                                             <span className="explorer-mono">{cap.name}</span>
-                                        </button>
+                                        </ActionBtn>
                                     ))}
                                 </div>
                             </div>
                         ))}
                     </div>
                 )}
-            </section>
+            </ExplorerSection>
 
             <div className="explorer-dashboard-grid">
                 <section className="explorer-flat-section">
@@ -508,13 +496,11 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                 <section className="explorer-flat-section">
                     <div className="explorer-section-bar">
                         <h3 className="explorer-section-heading">Instance Shares</h3>
-                        <button
-                            className="explorer-link-btn"
+                        <ActionBtn
+                            label="All →"
                             onClick={() => ctx.navigate(ARTIFACT_PATH)}
-                            type="button"
-                        >
-                            All →
-                        </button>
+                            variant="link"
+                        />
                     </div>
                     {shares.length === 0 ? (
                         <p className="explorer-empty-hint">No active artifact shares.</p>
@@ -539,23 +525,20 @@ function InstanceOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                     }
                                                 />
                                             ) : null}
-                                            <button
-                                                className="explorer-link-btn danger"
-                                                disabled={
-                                                    !isActive ||
+                                            <ActionBtn
+                                                busy={
                                                     shareActions.busyKey ===
-                                                        `revoke:${share.shareId}` ||
-                                                    ctx.disabled
+                                                    `revoke:${share.shareId}`
                                                 }
+                                                busyLabel="…"
+                                                danger
+                                                disabled={!isActive || ctx.disabled}
+                                                label="Revoke"
                                                 onClick={() =>
                                                     void shareActions.revokeShare(share.shareId)
                                                 }
-                                                type="button"
-                                            >
-                                                {shareActions.busyKey === `revoke:${share.shareId}`
-                                                    ? "…"
-                                                    : "Revoke"}
-                                            </button>
+                                                variant="link"
+                                            />
                                         </div>
                                     </div>
                                 );
@@ -575,23 +558,15 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const action = useAsyncAction();
     const [generatedApprovalToken, setGeneratedApprovalToken] = useState<string>();
 
-    const statusQuery = useRpcQuery(async () => {
-        const res = await ctx.invoke(ctx.node.path, "status", {});
-        return Input.isRecord(res) ? res : undefined;
-    }, [ctx.node.path, ctx.activeSpace.id]);
+    const statusQuery = useRpcQuery(
+        async () => asRecord(await ctx.invoke(ctx.node.path, "status", {})),
+        [ctx.node.path, ctx.activeSpace.id],
+    );
 
     const approvalsQuery = useRpcQuery(async () => {
         try {
             const res = await ctx.invoke(ctx.node.path, "listApprovals", {});
-            const arr = Array.isArray(res)
-                ? res
-                : Input.isRecord(res) && Array.isArray(res.approvals)
-                  ? res.approvals
-                  : [];
-            return {
-                available: true as const,
-                items: arr.filter((x): x is Record<string, JsonValue> => Input.isRecord(x)),
-            };
+            return { available: true as const, items: extractRecords(res, "approvals") };
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             if (/not available|disabled/iu.test(msg)) {
@@ -603,20 +578,15 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
 
     const adminQuery = useRpcQuery(async () => {
         const errors: string[] = [];
-        const readList = async (
-            label: string,
-            method: string,
-        ): Promise<Record<string, JsonValue>[]> => {
+        const readList = async (label: string, method: string) => {
             try {
-                const res = await ctx.invoke(ctx.node.path, method, {});
-                const arr = Array.isArray(res) ? res : [];
-                return arr.filter((x): x is Record<string, JsonValue> => Input.isRecord(x));
+                return asRecords(await ctx.invoke(ctx.node.path, method, {}));
             } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);
                 if (!/not available|disabled|unsupported|unknown method/iu.test(msg)) {
                     errors.push(`${label}: ${msg}`);
                 }
-                return [];
+                return [] as Record<string, JsonValue>[];
             }
         };
         const [sessions, pairCodes, oauthClients, oauthGrants] = await Promise.all([
@@ -632,11 +602,13 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const approvals = approvalsQuery.data?.items ?? [];
     const approvalsAvailable = approvalsQuery.data?.available !== false;
     const pendingApprovals = approvals.filter((a) => str(a.status, "pending") === "pending");
-    const sessions = adminQuery.data?.sessions ?? [];
-    const pairCodes = adminQuery.data?.pairCodes ?? [];
-    const oauthClients = adminQuery.data?.oauthClients ?? [];
-    const oauthGrants = adminQuery.data?.oauthGrants ?? [];
-    const adminErrors = adminQuery.data?.errors ?? [];
+    const {
+        errors: adminErrors = [],
+        oauthClients = [],
+        oauthGrants = [],
+        pairCodes = [],
+        sessions = [],
+    } = adminQuery.data ?? {};
     const webAuthMode =
         Input.isRecord(config.view?.web) && typeof config.view.web.auth === "string"
             ? config.view.web.auth
@@ -645,7 +617,6 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const mcpAuthMode = typeof status?.authMode === "string" ? status.authMode : undefined;
     const oauthReady = status?.oauthReady === true;
     const availablePaths = useMemo(() => collectExplorerPaths(ctx.root), [ctx.root]);
-
     const mcpOAuth2 =
         Input.isRecord(config.view?.mcp) && Input.isRecord(config.view.mcp.oauth2)
             ? config.view.mcp.oauth2
@@ -659,18 +630,16 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
         return action.run(
             `oauth-approval:${mode}:${rotate ? "rotate" : "set"}`,
             async () => {
-                const shouldGenerate =
-                    mode === "token" && (rotate || !oauthApprovalTokenConfigured);
-                const generated = shouldGenerate ? generateOAuth2ApprovalToken() : undefined;
+                const generated =
+                    mode === "token" && (rotate || !oauthApprovalTokenConfigured)
+                        ? generateOAuth2ApprovalToken()
+                        : undefined;
                 const ok = await ctx.store.updateConfig({
                     mcp: {
                         oauth2:
                             mode === "tui"
                                 ? { approval: "tui" }
-                                : {
-                                      approval: "token",
-                                      token: generated ?? MASKED_CONFIG_TOKEN,
-                                  },
+                                : { approval: "token", token: generated ?? MASKED_CONFIG_TOKEN },
                     },
                 });
                 if (!ok) {
@@ -701,6 +670,15 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
             decision === "approve" ? "Approval granted." : "Approval denied.",
         );
 
+    const fmtExpCell = (value: unknown) => {
+        const ts = typeof value === "string" ? formatLocalTime(value) : undefined;
+        return (
+            <td className="explorer-muted" title={ts?.full}>
+                {ts ? ts.short : "—"}
+            </td>
+        );
+    };
+
     return (
         <div className="explorer-overview-stack">
             <SummaryStrip
@@ -730,60 +708,51 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                 ]}
             />
 
-            {action.error || statusQuery.error || approvalsQuery.error || adminErrors.length > 0 ? (
-                <div className="explorer-banner deny" role="alert">
-                    {action.error ??
-                        statusQuery.error ??
-                        approvalsQuery.error ??
-                        adminErrors.join(" · ")}
-                </div>
-            ) : null}
-            {action.notice ? (
-                <div className="explorer-banner allow" role="status">
-                    {action.notice}
-                </div>
-            ) : null}
+            <ActionBanners
+                error={
+                    action.error ??
+                    statusQuery.error ??
+                    approvalsQuery.error ??
+                    (adminErrors.length > 0 ? adminErrors.join(" · ") : undefined)
+                }
+                notice={action.notice}
+            />
 
-            <section className="explorer-section">
-                <div className="explorer-section-head">
-                    <h3>MCP OAuth2 Approval Mode</h3>
-                    <button
-                        className="explorer-link-btn"
+            <ExplorerSection
+                actions={
+                    <ActionBtn
+                        label="MCP Config →"
                         onClick={() => ctx.navigate("/config/mcp")}
-                        type="button"
-                    >
-                        MCP Config →
-                    </button>
-                </div>
+                        variant="link"
+                    />
+                }
+                title="MCP OAuth2 Approval Mode"
+            >
                 <p className="explorer-muted">
                     Choose whether MCP OAuth2 authorization requests are approved interactively
                     (TUI/Web) or with a static approval token.
                 </p>
                 <div className="explorer-inline-form">
-                    <button
-                        className={`explorer-toggle-chip${oauthApprovalMode === "tui" ? " active" : ""}`}
-                        disabled={
-                            action.busyKey !== undefined ||
-                            ctx.disabled ||
-                            oauthApprovalMode === "tui"
-                        }
-                        onClick={() => void updateOAuthApprovalMode("tui")}
-                        type="button"
-                    >
-                        Interactive (TUI / Web)
-                    </button>
-                    <button
-                        className={`explorer-toggle-chip${oauthApprovalMode === "token" ? " active" : ""}`}
-                        disabled={
-                            action.busyKey !== undefined ||
-                            ctx.disabled ||
-                            oauthApprovalMode === "token"
-                        }
-                        onClick={() => void updateOAuthApprovalMode("token")}
-                        type="button"
-                    >
-                        Approval Token
-                    </button>
+                    {(
+                        [
+                            ["tui", "Interactive (TUI / Web)"],
+                            ["token", "Approval Token"],
+                        ] as const
+                    ).map(([mode, label]) => (
+                        <button
+                            className={`explorer-toggle-chip${oauthApprovalMode === mode ? " active" : ""}`}
+                            disabled={
+                                action.busyKey !== undefined ||
+                                ctx.disabled ||
+                                oauthApprovalMode === mode
+                            }
+                            key={mode}
+                            onClick={() => void updateOAuthApprovalMode(mode)}
+                            type="button"
+                        >
+                            {label}
+                        </button>
+                    ))}
                     {oauthApprovalMode === "token" ? (
                         <InlineConfirmButton
                             busyLabel="Rotating…"
@@ -796,7 +765,7 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                     ) : null}
                 </div>
                 {generatedApprovalToken ? (
-                    <div className="explorer-banner warn explorer-banner-row" role="status">
+                    <Banner className="explorer-banner-row" tone="warn">
                         <span>
                             New approval token (shown once):{" "}
                             <code className="explorer-mono">{generatedApprovalToken}</code>
@@ -806,410 +775,309 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                             label="Copy token"
                             value={generatedApprovalToken}
                         />
-                    </div>
+                    </Banner>
                 ) : null}
-            </section>
+            </ExplorerSection>
 
-            <section className="explorer-section">
-                <div className="explorer-section-head">
-                    <h3>MCP OAuth Approvals ({pendingApprovals.length} pending)</h3>
-                    <button
-                        className="explorer-link-btn"
+            <ExplorerSection
+                actions={
+                    <ActionBtn
+                        busy={approvalsQuery.loading}
+                        busyLabel="Refreshing…"
                         disabled={approvalsQuery.loading || adminQuery.loading}
+                        label="Refresh"
                         onClick={() => {
                             void statusQuery.reload();
                             void approvalsQuery.reload();
                             void adminQuery.reload();
                         }}
-                        type="button"
-                    >
-                        {approvalsQuery.loading ? "Refreshing…" : "Refresh"}
-                    </button>
-                </div>
+                        variant="link"
+                    />
+                }
+                title={`MCP OAuth Approvals (${pendingApprovals.length} pending)`}
+            >
                 {!approvalsAvailable ? (
                     <p className="explorer-empty-hint">
                         MCP OAuth approval flow is not enabled on this controller. Configure OAuth
                         in{" "}
-                        <button
-                            className="explorer-link-btn"
+                        <ActionBtn
+                            label="/config/mcp"
                             onClick={() => ctx.navigate("/config/mcp")}
-                            type="button"
-                        >
-                            /config/mcp
-                        </button>{" "}
+                            variant="link"
+                        />{" "}
                         when exposing remote HTTPS clients.
                     </p>
-                ) : approvals.length === 0 ? (
-                    <p className="explorer-empty-hint">No pending or recent OAuth approvals.</p>
                 ) : (
-                    <table className="explorer-table">
-                        <thead>
-                            <tr>
-                                <th>Client / Kind</th>
-                                <th>Resources & Scopes</th>
-                                <th>Redirect URIs</th>
-                                <th>Status / Expires</th>
-                                <th>Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {approvals.map((item, idx) => {
-                                const id = str(item.approvalId ?? item.id, String(idx));
-                                const st = str(item.status, "pending");
-                                const isPending = st === "pending";
-                                const resources = Array.isArray(item.requestedResources)
-                                    ? item.requestedResources.map(String)
-                                    : [];
-                                const scopes = Array.isArray(item.requestedScopes)
-                                    ? item.requestedScopes.map(String)
-                                    : [];
-                                const redirects = Array.isArray(item.redirectUris)
-                                    ? item.redirectUris.map(String)
-                                    : [];
-                                const fallbackScope =
-                                    resources.length === 0 && scopes.length === 0
-                                        ? str(item.instance ?? item.scope)
-                                        : undefined;
-                                return (
-                                    <tr key={id}>
-                                        <td>
-                                            <div className="explorer-cell-stack">
+                    <DataTable
+                        columns={[
+                            "Client / Kind",
+                            "Resources & Scopes",
+                            "Redirect URIs",
+                            "Status / Expires",
+                            "Actions",
+                        ]}
+                        empty="No pending or recent OAuth approvals."
+                        items={approvals}
+                        keyOf={(item, idx) => str(item.approvalId ?? item.id, String(idx))}
+                        renderRow={(item, idx) => {
+                            const id = str(item.approvalId ?? item.id, String(idx));
+                            const st = str(item.status, "pending");
+                            const resources = Array.isArray(item.requestedResources)
+                                ? item.requestedResources.map(String)
+                                : [];
+                            const scopes = Array.isArray(item.requestedScopes)
+                                ? item.requestedScopes.map(String)
+                                : [];
+                            const redirects = Array.isArray(item.redirectUris)
+                                ? item.redirectUris.map(String)
+                                : [];
+                            const fallbackScope =
+                                resources.length === 0 && scopes.length === 0
+                                    ? str(item.instance ?? item.scope)
+                                    : undefined;
+                            const exp =
+                                typeof item.expiresAt === "string"
+                                    ? formatLocalTime(item.expiresAt)
+                                    : undefined;
+                            return (
+                                <>
+                                    <td>
+                                        <CellStack
+                                            mono
+                                            primary={str(item.clientName ?? item.clientId, id)}
+                                            secondary={
                                                 <span className="explorer-mono">
-                                                    {str(item.clientName ?? item.clientId, id)}
-                                                </span>
-                                                <span className="explorer-muted explorer-mono">
                                                     {typeof item.kind === "string"
                                                         ? `${item.kind} · ${id}`
                                                         : id}
                                                 </span>
-                                            </div>
-                                        </td>
-                                        <td>
-                                            <div className="explorer-cell-stack">
-                                                {resources.length > 0 ? (
-                                                    <span className="explorer-mono">
-                                                        {resources.join(", ")}
-                                                    </span>
-                                                ) : null}
-                                                {scopes.length > 0 ? (
-                                                    <span className="explorer-muted explorer-mono">
-                                                        scopes: {scopes.join(" ")}
-                                                    </span>
-                                                ) : null}
-                                                {fallbackScope ? (
-                                                    <span className="explorer-muted">
-                                                        {fallbackScope}
-                                                    </span>
-                                                ) : null}
-                                            </div>
-                                        </td>
-                                        <td className="explorer-mono explorer-muted">
-                                            {redirects.length > 0 ? redirects.join(", ") : "—"}
-                                        </td>
-                                        <td>
-                                            <div className="explorer-cell-stack">
-                                                <StatusTag status={st} />
-                                                {typeof item.expiresAt === "string" ? (
-                                                    <span
-                                                        className="explorer-muted"
-                                                        title={formatLocalTime(item.expiresAt).full}
-                                                    >
-                                                        exp {formatLocalTime(item.expiresAt).short}
-                                                    </span>
-                                                ) : null}
-                                            </div>
-                                        </td>
-                                        <td>
-                                            {isPending ? (
-                                                <div className="explorer-inline-form">
-                                                    <button
-                                                        className="explorer-tonal-btn sm active"
-                                                        disabled={
-                                                            action.busyKey !== undefined ||
-                                                            ctx.disabled
-                                                        }
-                                                        onClick={() => void decide(id, "approve")}
-                                                        type="button"
-                                                    >
-                                                        Approve
-                                                    </button>
-                                                    <InlineConfirmButton
-                                                        busyLabel="Denying…"
-                                                        confirmLabel="Confirm Deny"
-                                                        disabled={
-                                                            action.busyKey !== undefined ||
-                                                            ctx.disabled
-                                                        }
-                                                        isBusy={action.busyKey === `${id}:deny`}
-                                                        label="Deny"
-                                                        onConfirm={() => void decide(id, "deny")}
-                                                    />
-                                                </div>
-                                            ) : (
-                                                <span className="explorer-muted">—</span>
-                                            )}
-                                        </td>
-                                    </tr>
-                                );
-                            })}
-                        </tbody>
-                    </table>
-                )}
-            </section>
-
-            <section className="explorer-section">
-                <div className="explorer-section-head">
-                    <h3>Web Sessions ({sessions.length})</h3>
-                </div>
-                {sessions.length === 0 ? (
-                    <p className="explorer-empty-hint">No active web sessions.</p>
-                ) : (
-                    <table className="explorer-table">
-                        <thead>
-                            <tr>
-                                <th>Session ID</th>
-                                <th>Expires</th>
-                                <th>Action</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {sessions.map((s, idx) => {
-                                const id = str(s.id, String(idx));
-                                const isCurrent = s.current === true || s.isCurrent === true;
-                                return (
-                                    <tr key={id}>
-                                        <td className="explorer-mono">
-                                            {id}
-                                            {isCurrent ? (
-                                                <>
-                                                    {" "}
-                                                    <span className="explorer-tag allow">
-                                                        current
-                                                    </span>
-                                                </>
-                                            ) : null}
-                                        </td>
-                                        <td
-                                            className="explorer-muted"
-                                            title={
-                                                typeof s.expiresAt === "string"
-                                                    ? formatLocalTime(s.expiresAt).full
-                                                    : undefined
                                             }
-                                        >
-                                            {typeof s.expiresAt === "string"
-                                                ? formatLocalTime(s.expiresAt).short
-                                                : "—"}
-                                        </td>
-                                        <td>
-                                            <InlineConfirmButton
-                                                armedContent={
-                                                    <span className="explorer-muted">
-                                                        {isCurrent
-                                                            ? "Revoking your active session will sign you out immediately."
-                                                            : "Revoking this session will immediately sign out its client."}
-                                                    </span>
-                                                }
-                                                busyLabel="Revoking…"
-                                                confirmLabel="Confirm Revoke"
-                                                disabled={
-                                                    action.busyKey !== undefined || ctx.disabled
-                                                }
-                                                isBusy={action.busyKey === `session:${id}`}
-                                                label="Revoke"
-                                                onConfirm={() =>
-                                                    void action.run(
-                                                        `session:${id}`,
-                                                        async () => {
-                                                            await ctx.invoke(
-                                                                ctx.node.path,
-                                                                "revokeSession",
-                                                                { id },
-                                                            );
-                                                            await adminQuery.reload();
-                                                        },
-                                                        `Revoked web session ${id}.`,
-                                                    )
-                                                }
-                                            />
-                                        </td>
-                                    </tr>
-                                );
-                            })}
-                        </tbody>
-                    </table>
-                )}
-            </section>
-
-            <section className="explorer-section">
-                <div className="explorer-section-head">
-                    <h3>Mobile Pair Codes ({pairCodes.length})</h3>
-                </div>
-                {pairCodes.length === 0 ? (
-                    <p className="explorer-empty-hint">No active mobile pair codes.</p>
-                ) : (
-                    <table className="explorer-table">
-                        <thead>
-                            <tr>
-                                <th>Code ID</th>
-                                <th>Expires</th>
-                                <th>Action</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {pairCodes.map((p, idx) => {
-                                const id = str(p.id, String(idx));
-                                return (
-                                    <tr key={id}>
-                                        <td className="explorer-mono">{id}</td>
-                                        <td
-                                            className="explorer-muted"
-                                            title={
-                                                typeof p.expiresAt === "string"
-                                                    ? formatLocalTime(p.expiresAt).full
-                                                    : undefined
-                                            }
-                                        >
-                                            {typeof p.expiresAt === "string"
-                                                ? formatLocalTime(p.expiresAt).short
-                                                : "—"}
-                                        </td>
-                                        <td>
-                                            <InlineConfirmButton
-                                                busyLabel="Revoking…"
-                                                confirmLabel="Confirm Revoke"
-                                                disabled={
-                                                    action.busyKey !== undefined || ctx.disabled
-                                                }
-                                                isBusy={action.busyKey === `pair:${id}`}
-                                                label="Revoke"
-                                                onConfirm={() =>
-                                                    void action.run(
-                                                        `pair:${id}`,
-                                                        async () => {
-                                                            await ctx.invoke(
-                                                                ctx.node.path,
-                                                                "revokePairCode",
-                                                                { id },
-                                                            );
-                                                            await adminQuery.reload();
-                                                        },
-                                                        `Revoked pair code ${id}.`,
-                                                    )
-                                                }
-                                            />
-                                        </td>
-                                    </tr>
-                                );
-                            })}
-                        </tbody>
-                    </table>
-                )}
-            </section>
-
-            <section className="explorer-section">
-                <div className="explorer-section-head">
-                    <h3>
-                        OAuth Clients ({oauthClients.length}) & Grants ({oauthGrants.length})
-                    </h3>
-                </div>
-                {oauthClients.length > 0 ? (
-                    <table className="explorer-table">
-                        <thead>
-                            <tr>
-                                <th>Client</th>
-                                <th>Redirect URIs</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {oauthClients.map((c, idx) => {
-                                const cid = str(c.clientId, String(idx));
-                                const uris = Array.isArray(c.redirectUris)
-                                    ? c.redirectUris.map(String).join(", ")
-                                    : "—";
-                                return (
-                                    <tr key={cid}>
-                                        <td>
-                                            <div className="explorer-cell-stack">
+                                        />
+                                    </td>
+                                    <td>
+                                        <div className="explorer-cell-stack">
+                                            {resources.length > 0 ? (
                                                 <span className="explorer-mono">
-                                                    {str(c.clientName ?? c.clientId, cid)}
+                                                    {resources.join(", ")}
                                                 </span>
+                                            ) : null}
+                                            {scopes.length > 0 ? (
                                                 <span className="explorer-muted explorer-mono">
-                                                    {cid}
+                                                    scopes: {scopes.join(" ")}
                                                 </span>
-                                            </div>
-                                        </td>
-                                        <td className="explorer-mono explorer-muted">{uris}</td>
-                                    </tr>
-                                );
-                            })}
-                        </tbody>
-                    </table>
-                ) : null}
-                {oauthGrants.length === 0 ? (
-                    <p className="explorer-empty-hint">No active OAuth grants.</p>
-                ) : (
-                    <table className="explorer-table">
-                        <thead>
-                            <tr>
-                                <th>Grant / Client</th>
-                                <th>Scope / Resources</th>
-                                <th>Action</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {oauthGrants.map((g, idx) => {
-                                const gid = str(g.grantId ?? g.id, String(idx));
-                                const resources = Array.isArray(g.resources)
-                                    ? g.resources.map(String).join(", ")
-                                    : "";
-                                return (
-                                    <tr key={gid}>
-                                        <td>
-                                            <div className="explorer-cell-stack">
-                                                <span className="explorer-mono">{gid}</span>
-                                                <span className="explorer-muted explorer-mono">
-                                                    {str(g.clientId)}
+                                            ) : null}
+                                            {fallbackScope ? (
+                                                <span className="explorer-muted">
+                                                    {fallbackScope}
                                                 </span>
+                                            ) : null}
+                                        </div>
+                                    </td>
+                                    <td className="explorer-mono explorer-muted">
+                                        {redirects.length > 0 ? redirects.join(", ") : "—"}
+                                    </td>
+                                    <td>
+                                        <CellStack
+                                            primary={<StatusTag status={st} />}
+                                            secondary={
+                                                exp ? (
+                                                    <span title={exp.full}>exp {exp.short}</span>
+                                                ) : undefined
+                                            }
+                                        />
+                                    </td>
+                                    <td>
+                                        {st === "pending" ? (
+                                            <div className="explorer-inline-form">
+                                                <ActionBtn
+                                                    active
+                                                    disabled={
+                                                        action.busyKey !== undefined || ctx.disabled
+                                                    }
+                                                    label="Approve"
+                                                    onClick={() => void decide(id, "approve")}
+                                                />
+                                                <InlineConfirmButton
+                                                    busyLabel="Denying…"
+                                                    confirmLabel="Confirm Deny"
+                                                    disabled={
+                                                        action.busyKey !== undefined || ctx.disabled
+                                                    }
+                                                    isBusy={action.busyKey === `${id}:deny`}
+                                                    label="Deny"
+                                                    onConfirm={() => void decide(id, "deny")}
+                                                />
                                             </div>
-                                        </td>
-                                        <td className="explorer-mono explorer-muted">
-                                            {[str(g.scope, ""), resources]
-                                                .filter(Boolean)
-                                                .join(" · ") || "—"}
-                                        </td>
-                                        <td>
-                                            <InlineConfirmButton
-                                                busyLabel="Revoking…"
-                                                confirmLabel="Confirm Revoke"
-                                                disabled={
-                                                    action.busyKey !== undefined || ctx.disabled
-                                                }
-                                                isBusy={action.busyKey === `grant:${gid}`}
-                                                label="Revoke"
-                                                onConfirm={() =>
-                                                    void action.run(
-                                                        `grant:${gid}`,
-                                                        async () => {
-                                                            await ctx.invoke(
-                                                                ctx.node.path,
-                                                                "revokeOAuthGrant",
-                                                                { grantId: gid },
-                                                            );
-                                                            await adminQuery.reload();
-                                                        },
-                                                        `Revoked OAuth grant ${gid}.`,
-                                                    )
-                                                }
-                                            />
-                                        </td>
-                                    </tr>
-                                );
-                            })}
-                        </tbody>
-                    </table>
+                                        ) : (
+                                            <span className="explorer-muted">—</span>
+                                        )}
+                                    </td>
+                                </>
+                            );
+                        }}
+                    />
                 )}
-            </section>
+            </ExplorerSection>
+
+            <ExplorerSection title={`Web Sessions (${sessions.length})`}>
+                <DataTable
+                    columns={["Session ID", "Expires", "Action"]}
+                    empty="No active web sessions."
+                    items={sessions}
+                    keyOf={(s, idx) => str(s.id, String(idx))}
+                    renderRow={(s, idx) => {
+                        const id = str(s.id, String(idx));
+                        const isCurrent = s.current === true || s.isCurrent === true;
+                        return (
+                            <>
+                                <td className="explorer-mono">
+                                    {id}
+                                    {isCurrent ? (
+                                        <>
+                                            {" "}
+                                            <span className="explorer-tag allow">current</span>
+                                        </>
+                                    ) : null}
+                                </td>
+                                {fmtExpCell(s.expiresAt)}
+                                <td>
+                                    <ConfirmAction
+                                        action={action}
+                                        actionKey={`session:${id}`}
+                                        armedContent={
+                                            <span className="explorer-muted">
+                                                {isCurrent
+                                                    ? "Revoking your active session will sign you out immediately."
+                                                    : "Revoking this session will immediately sign out its client."}
+                                            </span>
+                                        }
+                                        busyLabel="Revoking…"
+                                        disabled={ctx.disabled}
+                                        label="Revoke"
+                                        notice={`Revoked web session ${id}.`}
+                                        task={async () => {
+                                            await ctx.invoke(ctx.node.path, "revokeSession", {
+                                                id,
+                                            });
+                                            await adminQuery.reload();
+                                        }}
+                                    />
+                                </td>
+                            </>
+                        );
+                    }}
+                />
+            </ExplorerSection>
+
+            <ExplorerSection title={`Mobile Pair Codes (${pairCodes.length})`}>
+                <DataTable
+                    columns={["Code ID", "Expires", "Action"]}
+                    empty="No active mobile pair codes."
+                    items={pairCodes}
+                    keyOf={(p, idx) => str(p.id, String(idx))}
+                    renderRow={(p, idx) => {
+                        const id = str(p.id, String(idx));
+                        return (
+                            <>
+                                <td className="explorer-mono">{id}</td>
+                                {fmtExpCell(p.expiresAt)}
+                                <td>
+                                    <ConfirmAction
+                                        action={action}
+                                        actionKey={`pair:${id}`}
+                                        busyLabel="Revoking…"
+                                        disabled={ctx.disabled}
+                                        label="Revoke"
+                                        notice={`Revoked pair code ${id}.`}
+                                        task={async () => {
+                                            await ctx.invoke(ctx.node.path, "revokePairCode", {
+                                                id,
+                                            });
+                                            await adminQuery.reload();
+                                        }}
+                                    />
+                                </td>
+                            </>
+                        );
+                    }}
+                />
+            </ExplorerSection>
+
+            <ExplorerSection
+                title={`OAuth Clients (${oauthClients.length}) & Grants (${oauthGrants.length})`}
+            >
+                {oauthClients.length > 0 ? (
+                    <DataTable
+                        columns={["Client", "Redirect URIs"]}
+                        items={oauthClients}
+                        keyOf={(c, idx) => str(c.clientId, String(idx))}
+                        renderRow={(c, idx) => {
+                            const cid = str(c.clientId, String(idx));
+                            return (
+                                <>
+                                    <td>
+                                        <CellStack
+                                            mono
+                                            primary={str(c.clientName ?? c.clientId, cid)}
+                                            secondary={<span className="explorer-mono">{cid}</span>}
+                                        />
+                                    </td>
+                                    <td className="explorer-mono explorer-muted">
+                                        {Array.isArray(c.redirectUris)
+                                            ? c.redirectUris.map(String).join(", ")
+                                            : "—"}
+                                    </td>
+                                </>
+                            );
+                        }}
+                    />
+                ) : null}
+                <DataTable
+                    columns={["Grant / Client", "Scope / Resources", "Action"]}
+                    empty="No active OAuth grants."
+                    items={oauthGrants}
+                    keyOf={(g, idx) => str(g.grantId ?? g.id, String(idx))}
+                    renderRow={(g, idx) => {
+                        const gid = str(g.grantId ?? g.id, String(idx));
+                        const resources = Array.isArray(g.resources)
+                            ? g.resources.map(String).join(", ")
+                            : "";
+                        return (
+                            <>
+                                <td>
+                                    <CellStack
+                                        mono
+                                        primary={gid}
+                                        secondary={
+                                            <span className="explorer-mono">{str(g.clientId)}</span>
+                                        }
+                                    />
+                                </td>
+                                <td className="explorer-mono explorer-muted">
+                                    {[str(g.scope, ""), resources].filter(Boolean).join(" · ") ||
+                                        "—"}
+                                </td>
+                                <td>
+                                    <ConfirmAction
+                                        action={action}
+                                        actionKey={`grant:${gid}`}
+                                        busyLabel="Revoking…"
+                                        disabled={ctx.disabled}
+                                        label="Revoke"
+                                        notice={`Revoked OAuth grant ${gid}.`}
+                                        task={async () => {
+                                            await ctx.invoke(ctx.node.path, "revokeOAuthGrant", {
+                                                grantId: gid,
+                                            });
+                                            await adminQuery.reload();
+                                        }}
+                                    />
+                                </td>
+                            </>
+                        );
+                    }}
+                />
+            </ExplorerSection>
 
             <MobilePairCard onCreated={() => void adminQuery.reload()} />
 
@@ -1235,13 +1103,11 @@ function AccessOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                         <span className="explorer-muted">
                             Inspect or revoke active capability leases.
                         </span>
-                        <button
-                            className="explorer-link-btn"
+                        <ActionBtn
+                            label="Open Revocation Leases →"
                             onClick={() => ctx.navigate("/debug/leases")}
-                            type="button"
-                        >
-                            Open Revocation Leases →
-                        </button>
+                            variant="link"
+                        />
                     </div>
                 </div>
             </details>
@@ -1257,15 +1123,14 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const [secretPage, setSecretPage] = useState(0);
     const [scopeFilter, setScopeFilter] = useState("");
     const [adding, setAdding] = useState(false);
-    const [newScope, setNewScope] = useState("control");
-    const [newKey, setNewKey] = useState("");
-    const [newValue, setNewValue] = useState("");
-    const [newTtlSec, setNewTtlSec] = useState("");
-    const [visibility, setVisibility] = useState("model-hidden");
+    const [newSecret, setNewSecret] = useState({
+        key: "",
+        scope: "control",
+        ttlSec: "",
+        value: "",
+        visibility: "model-hidden",
+    });
     const [selectedCtxId, setSelectedCtxId] = useState("");
-    const [ctxKey, setCtxKey] = useState("");
-    const [ctxVal, setCtxVal] = useState("");
-    const [ctxTtl, setCtxTtl] = useState("");
     const action = useAsyncAction();
 
     const secretsQuery = useRpcQuery(async () => {
@@ -1275,29 +1140,26 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                 ? res.secrets
                 : Input.isRecord(res) && Array.isArray(res.entries)
                   ? res.entries
-                  : Array.isArray(res)
-                    ? res
-                    : [];
-        return raw.filter((v): v is Record<string, JsonValue> => Input.isRecord(v));
+                  : res;
+        return asRecords(raw);
     }, [ctx.node.path, ctx.activeSpace.id]);
 
     const slotsQuery = useRpcQuery(async () => {
         try {
-            const res = await ctx.invoke(ctx.node.path, "slots", {});
-            const raw = Input.isRecord(res) && Array.isArray(res.slots) ? res.slots : [];
-            return raw.filter((v): v is Record<string, JsonValue> => Input.isRecord(v));
+            return extractRecords(await ctx.invoke(ctx.node.path, "slots", {}), "slots");
         } catch {
             return [] as Record<string, JsonValue>[];
         }
     }, [ctx.node.path, ctx.activeSpace.id]);
 
     const ctxSecretsQuery = useRpcQuery(
-        async () => {
-            if (!selectedCtxId) return [] as Record<string, JsonValue>[];
-            const res = await ctx.invoke(ctx.node.path, "list", { ctxId: selectedCtxId });
-            const raw = Input.isRecord(res) && Array.isArray(res.secrets) ? res.secrets : [];
-            return raw.filter((v): v is Record<string, JsonValue> => Input.isRecord(v));
-        },
+        async () =>
+            selectedCtxId
+                ? extractRecords(
+                      await ctx.invoke(ctx.node.path, "list", { ctxId: selectedCtxId }),
+                      "secrets",
+                  )
+                : ([] as Record<string, JsonValue>[]),
         [ctx.node.path, selectedCtxId],
         Boolean(selectedCtxId),
     );
@@ -1321,16 +1183,11 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
         const itemScope = str(item.scope, "");
         if (scopeFilter && itemScope !== scopeFilter) return false;
         const q = secretQuery.trim().toLowerCase();
-        if (!q) return true;
-        return `${str(item.key, "")} ${itemScope}`.toLowerCase().includes(q);
+        return !q || `${str(item.key, "")} ${itemScope}`.toLowerCase().includes(q);
     });
 
-    const openPrefilledForm = (scope: string, key: string, vis: string) => {
-        setNewScope(scope);
-        setNewKey(key);
-        setNewValue("");
-        setNewTtlSec("");
-        setVisibility(vis);
+    const openPrefilledForm = (scope: string, key: string, visibility: string) => {
+        setNewSecret({ key, scope, ttlSec: "", value: "", visibility });
         setAdding(true);
     };
 
@@ -1377,138 +1234,127 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                             </option>
                         ))}
                     </select>
-                    <input
-                        aria-label="Filter secrets"
-                        className="explorer-compact-input"
-                        onChange={(e) => {
-                            setSecretQuery(e.target.value);
+                    <CompactInput
+                        ariaLabel="Filter secrets"
+                        onChange={(v) => {
+                            setSecretQuery(v);
                             setSecretPage(0);
                         }}
                         placeholder="Search key or scope…"
                         type="search"
                         value={secretQuery}
                     />
-                    <button
-                        className="explorer-tonal-btn"
-                        disabled={secretsQuery.loading}
+                    <ActionBtn
+                        busy={secretsQuery.loading}
+                        busyLabel="Loading…"
+                        label="Refresh"
                         onClick={() => void reloadAll()}
-                        type="button"
-                    >
-                        {secretsQuery.loading ? "Loading…" : "Refresh"}
-                    </button>
+                        variant="tonal"
+                    />
                 </div>
-                <button
-                    className="explorer-exec-btn"
+                <ActionBtn
                     disabled={ctx.disabled}
+                    label={adding ? "Cancel" : "+ Add Secret"}
                     onClick={() => setAdding((v) => !v)}
-                    type="button"
-                >
-                    {adding ? "Cancel" : "+ Add Secret"}
-                </button>
+                    variant="exec"
+                />
             </div>
 
-            {secretsQuery.error || action.error ? (
-                <div className="explorer-banner deny" role="alert">
-                    {action.error ?? secretsQuery.error}
-                </div>
-            ) : null}
-            {action.notice ? (
-                <div className="explorer-banner allow" role="status">
-                    {action.notice}
-                </div>
-            ) : null}
+            <ActionBanners error={action.error ?? secretsQuery.error} notice={action.notice} />
 
             {adding ? (
                 <div className="explorer-card-panel">
                     <div className="explorer-inline-form">
-                        <input
-                            aria-label="Secret scope"
-                            className="explorer-compact-input"
+                        <CompactInput
+                            ariaLabel="Secret scope"
                             list="explorer-secret-scopes"
-                            onChange={(e) => setNewScope(e.target.value)}
+                            onChange={(scope) => setNewSecret((s) => ({ ...s, scope }))}
                             placeholder="Scope (e.g. control, extension:web)"
-                            type="text"
-                            value={newScope}
+                            value={newSecret.scope}
                         />
                         <datalist id="explorer-secret-scopes">
                             {knownScopes.map((sc) => (
                                 <option key={sc} value={sc} />
                             ))}
                         </datalist>
-                        <input
-                            aria-label="Secret key"
-                            className="explorer-compact-input"
-                            onChange={(e) => setNewKey(e.target.value)}
+                        <CompactInput
+                            ariaLabel="Secret key"
+                            onChange={(key) => setNewSecret((s) => ({ ...s, key }))}
                             placeholder="KEY_NAME"
-                            type="text"
-                            value={newKey}
+                            value={newSecret.key}
                         />
-                        <input
-                            aria-label="Secret value"
-                            className="explorer-compact-input"
-                            onChange={(e) => setNewValue(e.target.value)}
+                        <CompactInput
+                            ariaLabel="Secret value"
+                            onChange={(value) => setNewSecret((s) => ({ ...s, value }))}
                             placeholder="Secret value (write-only)"
                             type="password"
-                            value={newValue}
+                            value={newSecret.value}
                         />
                         <select
                             aria-label="Secret visibility"
                             className="explorer-compact-input"
-                            onChange={(e) => setVisibility(e.target.value)}
-                            value={visibility}
+                            onChange={(e) =>
+                                setNewSecret((s) => ({ ...s, visibility: e.target.value }))
+                            }
+                            value={newSecret.visibility}
                         >
                             <option value="model-hidden">model-hidden</option>
                             <option value="model-blind">model-blind</option>
                             <option value="user-only">user-only</option>
                         </select>
-                        <input
-                            aria-label="Secret TTL seconds"
-                            className="explorer-compact-input"
-                            min={1}
-                            onChange={(e) => setNewTtlSec(e.target.value)}
+                        <CompactInput
+                            ariaLabel="Secret TTL seconds"
+                            onChange={(ttlSec) => setNewSecret((s) => ({ ...s, ttlSec }))}
                             placeholder="TTL sec (optional)"
                             style={{ maxWidth: "120px" }}
                             type="number"
-                            value={newTtlSec}
+                            value={newSecret.ttlSec}
                         />
-                        <button
-                            className="explorer-exec-btn"
-                            disabled={busy || !newScope.trim() || !newKey.trim() || !newValue}
+                        <ActionBtn
+                            busy={action.busyKey === "save"}
+                            busyLabel="Saving…"
+                            disabled={
+                                busy ||
+                                !newSecret.scope.trim() ||
+                                !newSecret.key.trim() ||
+                                !newSecret.value
+                            }
+                            label="Save"
                             onClick={() =>
                                 void action.run(
                                     "save",
                                     async () => {
-                                        const ttl = Number(newTtlSec);
+                                        const ttl = Number(newSecret.ttlSec);
                                         await ctx.invoke(ctx.node.path, "persistentSet", {
-                                            bytesBase64: encodeUtf8Base64(newValue),
-                                            key: newKey.trim(),
-                                            scope: newScope.trim(),
-                                            visibility,
-                                            ...(newTtlSec.trim() && Number.isFinite(ttl) && ttl > 0
+                                            bytesBase64: encodeUtf8Base64(newSecret.value),
+                                            key: newSecret.key.trim(),
+                                            scope: newSecret.scope.trim(),
+                                            visibility: newSecret.visibility,
+                                            ...(newSecret.ttlSec.trim() &&
+                                            Number.isFinite(ttl) &&
+                                            ttl > 0
                                                 ? { ttlSec: Math.floor(ttl) }
                                                 : {}),
                                         });
-                                        setNewKey("");
-                                        setNewValue("");
-                                        setNewTtlSec("");
+                                        setNewSecret((s) => ({
+                                            ...s,
+                                            key: "",
+                                            ttlSec: "",
+                                            value: "",
+                                        }));
                                         setAdding(false);
                                         await reloadAll();
                                     },
-                                    `Saved secret ${newKey.trim()}.`,
+                                    `Saved secret ${newSecret.key.trim()}.`,
                                 )
                             }
-                            type="button"
-                        >
-                            {action.busyKey === "save" ? "Saving…" : "Save"}
-                        </button>
+                            variant="exec"
+                        />
                     </div>
                 </div>
             ) : null}
 
-            <section className="explorer-flat-section">
-                <h3 className="explorer-section-heading">
-                    Stored Secrets ({filteredEntries.length})
-                </h3>
+            <ExplorerSection flat title={`Stored Secrets (${filteredEntries.length})`}>
                 {entries.length === 0 ? (
                     <p className="explorer-empty-hint">
                         No persistent secrets stored yet. Click <strong>+ Add Secret</strong> or
@@ -1522,169 +1368,146 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                         page={secretPage}
                         pageSize={10}
                         renderTable={(rows) => (
-                            <table className="explorer-table">
-                                <thead>
-                                    <tr>
-                                        <th>Key</th>
-                                        <th>Scope</th>
-                                        <th>Visibility</th>
-                                        <th>Source / Expires</th>
-                                        <th>Size</th>
-                                        <th>Action</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {rows.map((item) => {
-                                        const key = str(item.key, "");
-                                        const itemScope = str(item.scope, "control");
-                                        const itemVis = str(item.visibility, "model-hidden");
-                                        const rowId = `${itemScope}:${key}`;
-                                        return (
-                                            <tr key={rowId}>
-                                                <td className="explorer-mono">{key}</td>
-                                                <td className="explorer-mono explorer-muted">
-                                                    {itemScope}
-                                                </td>
-                                                <td>
-                                                    <span className="explorer-tag neutral">
-                                                        {itemVis}
-                                                    </span>
-                                                </td>
-                                                <td className="explorer-muted">
-                                                    {str(item.source)}
-                                                    {typeof item.expiresAt === "string" ||
-                                                    typeof item.expiresAtMs === "number"
-                                                        ? ` · exp ${
-                                                              formatLocalTime(
-                                                                  typeof item.expiresAt === "string"
-                                                                      ? item.expiresAt
-                                                                      : item.expiresAtMs,
-                                                              ).short
-                                                          }`
-                                                        : ""}
-                                                </td>
-                                                <td className="explorer-muted">
-                                                    {typeof item.bytes === "number"
-                                                        ? `${item.bytes} B`
-                                                        : "—"}
-                                                </td>
-                                                <td>
-                                                    <div className="explorer-inline-form">
-                                                        <button
-                                                            className="explorer-tonal-btn sm"
-                                                            disabled={busy || ctx.disabled}
-                                                            onClick={() =>
-                                                                openPrefilledForm(
-                                                                    itemScope,
-                                                                    key,
-                                                                    itemVis,
-                                                                )
-                                                            }
-                                                            type="button"
-                                                        >
-                                                            Rotate
-                                                        </button>
-                                                        <InlineConfirmButton
-                                                            busyLabel="Deleting…"
-                                                            confirmLabel="Confirm Delete"
-                                                            disabled={busy || ctx.disabled}
-                                                            isBusy={
-                                                                action.busyKey === `del:${rowId}`
-                                                            }
-                                                            label="Delete"
-                                                            onConfirm={() =>
-                                                                void action.run(
-                                                                    `del:${rowId}`,
-                                                                    async () => {
-                                                                        await ctx.invoke(
-                                                                            ctx.node.path,
-                                                                            "persistentDelete",
-                                                                            {
-                                                                                key,
-                                                                                scope: itemScope,
-                                                                            },
-                                                                        );
-                                                                        await reloadAll();
-                                                                    },
-                                                                    `Deleted secret ${key}.`,
-                                                                )
-                                                            }
-                                                        />
-                                                    </div>
-                                                </td>
-                                            </tr>
-                                        );
-                                    })}
-                                </tbody>
-                            </table>
+                            <DataTable
+                                columns={[
+                                    "Key",
+                                    "Scope",
+                                    "Visibility",
+                                    "Source / Expires",
+                                    "Size",
+                                    "Action",
+                                ]}
+                                items={rows}
+                                keyOf={(item) =>
+                                    `${str(item.scope, "control")}:${str(item.key, "")}`
+                                }
+                                renderRow={(item) => {
+                                    const key = str(item.key, "");
+                                    const itemScope = str(item.scope, "control");
+                                    const itemVis = str(item.visibility, "model-hidden");
+                                    const rowId = `${itemScope}:${key}`;
+                                    const expVal =
+                                        typeof item.expiresAt === "string"
+                                            ? item.expiresAt
+                                            : item.expiresAtMs;
+                                    return (
+                                        <>
+                                            <td className="explorer-mono">{key}</td>
+                                            <td className="explorer-mono explorer-muted">
+                                                {itemScope}
+                                            </td>
+                                            <td>
+                                                <span className="explorer-tag neutral">
+                                                    {itemVis}
+                                                </span>
+                                            </td>
+                                            <td className="explorer-muted">
+                                                {str(item.source)}
+                                                {typeof expVal === "string" ||
+                                                typeof expVal === "number"
+                                                    ? ` · exp ${formatLocalTime(expVal).short}`
+                                                    : ""}
+                                            </td>
+                                            <td className="explorer-muted">
+                                                {typeof item.bytes === "number"
+                                                    ? `${item.bytes} B`
+                                                    : "—"}
+                                            </td>
+                                            <td>
+                                                <div className="explorer-inline-form">
+                                                    <ActionBtn
+                                                        disabled={busy || ctx.disabled}
+                                                        label="Rotate"
+                                                        onClick={() =>
+                                                            openPrefilledForm(
+                                                                itemScope,
+                                                                key,
+                                                                itemVis,
+                                                            )
+                                                        }
+                                                    />
+                                                    <ConfirmAction
+                                                        action={action}
+                                                        actionKey={`del:${rowId}`}
+                                                        busyLabel="Deleting…"
+                                                        disabled={ctx.disabled}
+                                                        label="Delete"
+                                                        notice={`Deleted secret ${key}.`}
+                                                        task={async () => {
+                                                            await ctx.invoke(
+                                                                ctx.node.path,
+                                                                "persistentDelete",
+                                                                { key, scope: itemScope },
+                                                            );
+                                                            await reloadAll();
+                                                        }}
+                                                    />
+                                                </div>
+                                            </td>
+                                        </>
+                                    );
+                                }}
+                            />
                         )}
                     />
                 )}
-            </section>
+            </ExplorerSection>
 
             {slots.length > 0 ? (
-                <section className="explorer-flat-section">
-                    <h3 className="explorer-section-heading">
-                        Extension Secret Slots ({configuredSlots} / {slots.length} configured)
-                    </h3>
-                    <table className="explorer-table">
-                        <thead>
-                            <tr>
-                                <th>Extension / Key</th>
-                                <th>Purpose</th>
-                                <th>Status</th>
-                                <th>Action</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {slots.map((slot) => {
-                                const extId = str(slot.extensionId, "");
-                                const key = str(slot.key, "");
-                                const scope = str(slot.scope, `extension:${extId}`);
-                                const vis = str(slot.visibility, "model-hidden");
-                                const configured = slot.configured === true;
-                                return (
-                                    <tr key={`${scope}:${key}`}>
-                                        <td>
-                                            <div className="explorer-cell-stack">
-                                                <span className="explorer-mono">{key}</span>
-                                                <span className="explorer-muted explorer-mono">
-                                                    {scope}
-                                                </span>
-                                            </div>
-                                        </td>
-                                        <td className="explorer-muted">
-                                            {str(slot.summary)}
-                                            {slot.optional === true ? " (optional)" : ""}
-                                        </td>
-                                        <td>
-                                            <StatusTag
-                                                label={configured ? "configured" : "missing"}
-                                                status={
-                                                    configured
-                                                        ? "active"
-                                                        : slot.optional === true
-                                                          ? "neutral"
-                                                          : "warn"
-                                                }
-                                            />
-                                        </td>
-                                        <td>
-                                            <button
-                                                className="explorer-tonal-btn sm"
-                                                disabled={ctx.disabled}
-                                                onClick={() => openPrefilledForm(scope, key, vis)}
-                                                type="button"
-                                            >
-                                                {configured ? "Update" : "Configure"}
-                                            </button>
-                                        </td>
-                                    </tr>
-                                );
-                            })}
-                        </tbody>
-                    </table>
-                </section>
+                <ExplorerSection
+                    flat
+                    title={`Extension Secret Slots (${configuredSlots} / ${slots.length} configured)`}
+                >
+                    <DataTable
+                        columns={["Extension / Key", "Purpose", "Status", "Action"]}
+                        items={slots}
+                        keyOf={(slot) =>
+                            `${str(slot.scope, `extension:${str(slot.extensionId, "")}`)}:${str(slot.key, "")}`
+                        }
+                        renderRow={(slot) => {
+                            const key = str(slot.key, "");
+                            const scope = str(slot.scope, `extension:${str(slot.extensionId, "")}`);
+                            const vis = str(slot.visibility, "model-hidden");
+                            const configured = slot.configured === true;
+                            return (
+                                <>
+                                    <td>
+                                        <CellStack
+                                            mono
+                                            primary={key}
+                                            secondary={
+                                                <span className="explorer-mono">{scope}</span>
+                                            }
+                                        />
+                                    </td>
+                                    <td className="explorer-muted">
+                                        {str(slot.summary)}
+                                        {slot.optional === true ? " (optional)" : ""}
+                                    </td>
+                                    <td>
+                                        <StatusTag
+                                            label={configured ? "configured" : "missing"}
+                                            status={
+                                                configured
+                                                    ? "active"
+                                                    : slot.optional === true
+                                                      ? "neutral"
+                                                      : "warn"
+                                            }
+                                        />
+                                    </td>
+                                    <td>
+                                        <ActionBtn
+                                            disabled={ctx.disabled}
+                                            label={configured ? "Update" : "Configure"}
+                                            onClick={() => openPrefilledForm(scope, key, vis)}
+                                        />
+                                    </td>
+                                </>
+                            );
+                        }}
+                    />
+                </ExplorerSection>
             ) : null}
 
             <section className="explorer-flat-section">
@@ -1705,128 +1528,17 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                     </select>
                 </div>
                 {selectedCtxId ? (
-                    <>
-                        <div className="explorer-inline-form">
-                            <input
-                                aria-label="Context secret key"
-                                className="explorer-compact-input"
-                                onChange={(e) => setCtxKey(e.target.value)}
-                                placeholder="KEY"
-                                type="text"
-                                value={ctxKey}
-                            />
-                            <input
-                                aria-label="Context secret value"
-                                className="explorer-compact-input"
-                                onChange={(e) => setCtxVal(e.target.value)}
-                                placeholder="Secret value"
-                                type="password"
-                                value={ctxVal}
-                            />
-                            <input
-                                aria-label="Context secret TTL"
-                                className="explorer-compact-input"
-                                onChange={(e) => setCtxTtl(e.target.value)}
-                                placeholder="TTL sec"
-                                style={{ maxWidth: "100px" }}
-                                type="number"
-                                value={ctxTtl}
-                            />
-                            <button
-                                className="explorer-tonal-btn sm"
-                                disabled={busy || !ctxKey.trim() || !ctxVal || ctx.disabled}
-                                onClick={() =>
-                                    void action.run(
-                                        "ctx-set",
-                                        async () => {
-                                            const ttl = Number(ctxTtl);
-                                            await ctx.invoke(ctx.node.path, "set", {
-                                                bytesBase64: encodeUtf8Base64(ctxVal),
-                                                ctxId: selectedCtxId,
-                                                key: ctxKey.trim(),
-                                                ...(ctxTtl.trim() && Number.isFinite(ttl) && ttl > 0
-                                                    ? { ttlSec: Math.floor(ttl) }
-                                                    : {}),
-                                            });
-                                            setCtxKey("");
-                                            setCtxVal("");
-                                            setCtxTtl("");
-                                            await ctxSecretsQuery.reload();
-                                        },
-                                        `Stored context secret ${ctxKey.trim()}.`,
-                                    )
-                                }
-                                type="button"
-                            >
-                                + Set Context Secret
-                            </button>
-                        </div>
-                        {ctxSecrets.length === 0 ? (
-                            <p className="explorer-empty-hint">
-                                No ephemeral secrets stored for {selectedCtxId}.
-                            </p>
-                        ) : (
-                            <table className="explorer-table">
-                                <thead>
-                                    <tr>
-                                        <th>Key</th>
-                                        <th>Source</th>
-                                        <th>Expires</th>
-                                        <th>Action</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {ctxSecrets.map((sec) => {
-                                        const k = str(sec.key, "");
-                                        return (
-                                            <tr key={k}>
-                                                <td className="explorer-mono">{k}</td>
-                                                <td className="explorer-muted">
-                                                    {str(sec.source)}
-                                                </td>
-                                                <td className="explorer-muted">
-                                                    {typeof sec.expiresAt === "string" ||
-                                                    typeof sec.expiresAtMs === "number"
-                                                        ? formatLocalTime(
-                                                              typeof sec.expiresAt === "string"
-                                                                  ? sec.expiresAt
-                                                                  : sec.expiresAtMs,
-                                                          ).short
-                                                        : "—"}
-                                                </td>
-                                                <td>
-                                                    <InlineConfirmButton
-                                                        busyLabel="Deleting…"
-                                                        confirmLabel="Confirm Delete"
-                                                        disabled={busy || ctx.disabled}
-                                                        isBusy={action.busyKey === `ctxdel:${k}`}
-                                                        label="Delete"
-                                                        onConfirm={() =>
-                                                            void action.run(
-                                                                `ctxdel:${k}`,
-                                                                async () => {
-                                                                    await ctx.invoke(
-                                                                        ctx.node.path,
-                                                                        "delete",
-                                                                        {
-                                                                            ctxId: selectedCtxId,
-                                                                            key: k,
-                                                                        },
-                                                                    );
-                                                                    await ctxSecretsQuery.reload();
-                                                                },
-                                                                `Deleted context secret ${k}.`,
-                                                            )
-                                                        }
-                                                    />
-                                                </td>
-                                            </tr>
-                                        );
-                                    })}
-                                </tbody>
-                            </table>
-                        )}
-                    </>
+                    <ContextSecretsEditor
+                        action={action}
+                        ctxId={selectedCtxId}
+                        disabled={ctx.disabled}
+                        emptyMessage={`No ephemeral secrets stored for ${selectedCtxId}.`}
+                        invoke={ctx.invoke}
+                        onReload={() => ctxSecretsQuery.reload()}
+                        path={ctx.node.path}
+                        secrets={ctxSecrets}
+                        submitLabel="+ Set Context Secret"
+                    />
                 ) : (
                     <p className="explorer-empty-hint">
                         Select an active context above to inspect or set ephemeral context secrets.
@@ -1837,6 +1549,23 @@ function SecretOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     );
 }
 
+const EMPTY_SHARE_FORM = { inst: "", maxDl: "", path: "", ttl: "", ws: "" };
+const EMPTY_TRANSFER_FORM = {
+    dstInst: "",
+    dstPath: "",
+    dstWs: "",
+    srcInst: "",
+    srcPath: "",
+    srcWs: "",
+};
+const CANCELLABLE_TRANSFER_STATES = new Set([
+    "queued",
+    "preparing",
+    "transferring",
+    "verifying",
+    "committing",
+]);
+
 function ArtifactsOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const domains = useWebDomains();
     const artifact = useDomainSnapshot(domains.artifact);
@@ -1844,21 +1573,12 @@ function ArtifactsOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const shareActions = useArtifactActions(ctx);
     const [sharePage, setSharePage] = useState(0);
     const [transferPage, setTransferPage] = useState(0);
-    const [showShareForm, setShowShareForm] = useState(false);
-    const [showTransferForm, setShowTransferForm] = useState(false);
-    const [shareInst, setShareInst] = useState("");
-    const [shareWs, setShareWs] = useState("");
-    const [sharePath, setSharePath] = useState("");
-    const [shareTtl, setShareTtl] = useState("");
-    const [shareMaxDl, setShareMaxDl] = useState("");
-    const [trSrcInst, setTrSrcInst] = useState("");
-    const [trSrcWs, setTrSrcWs] = useState("");
-    const [trSrcPath, setTrSrcPath] = useState("");
-    const [trDstInst, setTrDstInst] = useState("");
-    const [trDstWs, setTrDstWs] = useState("");
-    const [trDstPath, setTrDstPath] = useState("");
+    const [activeForm, setActiveForm] = useState<"none" | "share" | "transfer">("none");
+    const [shareForm, setShareForm] = useState(EMPTY_SHARE_FORM);
+    const [trForm, setTrForm] = useState(EMPTY_TRANSFER_FORM);
 
     const activeShares = artifact.shares.filter((s) => s.state === "active").length;
+    const busy = shareActions.busyKey !== undefined || ctx.disabled;
 
     return (
         <div className="explorer-overview-stack">
@@ -1871,242 +1591,154 @@ function ArtifactsOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                     ]}
                 />
                 <div className="explorer-inline-form">
-                    <button
-                        className={`explorer-tonal-btn sm${showShareForm ? " active" : ""}`}
+                    <ActionBtn
+                        active={activeForm === "share"}
                         disabled={ctx.disabled}
-                        onClick={() => {
-                            setShowShareForm((v) => !v);
-                            setShowTransferForm(false);
-                        }}
-                        type="button"
-                    >
-                        {showShareForm ? "Close Share" : "+ Create Share"}
-                    </button>
-                    <button
-                        className={`explorer-tonal-btn sm${showTransferForm ? " active" : ""}`}
+                        label={activeForm === "share" ? "Close Share" : "+ Create Share"}
+                        onClick={() => setActiveForm((v) => (v === "share" ? "none" : "share"))}
+                    />
+                    <ActionBtn
+                        active={activeForm === "transfer"}
                         disabled={ctx.disabled}
-                        onClick={() => {
-                            setShowTransferForm((v) => !v);
-                            setShowShareForm(false);
-                        }}
-                        type="button"
-                    >
-                        {showTransferForm ? "Close Transfer" : "+ Start Transfer"}
-                    </button>
-                    <button
-                        className="explorer-tonal-btn sm"
-                        onClick={() => void domains.artifact.refresh()}
-                        type="button"
-                    >
-                        Refresh
-                    </button>
+                        label={activeForm === "transfer" ? "Close Transfer" : "+ Start Transfer"}
+                        onClick={() =>
+                            setActiveForm((v) => (v === "transfer" ? "none" : "transfer"))
+                        }
+                    />
+                    <ActionBtn label="Refresh" onClick={() => void domains.artifact.refresh()} />
                 </div>
             </div>
-            {showShareForm ? (
-                <section className="explorer-section">
-                    <div className="explorer-section-head">
-                        <h3>Create Artifact Share</h3>
-                    </div>
+            {activeForm === "share" ? (
+                <ExplorerSection title="Create Artifact Share">
                     <div className="explorer-inline-form">
-                        <input
-                            aria-label="Share instance"
-                            className="explorer-compact-input"
-                            list="explorer-artifact-instances"
-                            onChange={(e) => setShareInst(e.target.value)}
-                            placeholder="Instance"
-                            type="text"
-                            value={shareInst}
-                        />
-                        <input
-                            aria-label="Share workspace"
-                            className="explorer-compact-input"
-                            onChange={(e) => setShareWs(e.target.value)}
-                            placeholder="Workspace path"
-                            type="text"
-                            value={shareWs}
-                        />
-                        <input
-                            aria-label="Share file path"
-                            className="explorer-compact-input"
-                            onChange={(e) => setSharePath(e.target.value)}
-                            placeholder="File path"
-                            type="text"
-                            value={sharePath}
-                        />
-                        <input
-                            aria-label="Expires in seconds"
-                            className="explorer-compact-input"
-                            onChange={(e) => setShareTtl(e.target.value)}
-                            placeholder="TTL sec"
-                            style={{ maxWidth: "90px" }}
-                            type="number"
-                            value={shareTtl}
-                        />
-                        <input
-                            aria-label="Max downloads"
-                            className="explorer-compact-input"
-                            onChange={(e) => setShareMaxDl(e.target.value)}
-                            placeholder="Max DL"
-                            style={{ maxWidth: "90px" }}
-                            type="number"
-                            value={shareMaxDl}
-                        />
-                        <button
-                            className="explorer-exec-btn sm"
+                        {(
+                            [
+                                ["inst", "Share instance", "Instance", "text", true, undefined],
+                                [
+                                    "ws",
+                                    "Share workspace",
+                                    "Workspace path",
+                                    "text",
+                                    false,
+                                    undefined,
+                                ],
+                                ["path", "Share file path", "File path", "text", false, undefined],
+                                ["ttl", "Expires in seconds", "TTL sec", "number", false, "90px"],
+                                ["maxDl", "Max downloads", "Max DL", "number", false, "90px"],
+                            ] as const
+                        ).map(([field, ariaLabel, placeholder, type, useList, width]) => (
+                            <CompactInput
+                                ariaLabel={ariaLabel}
+                                key={field}
+                                list={useList ? "explorer-artifact-instances" : undefined}
+                                onChange={(v) => setShareForm((f) => ({ ...f, [field]: v }))}
+                                placeholder={placeholder}
+                                style={width ? { maxWidth: width } : undefined}
+                                type={type}
+                                value={shareForm[field]}
+                            />
+                        ))}
+                        <ActionBtn
+                            className="sm"
                             disabled={
-                                !shareInst.trim() ||
-                                !shareWs.trim() ||
-                                !sharePath.trim() ||
-                                shareActions.busyKey !== undefined ||
-                                ctx.disabled
+                                !shareForm.inst.trim() ||
+                                !shareForm.ws.trim() ||
+                                !shareForm.path.trim() ||
+                                busy
                             }
+                            label="Create Share"
                             onClick={() =>
                                 void shareActions.run(
                                     "create-share",
                                     async () => {
-                                        const ttl = Number(shareTtl);
-                                        const maxDl = Number(shareMaxDl);
+                                        const ttl = Number(shareForm.ttl);
+                                        const maxDl = Number(shareForm.maxDl);
                                         await ctx.invoke(ARTIFACT_PATH, "share", {
-                                            instance: shareInst.trim(),
-                                            path: sharePath.trim(),
-                                            workspace: shareWs.trim(),
-                                            ...(shareTtl.trim() && Number.isFinite(ttl) && ttl > 0
+                                            instance: shareForm.inst.trim(),
+                                            path: shareForm.path.trim(),
+                                            workspace: shareForm.ws.trim(),
+                                            ...(shareForm.ttl.trim() &&
+                                            Number.isFinite(ttl) &&
+                                            ttl > 0
                                                 ? { expiresInSeconds: Math.floor(ttl) }
                                                 : {}),
-                                            ...(shareMaxDl.trim() &&
+                                            ...(shareForm.maxDl.trim() &&
                                             Number.isFinite(maxDl) &&
                                             maxDl > 0
                                                 ? { maxDownloads: Math.floor(maxDl) }
                                                 : {}),
                                         });
-                                        setSharePath("");
-                                        setShowShareForm(false);
+                                        setShareForm((f) => ({ ...f, path: "" }));
+                                        setActiveForm("none");
                                         void domains.artifact.refresh().catch(() => undefined);
                                         await ctx.refresh();
                                     },
                                     "Artifact share created.",
                                 )
                             }
-                            type="button"
-                        >
-                            Create Share
-                        </button>
+                            variant="exec"
+                        />
                     </div>
-                </section>
+                </ExplorerSection>
             ) : null}
-            {showTransferForm ? (
-                <section className="explorer-section">
-                    <div className="explorer-section-head">
-                        <h3>Start Artifact Transfer</h3>
-                    </div>
+            {activeForm === "transfer" ? (
+                <ExplorerSection title="Start Artifact Transfer">
                     <div className="explorer-inline-form">
-                        <input
-                            aria-label="Source instance"
-                            className="explorer-compact-input"
-                            list="explorer-artifact-instances"
-                            onChange={(e) => setTrSrcInst(e.target.value)}
-                            placeholder="Source instance"
-                            type="text"
-                            value={trSrcInst}
-                        />
-                        <input
-                            aria-label="Source workspace"
-                            className="explorer-compact-input"
-                            onChange={(e) => setTrSrcWs(e.target.value)}
-                            placeholder="Source workspace"
-                            type="text"
-                            value={trSrcWs}
-                        />
-                        <input
-                            aria-label="Source path"
-                            className="explorer-compact-input"
-                            onChange={(e) => setTrSrcPath(e.target.value)}
-                            placeholder="Source path"
-                            type="text"
-                            value={trSrcPath}
-                        />
-                        <input
-                            aria-label="Target instance"
-                            className="explorer-compact-input"
-                            list="explorer-artifact-instances"
-                            onChange={(e) => setTrDstInst(e.target.value)}
-                            placeholder="Target instance"
-                            type="text"
-                            value={trDstInst}
-                        />
-                        <input
-                            aria-label="Target workspace"
-                            className="explorer-compact-input"
-                            onChange={(e) => setTrDstWs(e.target.value)}
-                            placeholder="Target workspace"
-                            type="text"
-                            value={trDstWs}
-                        />
-                        <input
-                            aria-label="Target path"
-                            className="explorer-compact-input"
-                            onChange={(e) => setTrDstPath(e.target.value)}
-                            placeholder="Target path"
-                            type="text"
-                            value={trDstPath}
-                        />
-                        <button
-                            className="explorer-exec-btn sm"
-                            disabled={
-                                !trSrcInst.trim() ||
-                                !trSrcWs.trim() ||
-                                !trSrcPath.trim() ||
-                                !trDstInst.trim() ||
-                                !trDstWs.trim() ||
-                                !trDstPath.trim() ||
-                                shareActions.busyKey !== undefined ||
-                                ctx.disabled
-                            }
+                        {(
+                            [
+                                ["srcInst", "Source instance", true],
+                                ["srcWs", "Source workspace", false],
+                                ["srcPath", "Source path", false],
+                                ["dstInst", "Target instance", true],
+                                ["dstWs", "Target workspace", false],
+                                ["dstPath", "Target path", false],
+                            ] as const
+                        ).map(([field, label, useList]) => (
+                            <CompactInput
+                                ariaLabel={label}
+                                key={field}
+                                list={useList ? "explorer-artifact-instances" : undefined}
+                                onChange={(v) => setTrForm((f) => ({ ...f, [field]: v }))}
+                                placeholder={label}
+                                value={trForm[field]}
+                            />
+                        ))}
+                        <ActionBtn
+                            className="sm"
+                            disabled={Object.values(trForm).some((v) => !v.trim()) || busy}
+                            label="Start Transfer"
                             onClick={() =>
                                 void shareActions.run(
                                     "start-transfer",
                                     async () => {
                                         await ctx.invoke(ARTIFACT_PATH, "transfer", {
-                                            instance: trSrcInst.trim(),
-                                            sourcePath: trSrcPath.trim(),
-                                            sourceWorkspace: trSrcWs.trim(),
-                                            targetInstance: trDstInst.trim(),
-                                            targetPath: trDstPath.trim(),
-                                            targetWorkspace: trDstWs.trim(),
+                                            instance: trForm.srcInst.trim(),
+                                            sourcePath: trForm.srcPath.trim(),
+                                            sourceWorkspace: trForm.srcWs.trim(),
+                                            targetInstance: trForm.dstInst.trim(),
+                                            targetPath: trForm.dstPath.trim(),
+                                            targetWorkspace: trForm.dstWs.trim(),
                                         });
-                                        setTrSrcPath("");
-                                        setTrDstPath("");
-                                        setShowTransferForm(false);
+                                        setTrForm((f) => ({ ...f, dstPath: "", srcPath: "" }));
+                                        setActiveForm("none");
                                         void domains.artifact.refresh().catch(() => undefined);
                                         await ctx.refresh();
                                     },
                                     "Artifact transfer started.",
                                 )
                             }
-                            type="button"
-                        >
-                            Start Transfer
-                        </button>
+                            variant="exec"
+                        />
                     </div>
-                </section>
+                </ExplorerSection>
             ) : null}
             <datalist id="explorer-artifact-instances">
                 {instances.map((i) => (
                     <option key={i.name} value={i.name} />
                 ))}
             </datalist>
-            {shareActions.error ? (
-                <div className="explorer-banner deny" role="alert">
-                    {shareActions.error}
-                </div>
-            ) : null}
-            {shareActions.notice ? (
-                <div className="explorer-banner allow" role="status">
-                    {shareActions.notice}
-                </div>
-            ) : null}
-            <section className="explorer-flat-section">
-                <h3 className="explorer-section-heading">Shares ({artifact.shares.length})</h3>
+            <ActionBanners error={shareActions.error} notice={shareActions.notice} />
+            <ExplorerSection flat title={`Shares (${artifact.shares.length})`}>
                 {artifact.shares.length === 0 ? (
                     <p className="explorer-empty-hint">
                         No artifact shares yet. Create shares from an agent session, CLI (
@@ -2119,50 +1751,41 @@ function ArtifactsOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                         page={sharePage}
                         pageSize={10}
                         renderTable={(rows) => (
-                            <table className="explorer-table">
-                                <thead>
-                                    <tr>
-                                        <th>Artifact</th>
-                                        <th>Instance</th>
-                                        <th>Expires</th>
-                                        <th>State</th>
-                                        <th>Actions</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {rows.map((share) => {
-                                        const isActive = share.state === "active";
-                                        const downloads =
-                                            share.maxDownloads !== undefined
-                                                ? `${share.downloadCount ?? 0}/${share.maxDownloads}`
-                                                : `${share.downloadCount ?? 0}`;
-                                        const exp = formatLocalTime(share.expiresAtMs);
-                                        return (
-                                            <tr key={share.shareId}>
-                                                <td>
-                                                    <div className="explorer-cell-stack">
-                                                        <span className="explorer-mono">
-                                                            {share.downloadName || share.shareId}
-                                                        </span>
-                                                        <span className="explorer-muted">
-                                                            downloads: {downloads}
-                                                        </span>
-                                                    </div>
-                                                </td>
-                                                <td className="explorer-muted">
-                                                    {share.source.instance}
-                                                </td>
-                                                <td className="explorer-mono explorer-muted">
-                                                    <time dateTime={exp.full} title={exp.full}>
-                                                        {exp.short}
-                                                    </time>
-                                                </td>
-                                                <td>
-                                                    <StatusTag status={share.state} />
-                                                </td>
-                                                <td>
-                                                    <div className="explorer-inline-form">
-                                                        {isActive ? (
+                            <DataTable
+                                columns={["Artifact", "Instance", "Expires", "State", "Actions"]}
+                                items={rows}
+                                keyOf={(share) => share.shareId}
+                                renderRow={(share) => {
+                                    const isActive = share.state === "active";
+                                    const downloads =
+                                        share.maxDownloads !== undefined
+                                            ? `${share.downloadCount ?? 0}/${share.maxDownloads}`
+                                            : `${share.downloadCount ?? 0}`;
+                                    const exp = formatLocalTime(share.expiresAtMs);
+                                    return (
+                                        <>
+                                            <td>
+                                                <CellStack
+                                                    mono
+                                                    primary={share.downloadName || share.shareId}
+                                                    secondary={`downloads: ${downloads}`}
+                                                />
+                                            </td>
+                                            <td className="explorer-muted">
+                                                {share.source.instance}
+                                            </td>
+                                            <td className="explorer-mono explorer-muted">
+                                                <time dateTime={exp.full} title={exp.full}>
+                                                    {exp.short}
+                                                </time>
+                                            </td>
+                                            <td>
+                                                <StatusTag status={share.state} />
+                                            </td>
+                                            <td>
+                                                <div className="explorer-inline-form">
+                                                    {isActive ? (
+                                                        <>
                                                             <CopyButton
                                                                 copiedLabel="Copied link"
                                                                 disabled={ctx.disabled}
@@ -2174,15 +1797,10 @@ function ArtifactsOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                                     )
                                                                 }
                                                             />
-                                                        ) : null}
-                                                        {isActive ? (
                                                             <InlineConfirmButton
                                                                 busyLabel="Revoking…"
                                                                 confirmLabel="Confirm Revoke"
-                                                                disabled={
-                                                                    shareActions.busyKey !==
-                                                                        undefined || ctx.disabled
-                                                                }
+                                                                disabled={busy}
                                                                 isBusy={
                                                                     shareActions.busyKey ===
                                                                     `revoke:${share.shareId}`
@@ -2194,26 +1812,21 @@ function ArtifactsOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                                                                     )
                                                                 }
                                                             />
-                                                        ) : (
-                                                            <span className="explorer-muted">
-                                                                —
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                </td>
-                                            </tr>
-                                        );
-                                    })}
-                                </tbody>
-                            </table>
+                                                        </>
+                                                    ) : (
+                                                        <span className="explorer-muted">—</span>
+                                                    )}
+                                                </div>
+                                            </td>
+                                        </>
+                                    );
+                                }}
+                            />
                         )}
                     />
                 )}
-            </section>
-            <section className="explorer-flat-section">
-                <h3 className="explorer-section-heading">
-                    Transfers ({artifact.transfers.length})
-                </h3>
+            </ExplorerSection>
+            <ExplorerSection flat title={`Transfers (${artifact.transfers.length})`}>
                 {artifact.transfers.length === 0 ? (
                     <p className="explorer-empty-hint">No active or recent transfers.</p>
                 ) : (
@@ -2223,76 +1836,59 @@ function ArtifactsOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
                         page={transferPage}
                         pageSize={10}
                         renderTable={(rows) => (
-                            <table className="explorer-table">
-                                <thead>
-                                    <tr>
-                                        <th>Transfer</th>
-                                        <th>Route</th>
-                                        <th>State</th>
-                                        <th>Action</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {rows.map((tr) => {
-                                        const cancellable =
-                                            tr.status === "queued" ||
-                                            tr.status === "preparing" ||
-                                            tr.status === "transferring" ||
-                                            tr.status === "verifying" ||
-                                            tr.status === "committing";
-                                        return (
-                                            <tr key={tr.transferId}>
-                                                <td>
-                                                    <div className="explorer-cell-stack">
+                            <DataTable
+                                columns={["Transfer", "Route", "State", "Action"]}
+                                items={rows}
+                                keyOf={(tr) => tr.transferId}
+                                renderRow={(tr) => (
+                                    <>
+                                        <td>
+                                            <CellStack
+                                                mono
+                                                primary={tr.transferId}
+                                                secondary={
+                                                    tr.target.path ? (
                                                         <span className="explorer-mono">
-                                                            {tr.transferId}
+                                                            {tr.target.path}
                                                         </span>
-                                                        {tr.target.path ? (
-                                                            <span className="explorer-muted explorer-mono">
-                                                                {tr.target.path}
-                                                            </span>
-                                                        ) : null}
-                                                    </div>
-                                                </td>
-                                                <td className="explorer-muted">
-                                                    {tr.source.instance} → {tr.target.instance}
-                                                </td>
-                                                <td>
-                                                    <StatusTag status={tr.status} />
-                                                </td>
-                                                <td>
-                                                    {cancellable ? (
-                                                        <InlineConfirmButton
-                                                            busyLabel="Cancelling…"
-                                                            confirmLabel="Confirm Cancel"
-                                                            disabled={
-                                                                shareActions.busyKey !==
-                                                                    undefined || ctx.disabled
-                                                            }
-                                                            isBusy={
-                                                                shareActions.busyKey ===
-                                                                `cancel:${tr.transferId}`
-                                                            }
-                                                            label="Cancel"
-                                                            onConfirm={() =>
-                                                                void shareActions.cancelTransfer(
-                                                                    tr.transferId,
-                                                                )
-                                                            }
-                                                        />
-                                                    ) : (
-                                                        <span className="explorer-muted">—</span>
-                                                    )}
-                                                </td>
-                                            </tr>
-                                        );
-                                    })}
-                                </tbody>
-                            </table>
+                                                    ) : undefined
+                                                }
+                                            />
+                                        </td>
+                                        <td className="explorer-muted">
+                                            {tr.source.instance} → {tr.target.instance}
+                                        </td>
+                                        <td>
+                                            <StatusTag status={tr.status} />
+                                        </td>
+                                        <td>
+                                            {CANCELLABLE_TRANSFER_STATES.has(tr.status) ? (
+                                                <InlineConfirmButton
+                                                    busyLabel="Cancelling…"
+                                                    confirmLabel="Confirm Cancel"
+                                                    disabled={busy}
+                                                    isBusy={
+                                                        shareActions.busyKey ===
+                                                        `cancel:${tr.transferId}`
+                                                    }
+                                                    label="Cancel"
+                                                    onConfirm={() =>
+                                                        void shareActions.cancelTransfer(
+                                                            tr.transferId,
+                                                        )
+                                                    }
+                                                />
+                                            ) : (
+                                                <span className="explorer-muted">—</span>
+                                            )}
+                                        </td>
+                                    </>
+                                )}
+                            />
                         )}
                     />
                 )}
-            </section>
+            </ExplorerSection>
         </div>
     );
 }
@@ -2301,71 +1897,51 @@ function GenericOverviewView({ ctx }: { ctx: ExplorerNodeContext }) {
     const visibleChildren = ctx.node.children.filter((c) => !isSubsidiaryNode(c));
     return (
         <div className="explorer-overview-stack">
-            {ctx.stateError ? (
-                <div className="explorer-banner deny" role="alert">
-                    {ctx.stateError}
-                </div>
-            ) : null}
+            <ActionBanners error={ctx.stateError} />
             {ctx.stateSnapshot !== undefined && Input.isRecord(ctx.stateSnapshot) ? (
-                <table className="explorer-table">
-                    <thead>
-                        <tr>
-                            <th>Field</th>
-                            <th>Value</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {Object.entries(ctx.stateSnapshot).map(([key, value]) => (
-                            <tr key={key}>
-                                <td className="explorer-mono">{key}</td>
-                                <td>
-                                    <StructuredJson value={value} />
-                                </td>
-                            </tr>
-                        ))}
-                    </tbody>
-                </table>
+                <DataTable
+                    columns={["Field", "Value"]}
+                    items={Object.entries(ctx.stateSnapshot)}
+                    keyOf={([key]) => key}
+                    renderRow={([key, value]) => (
+                        <>
+                            <td className="explorer-mono">{key}</td>
+                            <td>
+                                <StructuredJson value={value} />
+                            </td>
+                        </>
+                    )}
+                />
             ) : null}
             {visibleChildren.length > 0 ? (
-                <section className="explorer-flat-section">
-                    <h3 className="explorer-section-heading">
-                        Children ({visibleChildren.length})
-                    </h3>
-                    <table className="explorer-table">
-                        <thead>
-                            <tr>
-                                <th>Name</th>
-                                <th>Definition</th>
-                                <th>Status</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {visibleChildren.map((child) => (
-                                <tr key={child.path}>
-                                    <td>
-                                        <button
-                                            className="explorer-link-btn"
-                                            onClick={() => ctx.navigate(child.path)}
-                                            type="button"
-                                        >
-                                            {child.name}
-                                        </button>
-                                    </td>
-                                    <td className="explorer-mono explorer-muted">
-                                        {child.header?.definitionId ?? "folder"}
-                                    </td>
-                                    <td>
-                                        <span
-                                            className={`explorer-tag ${child.header?.status === "error" ? "deny" : "neutral"}`}
-                                        >
-                                            {child.header?.status ?? `${child.totalCount} items`}
-                                        </span>
-                                    </td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                </section>
+                <ExplorerSection flat title={`Children (${visibleChildren.length})`}>
+                    <DataTable
+                        columns={["Name", "Definition", "Status"]}
+                        items={visibleChildren}
+                        keyOf={(child) => child.path}
+                        renderRow={(child) => (
+                            <>
+                                <td>
+                                    <ActionBtn
+                                        label={child.name}
+                                        onClick={() => ctx.navigate(child.path)}
+                                        variant="link"
+                                    />
+                                </td>
+                                <td className="explorer-mono explorer-muted">
+                                    {child.header?.definitionId ?? "folder"}
+                                </td>
+                                <td>
+                                    <span
+                                        className={`explorer-tag ${child.header?.status === "error" ? "deny" : "neutral"}`}
+                                    >
+                                        {child.header?.status ?? `${child.totalCount} items`}
+                                    </span>
+                                </td>
+                            </>
+                        )}
+                    />
+                </ExplorerSection>
             ) : null}
             {ctx.stateSnapshot === undefined && visibleChildren.length === 0 ? (
                 <p className="explorer-empty-hint">
@@ -2382,9 +1958,29 @@ interface RegisteredRenderer {
     readonly render: ExplorerNodeRenderer;
 }
 
+const EXACT_PATH_RENDERERS: Readonly<Record<string, ExplorerNodeRenderer>> = {
+    "/config": (ctx) => <ConfigRootView ctx={ctx} />,
+    "/contexts": (ctx) => <ContextsListView ctx={ctx} />,
+    "/control/overview": (ctx) => <ControlOverviewView ctx={ctx} />,
+    "/control/server": (ctx) => <ControlServerView ctx={ctx} />,
+    "/control/skills": (ctx) => <SkillHubView ctx={ctx} />,
+    "/control/toolcalls": (ctx) => <ToolCallHubView ctx={ctx} />,
+    "/debug/leases": (ctx) => <DebugLeasesView ctx={ctx} />,
+    "/debug/patches": (ctx) => <DebugPatchesView ctx={ctx} />,
+    "/debug/runtime": (ctx) => <DebugRuntimeView ctx={ctx} />,
+    "/extensions": (ctx) => <ExtensionsListView ctx={ctx} />,
+    "/instances": (ctx) => <InstancesListView ctx={ctx} />,
+    "/instances/workspace-envs": (ctx) => <WorkspaceEnvsView ctx={ctx} />,
+    "/network/direct": (ctx) => <NetworkDirectView ctx={ctx} />,
+    "/network/peers": (ctx) => <NetworkPeersView ctx={ctx} />,
+    "/network/reverse": (ctx) => <NetworkReverseView ctx={ctx} />,
+};
+
+const instFrom = (ctx: ExplorerNodeContext) => ctx.node.path.split("/")[2] ?? "";
+
 const RENDERER_REGISTRY: readonly RegisteredRenderer[] = [
     {
-        match: (node) => node.header?.kind === "stream",
+        match: (n) => n.header?.kind === "stream",
         render: (ctx) => (
             <StreamPanel
                 connected={ctx.stream.connected}
@@ -2404,74 +2000,46 @@ const RENDERER_REGISTRY: readonly RegisteredRenderer[] = [
         ),
     },
     {
-        match: (node) => node.header?.definitionId === "instance.logs",
+        match: (n) => n.header?.definitionId === "instance.logs",
         render: (ctx) => <InstanceLogsView ctx={ctx} />,
     },
     {
-        match: (node) => node.path === "/instances/workspace-envs",
-        render: (ctx) => <WorkspaceEnvsView ctx={ctx} />,
+        match: (n) => n.path in EXACT_PATH_RENDERERS,
+        render: (ctx) => EXACT_PATH_RENDERERS[ctx.node.path]!(ctx),
     },
     {
-        match: (node) => /^\/instances\/[^/]+\/toolcalls$/u.test(node.path),
-        render: (ctx) => <ToolCallHubView ctx={ctx} instance={ctx.node.path.split("/")[2] ?? ""} />,
+        match: (n) => /^\/instances\/[^/]+\/toolcalls$/u.test(n.path),
+        render: (ctx) => <ToolCallHubView ctx={ctx} instance={instFrom(ctx)} />,
     },
     {
-        match: (node) => /^\/instances\/[^/]+\/approvals$/u.test(node.path),
-        render: (ctx) => (
-            <InstanceApprovalsView ctx={ctx} instance={ctx.node.path.split("/")[2] ?? ""} />
-        ),
+        match: (n) => /^\/instances\/[^/]+\/approvals$/u.test(n.path),
+        render: (ctx) => <InstanceApprovalsView ctx={ctx} instance={instFrom(ctx)} />,
     },
     {
-        match: (node) => /^\/instances\/[^/]+\/tasks$/u.test(node.path),
-        render: (ctx) => (
-            <InstanceTasksView ctx={ctx} instance={ctx.node.path.split("/")[2] ?? ""} />
-        ),
+        match: (n) => /^\/instances\/[^/]+\/tasks$/u.test(n.path),
+        render: (ctx) => <InstanceTasksView ctx={ctx} instance={instFrom(ctx)} />,
     },
     {
-        match: (node) => /^\/instances\/[^/]+\/terminals$/u.test(node.path),
-        render: (ctx) => (
-            <InstanceTerminalsView ctx={ctx} instance={ctx.node.path.split("/")[2] ?? ""} />
-        ),
+        match: (n) => /^\/instances\/[^/]+\/terminals$/u.test(n.path),
+        render: (ctx) => <InstanceTerminalsView ctx={ctx} instance={instFrom(ctx)} />,
     },
     {
-        match: (node) => /^\/instances\/[^/]+$/u.test(node.path),
+        match: (n) => /^\/instances\/[^/]+$/u.test(n.path),
         render: (ctx) => <InstanceOverviewView ctx={ctx} />,
     },
     {
-        match: (node) => node.path === "/instances",
-        render: (ctx) => <InstancesListView ctx={ctx} />,
-    },
-    {
-        match: (node) => node.path === "/control/toolcalls",
-        render: (ctx) => <ToolCallHubView ctx={ctx} />,
-    },
-    {
-        match: (node) => node.path === "/control/skills",
-        render: (ctx) => <SkillHubView ctx={ctx} />,
-    },
-    {
-        match: (node) => node.path === "/control/overview",
-        render: (ctx) => <ControlOverviewView ctx={ctx} />,
-    },
-    {
-        match: (node) => node.path === "/control/server",
-        render: (ctx) => <ControlServerView ctx={ctx} />,
-    },
-    {
-        match: (node) =>
-            node.path === "/control/auth" || node.header?.definitionId === "control.auth",
+        match: (n) => n.path === "/control/auth" || n.header?.definitionId === "control.auth",
         render: (ctx) => <AccessOverviewView ctx={ctx} />,
     },
     {
-        match: (node) =>
-            node.path === "/control/secret" || node.header?.definitionId === "control.secret",
+        match: (n) => n.path === "/control/secret" || n.header?.definitionId === "control.secret",
         render: (ctx) => <SecretOverviewView ctx={ctx} />,
     },
     {
-        match: (node) =>
-            node.path === "/extensions/access" ||
-            node.header?.definitionId === "control.extensions.access" ||
-            node.header?.definitionId === "access",
+        match: (n) =>
+            n.path === "/extensions/access" ||
+            n.header?.definitionId === "control.extensions.access" ||
+            n.header?.definitionId === "access",
         render: (ctx) => (
             <ExtensionDetailView
                 ctx={ctx}
@@ -2483,9 +2051,8 @@ const RENDERER_REGISTRY: readonly RegisteredRenderer[] = [
         ),
     },
     {
-        match: (node) =>
-            node.path === ARTIFACT_PATH ||
-            node.header?.definitionId === "control.extensions.artifact",
+        match: (n) =>
+            n.path === ARTIFACT_PATH || n.header?.definitionId === "control.extensions.artifact",
         render: (ctx) => (
             <ExtensionDetailView
                 ctx={ctx}
@@ -2497,53 +2064,17 @@ const RENDERER_REGISTRY: readonly RegisteredRenderer[] = [
         ),
     },
     {
-        match: (node) => node.path === "/extensions",
-        render: (ctx) => <ExtensionsListView ctx={ctx} />,
-    },
-    {
-        match: (node) => /^\/extensions\/[^/]+$/u.test(node.path),
+        match: (n) => /^\/extensions\/[^/]+$/u.test(n.path),
         render: (ctx) => <ExtensionDetailView ctx={ctx} />,
     },
     {
-        match: (node) => node.path === "/contexts",
-        render: (ctx) => <ContextsListView ctx={ctx} />,
-    },
-    {
-        match: (node) => /^\/contexts\/[^/]+$/u.test(node.path),
+        match: (n) => /^\/contexts\/[^/]+$/u.test(n.path),
         render: (ctx) => <ContextDetailView ctx={ctx} />,
     },
     {
-        match: (node) => node.path === "/network/reverse",
-        render: (ctx) => <NetworkReverseView ctx={ctx} />,
-    },
-    {
-        match: (node) => node.path === "/network/peers",
-        render: (ctx) => <NetworkPeersView ctx={ctx} />,
-    },
-    {
-        match: (node) => node.path === "/network/direct",
-        render: (ctx) => <NetworkDirectView ctx={ctx} />,
-    },
-    {
-        match: (node) => node.path === "/debug/leases",
-        render: (ctx) => <DebugLeasesView ctx={ctx} />,
-    },
-    {
-        match: (node) => node.path === "/debug/patches",
-        render: (ctx) => <DebugPatchesView ctx={ctx} />,
-    },
-    {
-        match: (node) => node.path === "/debug/runtime",
-        render: (ctx) => <DebugRuntimeView ctx={ctx} />,
-    },
-    {
-        match: (node) => node.path === "/config",
-        render: (ctx) => <ConfigRootView ctx={ctx} />,
-    },
-    {
-        match: (node) =>
-            node.path.startsWith("/config/") ||
-            (node.header?.definitionId.startsWith("config.") ?? false),
+        match: (n) =>
+            n.path.startsWith("/config/") ||
+            (n.header?.definitionId.startsWith("config.") ?? false),
         render: (ctx) => <ConfigEditorView ctx={ctx} />,
     },
 ];
