@@ -4,6 +4,7 @@ use serde_json::{json, Map, Value};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
+use crate::backend::common::{run_clipboard_get_cmd, run_clipboard_set_cmd};
 use crate::backend::{
     coord_i32, crop_screenshot_region, encode_jpeg_frame, extract_region, extract_window_id,
     filter_windows, parse_jpeg_dimensions, parse_ref_index, DesktopBackend, RawScreenshot,
@@ -652,63 +653,24 @@ impl DesktopBackend for LinuxDesktopBackend {
             !x11_fallback::is_native_x11() && std::env::var_os("WAYLAND_DISPLAY").is_some();
         match op {
             "get" => {
-                let mut cmd = if is_wayland {
-                    let mut c = Command::new("wl-paste");
-                    c.arg("--no-newline");
-                    c
+                let (prog, cmd_args): (&str, &[&str]) = if is_wayland {
+                    ("wl-paste", &["--no-newline"])
                 } else {
-                    let mut c = Command::new("xclip");
-                    c.args(["-o", "-selection", "clipboard"]);
-                    c
+                    ("xclip", &["-o", "-selection", "clipboard"])
                 };
-                cmd.kill_on_drop(true);
-                let output = tokio::time::timeout(Duration::from_secs(5), cmd.output())
-                    .await
-                    .map_err(|_| "clipboard get timed out".to_string())?
-                    .map_err(|e| format!("clipboard get failed: {e}"))?;
-                if !output.status.success() {
-                    return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-                }
-                Ok(json!({ "text": String::from_utf8_lossy(&output.stdout).to_string() }))
+                run_clipboard_get_cmd(prog, cmd_args, None, "clipboard get").await
             }
             "set" => {
                 let text = args
                     .get("text")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "clipboard set requires text".to_string())?;
-                let mut child = if is_wayland {
-                    Command::new("wl-copy")
-                        .stdin(std::process::Stdio::piped())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .kill_on_drop(true)
-                        .spawn()
-                        .map_err(|e| format!("wl-copy failed: {e}"))?
+                let (prog, cmd_args): (&str, &[&str]) = if is_wayland {
+                    ("wl-copy", &[])
                 } else {
-                    Command::new("xclip")
-                        .args(["-i", "-selection", "clipboard"])
-                        .stdin(std::process::Stdio::piped())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .kill_on_drop(true)
-                        .spawn()
-                        .map_err(|e| format!("xclip failed: {e}"))?
+                    ("xclip", &["-i", "-selection", "clipboard"])
                 };
-                if let Some(mut stdin) = child.stdin.take() {
-                    use tokio::io::AsyncWriteExt;
-                    tokio::time::timeout(Duration::from_secs(5), stdin.write_all(text.as_bytes()))
-                        .await
-                        .map_err(|_| "clipboard write timed out".to_string())?
-                        .map_err(|e| format!("clipboard write failed: {e}"))?;
-                }
-                let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
-                    .await
-                    .map_err(|_| "clipboard set timed out".to_string())?
-                    .map_err(|e| format!("clipboard wait failed: {e}"))?;
-                if !status.success() {
-                    return Err("clipboard set exited non-zero".to_string());
-                }
-                Ok(json!({ "ok": true }))
+                run_clipboard_set_cmd(prog, cmd_args, None, text, prog, "clipboard").await
             }
             other => Err(format!("unknown clipboard op: {other}")),
         }

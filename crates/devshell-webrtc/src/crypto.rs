@@ -1,8 +1,11 @@
 //! Custom `str0m` crypto provider for DataChannel-only WebRTC sessions.
 //!
-//! Avoids `str0m-rust-crypto` -> `dimpl/rcgen` -> `aws-lc-rs` / `aws-lc-sys`
-//! by pairing `dimpl`'s pure `rust-crypto` DTLS backend with `rcgen` (`ring`)
-//! and `ring` digests/HMAC.
+//! `str0m`'s built-in `rust-crypto` feature pulls `str0m-rust-crypto`, which
+//! enables `dimpl/rcgen`, and `dimpl 0.9`'s `rcgen` feature unconditionally
+//! drags in `aws-lc-rs` / `aws-lc-sys` alongside `ring` and `RustCrypto`.
+//! Providing our own provider lets us use `dimpl`'s pure `rust-crypto` DTLS
+//! backend together with `rcgen` (`ring`) for self-signed DTLS certificates
+//! and `ring` for STUN/fingerprint digests, removing `aws-lc-rs` completely.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -18,7 +21,7 @@ use str0m::crypto::{
     SupportedAeadAes256Gcm, SupportedAes128CmSha1_80,
 };
 
-pub(crate) fn default_crypto_provider() -> Arc<CryptoProvider> {
+pub fn default_crypto_provider() -> Arc<CryptoProvider> {
     static SRTP: DataChannelOnlySrtpProvider = DataChannelOnlySrtpProvider;
     static SHA1_HMAC: RingSha1HmacProvider = RingSha1HmacProvider;
     static SHA1: RingSha1Provider = RingSha1Provider;
@@ -195,6 +198,10 @@ impl DtlsInstance for DimplDtlsInstance {
     }
 }
 
+// `str0m` derives SRTP contexts eagerly when DTLS emits keying material even on
+// DataChannel-only sessions. We never open RTP/RTCP media tracks, so cipher
+// creation succeeds without panicking and actual SRTP crypto operations return
+// an error if ever invoked.
 #[derive(Debug)]
 struct DataChannelOnlySrtpProvider;
 
