@@ -22,7 +22,7 @@ import {
 } from "@portable-devshell/extension/capability";
 import {
     resolveEntryInstanceControlPermissions,
-    validateDelegatedInstanceSecurity,
+    validateDelegatedInstanceCreate,
 } from "../../instance/Public.js";
 import type { ToolCallRegistry } from "../../toolcall/Api.js";
 import type {
@@ -225,7 +225,24 @@ export function createControlCodeObjectProvider(options: {
                   runtime: cfg === undefined ? options.instances.get(entryName) : undefined,
               })
             : ([] as readonly ControlInstanceAdminOperation[]);
-        const policy = { controlInstances, entryName, remoteAcl };
+        const disabledExtensions = [
+            ...(cfg?.extensions
+                ? Object.entries(cfg.extensions)
+                      .filter(([, toggle]) => toggle?.enabled === false)
+                      .map(([id]) => id)
+                : []),
+            ...(entryName
+                ? (options.instances.get(entryName)?.config.disabledExtensions ?? [])
+                : []),
+        ];
+        const policy = {
+            controlInstances,
+            ...(disabledExtensions.length > 0 ? { disabledExtensions } : {}),
+            entryName,
+            ...(cfg?.mcp.auth.mode === undefined ? {} : { mcpAuthMode: cfg.mcp.auth.mode }),
+            remoteAcl,
+            ...(cfg?.security.mode === undefined ? {} : { securityMode: cfg.security.mode }),
+        };
         if (entryName === undefined) return { allowed: false, policy };
         if (!options.objectCore) return { allowed: controlInstances.includes(op), policy };
         const principal = buildObjectCorePrincipal(options.objectCore, p);
@@ -567,8 +584,8 @@ export function createControlCodeObjectProvider(options: {
                     handler: async (input, ctx) => {
                         const policy = assertAdminOp(ctx, "create");
                         if (policy) {
-                            const v = validateDelegatedInstanceSecurity(
-                                input.security,
+                            const v = validateDelegatedInstanceCreate(
+                                input,
                                 policy.entryName,
                                 policy,
                             );

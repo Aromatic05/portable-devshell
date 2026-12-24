@@ -407,6 +407,13 @@ test("Instance model enable/disable/delete resolve targets with autoAttach:false
         run(fakeCapability(), ["delete", "masked-test"], inv, manage),
         /unavailable in the current Context/u,
     );
+    // Fail closed for model callers when resolveInstanceTarget is missing.
+    for (const op of ["enable", "disable", "delete"]) {
+        await assert.rejects(
+            run(fakeCapability(), [op, "remote-test"], invocation(), manage),
+            /unavailable in the current Context/u,
+        );
+    }
 });
 
 test("Instance model env show/list respects Context ACL/mask projection and prints descriptions", async () => {

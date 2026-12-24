@@ -371,5 +371,6 @@ async function resolveAdminTarget(
             throw new TypeError(`Instance ${target} is unavailable in the current Context.`);
         return resolved.instance;
     }
-    return target;
+    if (ctx.localOwner === true && ctx.audience === "native") return target;
+    throw new TypeError(`Instance ${target} is unavailable in the current Context.`);
 }

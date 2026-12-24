@@ -31,7 +31,12 @@ import {
 } from "@portable-devshell/shared";
 import { attachObjectChangeStream, isOwnerPrincipal } from "../object/Public.js";
 import type { Principal } from "../object/Api.js";
-import { validateDelegatedInstanceSecurity, validateDelegatedInstanceUpdate } from "./Access.js";
+import {
+    applyDelegatedCreateDefaults,
+    validateDelegatedInstanceCreate,
+    validateDelegatedInstanceUpdate,
+} from "./Access.js";
+import type { DelegatedInstancePolicy } from "./Api.js";
 
 import type { InstanceConfigControlObjectOptions } from "./Api.js";
 
@@ -61,9 +66,9 @@ export function createInstanceConfigControlObject(
         op: "create" | "delete" | "disable" | "enable" | "update",
         input: JsonValue | undefined,
         context: ControlObjectInvocationContext,
-    ): void => {
+    ): JsonValue | undefined => {
         const principal = (context as { readonly principal?: Principal }).principal;
-        if (!principal || isOwnerPrincipal(principal)) return;
+        if (!principal || isOwnerPrincipal(principal)) return input;
         const space = principal.effectiveSpace;
         if (space.kind !== "context") {
             throw createRemoteError({
@@ -80,13 +85,42 @@ export function createInstanceConfigControlObject(
                 retryable: false,
             });
         }
-        const policy = {
+        const configured = options.configuredInstances?.() ?? [];
+        const entryConfig = configured.find((item) => item.name === entry.name);
+        const entryDisabledExtensions = [
+            ...listDisabledInstanceExtensions(entryConfig?.extensions),
+            ...(options.registry.get(entry.name)?.config.disabledExtensions ?? []),
+        ];
+        const entryOAuthScopes =
+            entryConfig?.mcp.auth.mode === "oauth2"
+                ? entryConfig.mcp.auth.oauth2.requiredScopes
+                : undefined;
+        const policy: DelegatedInstancePolicy = {
             controlInstances: (entry.controlMounts?.instances ??
                 []) as readonly ControlInstanceAdminOperation[],
+            ...(entryDisabledExtensions.length > 0
+                ? { disabledExtensions: entryDisabledExtensions }
+                : {}),
+            ...(entryConfig?.mcp.auth.mode === undefined
+                ? {}
+                : { mcpAuthMode: entryConfig.mcp.auth.mode }),
+            ...(entryOAuthScopes !== undefined && entryOAuthScopes.length > 0
+                ? { mcpOAuthRequiredScopes: entryOAuthScopes }
+                : {}),
             ...(entry.remoteAcl === undefined ? {} : { remoteAcl: entry.remoteAcl }),
+            ...(entryConfig?.security.mode === undefined
+                ? {}
+                : { securityMode: entryConfig.security.mode }),
         };
-        const checkSecurity = (security: unknown): void => {
-            const violation = validateDelegatedInstanceSecurity(security, entry.name, policy);
+        const throwViolation = (
+            violation:
+                | {
+                      readonly code: "invalidTarget" | "ownerAccessDenied";
+                      readonly field: string;
+                      readonly message: string;
+                  }
+                | undefined,
+        ): void => {
             if (!violation) return;
             throw createRemoteError({
                 code:
@@ -99,8 +133,8 @@ export function createInstanceConfigControlObject(
             });
         };
         if (op === "create") {
-            checkSecurity(Input.isRecord(input) ? input.security : undefined);
-            return;
+            throwViolation(validateDelegatedInstanceCreate(input, entry.name, policy));
+            return applyDelegatedCreateDefaults(input, policy);
         }
         const targetName =
             Input.isRecord(input) && typeof input.instanceName === "string"
@@ -128,36 +162,22 @@ export function createInstanceConfigControlObject(
             });
         }
         if (op === "update" && Input.isRecord(input) && "patch" in input) {
-            const configured = options.configuredInstances?.() ?? [];
-            const entryConfig = configured.find((item) => item.name === entry.name);
             const targetConfig = configured.find((item) => item.name === targetName);
-            const entryDisabledExtensions = [
-                ...listDisabledInstanceExtensions(entryConfig?.extensions),
-                ...(options.registry.get(entry.name)?.config.disabledExtensions ?? []),
-            ];
             const targetDisabledExtensions = [
                 ...listDisabledInstanceExtensions(targetConfig?.extensions),
                 ...(options.registry.get(targetName)?.config.disabledExtensions ?? []),
             ];
-            const violation = validateDelegatedInstanceUpdate(input.patch, {
-                entryDisabledExtensions,
-                entryInstance: entry.name,
-                policy,
-                ...(targetConfig === undefined ? {} : { targetConfig }),
-                targetDisabledExtensions,
-            });
-            if (violation) {
-                throw createRemoteError({
-                    code:
-                        violation.code === "invalidTarget"
-                            ? controlErrorCodes.invalidTarget
-                            : controlErrorCodes.ownerAccessDenied,
-                    details: { field: violation.field, operation: `instances.${op}` },
-                    message: violation.message,
-                    retryable: false,
-                });
-            }
+            throwViolation(
+                validateDelegatedInstanceUpdate(input.patch, {
+                    entryDisabledExtensions,
+                    entryInstance: entry.name,
+                    policy,
+                    ...(targetConfig === undefined ? {} : { targetConfig }),
+                    targetDisabledExtensions,
+                }),
+            );
         }
+        return input;
     };
 
     const callerWrite = (
@@ -169,8 +189,8 @@ export function createInstanceConfigControlObject(
             context: ControlObjectInvocationContext,
             targetHandle: Parameters<Parameters<typeof ControlObject.ownerWrite>[0]>[2],
         ) => {
-            assertDelegatedAdmin(op, input, context);
-            return handle(input, context, targetHandle);
+            const normalizedInput = assertDelegatedAdmin(op, input, context);
+            return handle(normalizedInput, context, targetHandle);
         },
         mutating: true,
         visibility: "caller" as const,

@@ -5,7 +5,12 @@ import {
     type ControlInstanceAdminOperation,
     Input,
 } from "@portable-devshell/shared";
-import { validateDelegatedInstanceSecurity } from "../../../instance/Public.js";
+import {
+    assertDelegatedInstanceManageAuthorized,
+    runWithInstanceManageScope,
+    type DelegatedInstancePolicy,
+    type InstanceManageOperation,
+} from "../../../instance/Public.js";
 import type { ExtensionConfig, ExtensionJsonValue } from "@portable-devshell/extension";
 import type {
     ExtensionArtifactCapability,
@@ -61,13 +66,10 @@ import type {
 import type { ExtensionSandboxWorkerProcessBridge } from "./WorkerProcesses.js";
 import type { ExtensionSandboxWorkerSessions } from "./WorkerSessions.js";
 
-export interface SandboxInstanceControlPolicy {
-    readonly controlInstances: readonly ControlInstanceAdminOperation[];
-    readonly disabledExtensions?: readonly string[];
+export interface SandboxInstanceControlPolicy extends DelegatedInstancePolicy {
     readonly instanceId?: string;
     readonly leases?: RevocationLeaseManager;
     readonly registry?: ObjectRegistry;
-    readonly remoteAcl?: readonly string[];
 }
 
 interface SandboxCapabilityDispatcherOptions {
@@ -162,47 +164,20 @@ export class SandboxCapabilityDispatcher {
 
         const assertInstanceManageAuthorized = (
             ctx: CapabilityDispatchContext,
-            op:
-                | "create"
-                | "createSchema"
-                | "delete"
-                | "disable"
-                | "enable"
-                | "start"
-                | "stop"
-                | "validateCreate",
+            op: InstanceManageOperation,
             arg?: { readonly draft?: ExtensionJsonValue; readonly targetName?: string },
         ): void => {
-            const resolved = resolveAuthorizedScope(ctx, `instanceManage.${op}`);
-            if (resolved.kind !== "model") return;
-            const { entryInstance, entryPolicy, scope } = resolved;
-            if (op === "create" || op === "createSchema" || op === "validateCreate") {
-                if (!entryPolicy.controlInstances.includes("create")) {
-                    throw new Error(
-                        `Instance administration (create) is not mounted on ${entryInstance}.`,
-                    );
-                }
-                if (arg?.draft !== undefined)
-                    assertDraftSecurityWithinEntry(arg.draft, entryInstance, entryPolicy);
-                return;
-            }
-            const requiredOp: ControlInstanceAdminOperation =
-                op === "start" ? "enable" : op === "stop" ? "disable" : op;
-            if (!entryPolicy.controlInstances.includes(requiredOp)) {
-                throw new Error(
-                    `Instance administration (${op}) is not mounted on ${entryInstance}.`,
-                );
-            }
-            const target = arg?.targetName;
-            if (target !== undefined) {
-                if (!isRemoteInstanceAllowed(entryInstance, target, entryPolicy.remoteAcl)) {
-                    throw new Error(
-                        `Target instance ${target} is not accessible from ${entryInstance}.`,
-                    );
-                }
-                if (isMasked(scope.ctxId, target))
-                    throw new Error(`Instance ${target} is masked in this Context.`);
-            }
+            if (!enforceScope) return;
+            assertNotAborted(ctx, `instanceManage.${op}`);
+            assertDelegatedInstanceManageAuthorized({
+                ...(arg === undefined ? {} : { arg }),
+                isInstanceMasked: isMasked,
+                op,
+                ...(options.resolveInstancePolicy === undefined
+                    ? {}
+                    : { resolveInstancePolicy: options.resolveInstancePolicy }),
+                scope: ctx.scope,
+            });
         };
 
         const resolveArtifactScope = (ctx: CapabilityDispatchContext, op: string) => {
@@ -390,7 +365,9 @@ export class SandboxCapabilityDispatcher {
             async (ctx, input) => {
                 const name = readStringField(input, "name");
                 assertInstanceManageAuthorized(ctx, op, { targetName: name });
-                const res = await options.instanceManage[op](name);
+                const res = await runWithInstanceManageScope(ctx.scope, () =>
+                    options.instanceManage[op](name),
+                );
                 return (
                     voidResult ? undefined : res
                 ) as SandboxCapabilityOutput<`instanceManage.${Op}`>;
@@ -406,8 +383,8 @@ export class SandboxCapabilityDispatcher {
                     { draft: "json" },
                 );
                 assertInstanceManageAuthorized(ctx, op, { draft });
-                return (await options.instanceManage[op](
-                    draft,
+                return (await runWithInstanceManageScope(ctx.scope, () =>
+                    options.instanceManage[op](draft),
                 )) as SandboxCapabilityOutput<`instanceManage.${Op}`>;
             };
         const transferById =
@@ -640,7 +617,9 @@ export class SandboxCapabilityDispatcher {
             "instanceManage.create": manageByDraft("create"),
             "instanceManage.createSchema": (ctx) => {
                 assertInstanceManageAuthorized(ctx, "createSchema");
-                return options.instanceManage.createSchema();
+                return runWithInstanceManageScope(ctx.scope, () =>
+                    options.instanceManage.createSchema(),
+                );
             },
             "instanceManage.delete": manageByName("delete", true),
             "instanceManage.disable": manageByName("disable", true),
@@ -1240,18 +1219,4 @@ function buildAuthoritativeObjectCallContext(
         localOwner: scope.localOwner,
         signal,
     };
-}
-
-function assertDraftSecurityWithinEntry(
-    draft: ExtensionJsonValue,
-    entryInstance: string,
-    policy: SandboxInstanceControlPolicy,
-): void {
-    if (typeof draft !== "object" || draft === null || Array.isArray(draft)) return;
-    const violation = validateDelegatedInstanceSecurity(
-        (draft as Record<string, unknown>).security,
-        entryInstance,
-        policy,
-    );
-    if (violation !== undefined) throw new Error(violation.message);
 }

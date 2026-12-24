@@ -12,6 +12,7 @@ import {
     ExtensionInstanceManageCapabilityControl,
     ExtensionInstanceObserveCapabilityControl,
 } from "../../../../../../../src/extension/api/cap/instance/index.ts";
+import { runWithInstanceManageScope } from "../../../../../../../src/instance/Public.ts";
 
 const readySnapshot = {
     connectionState: "connected" as const,
@@ -269,156 +270,164 @@ test("Instance observe capability lists configured instances with authoritative 
 });
 
 test("Instance manage capability owns lifecycle operations without observation", async () => {
-    const calls: string[] = [];
-    const capability = new ExtensionInstanceManageCapabilityControl({
-        allowed: true,
-        create: {
-            async createInstance(draft) {
-                calls.push(`create:${JSON.stringify(draft)}`);
-                return {
-                    enabled: true,
-                    mcpPath: "/mcp",
-                    name: "created",
-                    snapshot: readySnapshot,
-                };
-            },
-            getSchema() {
-                return {
-                    container: {
-                        defaultMode: "preset",
-                        modes: [
-                            "preset",
-                            "dockerfile",
-                            "compose",
-                            "existingImage",
-                            "existingStoppedContainer",
-                        ],
-                        presets: [],
-                    },
-                    providers: ["local"],
-                    defaultProvider: "local",
-                    defaultEnabled: true,
-                    defaultMcpEnabled: false,
-                    defaultModelExtensions: [],
-                    defaultSecurityMode: "disabled",
-                };
-            },
-            validateDraft(draft) {
-                calls.push(`validate:${JSON.stringify(draft)}`);
-                return {
-                    enabled: true,
-                    extensions: { browser: { enabled: false } },
-                    mcp: {
-                        auth: { mode: "none" },
-                        enabled: true,
-                        path: "/mcp",
-                    },
-                    name: "created",
-                    provider: "local",
-                    security: { mode: "disabled" },
-                };
-            },
-        },
-        editor: {
-            async deleteInstance(params) {
-                calls.push(`delete:${(params as { instanceName: string }).instanceName}`);
-                return {};
-            },
-            async disableInstance(params) {
-                calls.push(`disable:${(params as { instanceName: string }).instanceName}`);
-                return {};
-            },
-            async enableInstance(params) {
-                calls.push(`enable:${(params as { instanceName: string }).instanceName}`);
-                return {};
-            },
-        },
-        extensionId: "instance",
-        process: (name) =>
-            processStub({
-                async start() {
-                    if (name === "disabled") throw new Error("Instance disabled is disabled.");
-                    calls.push(`start:${name}`);
+    await runWithInstanceManageScope({ localOwner: true }, async () => {
+        const calls: string[] = [];
+        const capability = new ExtensionInstanceManageCapabilityControl({
+            allowed: true,
+            create: {
+                async createInstance(draft) {
+                    calls.push(`create:${JSON.stringify(draft)}`);
                     return {
-                        cancel() {},
-                        requestId: "request",
-                        snapshot: Promise.resolve(readySnapshot),
+                        enabled: true,
+                        mcpPath: "/mcp",
+                        name: "created",
+                        snapshot: readySnapshot,
                     };
                 },
-                async stop() {
-                    calls.push(`stop:${name}`);
-                    return stoppedSnapshot;
+                getSchema() {
+                    return {
+                        container: {
+                            defaultMode: "preset",
+                            modes: [
+                                "preset",
+                                "dockerfile",
+                                "compose",
+                                "existingImage",
+                                "existingStoppedContainer",
+                            ],
+                            presets: [],
+                        },
+                        providers: ["local"],
+                        defaultProvider: "local",
+                        defaultEnabled: true,
+                        defaultMcpEnabled: false,
+                        defaultModelExtensions: [],
+                        defaultSecurityMode: "disabled",
+                    };
                 },
-            }),
-    });
+                validateDraft(draft) {
+                    calls.push(`validate:${JSON.stringify(draft)}`);
+                    return {
+                        enabled: true,
+                        extensions: { browser: { enabled: false } },
+                        mcp: {
+                            auth: { mode: "none" },
+                            enabled: true,
+                            path: "/mcp",
+                        },
+                        name: "created",
+                        provider: "local",
+                        security: { mode: "disabled" },
+                    };
+                },
+            },
+            editor: {
+                async deleteInstance(params) {
+                    calls.push(`delete:${(params as { instanceName: string }).instanceName}`);
+                    return {};
+                },
+                async disableInstance(params) {
+                    calls.push(`disable:${(params as { instanceName: string }).instanceName}`);
+                    return {};
+                },
+                async enableInstance(params) {
+                    calls.push(`enable:${(params as { instanceName: string }).instanceName}`);
+                    return {};
+                },
+            },
+            extensionId: "instance",
+            process: (name) =>
+                processStub({
+                    async start() {
+                        if (name === "disabled") throw new Error("Instance disabled is disabled.");
+                        calls.push(`start:${name}`);
+                        return {
+                            cancel() {},
+                            requestId: "request",
+                            snapshot: Promise.resolve(readySnapshot),
+                        };
+                    },
+                    async stop() {
+                        calls.push(`stop:${name}`);
+                        return stoppedSnapshot;
+                    },
+                }),
+        });
 
-    // Management owns the lifecycle surface; observation methods are absent.
-    assert.deepEqual(Object.getOwnPropertyNames(Object.getPrototypeOf(capability)).sort(), [
-        "constructor",
-        "create",
-        "createSchema",
-        "delete",
-        "disable",
-        "enable",
-        "start",
-        "stop",
-        "validateCreate",
-    ]);
-    for (const operation of ["list", "readLogs", "refresh", "snapshot", "watchEvents"]) {
-        assert.equal(
-            (capability as unknown as Record<string, unknown>)[operation],
-            undefined,
-            `manage must not expose ${operation}`,
-        );
-    }
+        // Management owns the lifecycle surface; observation methods are absent.
+        assert.deepEqual(Object.getOwnPropertyNames(Object.getPrototypeOf(capability)).sort(), [
+            "constructor",
+            "create",
+            "createSchema",
+            "delete",
+            "disable",
+            "enable",
+            "start",
+            "stop",
+            "validateCreate",
+        ]);
+        for (const operation of ["list", "readLogs", "refresh", "snapshot", "watchEvents"]) {
+            assert.equal(
+                (capability as unknown as Record<string, unknown>)[operation],
+                undefined,
+                `manage must not expose ${operation}`,
+            );
+        }
 
-    assert.deepEqual(await capability.createSchema(), {
-        container: {
-            defaultMode: "preset",
-            modes: ["preset", "dockerfile", "compose", "existingImage", "existingStoppedContainer"],
-            presets: [],
-        },
-        defaultEnabled: true,
-        defaultMcpEnabled: false,
-        defaultModelExtensions: [],
-        defaultProvider: "local",
-        defaultSecurityMode: "disabled",
-        providers: ["local"],
-    });
-    assert.deepEqual(await capability.validateCreate({ name: "created" }), {
-        enabled: true,
-        extensions: { browser: { enabled: false } },
-        mcp: {
-            auth: { mode: "none" },
+        assert.deepEqual(await capability.createSchema(), {
+            container: {
+                defaultMode: "preset",
+                modes: [
+                    "preset",
+                    "dockerfile",
+                    "compose",
+                    "existingImage",
+                    "existingStoppedContainer",
+                ],
+                presets: [],
+            },
+            defaultEnabled: true,
+            defaultMcpEnabled: false,
+            defaultModelExtensions: [],
+            defaultProvider: "local",
+            defaultSecurityMode: "disabled",
+            providers: ["local"],
+        });
+        assert.deepEqual(await capability.validateCreate({ name: "created" }), {
             enabled: true,
-            path: "/mcp",
-        },
-        name: "created",
-        provider: "local",
-        security: { mode: "disabled" },
-    });
-    assert.deepEqual(await capability.create({ name: "created" }), {
-        enabled: true,
-        mcpPath: "/mcp",
-        name: "created",
-        snapshot: readySnapshot,
-    });
-    await capability.enable("demo-local");
-    await capability.disable("demo-local");
-    assert.deepEqual(await capability.start("demo-local"), readySnapshot);
-    assert.deepEqual(await capability.stop("demo-local"), stoppedSnapshot);
-    await assert.rejects(capability.start("disabled"), /is disabled/u);
-    await capability.delete("demo-local");
+            extensions: { browser: { enabled: false } },
+            mcp: {
+                auth: { mode: "none" },
+                enabled: true,
+                path: "/mcp",
+            },
+            name: "created",
+            provider: "local",
+            security: { mode: "disabled" },
+        });
+        assert.deepEqual(await capability.create({ name: "created" }), {
+            enabled: true,
+            mcpPath: "/mcp",
+            name: "created",
+            snapshot: readySnapshot,
+        });
+        await capability.enable("demo-local");
+        await capability.disable("demo-local");
+        assert.deepEqual(await capability.start("demo-local"), readySnapshot);
+        assert.deepEqual(await capability.stop("demo-local"), stoppedSnapshot);
+        await assert.rejects(capability.start("disabled"), /is disabled/u);
+        await capability.delete("demo-local");
 
-    assert.deepEqual(calls, [
-        'validate:{"name":"created"}',
-        'create:{"name":"created"}',
-        "enable:demo-local",
-        "disable:demo-local",
-        "start:demo-local",
-        "stop:demo-local",
-        "delete:demo-local",
-    ]);
+        assert.deepEqual(calls, [
+            'validate:{"name":"created"}',
+            'create:{"name":"created"}',
+            "enable:demo-local",
+            "disable:demo-local",
+            "start:demo-local",
+            "stop:demo-local",
+            "delete:demo-local",
+        ]);
+    });
 });
 
 test("Instance event publish capability is write-only and does not observe or manage", async () => {
