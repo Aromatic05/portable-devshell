@@ -3,6 +3,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::capability::rpc::error::RpcError;
+use crate::capability::rpc::lease::same_lease_owner;
 use crate::capability::rpc::request::RpcRequest;
 use crate::tool::ToolCancellation;
 
@@ -178,16 +179,17 @@ impl ActiveToolCallRegistry {
                 "Active tool call registry lock poisoned.",
             )
         })?;
-        let key = ActiveToolCallKey {
-            owner: owner.cloned(),
-            rpc_request_id: rpc_request_id.to_string(),
-            ctx_id: ctx_id.to_string(),
-        };
-        let Some(cancellation) = state.calls.get(&key) else {
-            return Ok(false);
-        };
-        cancellation.cancel();
-        Ok(true)
+        let mut cancelled = false;
+        for (key, cancellation) in &state.calls {
+            if key.ctx_id == ctx_id
+                && key.rpc_request_id == rpc_request_id
+                && same_lease_owner(key.owner.as_ref(), owner)
+            {
+                cancellation.cancel();
+                cancelled = true;
+            }
+        }
+        Ok(cancelled)
     }
 
     pub fn cancel_request(
@@ -201,14 +203,14 @@ impl ActiveToolCallRegistry {
                 "Active tool call registry lock poisoned.",
             )
         })?;
-        let Some(cancellation) = state.calls.iter().find_map(|(key, cancellation)| {
-            (key.rpc_request_id == rpc_request_id && key.owner.as_ref() == owner)
-                .then_some(cancellation)
-        }) else {
-            return Ok(false);
-        };
-        cancellation.cancel();
-        Ok(true)
+        let mut cancelled = false;
+        for (key, cancellation) in &state.calls {
+            if key.rpc_request_id == rpc_request_id && same_lease_owner(key.owner.as_ref(), owner) {
+                cancellation.cancel();
+                cancelled = true;
+            }
+        }
+        Ok(cancelled)
     }
 
     pub fn begin_stop(&self) -> Result<(), String> {

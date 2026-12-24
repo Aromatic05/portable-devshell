@@ -250,3 +250,73 @@ fn tool_call_cancel_is_isolated_by_owner() {
     );
     assert!(control_permit.cancellation().check().is_err());
 }
+
+#[test]
+fn cancel_and_cancel_request_match_same_peer_across_ports_and_isolate_credentials() {
+    let registry = Arc::new(ActiveToolCallRegistry::new());
+    let tool_owner = (
+        "peer-a".to_string(),
+        "tool".to_string(),
+        "tool".to_string(),
+        "grant-a".to_string(),
+    );
+    let core_owner = (
+        "peer-a".to_string(),
+        "core".to_string(),
+        "core".to_string(),
+        "grant-a".to_string(),
+    );
+    let wrong_cred = (
+        "peer-a".to_string(),
+        "core".to_string(),
+        "core".to_string(),
+        "grant-other".to_string(),
+    );
+    let wrong_host = (
+        "peer-b".to_string(),
+        "core".to_string(),
+        "core".to_string(),
+        "grant-a".to_string(),
+    );
+
+    let mut tool_req = RpcRequest::request("tool-call-1", "bash_run", serde_json::json!({}));
+    tool_req.owner = Some(tool_owner.clone());
+    let tool_permit = registry.acquire(&tool_req).unwrap();
+
+    let mut art_req =
+        RpcRequest::request("art-call-1", "artifact.payload.open", serde_json::json!({}));
+    art_req.owner = Some((
+        "peer-a".to_string(),
+        "artifact".to_string(),
+        "artifact".to_string(),
+        "grant-a".to_string(),
+    ));
+    let art_permit = registry.acquire_control(&art_req).unwrap();
+
+    // Different credential or different host cannot cancel.
+    for denied in [&wrong_cred, &wrong_host] {
+        assert!(
+            !registry
+                .cancel("ctx-worker-default", "tool-call-1", Some(denied))
+                .unwrap()
+        );
+        assert!(!registry.cancel_request("art-call-1", Some(denied)).unwrap());
+    }
+    assert!(tool_permit.cancellation().check().is_ok());
+    assert!(art_permit.cancellation().check().is_ok());
+
+    // Same peer (host + credential_id) cancelling from core port succeeds.
+    assert!(
+        registry
+            .cancel("ctx-worker-default", "tool-call-1", Some(&core_owner))
+            .unwrap()
+    );
+    assert!(tool_permit.cancellation().check().is_err());
+
+    assert!(
+        registry
+            .cancel_request("art-call-1", Some(&core_owner))
+            .unwrap()
+    );
+    assert!(art_permit.cancellation().check().is_err());
+}
