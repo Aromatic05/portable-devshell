@@ -15,14 +15,20 @@ import { parseWorkerStatus } from "./Status.js";
 import type { WorkerInstanceConnection } from "./Connection.js";
 
 export class WorkerInstanceSupervision {
-    readonly #applyStateUpdate: (update: InstanceStateUpdate) => Promise<InstanceSnapshot>;
+    readonly #applyStateUpdate: (
+        update: InstanceStateUpdate,
+        isCurrent?: () => boolean,
+    ) => Promise<InstanceSnapshot>;
     readonly #commandClient?: WorkerCommandClient;
     readonly #config: ResolvedWorkerInstanceConfig;
     readonly #connection: WorkerInstanceConnection;
     readonly #reverse?: ReverseExecution;
 
     constructor(options: {
-        applyStateUpdate(update: InstanceStateUpdate): Promise<InstanceSnapshot>;
+        applyStateUpdate(
+            update: InstanceStateUpdate,
+            isCurrent?: () => boolean,
+        ): Promise<InstanceSnapshot>;
         commandClient?: WorkerCommandClient;
         config: ResolvedWorkerInstanceConfig;
         connection: WorkerInstanceConnection;
@@ -56,6 +62,33 @@ export class WorkerInstanceSupervision {
         }
     }
 
+    async checkDaemonLiveness(isCurrent: () => boolean): Promise<boolean> {
+        if (this.#reverse !== undefined) return false;
+        let status: { daemonState: "running" | "stale" | "stopped"; pid?: number };
+        try {
+            status = await this.#readWorkerStatus(isCurrent);
+        } catch {
+            return false;
+        }
+        if (!isCurrent()) return false;
+        if (status.daemonState === "running") {
+            return true;
+        }
+        this.#connection.closeTransport();
+        this.#connection.clearHandshake();
+        await this.#applyStateUpdate(
+            {
+                connectionState: "disconnected",
+                daemonState: status.daemonState,
+                lastErrorCode: undefined,
+                lastErrorMessage: undefined,
+                pid: status.pid,
+            },
+            () => !this.#connection.connected,
+        );
+        return false;
+    }
+
     async reconnectTransport(): Promise<InstanceSnapshot> {
         return await this.#connection.reconnectTransport();
     }
@@ -64,7 +97,7 @@ export class WorkerInstanceSupervision {
         await this.#connection.close();
     }
 
-    async #readWorkerStatus(): Promise<{
+    async #readWorkerStatus(isCurrent?: () => boolean): Promise<{
         daemonState: "running" | "stale" | "stopped";
         pid?: number;
     }> {
@@ -78,12 +111,15 @@ export class WorkerInstanceSupervision {
                 `Worker status failed for instance ${this.#config.name}.`,
                 this.#config.name,
             );
-            await this.#applyStateUpdate({
-                connectionState: "failed",
-                daemonState: "failed",
-                lastErrorCode: getErrorCode(wrappedError, runtimeErrorCodes.workerStatusFailed),
-                lastErrorMessage: readErrorMessage(wrappedError),
-            });
+            await this.#applyStateUpdate(
+                {
+                    connectionState: "failed",
+                    daemonState: "failed",
+                    lastErrorCode: getErrorCode(wrappedError, runtimeErrorCodes.workerStatusFailed),
+                    lastErrorMessage: readErrorMessage(wrappedError),
+                },
+                isCurrent,
+            );
             throw wrappedError;
         }
 
@@ -94,24 +130,30 @@ export class WorkerInstanceSupervision {
                 retryable: false,
                 details: toJsonDetails(withInstanceDetails(result.details, this.#config.name)),
             });
-            await this.#applyStateUpdate({
-                connectionState: "failed",
-                daemonState: "failed",
-                lastErrorCode: error.code,
-                lastErrorMessage: readErrorMessage(error),
-            });
+            await this.#applyStateUpdate(
+                {
+                    connectionState: "failed",
+                    daemonState: "failed",
+                    lastErrorCode: error.code,
+                    lastErrorMessage: readErrorMessage(error),
+                },
+                isCurrent,
+            );
             throw error;
         }
 
         try {
             return parseWorkerStatus(result.stdout, this.#config.name);
         } catch (error) {
-            await this.#applyStateUpdate({
-                connectionState: "failed",
-                daemonState: "failed",
-                lastErrorCode: getErrorCode(error, runtimeErrorCodes.workerStatusFailed),
-                lastErrorMessage: readErrorMessage(error),
-            });
+            await this.#applyStateUpdate(
+                {
+                    connectionState: "failed",
+                    daemonState: "failed",
+                    lastErrorCode: getErrorCode(error, runtimeErrorCodes.workerStatusFailed),
+                    lastErrorMessage: readErrorMessage(error),
+                },
+                isCurrent,
+            );
             throw error;
         }
     }

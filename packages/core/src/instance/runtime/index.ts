@@ -79,6 +79,10 @@ export class WorkerInstance implements WorkerInstanceApi {
             appendEvent: (type, data) => state.appendEvent(type, data),
             applyStateUpdate: (update, isCurrent) =>
                 state.apply(update, connection.snapshotReverse(), isCurrent),
+            checkDaemonLiveness:
+                config.managementMode === "controllerManaged"
+                    ? async (isCurrent) => service.checkDaemonLiveness(isCurrent)
+                    : undefined,
             config,
             protocolClient,
             endpoint: dependencies.endpoint,
@@ -98,7 +102,8 @@ export class WorkerInstance implements WorkerInstanceApi {
                   })
                 : undefined;
         const service = new WorkerInstanceSupervision({
-            applyStateUpdate: (update) => state.apply(update, connection.snapshotReverse()),
+            applyStateUpdate: (update, isCurrent) =>
+                state.apply(update, connection.snapshotReverse(), isCurrent),
             commandClient: dependencies.commandClient,
             config,
             connection,

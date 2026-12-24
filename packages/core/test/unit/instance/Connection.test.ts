@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import { Instance } from "../../../src/instance/model/Instance.ts";
+import { ContainerAdoptionStore } from "../../../src/instance/runtime/provision/container/Adoption.ts";
 import { WorkerInstanceConnection } from "../../../src/instance/runtime/supervision/Connection.ts";
+import { WorkerInstanceSupervision } from "../../../src/instance/runtime/supervision/Recovery.ts";
 
 test("marking a never-connected Reverse instance offline does not invent a last-seen time", () => {
     const connection = new WorkerInstanceConnection({
@@ -116,7 +122,9 @@ function deferred<T = void>(): {
 function createManagedConnectionHarness(overrides?: {
     initialDaemonState?: string;
     appendEvent?: (type: string, data?: unknown) => Promise<void>;
+    checkDaemonLiveness?: (isCurrent: () => boolean) => Promise<boolean>;
     reconnect?: () => Promise<void>;
+    reconnectBackoffMs?: readonly number[];
     ping?: () => Promise<void>;
     handshake?: () => Promise<{ workerVersion: string }>;
 }) {
@@ -175,7 +183,9 @@ function createManagedConnectionHarness(overrides?: {
             state = { ...state, ...patch };
             return state;
         },
+        checkDaemonLiveness: overrides?.checkDaemonLiveness,
         metadataChanged: () => {},
+        reconnectBackoffMs: overrides?.reconnectBackoffMs,
         snapshot: () => state,
     } as never);
     return {
@@ -387,4 +397,213 @@ test("disconnect reconnect loop does not exit early on a superseded reconnect pr
     assert.equal(harness.reconnectCalls, 2);
     assert.equal(harness.state.connectionState, "connected");
     assert.equal(harness.endpoint.connected, true);
+});
+
+test("disconnect reconnect loop applies bounded exponential backoff across transient failures", async () => {
+    const attemptTimes: number[] = [];
+    const harness = createManagedConnectionHarness({
+        reconnectBackoffMs: [20, 50, 90],
+        reconnect: async () => {
+            attemptTimes.push(Date.now());
+            if (attemptTimes.length <= 4) {
+                throw new Error(`transient failure ${attemptTimes.length}`);
+            }
+        },
+    });
+
+    harness.triggerDisconnect(new Error("link dropped"));
+    const deadline = Date.now() + 2000;
+    while (harness.state.connectionState !== "connected" && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    assert.equal(harness.state.connectionState, "connected");
+    assert.equal(attemptTimes.length, 5);
+    const gap1 = attemptTimes[1]! - attemptTimes[0]!;
+    const gap2 = attemptTimes[2]! - attemptTimes[1]!;
+    const gap3 = attemptTimes[3]! - attemptTimes[2]!;
+    const gap4 = attemptTimes[4]! - attemptTimes[3]!;
+    assert.ok(gap1 >= 12, `expected first backoff >= 12ms, got ${gap1}ms`);
+    assert.ok(gap2 >= 35, `expected second backoff >= 35ms, got ${gap2}ms`);
+    assert.ok(gap3 >= 70, `expected third backoff >= 70ms, got ${gap3}ms`);
+    assert.ok(gap4 >= 70, `expected capped fourth backoff >= 70ms, got ${gap4}ms`);
+});
+
+test("disconnect reconnect loop stops immediately when managed daemon is dead", async () => {
+    let statusCalls = 0;
+    let state: Record<string, unknown> = {
+        connectionState: "connected",
+        daemonState: "running",
+        pid: 456,
+    };
+    let transportCloseListener: ((error?: unknown) => void) | undefined;
+    let reconnectCalls = 0;
+    const endpoint = {
+        connected: true,
+        connectionIdentity: {} as object | undefined,
+        onTransportClose(listener: (error?: unknown) => void) {
+            transportCloseListener = listener;
+        },
+        async reconnect() {
+            reconnectCalls += 1;
+            throw new Error("ECONNREFUSED");
+        },
+        disconnect() {
+            endpoint.connected = false;
+            endpoint.connectionIdentity = undefined;
+        },
+    };
+    const applyStateUpdate = async (patch: Record<string, unknown>, guard?: () => boolean) => {
+        if (guard !== undefined && !guard()) return state;
+        state = { ...state, ...patch };
+        return state;
+    };
+    const connection = new WorkerInstanceConnection({
+        config: { managementMode: "controllerManaged", name: "worker-crashed", handshake: {} },
+        endpoint,
+        transportConnection: {
+            close() {},
+            onAttach: () => () => {},
+            onTelemetry: () => () => {},
+        },
+        protocolClient: {
+            async ping() {},
+            async handshake() {
+                return { workerVersion: "1.5.0" };
+            },
+        },
+        appendEvent: async () => {},
+        applyStateUpdate,
+        checkDaemonLiveness: (isCurrent: () => boolean) =>
+            supervision.checkDaemonLiveness(isCurrent),
+        metadataChanged: () => {},
+        reconnectBackoffMs: [15, 30],
+        snapshot: () => state,
+    } as never);
+    const supervision = new WorkerInstanceSupervision({
+        applyStateUpdate: applyStateUpdate as never,
+        commandClient: {
+            async status() {
+                statusCalls += 1;
+                return {
+                    exitCode: 0,
+                    stdout: JSON.stringify({ state: "stopped" }),
+                    stderr: "",
+                    details: {},
+                };
+            },
+        } as never,
+        config: { managementMode: "controllerManaged", name: "worker-crashed" } as never,
+        connection,
+    });
+
+    endpoint.connected = false;
+    endpoint.connectionIdentity = undefined;
+    transportCloseListener?.(new Error("socket closed"));
+
+    const deadline = Date.now() + 1000;
+    while (state.daemonState === "running" && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    // Wait past multiple backoff windows to confirm no infinite reconnect loop occurs.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    assert.equal(reconnectCalls, 1);
+    assert.equal(statusCalls, 1);
+    assert.equal(state.daemonState, "stopped");
+    assert.equal(state.connectionState, "disconnected");
+});
+
+test("disconnect reconnect loop continues with backoff when liveness check confirms daemon is running", async () => {
+    let livenessChecks = 0;
+    let attempts = 0;
+    const harness = createManagedConnectionHarness({
+        reconnectBackoffMs: [15, 30],
+        checkDaemonLiveness: async () => {
+            livenessChecks += 1;
+            return true;
+        },
+        reconnect: async () => {
+            attempts += 1;
+            if (attempts <= 2) {
+                throw new Error(`temporary network error ${attempts}`);
+            }
+        },
+    });
+
+    harness.triggerDisconnect(new Error("transient drop"));
+    const deadline = Date.now() + 1000;
+    while (harness.state.connectionState !== "connected" && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    assert.equal(harness.state.connectionState, "connected");
+    assert.equal(harness.reconnectCalls, 3);
+    assert.equal(livenessChecks, 2);
+});
+
+test("ContainerAdoptionStore waits on busy SQLite lock via configured busy_timeout", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "devshell-adoption-timeout-"));
+    const dbFile = join(dir, "adoption.sqlite3");
+    try {
+        const store = new ContainerAdoptionStore(dbFile);
+        // Initialize schema first.
+        await store.transaction(async (tx) => {
+            tx.write({
+                owner: "owner-1",
+                generation: "gen-1",
+                containerId: "a".repeat(64),
+                startedAt: "2026-01-01T00:00:00.000Z",
+            });
+        });
+
+        // Hold an external IMMEDIATE write lock briefly from a separate process so
+        // synchronous DatabaseSync in this thread must rely on SQLite busy_timeout.
+        const blockerScript = [
+            'import { DatabaseSync } from "node:sqlite";',
+            "const db = new DatabaseSync(process.argv[1]);",
+            'db.exec("BEGIN IMMEDIATE");',
+            'process.stdout.write("LOCKED\\n");',
+            "setTimeout(() => {",
+            '  db.exec("ROLLBACK");',
+            "  db.close();",
+            "}, 150);",
+        ].join("\n");
+        const blocker = spawn(
+            process.execPath,
+            ["--input-type=module", "-e", blockerScript, dbFile],
+            { stdio: ["ignore", "pipe", "pipe"] },
+        );
+        try {
+            await new Promise<void>((resolveReady, rejectReady) => {
+                let output = "";
+                let stderr = "";
+                blocker.stderr.on("data", (chunk: Buffer) => {
+                    stderr += chunk.toString("utf8");
+                });
+                blocker.stdout.on("data", (chunk: Buffer) => {
+                    output += chunk.toString("utf8");
+                    if (output.includes("LOCKED")) resolveReady();
+                });
+                blocker.once("error", rejectReady);
+                blocker.once("exit", (code) => {
+                    if (!output.includes("LOCKED")) {
+                        rejectReady(new Error(`blocker exited early (${String(code)}): ${stderr}`));
+                    }
+                });
+            });
+
+            const record = await store.transaction(async (tx) => tx.read());
+            assert.equal(record?.owner, "owner-1");
+        } finally {
+            if (blocker.exitCode === null) {
+                await new Promise<void>((resolveExit) => {
+                    blocker.once("exit", () => resolveExit());
+                    blocker.kill("SIGTERM");
+                });
+            }
+        }
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
 });
