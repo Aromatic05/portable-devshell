@@ -424,6 +424,12 @@ export {
     type TerminalTransport,
 } from "./execution/terminal/Transport.js";
 export {
+    TerminalStreamController,
+    type TerminalControlChangedEvent,
+    type TerminalExitMessageEvent,
+    type TerminalStreamControllerOptions,
+} from "./execution/terminal/StreamClient.js";
+export {
     bootstrapToolNamespace,
     isToolCallEvent,
     type ToolCallFailureStage,
@@ -600,7 +606,11 @@ export { Port } from "./transport/endpoint/route/Route.js";
 export { Event } from "./transport/packet/Event.js";
 export { Rpc, type RpcContext } from "./transport/packet/Rpc.js";
 export { MessageStream, Stream } from "./transport/packet/Stream.js";
-export { type CommandDiagnostic, type CommandResult } from "./types/Command.js";
+export {
+    readCommandDiagnostic,
+    type CommandDiagnostic,
+    type CommandResult,
+} from "./types/Command.js";
 export { controlErrorCodes, runtimeErrorCodes } from "./types/Error.js";
 export { asInstanceName, type InstanceName } from "./types/Instance.js";
 export { type JsonValue } from "./types/Json.js";

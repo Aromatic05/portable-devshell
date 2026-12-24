@@ -9,231 +9,46 @@ export interface QrMatrix {
     readonly version: number;
 }
 
-interface VersionSpec {
-    readonly ecCodewordsPerBlock: number;
-    readonly group1Blocks: number;
-    readonly group1DataCodewords: number;
-    readonly group2Blocks: number;
-    readonly group2DataCodewords: number;
-}
+// Tuple: [ecCodewordsPerBlock, group1Blocks, group1DataCodewords, group2Blocks?, group2DataCodewords?]
+type VersionTuple = readonly [number, number, number, number?, number?];
 
-// ISO/IEC 18004 Table 9 — EC Level L (index 0 = version 1 .. index 14 = version 15)
-const VERSION_SPECS_L: readonly VersionSpec[] = [
-    {
-        ecCodewordsPerBlock: 7,
-        group1Blocks: 1,
-        group1DataCodewords: 19,
-        group2Blocks: 0,
-        group2DataCodewords: 0,
-    },
-    {
-        ecCodewordsPerBlock: 10,
-        group1Blocks: 1,
-        group1DataCodewords: 34,
-        group2Blocks: 0,
-        group2DataCodewords: 0,
-    },
-    {
-        ecCodewordsPerBlock: 15,
-        group1Blocks: 1,
-        group1DataCodewords: 55,
-        group2Blocks: 0,
-        group2DataCodewords: 0,
-    },
-    {
-        ecCodewordsPerBlock: 20,
-        group1Blocks: 1,
-        group1DataCodewords: 80,
-        group2Blocks: 0,
-        group2DataCodewords: 0,
-    },
-    {
-        ecCodewordsPerBlock: 26,
-        group1Blocks: 1,
-        group1DataCodewords: 108,
-        group2Blocks: 0,
-        group2DataCodewords: 0,
-    },
-    {
-        ecCodewordsPerBlock: 18,
-        group1Blocks: 2,
-        group1DataCodewords: 68,
-        group2Blocks: 0,
-        group2DataCodewords: 0,
-    },
-    {
-        ecCodewordsPerBlock: 20,
-        group1Blocks: 2,
-        group1DataCodewords: 78,
-        group2Blocks: 0,
-        group2DataCodewords: 0,
-    },
-    {
-        ecCodewordsPerBlock: 24,
-        group1Blocks: 2,
-        group1DataCodewords: 97,
-        group2Blocks: 0,
-        group2DataCodewords: 0,
-    },
-    {
-        ecCodewordsPerBlock: 30,
-        group1Blocks: 2,
-        group1DataCodewords: 116,
-        group2Blocks: 0,
-        group2DataCodewords: 0,
-    },
-    {
-        ecCodewordsPerBlock: 18,
-        group1Blocks: 2,
-        group1DataCodewords: 68,
-        group2Blocks: 2,
-        group2DataCodewords: 69,
-    },
-    {
-        ecCodewordsPerBlock: 20,
-        group1Blocks: 4,
-        group1DataCodewords: 81,
-        group2Blocks: 0,
-        group2DataCodewords: 0,
-    },
-    {
-        ecCodewordsPerBlock: 24,
-        group1Blocks: 2,
-        group1DataCodewords: 92,
-        group2Blocks: 2,
-        group2DataCodewords: 93,
-    },
-    {
-        ecCodewordsPerBlock: 26,
-        group1Blocks: 4,
-        group1DataCodewords: 107,
-        group2Blocks: 0,
-        group2DataCodewords: 0,
-    },
-    {
-        ecCodewordsPerBlock: 30,
-        group1Blocks: 3,
-        group1DataCodewords: 115,
-        group2Blocks: 1,
-        group2DataCodewords: 116,
-    },
-    {
-        ecCodewordsPerBlock: 22,
-        group1Blocks: 5,
-        group1DataCodewords: 87,
-        group2Blocks: 1,
-        group2DataCodewords: 88,
-    },
-];
-
-// ISO/IEC 18004 Table 9 — EC Level M (index 0 = version 1 .. index 14 = version 15)
-const VERSION_SPECS_M: readonly VersionSpec[] = [
-    {
-        ecCodewordsPerBlock: 10,
-        group1Blocks: 1,
-        group1DataCodewords: 16,
-        group2Blocks: 0,
-        group2DataCodewords: 0,
-    },
-    {
-        ecCodewordsPerBlock: 16,
-        group1Blocks: 1,
-        group1DataCodewords: 28,
-        group2Blocks: 0,
-        group2DataCodewords: 0,
-    },
-    {
-        ecCodewordsPerBlock: 26,
-        group1Blocks: 1,
-        group1DataCodewords: 44,
-        group2Blocks: 0,
-        group2DataCodewords: 0,
-    },
-    {
-        ecCodewordsPerBlock: 18,
-        group1Blocks: 2,
-        group1DataCodewords: 32,
-        group2Blocks: 0,
-        group2DataCodewords: 0,
-    },
-    {
-        ecCodewordsPerBlock: 24,
-        group1Blocks: 2,
-        group1DataCodewords: 43,
-        group2Blocks: 0,
-        group2DataCodewords: 0,
-    },
-    {
-        ecCodewordsPerBlock: 16,
-        group1Blocks: 4,
-        group1DataCodewords: 27,
-        group2Blocks: 0,
-        group2DataCodewords: 0,
-    },
-    {
-        ecCodewordsPerBlock: 18,
-        group1Blocks: 4,
-        group1DataCodewords: 31,
-        group2Blocks: 0,
-        group2DataCodewords: 0,
-    },
-    {
-        ecCodewordsPerBlock: 22,
-        group1Blocks: 2,
-        group1DataCodewords: 38,
-        group2Blocks: 2,
-        group2DataCodewords: 39,
-    },
-    {
-        ecCodewordsPerBlock: 22,
-        group1Blocks: 3,
-        group1DataCodewords: 36,
-        group2Blocks: 2,
-        group2DataCodewords: 37,
-    },
-    {
-        ecCodewordsPerBlock: 26,
-        group1Blocks: 4,
-        group1DataCodewords: 43,
-        group2Blocks: 1,
-        group2DataCodewords: 44,
-    },
-    {
-        ecCodewordsPerBlock: 30,
-        group1Blocks: 1,
-        group1DataCodewords: 50,
-        group2Blocks: 4,
-        group2DataCodewords: 51,
-    },
-    {
-        ecCodewordsPerBlock: 22,
-        group1Blocks: 6,
-        group1DataCodewords: 36,
-        group2Blocks: 2,
-        group2DataCodewords: 37,
-    },
-    {
-        ecCodewordsPerBlock: 22,
-        group1Blocks: 8,
-        group1DataCodewords: 37,
-        group2Blocks: 1,
-        group2DataCodewords: 38,
-    },
-    {
-        ecCodewordsPerBlock: 24,
-        group1Blocks: 4,
-        group1DataCodewords: 40,
-        group2Blocks: 5,
-        group2DataCodewords: 41,
-    },
-    {
-        ecCodewordsPerBlock: 24,
-        group1Blocks: 5,
-        group1DataCodewords: 41,
-        group2Blocks: 5,
-        group2DataCodewords: 42,
-    },
-];
+// ISO/IEC 18004 Table 9 — index 0 = version 1 .. index 14 = version 15
+const VERSION_SPECS: Record<QrErrorCorrectionLevel, readonly VersionTuple[]> = {
+    L: [
+        [7, 1, 19],
+        [10, 1, 34],
+        [15, 1, 55],
+        [20, 1, 80],
+        [26, 1, 108],
+        [18, 2, 68],
+        [20, 2, 78],
+        [24, 2, 97],
+        [30, 2, 116],
+        [18, 2, 68, 2, 69],
+        [20, 4, 81],
+        [24, 2, 92, 2, 93],
+        [26, 4, 107],
+        [30, 3, 115, 1, 116],
+        [22, 5, 87, 1, 88],
+    ],
+    M: [
+        [10, 1, 16],
+        [16, 1, 28],
+        [26, 1, 44],
+        [18, 2, 32],
+        [24, 2, 43],
+        [16, 4, 27],
+        [18, 4, 31],
+        [22, 2, 38, 2, 39],
+        [22, 3, 36, 2, 37],
+        [26, 4, 43, 1, 44],
+        [30, 1, 50, 4, 51],
+        [22, 6, 36, 2, 37],
+        [22, 8, 37, 1, 38],
+        [24, 4, 40, 5, 41],
+        [24, 5, 41, 5, 42],
+    ],
+};
 
 // ISO/IEC 18004 Annex E — Alignment pattern center coordinates (versions 1..15)
 const ALIGNMENT_CENTERS: readonly (readonly number[])[] = [
@@ -254,26 +69,31 @@ const ALIGNMENT_CENTERS: readonly (readonly number[])[] = [
     [6, 26, 48, 70],
 ];
 
+const MASK_PREDICATES: readonly ((r: number, c: number) => boolean)[] = [
+    (r, c) => (r + c) % 2 === 0,
+    (r) => r % 2 === 0,
+    (_, c) => c % 3 === 0,
+    (r, c) => (r + c) % 3 === 0,
+    (r, c) => (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0,
+    (r, c) => ((r * c) % 2) + ((r * c) % 3) === 0,
+    (r, c) => (((r * c) % 2) + ((r * c) % 3)) % 2 === 0,
+    (r, c) => (((r + c) % 2) + ((r * c) % 3)) % 2 === 0,
+];
+
 // GF(256) with primitive polynomial 0x11d
 const GF_EXP = new Uint8Array(512);
 const GF_LOG = new Uint8Array(256);
-{
-    let x = 1;
-    for (let i = 0; i < 255; i += 1) {
-        GF_EXP[i] = x;
-        GF_LOG[x] = i;
-        x = x << 1;
-        if (x & 0x100) x ^= 0x11d;
-    }
-    for (let i = 255; i < 512; i += 1) {
-        GF_EXP[i] = GF_EXP[i - 255]!;
-    }
+for (let i = 0, x = 1; i < 255; i += 1) {
+    GF_EXP[i] = x;
+    GF_EXP[i + 255] = x;
+    GF_LOG[x] = i;
+    x = (x << 1) ^ (x & 0x80 ? 0x11d : 0);
 }
+GF_EXP[510] = GF_EXP[0]!;
+GF_EXP[511] = GF_EXP[1]!;
 
-function gfMul(a: number, b: number): number {
-    if (a === 0 || b === 0) return 0;
-    return GF_EXP[GF_LOG[a]! + GF_LOG[b]!]!;
-}
+const gfMul = (a: number, b: number): number =>
+    a === 0 || b === 0 ? 0 : GF_EXP[GF_LOG[a]! + GF_LOG[b]!]!;
 
 function rsGeneratorPoly(degree: number): Uint8Array {
     let poly = new Uint8Array([1]);
@@ -294,64 +114,46 @@ function rsComputeEc(data: Uint8Array, ecCount: number): Uint8Array {
     const result = new Uint8Array(ecCount);
     for (let i = 0; i < data.length; i += 1) {
         const factor = data[i]! ^ result[0]!;
-        for (let j = 0; j < ecCount - 1; j += 1) {
-            result[j] = result[j + 1]!;
-        }
+        result.copyWithin(0, 1);
         result[ecCount - 1] = 0;
         if (factor !== 0) {
-            for (let j = 0; j < ecCount; j += 1) {
+            for (let j = 0; j < ecCount; j += 1)
                 result[j] = result[j]! ^ gfMul(gen[j + 1]!, factor);
-            }
         }
     }
     return result;
 }
 
-function totalDataCodewords(spec: VersionSpec): number {
-    return (
-        spec.group1Blocks * spec.group1DataCodewords + spec.group2Blocks * spec.group2DataCodewords
-    );
-}
+const totalDataCodewords = ([, g1B, g1D, g2B = 0, g2D = 0]: VersionTuple): number =>
+    g1B * g1D + g2B * g2D;
 
 function chooseVersion(
     byteLength: number,
     ecLevel: QrErrorCorrectionLevel,
-): {
-    spec: VersionSpec;
-    version: number;
-} {
-    const table = ecLevel === "L" ? VERSION_SPECS_L : VERSION_SPECS_M;
+): { spec: VersionTuple; version: number } {
+    const table = VERSION_SPECS[ecLevel];
     for (let i = 0; i < table.length; i += 1) {
         const version = i + 1;
         const spec = table[i]!;
-        const countBits = version <= 9 ? 8 : 16;
-        const headerBits = 4 + countBits;
-        const totalBits = totalDataCodewords(spec) * 8;
-        if (headerBits + byteLength * 8 <= totalBits) {
+        if (4 + (version <= 9 ? 8 : 16) + byteLength * 8 <= totalDataCodewords(spec) * 8) {
             return { spec, version };
         }
     }
     throw new Error(`QR payload (${byteLength} bytes) exceeds maximum supported length.`);
 }
 
-function buildDataCodewords(payload: Uint8Array, version: number, spec: VersionSpec): Uint8Array {
+function buildDataCodewords(payload: Uint8Array, version: number, spec: VersionTuple): Uint8Array {
     const capacity = totalDataCodewords(spec);
     const bits: number[] = [];
     const pushBits = (value: number, length: number): void => {
-        for (let i = length - 1; i >= 0; i -= 1) {
-            bits.push((value >>> i) & 1);
-        }
+        for (let i = length - 1; i >= 0; i -= 1) bits.push((value >>> i) & 1);
     };
 
-    // Byte mode indicator: 0100
-    pushBits(0b0100, 4);
+    pushBits(0b0100, 4); // Byte mode indicator
     pushBits(payload.length, version <= 9 ? 8 : 16);
-    for (const byte of payload) {
-        pushBits(byte, 8);
-    }
+    for (const byte of payload) pushBits(byte, 8);
 
-    const totalBits = capacity * 8;
-    const terminator = Math.min(4, totalBits - bits.length);
+    const terminator = Math.min(4, capacity * 8 - bits.length);
     for (let i = 0; i < terminator; i += 1) bits.push(0);
     while (bits.length % 8 !== 0) bits.push(0);
 
@@ -359,60 +161,46 @@ function buildDataCodewords(payload: Uint8Array, version: number, spec: VersionS
     const dataBytes = bits.length / 8;
     for (let i = 0; i < dataBytes; i += 1) {
         let value = 0;
-        for (let b = 0; b < 8; b += 1) {
-            value = (value << 1) | bits[i * 8 + b]!;
-        }
+        for (let b = 0; b < 8; b += 1) value = (value << 1) | bits[i * 8 + b]!;
         bytes[i] = value;
     }
-
-    const pad = [0xec, 0x11];
     for (let i = dataBytes; i < capacity; i += 1) {
-        bytes[i] = pad[(i - dataBytes) % 2]!;
+        bytes[i] = (i - dataBytes) % 2 === 0 ? 0xec : 0x11;
     }
     return bytes;
 }
 
-function interleaveBlocks(data: Uint8Array, spec: VersionSpec): Uint8Array {
+function interleaveBlocks(
+    data: Uint8Array,
+    [ecCount, g1B, g1D, g2B = 0, g2D = 0]: VersionTuple,
+): Uint8Array {
     const dataBlocks: Uint8Array[] = [];
     const ecBlocks: Uint8Array[] = [];
     let offset = 0;
+    const pushGroup = (blocks: number, len: number): void => {
+        for (let i = 0; i < blocks; i += 1) {
+            const block = data.subarray(offset, offset + len);
+            offset += len;
+            dataBlocks.push(block);
+            ecBlocks.push(rsComputeEc(block, ecCount));
+        }
+    };
+    pushGroup(g1B, g1D);
+    pushGroup(g2B, g2D);
 
-    for (let i = 0; i < spec.group1Blocks; i += 1) {
-        const block = data.subarray(offset, offset + spec.group1DataCodewords);
-        offset += spec.group1DataCodewords;
-        dataBlocks.push(block);
-        ecBlocks.push(rsComputeEc(block, spec.ecCodewordsPerBlock));
-    }
-    for (let i = 0; i < spec.group2Blocks; i += 1) {
-        const block = data.subarray(offset, offset + spec.group2DataCodewords);
-        offset += spec.group2DataCodewords;
-        dataBlocks.push(block);
-        ecBlocks.push(rsComputeEc(block, spec.ecCodewordsPerBlock));
-    }
-
-    const maxDataLen = Math.max(spec.group1DataCodewords, spec.group2DataCodewords);
-    const totalBlocks = spec.group1Blocks + spec.group2Blocks;
-    const output = new Uint8Array(data.length + totalBlocks * spec.ecCodewordsPerBlock);
+    const output = new Uint8Array(data.length + (g1B + g2B) * ecCount);
     let pos = 0;
-
-    for (let col = 0; col < maxDataLen; col += 1) {
-        for (const block of dataBlocks) {
-            if (col < block.length) {
-                output[pos++] = block[col]!;
-            }
-        }
+    for (let col = 0; col < Math.max(g1D, g2D); col += 1) {
+        for (const block of dataBlocks) if (col < block.length) output[pos++] = block[col]!;
     }
-    for (let col = 0; col < spec.ecCodewordsPerBlock; col += 1) {
-        for (const block of ecBlocks) {
-            output[pos++] = block[col]!;
-        }
+    for (let col = 0; col < ecCount; col += 1) {
+        for (const block of ecBlocks) output[pos++] = block[col]!;
     }
     return output;
 }
 
-function createEmptyGrid(size: number): boolean[][] {
-    return Array.from({ length: size }, () => Array<boolean>(size).fill(false));
-}
+const createEmptyGrid = (size: number): boolean[][] =>
+    Array.from({ length: size }, () => Array<boolean>(size).fill(false));
 
 function drawFunctionPatterns(
     version: number,
@@ -425,19 +213,20 @@ function drawFunctionPatterns(
         modules[row]![col] = dark;
         isFunction[row]![col] = true;
     };
-
     const drawFinder = (top: number, left: number): void => {
         for (let r = -1; r <= 7; r += 1) {
             for (let c = -1; c <= 7; c += 1) {
                 const inOuter = r >= 0 && r <= 6 && c >= 0 && c <= 6;
-                const dark =
+                set(
+                    top + r,
+                    left + c,
                     inOuter &&
-                    (r === 0 ||
-                        r === 6 ||
-                        c === 0 ||
-                        c === 6 ||
-                        (r >= 2 && r <= 4 && c >= 2 && c <= 4));
-                set(top + r, left + c, dark);
+                        (r === 0 ||
+                            r === 6 ||
+                            c === 0 ||
+                            c === 6 ||
+                            (r >= 2 && r <= 4 && c >= 2 && c <= 4)),
+                );
             }
         }
     };
@@ -445,32 +234,24 @@ function drawFunctionPatterns(
     drawFinder(0, 0);
     drawFinder(0, size - 7);
     drawFinder(size - 7, 0);
-
-    // Timing patterns
     for (let i = 8; i < size - 8; i += 1) {
-        const dark = i % 2 === 0;
-        set(6, i, dark);
-        set(i, 6, dark);
+        set(6, i, i % 2 === 0);
+        set(i, 6, i % 2 === 0);
     }
 
-    // Alignment patterns
     const centers = ALIGNMENT_CENTERS[version - 1] ?? [];
     for (const r of centers) {
         for (const c of centers) {
             if (isFunction[r]?.[c]) continue;
             for (let dr = -2; dr <= 2; dr += 1) {
                 for (let dc = -2; dc <= 2; dc += 1) {
-                    const dist = Math.max(Math.abs(dr), Math.abs(dc));
-                    set(r + dr, c + dc, dist !== 1);
+                    set(r + dr, c + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
                 }
             }
         }
     }
 
-    // Dark module
     set(size - 8, 8, true);
-
-    // Reserve format information areas
     for (let i = 0; i <= 8; i += 1) {
         if (!isFunction[8]![i]) set(8, i, false);
         if (!isFunction[i]![8]) set(i, 8, false);
@@ -480,12 +261,9 @@ function drawFunctionPatterns(
         set(i, 8, false);
     }
 
-    // Version information (versions >= 7)
     if (version >= 7) {
         let rem = version;
-        for (let i = 0; i < 12; i += 1) {
-            rem = (rem << 1) ^ ((rem >>> 11) * 0x1f25);
-        }
+        for (let i = 0; i < 12; i += 1) rem = (rem << 1) ^ ((rem >>> 11) * 0x1f25);
         const bits = (version << 12) | rem;
         for (let i = 0; i < 18; i += 1) {
             const dark = ((bits >>> i) & 1) !== 0;
@@ -499,9 +277,8 @@ function drawFunctionPatterns(
 
 function drawCodewords(codewords: Uint8Array, modules: boolean[][], isFunction: boolean[][]): void {
     const size = modules.length;
-    let bitIndex = 0;
     const totalBits = codewords.length * 8;
-
+    let bitIndex = 0;
     for (let right = size - 1; right >= 1; right -= 2) {
         if (right === 6) right = 5;
         const upward = ((right + 1) & 2) === 0;
@@ -522,55 +299,29 @@ function drawCodewords(codewords: Uint8Array, modules: boolean[][], isFunction: 
 }
 
 function drawFormatBits(ecLevel: QrErrorCorrectionLevel, mask: number, modules: boolean[][]): void {
-    // EC indicator bits: L = 01 (1), M = 00 (0)
-    const ecBits = ecLevel === "L" ? 1 : 0;
-    const data = (ecBits << 3) | mask;
+    const data = ((ecLevel === "L" ? 1 : 0) << 3) | mask;
     let rem = data;
-    for (let i = 0; i < 10; i += 1) {
-        rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
-    }
+    for (let i = 0; i < 10; i += 1) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
     const bits = ((data << 10) | rem) ^ 0x5412;
+    const bit = (i: number): boolean => ((bits >>> i) & 1) !== 0;
     const size = modules.length;
 
-    for (let i = 0; i <= 5; i += 1) modules[i]![8] = ((bits >>> i) & 1) !== 0;
-    modules[7]![8] = ((bits >>> 6) & 1) !== 0;
-    modules[8]![8] = ((bits >>> 7) & 1) !== 0;
-    modules[8]![7] = ((bits >>> 8) & 1) !== 0;
-    for (let i = 9; i < 15; i += 1) modules[8]![14 - i] = ((bits >>> i) & 1) !== 0;
-
-    for (let i = 0; i < 8; i += 1) modules[8]![size - 1 - i] = ((bits >>> i) & 1) !== 0;
-    for (let i = 8; i < 15; i += 1) modules[size - 15 + i]![8] = ((bits >>> i) & 1) !== 0;
+    for (let i = 0; i <= 5; i += 1) modules[i]![8] = bit(i);
+    modules[7]![8] = bit(6);
+    modules[8]![8] = bit(7);
+    modules[8]![7] = bit(8);
+    for (let i = 9; i < 15; i += 1) modules[8]![14 - i] = bit(i);
+    for (let i = 0; i < 8; i += 1) modules[8]![size - 1 - i] = bit(i);
+    for (let i = 8; i < 15; i += 1) modules[size - 15 + i]![8] = bit(i);
     modules[size - 8]![8] = true;
-}
-
-function maskMatches(mask: number, row: number, col: number): boolean {
-    switch (mask) {
-        case 0:
-            return (row + col) % 2 === 0;
-        case 1:
-            return row % 2 === 0;
-        case 2:
-            return col % 3 === 0;
-        case 3:
-            return (row + col) % 3 === 0;
-        case 4:
-            return (Math.floor(row / 2) + Math.floor(col / 3)) % 2 === 0;
-        case 5:
-            return ((row * col) % 2) + ((row * col) % 3) === 0;
-        case 6:
-            return (((row * col) % 2) + ((row * col) % 3)) % 2 === 0;
-        default:
-            return (((row + col) % 2) + ((row * col) % 3)) % 2 === 0;
-    }
 }
 
 function applyMask(mask: number, modules: boolean[][], isFunction: boolean[][]): void {
     const size = modules.length;
+    const match = MASK_PREDICATES[mask] ?? MASK_PREDICATES[7]!;
     for (let r = 0; r < size; r += 1) {
         for (let c = 0; c < size; c += 1) {
-            if (!isFunction[r]![c] && maskMatches(mask, r, c)) {
-                modules[r]![c] = !modules[r]![c]!;
-            }
+            if (!isFunction[r]![c] && match(r, c)) modules[r]![c] = !modules[r]![c]!;
         }
     }
 }
@@ -589,18 +340,15 @@ function evaluatePenalty(modules: boolean[][]): number {
             if (color === runColor) {
                 runLen += 1;
             } else {
-                if (runLen >= 5) p += 3 + (runLen - 5);
+                if (runLen >= 5) p += runLen - 2;
                 runColor = color;
                 runLen = 1;
             }
         }
-        if (runLen >= 5) p += 3 + (runLen - 5);
-        return p;
+        return runLen >= 5 ? p + runLen - 2 : p;
     };
-
     for (let i = 0; i < size; i += 1) {
-        penalty += scoreLine((c) => modules[i]![c]!);
-        penalty += scoreLine((r) => modules[r]![i]!);
+        penalty += scoreLine((c) => modules[i]![c]!) + scoreLine((r) => modules[r]![i]!);
     }
 
     // Rule 2: 2x2 blocks of same color
@@ -618,60 +366,31 @@ function evaluatePenalty(modules: boolean[][]): number {
     }
 
     // Rule 3: finder-like 1:1:3:1:1 patterns with 4-module quiet side
-    const matchesFinderLike = (get: (i: number) => boolean, start: number): boolean => {
-        const a =
-            get(start) &&
-            !get(start + 1) &&
-            get(start + 2) &&
-            get(start + 3) &&
-            get(start + 4) &&
-            !get(start + 5) &&
-            get(start + 6) &&
-            !get(start + 7) &&
-            !get(start + 8) &&
-            !get(start + 9) &&
-            !get(start + 10);
-        const b =
-            !get(start) &&
-            !get(start + 1) &&
-            !get(start + 2) &&
-            !get(start + 3) &&
-            get(start + 4) &&
-            !get(start + 5) &&
-            get(start + 6) &&
-            get(start + 7) &&
-            get(start + 8) &&
-            !get(start + 9) &&
-            get(start + 10);
-        return a || b;
+    const isFinderLike = (get: (i: number) => boolean, start: number): boolean => {
+        let bits = 0;
+        for (let k = 0; k < 11; k += 1) bits = (bits << 1) | (get(start + k) ? 1 : 0);
+        return bits === 0b10111010000 || bits === 0b00001011101;
     };
-
     for (let i = 0; i < size; i += 1) {
         for (let j = 0; j <= size - 11; j += 1) {
-            if (matchesFinderLike((c) => modules[i]![c]!, j)) penalty += 40;
-            if (matchesFinderLike((r) => modules[r]![i]!, j)) penalty += 40;
+            if (isFinderLike((c) => modules[i]![c]!, j)) penalty += 40;
+            if (isFinderLike((r) => modules[r]![i]!, j)) penalty += 40;
         }
     }
 
     // Rule 4: dark/light balance
     let darkCount = 0;
     for (let r = 0; r < size; r += 1) {
-        for (let c = 0; c < size; c += 1) {
-            if (modules[r]![c]) darkCount += 1;
-        }
+        for (let c = 0; c < size; c += 1) if (modules[r]![c]) darkCount += 1;
     }
     const total = size * size;
-    const k = Math.floor(Math.abs(darkCount * 20 - total * 10) / total);
-    penalty += k * 10;
-
-    return penalty;
+    return penalty + Math.floor(Math.abs(darkCount * 20 - total * 10) / total) * 10;
 }
 
 export function encodeQrCode(text: string, ecLevel: QrErrorCorrectionLevel = "M"): QrMatrix {
     const payload = new TextEncoder().encode(text);
     const { spec, version } = chooseVersion(payload.length, ecLevel);
-    const data = buildDataCodewords(payload, version, spec);
-    const interleaved = interleaveBlocks(data, spec);
+    const interleaved = interleaveBlocks(buildDataCodewords(payload, version, spec), spec);
     const size = version * 4 + 17;
 
     const baseModules = createEmptyGrid(size);
@@ -679,10 +398,8 @@ export function encodeQrCode(text: string, ecLevel: QrErrorCorrectionLevel = "M"
     drawFunctionPatterns(version, baseModules, isFunction);
     drawCodewords(interleaved, baseModules, isFunction);
 
-    let bestMask = 0;
     let bestPenalty = Number.POSITIVE_INFINITY;
     let bestModules = baseModules;
-
     for (let mask = 0; mask < 8; mask += 1) {
         const candidate = baseModules.map((row) => [...row]);
         applyMask(mask, candidate, isFunction);
@@ -690,19 +407,14 @@ export function encodeQrCode(text: string, ecLevel: QrErrorCorrectionLevel = "M"
         const penalty = evaluatePenalty(candidate);
         if (penalty < bestPenalty) {
             bestPenalty = penalty;
-            bestMask = mask;
             bestModules = candidate;
         }
     }
-    // Keep bestMask referenced cleanly
-    void bestMask;
 
-    return {
-        modules: bestModules,
-        size,
-        version,
-    };
+    return { modules: bestModules, size, version };
 }
+
+const TERMINAL_GLYPHS = [" ", "▄", "▀", "█"] as const;
 
 /**
  * Renders a QR code using Unicode half-block characters for crisp, scannable
@@ -718,20 +430,16 @@ export function renderQrTerminal(
     const isLight = (row: number, col: number): boolean => {
         const r = row - border;
         const c = col - border;
-        if (r < 0 || r >= qr.size || c < 0 || c >= qr.size) return true;
-        return !qr.modules[r]![c]!;
+        return r < 0 || r >= qr.size || c < 0 || c >= qr.size || !qr.modules[r]![c]!;
     };
 
     const lines: string[] = [];
     for (let r = 0; r < total; r += 2) {
         let line = "";
         for (let c = 0; c < total; c += 1) {
-            const topLight = isLight(r, c);
-            const bottomLight = r + 1 < total ? isLight(r + 1, c) : true;
-            if (topLight && bottomLight) line += "█";
-            else if (topLight && !bottomLight) line += "▀";
-            else if (!topLight && bottomLight) line += "▄";
-            else line += " ";
+            const topLight = isLight(r, c) ? 2 : 0;
+            const bottomLight = r + 1 < total ? (isLight(r + 1, c) ? 1 : 0) : 1;
+            line += TERMINAL_GLYPHS[topLight | bottomLight]!;
         }
         lines.push(line);
     }
@@ -749,9 +457,7 @@ export function renderQrSvg(
     const paths: string[] = [];
     for (let r = 0; r < qr.size; r += 1) {
         for (let c = 0; c < qr.size; c += 1) {
-            if (qr.modules[r]![c]) {
-                paths.push(`M${c + border},${r + border}h1v1h-1z`);
-            }
+            if (qr.modules[r]![c]) paths.push(`M${c + border},${r + border}h1v1h-1z`);
         }
     }
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" shape-rendering="crispEdges"><rect width="${total}" height="${total}" fill="#ffffff"/><path d="${paths.join("")}" fill="#0f172a"/></svg>`;

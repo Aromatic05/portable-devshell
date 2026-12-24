@@ -1,10 +1,13 @@
 import {
     Errors,
     createRemoteError,
+    readCommandDiagnostic,
     runtimeErrorCodes,
     type CommandDiagnostic,
 } from "@portable-devshell/shared";
 import { toJsonDetails } from "../../transport/endpoint/channel/worker/Error.js";
+
+export { readCommandDiagnostic };
 
 export function getErrorCode(error: unknown, fallback: string): string {
     return Errors.code(error) ?? fallback;
@@ -68,39 +71,4 @@ export function wrapWorkerCommandError(
             ),
         ),
     });
-}
-
-export function readCommandDiagnostic(value: unknown): CommandDiagnostic | undefined {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
-        return undefined;
-    }
-
-    const candidate = value as Record<string, unknown>;
-
-    return {
-        ...(typeof candidate.causeCode === "string" ? { causeCode: candidate.causeCode } : {}),
-        ...(typeof candidate.causeMessage === "string"
-            ? { causeMessage: candidate.causeMessage }
-            : {}),
-        ...(Array.isArray(candidate.command)
-            ? {
-                  command: candidate.command.filter(
-                      (entry): entry is string => typeof entry === "string",
-                  ),
-              }
-            : {}),
-        ...(typeof candidate.commandDisplay === "string"
-            ? { commandDisplay: candidate.commandDisplay }
-            : {}),
-        ...(typeof candidate.cwd === "string" ? { cwd: candidate.cwd } : {}),
-        ...(typeof candidate.exitCode === "number" || candidate.exitCode === null
-            ? { exitCode: candidate.exitCode as number | null }
-            : {}),
-        ...(typeof candidate.instance === "string" ? { instance: candidate.instance } : {}),
-        ...(typeof candidate.operation === "string" ? { operation: candidate.operation } : {}),
-        ...(typeof candidate.provider === "string" ? { provider: candidate.provider } : {}),
-        ...(typeof candidate.signal === "string" ? { signal: candidate.signal } : {}),
-        ...(typeof candidate.stderrTail === "string" ? { stderrTail: candidate.stderrTail } : {}),
-        ...(typeof candidate.stdoutTail === "string" ? { stdoutTail: candidate.stdoutTail } : {}),
-    };
 }
