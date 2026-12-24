@@ -31,21 +31,23 @@ Explorer 的架构生命线在于**内核与用户态的彻底解耦**：
 
 ```text
 packages/web/src/view/page/explorer/
-├── Page.tsx                        Explorer 主页面外壳（视角栏、分栏布局、选中路径、epoch 防竞态）
-├── explorer.css                    Explorer 专用样式（表单 780px 限宽、.check-field 等）
+├── Page.tsx                        Explorer 主页面外壳（Inspector 诊断开关、模态创建/接入弹窗、移动端 Overview 切换、分栏布局、epoch 防竞态）
+├── explorer.css                    Explorer 专用样式（表单 780px 限宽、.check-field、模态弹层与响应式布局等）
 ├── model/
 │   ├── Tree.ts                     对象树归一化、辅助节点折叠（/events、/logs 折叠进父节点）与异常冒泡
-│   └── ViewModel.ts                节点视图模型、权限解释状态与方法元数据整理
+│   └── ViewModel.ts                节点视图模型、权限解释状态、流连接状态与方法元数据整理
 ├── renderer/
-│   ├── Registry.tsx                功能型渲染器三级匹配注册表
-│   ├── PartitionRenderers.tsx      八大核心分区的功能型渲染器实现
-│   └── ConfigEditor.tsx            配置编辑器（Provider 字段过滤、损坏 TOML 内联修复）
+│   ├── Registry.tsx                功能型渲染器三级匹配注册表（含 /control/auth、实例 Overview 紧凑 MCP 卡片等）
+│   ├── PartitionRenderers.tsx      核心分区的功能型渲染器实现（含 /extensions/access、/extensions/artifact、/network/*、/contexts/* 等）
+│   ├── HubRenderers.tsx            控制面与实例级专题枢纽渲染器（/control/toolcalls、/control/skills、/debug/leases、/debug/runtime、/instances/workspace-envs、实例审批与任务等）
+│   └── ConfigEditor.tsx            配置编辑器（Provider 字段过滤、损坏 TOML 内联修复、Restart Control / Restart Instance 提示）
 └── shell/
     ├── ExplorerTree.tsx            左侧对象树导航（分组、搜索、状态徽章与错误冒泡指示）
-    ├── MethodsPanel.tsx            结构化方法调用面板（含危险操作二次确认）
-    ├── StreamPanel.tsx             真实后端分页/游标事件与日志流查看器
+    ├── MethodsPanel.tsx            结构化方法调用面板（含危险操作二次确认与 Raw JSON Schema 参考）
+    ├── ObjectField.tsx             结构化 JSON Schema 表单字段组件
+    ├── StreamPanel.tsx             真实后端分页/游标事件与日志流查看器（含断线状态与手动重连）
     ├── AccessPanel.tsx             空间视角权限解释与授权诊断面板
-    └── Primitives.tsx              Explorer 通用基础组件（Raw 抽屉、空状态、确认框等）
+    └── Primitives.tsx              Explorer 通用基础组件（Raw 抽屉、空状态、确认框、状态标签等）
 ```
 
 ---
@@ -54,8 +56,8 @@ packages/web/src/view/page/explorer/
 
 `renderer/Registry.tsx` 负责为当前选中的对象节点选择最合适的视图组件，采用**严格的三级优先级匹配**：
 
-1. **精确规范路径匹配（Exact Canonical Path）**：例如 `/control/instances`、`/control/config`、`/control/network` 等顶层管理枢纽，直接命中专属复合视图。
-2. **规范 `definitionId` 或结构化路径模式匹配（Structured Pattern）**：例如 `/instances/:name`、`/instances/:name/config`、`/contexts/:ctxId` 等。
+1. **精确规范路径匹配（Exact Canonical Path）**：例如 `/control/overview`、`/control/auth`、`/control/toolcalls`、`/control/skills`、`/instances/workspace-envs`、`/extensions/access`、`/extensions/artifact`、`/network/reverse`、`/debug/leases`、`/debug/runtime` 等顶层管理枢纽，直接命中专属复合视图。
+2. **规范 `definitionId` 或结构化路径模式匹配（Structured Pattern）**：例如 `/instances/:name`、`/instances/:name/toolcalls`、`/config/instances/:name`、`/config/extensions/:id`、`/extensions/:id`、`/contexts/:ctxId` 等。
    - **硬性禁令**：严禁使用 `.includes()` 等模糊子串匹配（防止新建名为 `config` 或 `logs` 的实例误命中错误渲染器）。
 3. **通用 `kind` 兜底（Generic Fallback）**：未注册专属渲染器的新对象或第三方扩展对象，自动按对象 `kind` 回退到通用视图：
    - `stream` → `StreamPanel`（实时流与历史游标分页）
@@ -87,9 +89,9 @@ interface NodeViewContext {
 
 Explorer 的全局外壳由四个固定区域构成：
 
-1. **Perspective Bar（视角切换栏）**：
-   - 默认以当前登录身份（通常为 Owner `root` 视角）浏览。
-   - 支持切换到任意 `ctx:<ctxId>` 或 `space:instance:<name>` 视角，实时观察受限空间下树节点的裁剪结果，并在 `AccessPanel` 中直接查看 `auth explain` 的逐层裁决依据（`remote-acl`、`mask`、`capability-permission` 等）。
+1. **Inspector / Perspective 诊断开关与视角切换栏**：
+   - 默认界面保持简洁人类导向，将工程诊断控件（`SpaceCombobox` 视角选择器、`rev N`、`Compare Spaces`、`definitionId` 与 UUID 复制按钮）收纳于 `Inspector` 开关之下；打开后即可切换到任意 `ctx:<ctxId>` 或 `space:instance:<name>` 视角（支持键盘方向键/Enter/Escape 导航），实时观察裁剪结果与 `AccessPanel` 的逐层裁决依据。
+   - 在窄屏移动设备（`<= 760px`）下提供 Tree / Overview 视图切换栏，保证 Overview 与节点详情始终可达；新建实例与接入设备采用可滚动模态弹层，避免小屏裁切底部操作按钮。
 2. **左侧对象树（`ExplorerTree`）**：
    - 自动将附属子节点 `/events` 与 `/logs` 折叠进父节点的 `Events / Logs` 标签页，减少树层级噪音。
    - 支持**异常状态向上冒泡**：若某个实例或其下挂能力处于异常/降级/禁用告警状态，父级节点在折叠状态下也会展示清晰指示器。
@@ -100,20 +102,19 @@ Explorer 的全局外壳由四个固定区域构成：
 
 ---
 
-## 6. 八大核心分区与旧页面替换映射
+## 6. 核心对象分区与旧页面替换映射
 
-Explorer 用 8 个规范对象分区完整替代了历史分散的管理页面：
+Explorer 用规范对象分区完整替代了历史分散的管理页面（包括已退役并删除的旧 `Connections.tsx`）：
 
-| 分区路径 | 替代的历史页面 | 核心交互与能力 |
+| 分区路径 | 替代的历史页面 / 职责 | 核心交互与能力 |
 | --- | --- | --- |
-| **`/instances*`** | `Instances.tsx`、`InstancesCreate.tsx` | 实例创建向导（按 Provider 动态过滤必填字段）、启停/重启/重命名/删除、Worker 状态与下挂能力入口 |
-| **`/config/*`** | `Config.tsx`、`ConfigDraft.ts` | 全局与实例级结构化配置编辑；遇到损坏的 TOML 文件时提供**内联原始文本修复模式**而不崩溃白屏 |
-| **`/extensions*`** | `Extensions.tsx`、`Extension.tsx` | 插件清单、按实例启用/禁用、权限审阅，以及禁用插件后的 `disabledMaintenanceFacet` 存量清理入口 |
-| **`/network/*`** | `Connections.tsx` | Unified / Legacy 监听状态、Reverse 反向连接拓扑、多设备邀请、入口迁移与直连状态 |
-| **`/control/*`** | `Overview.tsx`、独立 Access Web UI | 控制面健康总览、认证/会话/OAuth 凭据管理与全局控制操作 |
+| **`/instances*`** | `Instances.tsx`、`InstancesCreate.tsx` | 实例模态创建向导（按 Provider 动态过滤必填字段）、启停/重启/重命名/删除、实例 Overview 紧凑 MCP 连接卡片、审批/任务/ToolCall 视图，以及 `/instances/workspace-envs` 跨实例工作区环境映射与校验 |
+| **`/config/*`** | `Config.tsx`、`ConfigDraft.ts` | 全局（`control` / `mcp` / `web` / `network`）、扩展（`/config/extensions/<id>`）与实例级（`/config/instances/<name>`）结构化配置编辑；支持损坏 TOML 内联修复、`Validate`、`Restart Control`（含 `/config/network`）与 `Restart Instance` 引导 |
+| **`/extensions*`** | `Extensions.tsx`、`Extension.tsx` | 插件清单（含缺失必填密钥徽章与 `Configure` 入口）、启停/重载/移除生命周期控制、权限与密钥槽审阅；`/extensions/access`（隧道端点）与 `/extensions/artifact`（跨实例 Artifact Share 与传输）均组合在 `ExtensionDetailView` 子标签页内，保留完整扩展管理操作 |
+| **`/network/*`** | 原 `Connections.tsx` 的网络拓扑部分 | `/network/reverse`（反向连接拓扑、多设备邀请、入口迁移）、`/network/peers`（节点互联状态）与 `/network/direct`（直连状态） |
+| **`/control/*`** | `Overview.tsx`、原 `Connections.tsx` 的 OAuth 审批与认证配置、独立 Access Web UI | `/control/overview`（总览）、`/control/server`（服务状态）、`/control/auth`（Web 会话、移动端配对码、OAuth2 审批模式 `tui`/`token` 与令牌轮换）、`/control/secret`（密钥库）、`/control/toolcalls`（跨实例 ToolCall 审计与 Trace 追踪）、`/control/skills`（Skill 目录、投影漂移比对与确认推送） |
 | **`/contexts*`** | （新增统一视图） | 活跃有状态与冻结 Stateless Context 列表、workspace 绑定、`mask` 状态、快速切换视角与回收 |
-| **`/artifacts`** | （新增统一视图） | 跨实例 Artifact Share 聚合只读视图，并一键跳转至所属实例执行撤销或传输取消 |
-| **`/debug/*`** | （新增统一视图） | 内部诊断、实时日志流、系统事件与对象注册表状态排查 |
+| **`/debug/*`** | （新增统一视图） | `/debug/leases`（活跃撤权租约排查）、`/debug/runtime`（运行时 Debug Patch 状态查看）以及实时日志与系统事件流 |
 
 ---
 

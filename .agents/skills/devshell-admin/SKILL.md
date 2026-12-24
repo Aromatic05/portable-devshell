@@ -97,8 +97,14 @@ When a user asks you to set up `portable-devshell` for a specific client (e.g., 
   devshell instance status <name>        # Ready state, worker version, direct vs relay link
   devshell extension list --json         # Enabled/disabled/failed state, selected & active generations
   devshell auth explain <path> <method> [--as <space|ctx>] [--json]  # Diagnose authorization decisions
+  devshell --as <space|ctx> auth explain <path> <method>             # Same with leading --as prefix
   devshell --as <space|ctx> <command...> # Downgrade Owner into a Context/Instance space to verify model view
+  devshell help <command> [subcommand]   # UNIX-style help for builtin or installed extension commands
+  devshell config network set|patch ...  # Inspect or update [network] configuration
   ```
+- **Web Explorer operational hubs** (`/web`):
+  - `/control/overview`, `/control/auth` (Web sessions, mobile pair codes, OAuth2 approval mode & token rotation), `/control/secret`, `/control/toolcalls` (cross-instance audited ToolCall traces), `/control/skills` (Skill catalog, projection drift inspector & confirmed push/sync)
+  - `/instances/workspace-envs` (cross-instance workspace env mappings & validation), `/extensions/access` (HTTPS/SSH/FRP tunnels), `/extensions/artifact` (shares & transfers), `/network/{reverse,peers,direct}`, `/debug/leases` (active revocation leases), `/debug/runtime` (debug patches)
 - **Inside a DevShell session** (model shim):
   ```bash
   devshell instance list
