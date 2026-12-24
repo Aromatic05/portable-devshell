@@ -456,6 +456,44 @@ export class ControlFactory {
                 recording: "caller" as const,
                 validateContext: validateWorkerContext,
             };
+            const isInstanceMasked = (ctxId: string, instance: string): boolean =>
+                contexts.api.registry.isInstanceMasked?.(ctxId, instance) === true;
+            const resolveInstancePolicy = (entryInstance: string) => {
+                const runtime = options.instances.registry.get(entryInstance);
+                if (runtime === undefined) return undefined;
+                const configured = findConfiguredInstance(entryInstance);
+                const disabledExtensions =
+                    configured !== undefined
+                        ? listDisabledInstanceExtensions(configured.extensions)
+                        : runtime.config.disabledExtensions;
+                const instanceId =
+                    configured !== undefined
+                        ? resolveEffectiveInstanceId(configured)
+                        : runtime.config.id;
+                return {
+                    controlInstances: resolveEntryInstanceControlPermissions({
+                        configured,
+                        runtime,
+                    }),
+                    ...(disabledExtensions === undefined || disabledExtensions.length === 0
+                        ? {}
+                        : { disabledExtensions }),
+                    ...(instanceId === undefined ? {} : { instanceId }),
+                    leases: objectCore.leases,
+                    ...(configured?.mcp.auth.mode === undefined
+                        ? {}
+                        : { mcpAuthMode: configured.mcp.auth.mode }),
+                    ...(configured?.mcp.auth.mode === "oauth2" &&
+                    configured.mcp.auth.oauth2.requiredScopes.length > 0
+                        ? { mcpOAuthRequiredScopes: configured.mcp.auth.oauth2.requiredScopes }
+                        : {}),
+                    registry: objectCore.registry,
+                    remoteAcl: configured?.security.remote ?? runtime.config.remoteAcl,
+                    ...(configured?.security.mode === undefined
+                        ? {}
+                        : { securityMode: configured.security.mode }),
+                };
+            };
             const extensions = createExtensionRuntime({
                 isExtensionEnabled: isExtensionEnabledOnInstance,
                 listExtensionSecrets: (id) => persistentSecrets.list({ scope: `extension:${id}` }),
@@ -546,7 +584,9 @@ export class ControlFactory {
                         create: instanceCreate,
                         editor: instanceEditor,
                         extensionId,
+                        isInstanceMasked,
                         process: procTransport,
+                        resolveInstancePolicy,
                     }),
                     observe: new ExtensionInstanceObserveCapabilityControl({
                         allowed: observeAllowed,
@@ -573,34 +613,8 @@ export class ControlFactory {
                 }),
                 instanceRuntime: runtimeTransport,
                 instances: options.instances.registry,
-                isInstanceMasked: (ctxId, instance) =>
-                    contexts.api.registry.isInstanceMasked?.(ctxId, instance) === true,
-                resolveInstancePolicy: (entryInstance) => {
-                    const runtime = options.instances.registry.get(entryInstance);
-                    if (runtime === undefined) return undefined;
-                    const configured = findConfiguredInstance(entryInstance);
-                    const disabledExtensions =
-                        configured !== undefined
-                            ? listDisabledInstanceExtensions(configured.extensions)
-                            : runtime.config.disabledExtensions;
-                    const instanceId =
-                        configured !== undefined
-                            ? resolveEffectiveInstanceId(configured)
-                            : runtime.config.id;
-                    return {
-                        controlInstances: resolveEntryInstanceControlPermissions({
-                            configured,
-                            runtime,
-                        }),
-                        ...(disabledExtensions === undefined || disabledExtensions.length === 0
-                            ? {}
-                            : { disabledExtensions }),
-                        ...(instanceId === undefined ? {} : { instanceId }),
-                        leases: objectCore.leases,
-                        registry: objectCore.registry,
-                        remoteAcl: configured?.security.remote ?? runtime.config.remoteAcl,
-                    };
-                },
+                isInstanceMasked,
+                resolveInstancePolicy,
                 readToolCalls: async (name, query) => {
                     if (options.instances.registry.get(name) === undefined)
                         throw new Error(`Instance ${name} is unavailable.`);

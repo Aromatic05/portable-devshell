@@ -12,9 +12,10 @@ import {
     type Endpoint,
     type JsonValue,
 } from "@portable-devshell/shared";
+import type { DelegatedInstancePolicy } from "../../../../../instance/Api.js";
 import {
     resolveEntryInstanceControlPermissions,
-    validateDelegatedInstanceSecurity,
+    validateDelegatedInstanceCreate,
 } from "../../../../../instance/Public.js";
 import type { Instance } from "@portable-devshell/core";
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
@@ -743,13 +744,37 @@ export class ModelCommandBroker {
         if (!(allowed ?? scope.entryControlInstances.includes(adminOp))) {
             return `Instance administration (${adminOp}) is not mounted on ${scope.entryInstance}; configure [security.control].instances or use Owner authority.`;
         }
-        if (adminOp === "create")
-            return validateDelegatedCreateDraftSecurity(
-                args,
-                scope.entryInstance,
-                scope.entryRemoteAcl,
-                scope.entryControlInstances,
-            );
+        if (adminOp === "create") {
+            const entryConfig = this.#deps
+                .configuredInstances?.()
+                .find((i) => i.name === scope.entryInstance);
+            const entryRuntime = this.#deps.instances
+                .list()
+                .find((i) => i.config.name === scope.entryInstance);
+            const disabledExtensions = [
+                ...(entryConfig?.extensions
+                    ? Object.entries(entryConfig.extensions)
+                          .filter(([, toggle]) => toggle?.enabled === false)
+                          .map(([id]) => id)
+                    : []),
+                ...(entryRuntime?.config.disabledExtensions ?? []),
+            ];
+            return validateDelegatedCreateDraftSecurity(args, scope.entryInstance, {
+                controlInstances: scope.entryControlInstances,
+                ...(disabledExtensions.length > 0 ? { disabledExtensions } : {}),
+                ...(entryConfig?.mcp?.auth?.mode === undefined
+                    ? {}
+                    : { mcpAuthMode: entryConfig.mcp.auth.mode }),
+                ...(entryConfig?.mcp?.auth?.mode === "oauth2" &&
+                entryConfig.mcp.auth.oauth2.requiredScopes.length > 0
+                    ? { mcpOAuthRequiredScopes: entryConfig.mcp.auth.oauth2.requiredScopes }
+                    : {}),
+                ...(scope.entryRemoteAcl === undefined ? {} : { remoteAcl: scope.entryRemoteAcl }),
+                ...(entryConfig?.security?.mode === undefined
+                    ? {}
+                    : { securityMode: entryConfig.security.mode }),
+            });
+        }
         const arg = args[0];
         if (!arg) return undefined;
         let targetName = arg === "current" ? scope.entryInstance : arg;
@@ -845,6 +870,9 @@ const INSTANCE_CREATE_CLI_METHOD: CanonicalCapabilityMethodDescriptor = {
     inputSchema: {
         additionalProperties: true,
         properties: {
+            container: { type: "object" },
+            extensions: { type: "object" },
+            mcp: { type: "object" },
             security: { type: "object" },
         },
         type: "object",
@@ -858,8 +886,7 @@ const INSTANCE_CREATE_CLI_METHOD: CanonicalCapabilityMethodDescriptor = {
 function validateDelegatedCreateDraftSecurity(
     args: readonly string[],
     entryInstance: string,
-    entryRemoteAcl: readonly string[] | undefined,
-    entryControlInstances: readonly ControlInstanceAdminOperation[],
+    policy: DelegatedInstancePolicy,
 ): string | undefined {
     const terminator = args.indexOf("--");
     const beforeTerminator = terminator === -1 ? args : args.slice(0, terminator);
@@ -875,10 +902,7 @@ function validateDelegatedCreateDraftSecurity(
     } catch (error) {
         return error instanceof Error ? error.message : "Invalid instance create arguments.";
     }
-    return validateDelegatedInstanceSecurity(parsed.security, entryInstance, {
-        controlInstances: entryControlInstances,
-        ...(entryRemoteAcl === undefined ? {} : { remoteAcl: entryRemoteAcl }),
-    })?.message;
+    return validateDelegatedInstanceCreate(parsed, entryInstance, policy)?.message;
 }
 
 const taskIdFromResult = (v: JsonValue | undefined): string | undefined =>

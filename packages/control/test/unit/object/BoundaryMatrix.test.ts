@@ -1672,7 +1672,280 @@ test("delegated /instances.update enforces monotonic tightening and merges parti
     await update({ security: { remote: ["*"] } });
     // 7. Accepts valid tightening (disabling another extension, keeping workspace mode)
     await update({ extensions: { secret: { enabled: false } }, security: { mode: "workspace" } });
-    assert.equal(applied.length, 2);
+    // 8. Accepts safe metadata fields (description, tags)
+    await update({ description: "safe note", tags: ["team-a"] });
+    // 9. Rejects ALL privileged/host fields on delegated update via strict allowlist
+    for (const badPatch of [
+        { provider: "ssh" },
+        { ssh: { command: "ssh evil" } },
+        { dockerBinary: "/tmp/evil" },
+        { podmanBinary: "/tmp/evil" },
+        { container: { image: "alpine", mode: "existingImage" } },
+        { approvalPolicy: { mode: "disabled" } },
+        { execution: null },
+        { alerts: { scripts: [{ command: ["id"], id: "pwn" }] } },
+        { env: { LD_PRELOAD: "/tmp/evil.so" } },
+        { workspace: { enabled: false } },
+        { mcp: { enabled: true } },
+        { mcp: { token: "leaked" } },
+        { mcp: { path: "/other" } },
+        { mcp: { auth: "oauth2", oauth2: { resourceName: "hijack" } } },
+    ]) {
+        await assert.rejects(() => update(badPatch), hasCode(controlErrorCodes.ownerAccessDenied));
+    }
+    assert.equal(applied.length, 3);
+});
+
+test("delegated create allowlist blocks host RCE, security.mode/mcp.auth widening, disabled extensions, and in-process manage bypass", async () => {
+    const { runWithInstanceManageScope, validateDelegatedInstanceCreate } =
+        await import("../../../src/instance/Public.ts");
+    const { ExtensionInstanceManageCapabilityControl } =
+        await import("../../../src/extension/api/cap/instance/index.ts");
+
+    const policy = {
+        controlInstances: ["create" as const],
+        disabledExtensions: ["browser"],
+        mcpAuthMode: "oauth2" as const,
+        mcpOAuthRequiredScopes: ["mcp"],
+        remoteAcl: ["box-b"],
+        securityMode: "workspace" as const,
+    };
+
+    // Valid delegated create draft (workspace mode, safe existingImage container)
+    assert.equal(
+        validateDelegatedInstanceCreate(
+            {
+                container: { image: "alpine:latest", mode: "existingImage" },
+                description: "worker",
+                enabled: true,
+                extensions: { secret: { enabled: false } },
+                mcp: { auth: "oauth2", oauth2: { requiredScopes: ["mcp"], resourceName: "child" } },
+                name: "child-ok",
+                provider: "docker",
+                security: { mode: "workspace", remote: ["box-b"] },
+                tags: ["dev"],
+            },
+            "entry-box",
+            policy,
+        ),
+        undefined,
+    );
+
+    // Rejects host RCE / privileged / escalation fields
+    for (const draft of [
+        { name: "c1", provider: "local" }, // omits security.mode when entry is workspace
+        { name: "c2", provider: "local", security: { mode: "disabled" } },
+        { name: "c3", provider: "ssh", security: { mode: "workspace" } },
+        {
+            name: "c4",
+            provider: "local",
+            security: { mode: "workspace" },
+            ssh: { command: "id" },
+        },
+        {
+            dockerBinary: "/tmp/pwn",
+            name: "c5",
+            provider: "docker",
+            security: { mode: "workspace" },
+        },
+        {
+            name: "c6",
+            podmanBinary: "/tmp/pwn",
+            provider: "podman",
+            security: { mode: "workspace" },
+        },
+        {
+            container: {
+                image: "alpine",
+                mode: "existingImage",
+                mounts: [{ mode: "rw", source: "/", target: "/host" }],
+            },
+            name: "c7",
+            provider: "docker",
+            security: { mode: "workspace" },
+        },
+        {
+            container: { image: "alpine", mode: "existingImage", user: "root" },
+            name: "c8",
+            provider: "docker",
+            security: { mode: "workspace" },
+        },
+        {
+            container: { build: { context: "/etc" }, mode: "dockerfile" },
+            name: "c9",
+            provider: "docker",
+            security: { mode: "workspace" },
+        },
+        {
+            container: { compose: { file: "/tmp/c.yml", service: "app" }, mode: "compose" },
+            name: "c10",
+            provider: "docker",
+            security: { mode: "workspace" },
+        },
+        {
+            alerts: { scripts: [{ command: ["sh", "-c", "id"], id: "x" }] },
+            name: "c11",
+            provider: "local",
+            security: { mode: "workspace" },
+        },
+        {
+            env: { PATH: "/tmp" },
+            name: "c12",
+            provider: "local",
+            security: { mode: "workspace" },
+        },
+        {
+            approvalPolicy: { mode: "disabled" },
+            name: "c13",
+            provider: "local",
+            security: { mode: "workspace" },
+        },
+        {
+            execution: { sandbox: undefined },
+            name: "c14",
+            provider: "local",
+            security: { mode: "workspace" },
+        },
+        {
+            mcp: { auth: "none" },
+            name: "c15",
+            provider: "local",
+            security: { mode: "workspace" },
+        },
+        {
+            mcp: { auth: "token", token: "secret" },
+            name: "c16",
+            provider: "local",
+            security: { mode: "workspace" },
+        },
+        {
+            extensions: { browser: { enabled: true } },
+            name: "c17",
+            provider: "local",
+            security: { mode: "workspace" },
+        },
+        {
+            name: "c18",
+            provider: "reverse",
+            security: { mode: "workspace" },
+        },
+        {
+            mcp: { auth: "oauth2", oauth2: { requiredScopes: [], resourceName: "child" } },
+            name: "c19",
+            provider: "local",
+            security: { mode: "workspace" },
+        },
+    ]) {
+        const v = validateDelegatedInstanceCreate(draft, "entry-box", policy);
+        assert.ok(v !== undefined, `expected rejection for ${JSON.stringify(draft)}`);
+        assert.equal(v.code, "ownerAccessDenied", `expected ownerAccessDenied for ${v.field}`);
+    }
+
+    // In-process ExtensionInstanceManageCapabilityControl enforces ACL, fails closed without policy resolver,
+    // and inherits entry-disabled extensions into delegated create drafts
+    let called = 0;
+    let lastCreatedDraft: unknown;
+    const manage = new ExtensionInstanceManageCapabilityControl({
+        allowed: true,
+        create: {
+            createInstance: async (draft) => {
+                called += 1;
+                lastCreatedDraft = draft;
+                return { enabled: true, name: "child-ok" };
+            },
+            getSchema: () => ({}) as never,
+            validateDraft: () => ({}) as never,
+        },
+        editor: {
+            deleteInstance: async () => {
+                called += 1;
+                return {};
+            },
+            disableInstance: async () => ({}),
+            enableInstance: async () => ({}),
+        },
+        extensionId: "instance",
+        isInstanceMasked: (_ctx, inst) => inst === "masked-box",
+        process: () => ({}) as never,
+        resolveInstancePolicy: (entry) => (entry === "entry-box" ? policy : undefined),
+    });
+
+    // No active scope -> fails closed
+    await assert.rejects(
+        () => manage.create({ name: "child-ok" }),
+        /active authorized invocation/u,
+    );
+    // Model scope without delete perm -> rejected
+    await assert.rejects(
+        () =>
+            runWithInstanceManageScope(
+                {
+                    ctxId: "ctx-1",
+                    entryInstance: "entry-box",
+                    instance: "entry-box",
+                    localOwner: false,
+                },
+                () => manage.delete("box-b"),
+            ),
+        /not mounted on entry-box/u,
+    );
+    // Model scope with create perm but privileged draft -> rejected
+    await assert.rejects(
+        () =>
+            runWithInstanceManageScope(
+                {
+                    ctxId: "ctx-1",
+                    entryInstance: "entry-box",
+                    instance: "entry-box",
+                    localOwner: false,
+                },
+                () => manage.create({ name: "bad", provider: "local", ssh: { command: "id" } }),
+            ),
+        /privileged field/u,
+    );
+    // Missing resolveInstancePolicy fails closed for non-owner callers
+    const unconfiguredManage = new ExtensionInstanceManageCapabilityControl({
+        allowed: true,
+        create: {
+            createInstance: async () => ({ enabled: true, name: "x" }),
+            getSchema: () => ({}) as never,
+            validateDraft: () => ({}) as never,
+        },
+        editor: {
+            deleteInstance: async () => ({}),
+            disableInstance: async () => ({}),
+            enableInstance: async () => ({}),
+        },
+        extensionId: "instance",
+        process: () => ({}) as never,
+    });
+    await assert.rejects(
+        () =>
+            runWithInstanceManageScope(
+                {
+                    ctxId: "ctx-1",
+                    entryInstance: "entry-box",
+                    instance: "entry-box",
+                    localOwner: false,
+                },
+                () => unconfiguredManage.delete("box-b"),
+            ),
+        /requires Owner authority or an instance policy resolver/u,
+    );
+    // Model scope with compliant draft -> succeeds and inherits entry-disabled extension ("browser": { enabled: false })
+    await runWithInstanceManageScope(
+        { ctxId: "ctx-1", entryInstance: "entry-box", instance: "entry-box", localOwner: false },
+        () =>
+            manage.create({
+                name: "child-ok",
+                provider: "local",
+                security: { mode: "workspace", remote: ["box-b"] },
+            }),
+    );
+    assert.deepEqual((lastCreatedDraft as { extensions?: unknown })?.extensions, {
+        browser: { enabled: false },
+    });
+    assert.equal(called, 1);
 });
 
 test("CapabilityDispatcher locks bound artifact workspace and Broker validates flag-style instance create args", async (t) => {

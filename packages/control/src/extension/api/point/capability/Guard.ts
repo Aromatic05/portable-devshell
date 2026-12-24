@@ -17,6 +17,7 @@ import {
 import type { ObjectDispatcher, ObjectMethodHandler } from "../../../../object/Api.js";
 import type { SecretServiceApi } from "../../../../secret/Api.js";
 import { dispatchSecretStoreRequest } from "../../../../secret/Public.js";
+import { runWithInstanceManageScope } from "../../../../instance/Public.js";
 import type { ExtensionHost } from "../../../host/index.js";
 import { hasCapabilityHostInterface, type CapabilityHostInterfaceGrants } from "./index.js";
 
@@ -224,10 +225,25 @@ export async function acquireAndInvokeCapability(
                               },
                           )) as ExtensionJsonValue,
                   });
-        return await (registration.binding as CodeObjectBinding).invoke(
-            method,
-            options.input,
-            invocationContext,
+        const manageScope = {
+            ...(invocationContext.ctxId === undefined ? {} : { ctxId: invocationContext.ctxId }),
+            ...(invocationContext.entryInstance === undefined
+                ? {}
+                : { entryInstance: invocationContext.entryInstance }),
+            ...(invocationContext.instance === undefined
+                ? {}
+                : { instance: invocationContext.instance }),
+            localOwner:
+                invocationContext.audience === "native" && invocationContext.localOwner === true,
+        };
+        return await runWithInstanceManageScope(
+            manageScope,
+            async () =>
+                await (registration.binding as CodeObjectBinding).invoke(
+                    method,
+                    options.input,
+                    invocationContext,
+                ),
         );
     } finally {
         lease.release();

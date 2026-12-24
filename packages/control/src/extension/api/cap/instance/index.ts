@@ -13,6 +13,7 @@ import type {
     ExtensionWorkspaceEnvRecord,
 } from "@portable-devshell/extension/instance";
 import {
+    controlErrorCodes,
     createRemoteError,
     Input,
     STREAM_GAP_CODE,
@@ -21,7 +22,17 @@ import {
     type JsonValue,
     type ProcessTransport,
 } from "@portable-devshell/shared";
-import type { InstanceCreatePort, InstanceEditorPort } from "../../../../instance/Api.js";
+import type {
+    DelegatedInstancePolicy,
+    InstanceCreatePort,
+    InstanceEditorPort,
+    InstanceManageOperation,
+} from "../../../../instance/Api.js";
+import {
+    applyDelegatedCreateDefaults,
+    assertDelegatedInstanceManageAuthorized,
+    currentInstanceManageScope,
+} from "../../../../instance/Public.js";
 
 interface ExtensionInstanceObserveCapabilityControlOptions {
     allowed: boolean;
@@ -180,7 +191,9 @@ interface ExtensionInstanceManageCapabilityControlOptions {
     create: InstanceCreatePort;
     editor: Pick<InstanceEditorPort, "deleteInstance" | "disableInstance" | "enableInstance">;
     extensionId: string;
+    isInstanceMasked?: (ctxId: string, instance: string) => boolean;
     process(name: string): ProcessTransport;
+    resolveInstancePolicy?: (entryInstance: string) => DelegatedInstancePolicy | undefined;
 }
 
 /** Instance lifecycle/configuration authority, intentionally separate from observation. */
@@ -192,18 +205,22 @@ export class ExtensionInstanceManageCapabilityControl implements ExtensionInstan
     }
 
     async createSchema(): Promise<ExtensionJsonValue> {
-        this.#assertAllowed();
+        this.#assertAuthorized("createSchema");
         return toExtensionJson(this.#options.create.getSchema());
     }
 
     async validateCreate(draft: ExtensionJsonValue): Promise<ExtensionJsonValue> {
-        this.#assertAllowed();
-        return toExtensionJson(this.#options.create.validateDraft(draft as JsonValue));
+        const policy = this.#assertAuthorized("validateCreate", { draft });
+        const effectiveDraft =
+            policy === undefined ? draft : applyDelegatedCreateDefaults(draft, policy);
+        return toExtensionJson(this.#options.create.validateDraft(effectiveDraft as JsonValue));
     }
 
     async create(draft: ExtensionJsonValue): Promise<ExtensionInstanceCreateResult> {
-        this.#assertAllowed();
-        const v = await this.#options.create.createInstance(draft as JsonValue);
+        const policy = this.#assertAuthorized("create", { draft });
+        const effectiveDraft =
+            policy === undefined ? draft : applyDelegatedCreateDefaults(draft, policy);
+        const v = await this.#options.create.createInstance(effectiveDraft as JsonValue);
         return {
             ...Input.compact({
                 mcpPath: v.mcpPath,
@@ -215,35 +232,67 @@ export class ExtensionInstanceManageCapabilityControl implements ExtensionInstan
     }
 
     async enable(name: string): Promise<void> {
-        this.#assertAllowed();
-        await this.#options.editor.enableInstance({ instanceName: requireName(name) });
+        const target = requireName(name);
+        this.#assertAuthorized("enable", { targetName: target });
+        await this.#options.editor.enableInstance({ instanceName: target });
     }
 
     async start(name: string): Promise<ExtensionInstanceSnapshot> {
-        this.#assertAllowed();
-        return toSnapshot(await (await this.#options.process(name).start()).snapshot);
+        const target = requireName(name);
+        this.#assertAuthorized("start", { targetName: target });
+        return toSnapshot(await (await this.#options.process(target).start()).snapshot);
     }
 
     async stop(name: string): Promise<ExtensionInstanceSnapshot> {
-        this.#assertAllowed();
-        return toSnapshot(await this.#options.process(name).stop());
+        const target = requireName(name);
+        this.#assertAuthorized("stop", { targetName: target });
+        return toSnapshot(await this.#options.process(target).stop());
     }
 
     async disable(name: string): Promise<void> {
-        this.#assertAllowed();
-        await this.#options.editor.disableInstance({ instanceName: requireName(name) });
+        const target = requireName(name);
+        this.#assertAuthorized("disable", { targetName: target });
+        await this.#options.editor.disableInstance({ instanceName: target });
     }
 
     async delete(name: string): Promise<void> {
-        this.#assertAllowed();
-        await this.#options.editor.deleteInstance({ instanceName: requireName(name) });
+        const target = requireName(name);
+        this.#assertAuthorized("delete", { targetName: target });
+        await this.#options.editor.deleteInstance({ instanceName: target });
     }
 
-    #assertAllowed(): void {
+    #assertAuthorized(
+        op: InstanceManageOperation,
+        arg?: { readonly draft?: unknown; readonly targetName?: string },
+    ): DelegatedInstancePolicy | undefined {
         if (!this.#options.allowed)
             throw new Error(
                 `Extension ${this.#options.extensionId} did not declare the instance.manage capability.`,
             );
+        const scope = currentInstanceManageScope();
+        if (this.#options.resolveInstancePolicy === undefined) {
+            if (scope?.localOwner === true) return undefined;
+            throw createRemoteError({
+                code: controlErrorCodes.ownerAccessDenied,
+                details: { operation: `instance.${op}` },
+                message: `instance.${op} requires Owner authority or an instance policy resolver.`,
+                retryable: false,
+            });
+        }
+        assertDelegatedInstanceManageAuthorized({
+            ...(arg === undefined ? {} : { arg }),
+            ...(this.#options.isInstanceMasked === undefined
+                ? {}
+                : { isInstanceMasked: this.#options.isInstanceMasked }),
+            op,
+            resolveInstancePolicy: this.#options.resolveInstancePolicy,
+            scope,
+        });
+        if (scope === undefined || scope.localOwner) return undefined;
+        const entryInstance = scope.entryInstance ?? scope.instance;
+        return entryInstance === undefined
+            ? undefined
+            : this.#options.resolveInstancePolicy(entryInstance);
     }
 }
 
