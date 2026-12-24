@@ -589,11 +589,7 @@ describe("Browser extension capability and index.ts handlers", () => {
                     start: async (req) => {
                         const key = `${req.instance}:${(req.args?.[1] as { key?: string } | undefined)?.key ?? "default"}`;
                         const p = new FakeHelperProcess((m, r) => {
-                            if (
-                                m.op === "cli" &&
-                                Array.isArray(m.args) &&
-                                m.args[0] === "run-code"
-                            ) {
+                            if (m.op === "cli" && Array.isArray(m.args) && m.args[0] === "eval") {
                                 const tag = String(m.args[1] ?? "default");
                                 slowStarted.get(tag)?.resolve();
                                 const gate = releaseSlow.get(tag);
@@ -667,11 +663,11 @@ describe("Browser extension capability and index.ts handlers", () => {
         );
 
         const ctx1InFlight = model(
-            ["run-code", "ctx1"],
+            ["eval", "ctx1"],
             modelCtx({ ctxId: "ctx-1", instance: "box-a", signal }),
         );
         const ctx2InFlight = model(
-            ["run-code", "ctx2"],
+            ["eval", "ctx2"],
             modelCtx({ ctxId: "ctx-2", instance: "box-a", signal }),
         );
         await Promise.all([slowStarted.get("ctx1")!.promise, slowStarted.get("ctx2")!.promise]);
@@ -720,5 +716,114 @@ describe("Browser extension capability and index.ts handlers", () => {
         await ownerStream;
         assert.equal(procs.get("box-a:default")?.closed, true);
         assert.equal(procs.get("box-b:default")?.closed, false);
+    });
+
+    it("enforces URL/SSRF guards, renderExtract owner checks, and browser.exec restrictions", async () => {
+        const receivedOps: Array<{ args: unknown; op: string }> = [];
+        const { getBinding } = await setupBrowser({
+            instances: ["dev"],
+            capabilities: {
+                workerProcesses: {
+                    start: async () =>
+                        new FakeHelperProcess((msg, reply) => {
+                            receivedOps.push({ args: msg.args, op: msg.op });
+                            reply({
+                                id: msg.id,
+                                result:
+                                    msg.op === "render-extract"
+                                        ? {
+                                              finalUrl: "https://example.com/",
+                                              html: "<html>ok</html>",
+                                              status: 200,
+                                              text: "ok",
+                                              title: "ok",
+                                          }
+                                        : { active: 0, tabs: [] },
+                            });
+                        }),
+                },
+            },
+        });
+        const binding = getBinding<CodeObjectBinding>(capabilityObjects, "browser");
+        const signal = new AbortController().signal;
+        const mCtx = codeCtx(signal, { instance: "dev" });
+
+        // Block non-http(s) and private/metadata URLs in open, goto, renderExtract
+        for (const badUrl of [
+            "file:///etc/passwd",
+            "chrome://settings",
+            "javascript:alert(1)",
+            "http://127.0.0.1:8080/",
+            "http://[::1]:8080/",
+            "http://localhost:3000/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://metadata.google.internal/",
+            "http://[64:ff9b::127.0.0.1]/",
+        ]) {
+            await assert.rejects(
+                () => Promise.resolve(binding.invoke("open", { url: badUrl }, mCtx)),
+                /http\(s\) URL|private or reserved|localhost|metadata/u,
+                `expected open to block ${badUrl}`,
+            );
+            await assert.rejects(
+                () => Promise.resolve(binding.invoke("goto", { url: badUrl }, mCtx)),
+                /http\(s\) URL|private or reserved|localhost|metadata/u,
+                `expected goto to block ${badUrl}`,
+            );
+            await assert.rejects(
+                () => Promise.resolve(binding.invoke("renderExtract", { url: badUrl }, mCtx)),
+                /http\(s\) URL|private or reserved|localhost|metadata/u,
+                `expected renderExtract to block ${badUrl}`,
+            );
+        }
+
+        // Model caller cannot bypass SSRF by passing allowPrivateHosts on renderExtract
+        await assert.rejects(
+            () =>
+                Promise.resolve(
+                    binding.invoke(
+                        "renderExtract",
+                        { allowPrivateHosts: ["127.0.0.1"], url: "http://127.0.0.1:8080/" },
+                        mCtx,
+                    ),
+                ),
+            /private or reserved/u,
+        );
+
+        // Native non-owner is rejected on renderExtract
+        await assert.rejects(
+            () =>
+                Promise.resolve(
+                    binding.invoke(
+                        "renderExtract",
+                        { url: "https://example.com/" },
+                        { ...mCtx, audience: "native", localOwner: false },
+                    ),
+                ),
+            /Owner authority/u,
+        );
+
+        // browser.exec blocks run-code, upload, state-save, state-load, and file path flags for models
+        for (const blockedArgv of [
+            ["run-code", "async () => {}"],
+            ["upload", "/etc/passwd"],
+            ["state-save", "/tmp/cookies.json"],
+            ["state-load", "/tmp/cookies.json"],
+            ["screenshot", "--filename=/tmp/out.png"],
+            ["screenshot", "--filename", "out.png"],
+            ["screenshot", "-o", "/tmp/out.png"],
+            ["screenshot", "--output=/tmp/out.png"],
+            ["tab-select", "-1"],
+            ["tab-close", "abc"],
+        ]) {
+            await assert.rejects(
+                () => Promise.resolve(binding.invoke("exec", { args: blockedArgv }, mCtx)),
+                /not permitted|non-negative integer/u,
+                `expected exec to block ${JSON.stringify(blockedArgv)}`,
+            );
+        }
+
+        // Nothing should have spawned a helper process yet because all above failed validation!
+        assert.equal(receivedOps.length, 0);
     });
 });

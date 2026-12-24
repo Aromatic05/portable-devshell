@@ -734,6 +734,151 @@ describe("Web Extension Control orchestration", () => {
         )) as Record<string, unknown>;
         assert.equal(ok.renderedByBrowser, true);
     });
+
+    it("passes allowPrivateHosts to browser.renderExtract, cleans up staging on commit failure, reports EXA_API_KEY, and validates settings", async () => {
+        const dir = await mkdtemp(join(tmpdir(), "devshell-web-hardening-"));
+        tempDirs.push(dir);
+        const db = createSqliteConnection();
+        const store = new WebStore(db);
+        await store.initialize();
+        await store.setRuntime({ executable: "bin/node", generation: "gen-1", instance: "local" });
+
+        // Setting validation rejects invalid values instead of persisting null/false
+        await assert.rejects(() => store.setSetting("artifactTtlSeconds", Number.NaN), TypeError);
+        await assert.rejects(() => store.setSetting("artifactTtlSeconds", 10), TypeError);
+        await assert.rejects(() => store.setSetting("defaultBrowserFallback", "nope"), TypeError);
+        await assert.rejects(() => store.setSetting("allowPrivateHosts", [""]), TypeError);
+        await assert.rejects(() => store.setSetting("searxngUrl", "ftp://bad.example"), TypeError);
+        await store.setSetting("allowPrivateHosts", ["internal.example"]);
+
+        const cleanupPaths: string[] = [];
+        const browserInputs: unknown[] = [];
+        let failCommit = true;
+        const { context, getBinding } = createMockContext(dir, {
+            artifacts: {
+                commitDirectory: async (input: { stagingPath: string }) => {
+                    if (failCommit) throw new Error("disk full");
+                    return {
+                        artifactId: "art-ok",
+                        blake3: "abc",
+                        bytes: 64,
+                        createdAtMs: Date.now(),
+                        expiresAtMs: Date.now() + 60_000,
+                        fileCount: 2,
+                        kind: "web-fetch",
+                        path: `/var/devshell/artifacts/${input.stagingPath}`,
+                    };
+                },
+            } as unknown as ExtensionCapabilities["artifacts"],
+            database: { open: async () => db },
+            objects: {
+                has: async () => true,
+                invoke: async (call) => {
+                    browserInputs.push(call.input);
+                    return {
+                        finalUrl: "https://spa.example/",
+                        html: "<html><body>ok</body></html>",
+                        status: 200,
+                        title: "ok",
+                    };
+                },
+            },
+            secrets: {
+                get: async (key) =>
+                    key === "EXA_API_KEY"
+                        ? {
+                              base64: Buffer.from("exa-secret").toString("base64"),
+                              key,
+                              metadata: {
+                                  bytes: 10,
+                                  createdAtMs: 1,
+                                  key,
+                                  persistence: "persistent",
+                                  scope: "extension:web",
+                                  updatedAtMs: 1,
+                                  visibility: "model-hidden",
+                              },
+                              utf8: "exa-secret",
+                          }
+                        : undefined,
+                has: async (key) => key === "EXA_API_KEY",
+                list: async () => [],
+            },
+            workerProcesses: {
+                start: async () =>
+                    new FakeHelperProcess((msg, reply) => {
+                        if (msg.op === "probe") return reply({ id: msg.id, result: { ok: true } });
+                        if (msg.op === "check-url")
+                            return reply({ id: msg.id, result: { ok: true } });
+                        if (msg.op === "stage-rendered-html")
+                            return reply({ id: msg.id, result: makeFetchStage(true) });
+                        if (msg.op === "staging-cleanup") {
+                            cleanupPaths.push((msg.args as { stagingPath: string }).stagingPath);
+                            return reply({ id: msg.id, result: { cleaned: true } });
+                        }
+                        reply({ id: msg.id, result: null });
+                    }),
+            },
+        });
+
+        await activate(context);
+        const binding = getBinding<CodeObjectBinding>(capabilityObjects, "web");
+        const signal = new AbortController().signal;
+        const ownerCtx = {
+            audience: "native" as const,
+            instance: "local",
+            localOwner: true,
+            parentCallId: "call-h",
+            requestId: "req-h",
+            signal,
+        };
+
+        await assert.rejects(
+            async () =>
+                await binding.invoke(
+                    "fetch",
+                    { render: "browser", url: "https://spa.example/" },
+                    ownerCtx,
+                ),
+            /disk full/u,
+        );
+        assert.deepEqual(cleanupPaths, ["/tmp/staging/rendered-spa"]);
+        assert.deepEqual((browserInputs[0] as { allowPrivateHosts?: string[] }).allowPrivateHosts, [
+            "internal.example",
+        ]);
+
+        // status() and doctor() report EXA_API_KEY
+        const status = (await binding.invoke("status", {}, ownerCtx)) as {
+            secrets: Record<string, boolean>;
+        };
+        const doctor = (await binding.invoke("doctor", {}, ownerCtx)) as {
+            secrets: Record<string, boolean>;
+        };
+        assert.equal(status.secrets.EXA_API_KEY, true);
+        assert.equal(doctor.secrets.EXA_API_KEY, true);
+
+        // configSet rejects invalid CLI string values
+        await assert.rejects(
+            async () =>
+                await binding.invoke(
+                    "configSet",
+                    { key: "defaultBrowserFallback", value: "invalid-bool" },
+                    ownerCtx,
+                ),
+            TypeError,
+        );
+        await assert.rejects(
+            async () =>
+                await binding.invoke(
+                    "configSet",
+                    { key: "artifactTtlSeconds", value: "not-a-number" },
+                    ownerCtx,
+                ),
+            TypeError,
+        );
+
+        failCommit = false;
+    });
 });
 import {
     parseCapabilityCliArgs,

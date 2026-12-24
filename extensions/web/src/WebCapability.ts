@@ -220,16 +220,38 @@ function resolveRuntimeTarget(
 
 function parseConfigValue(key: string, raw: ExtensionJsonValue): unknown {
     if (typeof raw !== "string") return raw;
+    const trimmed = raw.trim();
     if (key === "allowPrivateHosts") {
-        return raw.trim().startsWith("[")
-            ? JSON.parse(raw)
-            : raw
-                  .split(",")
-                  .map((item) => item.trim())
-                  .filter(Boolean);
+        if (trimmed.startsWith("[")) {
+            try {
+                return JSON.parse(trimmed) as unknown;
+            } catch {
+                throw new TypeError(
+                    'Web setting "allowPrivateHosts" must be valid JSON or a comma-separated list.',
+                );
+            }
+        }
+        return trimmed
+            .split(",")
+            .map((item) => item.trim())
+            .filter(Boolean);
     }
-    if (key === "artifactTtlSeconds") return Number(raw);
-    if (key === "defaultBrowserFallback") return raw === "true";
+    if (key === "artifactTtlSeconds") {
+        if (!/^-?\d+$/.test(trimmed)) {
+            throw new TypeError(
+                'Web setting "artifactTtlSeconds" must be an integer between 60 and 86400.',
+            );
+        }
+        return Number(trimmed);
+    }
+    if (key === "defaultBrowserFallback") {
+        const lower = trimmed.toLowerCase();
+        if (lower === "true") return true;
+        if (lower === "false") return false;
+        throw new TypeError(
+            'Web setting "defaultBrowserFallback" must be a boolean ("true" or "false").',
+        );
+    }
     return raw;
 }
 

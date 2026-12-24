@@ -1,4 +1,5 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
+import { relative, resolve } from "node:path";
 import { WireDecoder, decodeMessage, encodeMessage } from "./Wire.mjs";
 import { WebFetchCache } from "./Cache.mjs";
 import { runFetch, runStageRenderedHtml } from "./Fetch.mjs";
@@ -67,6 +68,26 @@ async function dispatch({ id, op, args }) {
             case "repo":
                 result = await runRepo(workDir, args, { signal: controller.signal });
                 break;
+            case "staging-cleanup": {
+                const target = typeof args?.stagingPath === "string" ? args.stagingPath : "";
+                const stagingRoot = resolve(workDir, "staging");
+                const resolvedTarget = target ? resolve(target) : "";
+                const rel = resolvedTarget ? relative(stagingRoot, resolvedTarget) : "";
+                if (
+                    !rel ||
+                    rel === "." ||
+                    rel.startsWith("..") ||
+                    rel.includes("..\\") ||
+                    rel.includes("../")
+                ) {
+                    throw new Error(
+                        "staging-cleanup path must reside inside the staging directory.",
+                    );
+                }
+                await rm(resolvedTarget, { force: true, recursive: true });
+                result = { cleaned: true };
+                break;
+            }
             case "cache-clear":
                 await cache.clear();
                 breaker.reset();
