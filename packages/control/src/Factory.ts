@@ -26,7 +26,7 @@ import {
 } from "@portable-devshell/extension/capability";
 import { ReverseConnections } from "@portable-devshell/core";
 import { createExtensionRuntime } from "./extension/index.js";
-import { syncCapabilityObjectHandlers } from "./extension/Public.js";
+import { recordSkillProjection, syncCapabilityObjectHandlers } from "./extension/Public.js";
 import type { ExtensionRuntime } from "./extension/Api.js";
 import { ExtensionArtifactCapabilityControl } from "./extension/api/cap/artifact/index.js";
 import { ExtensionAssetCapabilityControl } from "./extension/api/cap/asset/index.js";
@@ -553,6 +553,14 @@ export class ControlFactory {
                                 input.overwrite,
                                 input.signal,
                             );
+                            if (extensionId === "skill" && input.target.collection === "skills") {
+                                await recordSkillProjection(objectCore.registry, {
+                                    instance: input.target.instance,
+                                    name: input.target.key,
+                                    source: "skill-cli",
+                                    sourceDir: input.sourcePath,
+                                }).catch(() => undefined);
+                            }
                             return {
                                 directory: `${prepared.directory.replace(/[\\/]+$/u, "")}/${input.target.key}`,
                                 transferredBytes: completed.transferredBytes,

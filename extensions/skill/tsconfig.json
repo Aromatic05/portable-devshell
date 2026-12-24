@@ -3,8 +3,11 @@
     "compilerOptions": {
         "rootDir": "./src",
         "outDir": "./dist",
-        "tsBuildInfoFile": "./dist/.tsbuildinfo"
+        "tsBuildInfoFile": "./dist/.tsbuildinfo",
+        "paths": {
+            "@portable-devshell/shared": ["../../packages/shared/dist/index.d.ts"]
+        }
     },
     "include": ["src/**/*.ts"],
-    "references": [{ "path": "../../packages/extension" }]
+    "references": [{ "path": "../../packages/extension" }, { "path": "../../packages/shared" }]
 }

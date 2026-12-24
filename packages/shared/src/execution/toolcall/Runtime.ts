@@ -86,24 +86,30 @@ class ToolCallHookSequence implements ToolCallHookSequenceApi {
         const stage = input.direction === "inbound" ? "inbound-review" : "outbound-review";
         for (const review of this.#reviews) {
             const startedMs = Date.now();
-            const result = await review.run(Object.freeze({ ...input, value }));
-            if (this.#onStep !== undefined) {
-                try {
-                    this.#onStep(
-                        Object.freeze({
-                            decision: result.decision,
-                            durationMs: Math.max(0, Date.now() - startedMs),
-                            hook: review.hook,
-                            id: review.id,
-                            ...(review.owner === undefined ? {} : { owner: review.owner }),
-                            ...(result.reason === undefined ? {} : { reason: result.reason }),
-                            stage,
-                        }),
-                    );
-                } catch {
-                    /* isolate trace observation failures from tool execution */
-                }
+            let result: ToolCallReviewResult;
+            try {
+                result = await review.run(Object.freeze({ ...input, value }));
+            } catch (error) {
+                this.#recordStep({
+                    decision: "error",
+                    durationMs: Math.max(0, Date.now() - startedMs),
+                    error: formatHookError(error),
+                    hook: review.hook,
+                    id: review.id,
+                    ...(review.owner === undefined ? {} : { owner: review.owner }),
+                    stage,
+                });
+                throw error;
             }
+            this.#recordStep({
+                decision: result.decision,
+                durationMs: Math.max(0, Date.now() - startedMs),
+                hook: review.hook,
+                id: review.id,
+                ...(review.owner === undefined ? {} : { owner: review.owner }),
+                ...(result.reason === undefined ? {} : { reason: result.reason }),
+                stage,
+            });
             if (result.decision === "reject") return result;
         }
         return { decision: "continue" };
@@ -113,32 +119,66 @@ class ToolCallHookSequence implements ToolCallHookSequenceApi {
         let value = input.value;
         const stage = input.direction === "inbound" ? "inbound-rewrite" : "outbound-rewrite";
         for (const rewrite of this.#rewrites) {
-            const before = this.#onStep === undefined ? undefined : value;
+            const before = value;
             const startedMs = Date.now();
-            value = await rewrite.run(Object.freeze({ ...input, value }));
-            if (this.#onStep !== undefined && before !== undefined) {
-                try {
-                    const changedPaths = diffHookValuePaths(before, value);
-                    this.#onStep(
-                        Object.freeze({
-                            changed: changedPaths.length > 0,
-                            changedPaths: Object.freeze(changedPaths),
-                            durationMs: Math.max(0, Date.now() - startedMs),
-                            hook: rewrite.hook,
-                            id: rewrite.id,
-                            kindAfter: value.kind,
-                            kindBefore: before.kind,
-                            ...(rewrite.owner === undefined ? {} : { owner: rewrite.owner }),
-                            stage,
-                        }),
-                    );
-                } catch {
-                    /* isolate trace observation failures from tool execution */
-                }
+            try {
+                value = await rewrite.run(Object.freeze({ ...input, value }));
+            } catch (error) {
+                this.#recordStep({
+                    changed: false,
+                    changedPaths: Object.freeze([]),
+                    durationMs: Math.max(0, Date.now() - startedMs),
+                    error: formatHookError(error),
+                    hook: rewrite.hook,
+                    id: rewrite.id,
+                    kindAfter: before.kind,
+                    kindBefore: before.kind,
+                    ...(rewrite.owner === undefined ? {} : { owner: rewrite.owner }),
+                    stage,
+                });
+                throw error;
+            }
+            if (this.#onStep !== undefined) {
+                const changedPaths = diffHookValuePaths(before, value);
+                this.#recordStep({
+                    changed: changedPaths.length > 0,
+                    changedPaths: Object.freeze(changedPaths),
+                    durationMs: Math.max(0, Date.now() - startedMs),
+                    hook: rewrite.hook,
+                    id: rewrite.id,
+                    kindAfter: value.kind,
+                    kindBefore: before.kind,
+                    ...(rewrite.owner === undefined ? {} : { owner: rewrite.owner }),
+                    stage,
+                });
             }
         }
         return value;
     }
+
+    #recordStep(step: ToolCallTraceStep): void {
+        if (this.#onStep === undefined) return;
+        try {
+            this.#onStep(Object.freeze(step));
+        } catch {
+            /* isolate trace observation failures from tool execution */
+        }
+    }
+}
+
+function formatHookError(error: unknown): string {
+    if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        typeof error.code === "string"
+    ) {
+        return error.code.slice(0, 128);
+    }
+    if (error instanceof Error) {
+        return `${error.name || "Error"}: ${error.message}`.slice(0, 160);
+    }
+    return String(error).slice(0, 160);
 }
 
 interface RegisteredContributor {
@@ -363,10 +403,11 @@ class ToolCallPipeline implements ToolCallApi {
                 }),
             );
         };
-        const hookLease = await this.#hooks(hookContext, hookSignal, recording, onStep);
-        const hooks = hookLease.sequence;
+        let hookLease: ToolCallHookLease | undefined;
         let status: "completed" | "failed" | "rejected" = "completed";
         try {
+            hookLease = await this.#hooks(hookContext, hookSignal, recording, onStep);
+            const hooks = hookLease.sequence;
             const review = await hooks.review({
                 callId,
                 direction: "inbound",
@@ -444,7 +485,7 @@ class ToolCallPipeline implements ToolCallApi {
             if (status !== "rejected") status = "failed";
             throw error;
         } finally {
-            hookLease.release();
+            hookLease?.release();
             emitTrace(status);
         }
     }

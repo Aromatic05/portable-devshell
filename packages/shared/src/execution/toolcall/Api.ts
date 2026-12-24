@@ -170,8 +170,9 @@ export interface ToolCallHookContributorMetadata {
 
 export type ToolCallTraceStep =
     | {
-          readonly decision: "continue" | "reject";
+          readonly decision: "continue" | "error" | "reject";
           readonly durationMs: number;
+          readonly error?: string;
           readonly hook: string;
           readonly id: string;
           readonly owner?: string;
@@ -182,6 +183,7 @@ export type ToolCallTraceStep =
           readonly changed: boolean;
           readonly changedPaths: readonly string[];
           readonly durationMs: number;
+          readonly error?: string;
           readonly hook: string;
           readonly id: string;
           readonly kindAfter: ToolCallHookKind;
