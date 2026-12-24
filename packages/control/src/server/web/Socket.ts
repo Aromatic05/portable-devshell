@@ -54,9 +54,11 @@ interface ControlWebSocketListenerOptions {
     basePath?: string;
     http: HttpHost;
     path?: string;
+    publicBaseUrl?: string;
     remotePath?: string | false;
     routeInstaller?: (http: HttpHost, sessions: ControlWebSessionService) => () => void;
     sessions: ControlWebSessionService;
+    trustProxy?: boolean;
     webrtc?: ControlWebRtcOptions;
 }
 
@@ -66,6 +68,7 @@ export class ControlWebSocketListener implements ControlTransportListener {
     readonly #basePath: string;
     readonly #channelsByAccess = new Map<string, Set<Channel>>();
     readonly #http: HttpHost;
+    readonly #originOptions: SameOriginOptions;
     readonly #paths: Array<{
         accessKind: ControlWebSocketAccess["kind"];
         path: string;
@@ -87,6 +90,12 @@ export class ControlWebSocketListener implements ControlTransportListener {
         this.#assetDirectory = options.assetDirectory;
         this.#basePath = Protocol.normalizeBasePath(options.basePath ?? CONTROL_WEB_BASE_PATH);
         this.#http = options.http;
+        this.#originOptions = {
+            ...(options.publicBaseUrl === undefined
+                ? {}
+                : { publicBaseUrl: options.publicBaseUrl }),
+            ...(options.trustProxy === undefined ? {} : { trustProxy: options.trustProxy }),
+        };
         this.#routeInstaller = options.routeInstaller;
         this.#sessions = options.sessions;
         this.#webrtc = options.webrtc;
@@ -250,13 +259,31 @@ export class ControlWebSocketListener implements ControlTransportListener {
             writeUpgradeError(socket, 503, "Service Unavailable");
             return;
         }
-        if (!hasSameOrigin(request)) {
+        if (!hasSameOrigin(request, this.#originOptions)) {
+            writeUpgradeError(socket, 403, "Forbidden");
+            return;
+        }
+        const fetchSite = readFetchSiteHeader(request);
+        if (
+            fetchSite !== undefined &&
+            (expectedAccessKind === "browser"
+                ? fetchSite !== "same-origin"
+                : fetchSite === "cross-site")
+        ) {
             writeUpgradeError(socket, 403, "Forbidden");
             return;
         }
         const access = await this.#authorizeAccess(request, expectedAccessKind);
         if (access === undefined) {
             writeUpgradeError(socket, 401, "Unauthorized");
+            return;
+        }
+        if (
+            hasCookieHeader(request) &&
+            (request.headers.origin === undefined ||
+                (fetchSite !== undefined && fetchSite !== "same-origin"))
+        ) {
+            writeUpgradeError(socket, 403, "Forbidden");
             return;
         }
         if (!hasProtocol(request, CONTROL_REMOTE_RPC_SUBPROTOCOL)) {
@@ -434,13 +461,24 @@ export class ControlWebSocketListener implements ControlTransportListener {
         request: IncomingMessage,
         response: ServerResponse,
     ): Promise<ControlWebSocketAccess | undefined> {
-        if (!hasSameOrigin(request)) {
+        if (!hasSameOrigin(request, this.#originOptions)) {
+            writeJsonResponse(response, 403, { error: "Forbidden" });
+            return undefined;
+        }
+        const fetchSite = readFetchSiteHeader(request);
+        if (fetchSite !== undefined && fetchSite !== "same-origin") {
             writeJsonResponse(response, 403, { error: "Forbidden" });
             return undefined;
         }
         const access = await this.#authorizeAccess(request, "browser");
         if (access === undefined) {
             writeJsonResponse(response, 401, { error: "Unauthorized" });
+            return undefined;
+        }
+        const method = (request.method ?? "GET").toUpperCase();
+        const isSafeMethod = method === "GET" || method === "HEAD" || method === "OPTIONS";
+        if (!isSafeMethod && hasCookieHeader(request) && request.headers.origin === undefined) {
+            writeJsonResponse(response, 403, { error: "Forbidden" });
             return undefined;
         }
         return access;
@@ -515,16 +553,118 @@ function hasProtocol(request: IncomingMessage, expected: string): boolean {
     return value?.split(",").some((protocol) => protocol.trim() === expected) ?? false;
 }
 
-export function hasSameOrigin(request: IncomingMessage): boolean {
-    const origin = request.headers.origin;
-    if (origin === undefined) return true;
-    const host = request.headers.host;
-    if (host === undefined) return false;
+export interface SameOriginOptions {
+    readonly publicBaseUrl?: string;
+    readonly trustProxy?: boolean;
+}
+
+export function readFetchSiteHeader(request: IncomingMessage): string | undefined {
+    const header = request.headers["sec-fetch-site"];
+    const value = Array.isArray(header) ? header[0] : header;
+    return value?.trim().toLowerCase();
+}
+
+export function hasCookieHeader(request: IncomingMessage): boolean {
+    const cookie = request.headers.cookie;
+    if (Array.isArray(cookie)) return cookie.some((entry) => entry.trim().length > 0);
+    return typeof cookie === "string" && cookie.trim().length > 0;
+}
+
+export function hasSameOrigin(request: IncomingMessage, options: SameOriginOptions = {}): boolean {
+    const rawOrigin = request.headers.origin;
+    if (rawOrigin === undefined) return true;
+    if (Array.isArray(rawOrigin)) return false;
+    let parsedOrigin: URL;
     try {
-        return new URL(origin).host === host;
+        parsedOrigin = new URL(rawOrigin);
     } catch {
         return false;
     }
+    if (parsedOrigin.protocol !== "http:" && parsedOrigin.protocol !== "https:") {
+        return false;
+    }
+    const normalizedOrigin = parsedOrigin.origin;
+    const allowedOrigins = resolveExpectedOrigins(request, options);
+    return allowedOrigins.has(normalizedOrigin);
+}
+
+function isLoopbackRemoteAddress(address: string | undefined): boolean {
+    if (typeof address !== "string") return false;
+    const trimmed = address
+        .trim()
+        .toLowerCase()
+        .replace(/^\[|\]$/gu, "");
+    return (
+        trimmed === "::1" ||
+        /^127(?:\.\d{1,3}){3}$/u.test(trimmed) ||
+        /^::ffff:127(?:\.\d{1,3}){3}$/u.test(trimmed)
+    );
+}
+
+function isLoopbackOriginUrl(url: URL): boolean {
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/gu, "");
+    return host === "localhost" || host === "::1" || /^127(?:\.\d{1,3}){3}$/u.test(host);
+}
+
+function resolveExpectedOrigins(request: IncomingMessage, options: SameOriginOptions): Set<string> {
+    const allowed = new Set<string>();
+    let hasNonLoopbackPublicBase = false;
+    const addOrigin = (candidate: string | undefined): URL | undefined => {
+        if (candidate === undefined || candidate.trim().length === 0) return undefined;
+        try {
+            const parsed = new URL(candidate);
+            if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+                allowed.add(parsed.origin);
+                return parsed;
+            }
+        } catch {
+            // Ignore malformed candidate origins.
+        }
+        return undefined;
+    };
+    const addHost = (scheme: "http" | "https", rawHost: string | undefined) => {
+        if (rawHost === undefined) return;
+        const trimmed = rawHost.trim();
+        if (trimmed.length === 0 || /[\s/\\@]/u.test(trimmed)) return;
+        addOrigin(`${scheme}://${trimmed}`);
+    };
+
+    const publicParsed = addOrigin(options.publicBaseUrl);
+    if (publicParsed !== undefined && !isLoopbackOriginUrl(publicParsed)) {
+        hasNonLoopbackPublicBase = true;
+    }
+
+    const encrypted = (request.socket as { encrypted?: boolean } | undefined)?.encrypted === true;
+    const trustedProxyPeer =
+        options.trustProxy === true && isLoopbackRemoteAddress(request.socket?.remoteAddress);
+    const forwardedProto = trustedProxyPeer
+        ? readFirstHeaderToken(request.headers["x-forwarded-proto"])?.toLowerCase()
+        : undefined;
+    const scheme: "http" | "https" =
+        forwardedProto === "https" || forwardedProto === "http"
+            ? forwardedProto
+            : encrypted
+              ? "https"
+              : "http";
+
+    const hostHeader = Array.isArray(request.headers.host)
+        ? request.headers.host[0]
+        : request.headers.host;
+    addHost(scheme, hostHeader);
+
+    if (trustedProxyPeer && !hasNonLoopbackPublicBase) {
+        const forwardedHost = readFirstHeaderToken(request.headers["x-forwarded-host"]);
+        addHost(scheme, forwardedHost);
+    }
+
+    return allowed;
+}
+
+function readFirstHeaderToken(value: string | string[] | undefined): string | undefined {
+    const raw = Array.isArray(value) ? value[0] : value;
+    if (typeof raw !== "string") return undefined;
+    const first = raw.split(",", 1)[0]?.trim();
+    return first && first.length > 0 ? first : undefined;
 }
 
 function writeUpgradeError(

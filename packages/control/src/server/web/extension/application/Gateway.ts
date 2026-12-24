@@ -36,7 +36,12 @@ export class WebApplicationCatalog {
 
 import type { ExtensionRuntime } from "../../../../extension/Api.js";
 import type { ControlWebSessionService } from "../../auth/Session.js";
-import { hasSameOrigin } from "../../Socket.js";
+import {
+    hasCookieHeader,
+    hasSameOrigin,
+    readFetchSiteHeader,
+    type SameOriginOptions,
+} from "../../Socket.js";
 
 interface ExtensionWebGatewayOptions {
     basePath: string;
@@ -45,6 +50,8 @@ interface ExtensionWebGatewayOptions {
         "acquireRegistration" | "generationDirectory" | "listDeclarations"
     >;
     loginPath: string;
+    publicBaseUrl?: string;
+    trustProxy?: boolean;
 }
 
 interface ResolvedProxyTarget {
@@ -56,6 +63,7 @@ export class ExtensionWebGateway {
     readonly #basePath: string;
     readonly #extensions: ExtensionWebGatewayOptions["extensions"];
     readonly #loginPath: string;
+    readonly #originOptions: SameOriginOptions;
 
     constructor(options: ExtensionWebGatewayOptions) {
         this.#basePath = Protocol.normalizeBasePath(options.basePath, {
@@ -69,6 +77,12 @@ export class ExtensionWebGateway {
             throw new TypeError("Extension Web login path must be absolute.");
         }
         this.#loginPath = `${trimmedLoginPath.replace(/\/+$/u, "")}/`;
+        this.#originOptions = {
+            ...(options.publicBaseUrl === undefined
+                ? {}
+                : { publicBaseUrl: options.publicBaseUrl }),
+            ...(options.trustProxy === undefined ? {} : { trustProxy: options.trustProxy }),
+        };
     }
 
     install(
@@ -76,11 +90,11 @@ export class ExtensionWebGateway {
         sessions: ControlWebSessionService,
     ): () => void {
         const removeHttp = http.registerRawPrefix(this.#basePath, async (request, response) => {
-            if (!isAllowedExtensionHttpOrigin(request)) {
+            const target = parseExtensionTarget(request.url ?? "/", this.#basePath, false);
+            if (!isAllowedExtensionHttpOrigin(request, target?.suffix, this.#originOptions)) {
                 writeError(response, 403, "Forbidden");
                 return;
             }
-            const target = parseExtensionTarget(request.url ?? "/", this.#basePath, false);
             if (target === undefined) {
                 writeError(response, 404, "Extension WebUI not found");
                 return;
@@ -156,13 +170,17 @@ export class ExtensionWebGateway {
         const removeUpgrade = http.registerUpgradePrefix(
             this.#basePath,
             async (request, socket, head) => {
-                if (!isAllowedExtensionUpgradeOrigin(request)) {
+                if (!isAllowedExtensionUpgradeOrigin(request, this.#originOptions)) {
                     rejectUpgrade(socket, 403, "Forbidden");
                     return;
                 }
                 const token = sessions.authorizeToken(request);
                 if (token === undefined) {
                     rejectUpgrade(socket, 401, "Unauthorized");
+                    return;
+                }
+                if (hasCookieHeader(request) && request.headers.origin === undefined) {
+                    rejectUpgrade(socket, 403, "Forbidden");
                     return;
                 }
                 const target = parseExtensionTarget(request.url ?? "/", this.#basePath, true);
@@ -318,7 +336,10 @@ async function proxyHttp(
     target: ResolvedProxyTarget,
     mountPath: string,
 ): Promise<void> {
-    const upstreamUrl = resolveUpstreamUrl(target.upstream, target.upstreamPath);
+    const { gatewayToken, url: upstreamUrl } = resolveUpstreamUrl(
+        target.upstream,
+        target.upstreamPath,
+    );
     await new Promise<void>((resolveRequest, rejectRequest) => {
         let proxyResponse: IncomingMessage | undefined;
         let settled = false;
@@ -341,7 +362,7 @@ async function proxyHttp(
         const proxyRequest = requestFor(
             upstreamUrl,
             {
-                headers: proxyHeaders(request.headers, upstreamUrl, mountPath),
+                headers: proxyHeaders(request.headers, upstreamUrl, mountPath, gatewayToken),
                 method: request.method ?? "GET",
             },
             (upstreamResponse) => {
@@ -378,7 +399,10 @@ async function proxyUpgrade(
     target: ResolvedProxyTarget,
     mountPath: string,
 ): Promise<void> {
-    const upstreamUrl = resolveUpstreamUrl(target.upstream, target.upstreamPath);
+    const { gatewayToken, url: upstreamUrl } = resolveUpstreamUrl(
+        target.upstream,
+        target.upstreamPath,
+    );
     await new Promise<void>((resolveSocket, rejectSocket) => {
         let upstreamSocket: Duplex | undefined;
         let responseStarted = false;
@@ -400,7 +424,7 @@ async function proxyUpgrade(
         const upstreamClosed = () => finish();
         const proxyRequest = requestFor(upstreamUrl, {
             headers: {
-                ...proxyHeaders(request.headers, upstreamUrl, mountPath),
+                ...proxyHeaders(request.headers, upstreamUrl, mountPath, gatewayToken),
                 connection: "Upgrade",
                 upgrade: request.headers.upgrade ?? "websocket",
             },
@@ -454,6 +478,7 @@ function proxyHeaders(
     headers: IncomingHttpHeaders,
     upstream: URL,
     mountPath: string,
+    gatewayToken?: string,
 ): IncomingHttpHeaders {
     const next = { ...headers };
     for (const name of [
@@ -462,6 +487,7 @@ function proxyHeaders(
         "forwarded",
         "host",
         "proxy-authorization",
+        "x-devshell-gateway-token",
         "x-forwarded-for",
         "x-forwarded-host",
         "x-forwarded-port",
@@ -471,19 +497,28 @@ function proxyHeaders(
     }
     next.host = upstream.host;
     next["x-forwarded-prefix"] = mountPath;
+    if (gatewayToken !== undefined) {
+        next["x-devshell-gateway-token"] = gatewayToken;
+    }
     return next;
 }
 
-function resolveUpstreamUrl(base: URL, suffix: string): URL {
+function resolveUpstreamUrl(base: URL, suffix: string): { gatewayToken?: string; url: URL } {
     const parsed = new URL(suffix, "http://localhost");
     const result = new URL(base.toString());
+    let gatewayToken: string | undefined;
+    if (result.password.length > 0) {
+        gatewayToken = decodeURIComponent(result.password);
+    }
+    result.username = "";
+    result.password = "";
     const prefix = result.pathname.replace(/\/+$/u, "");
     // URL gives an empty or query-only suffix a pathname of "/".
     const pathname = suffix.startsWith("/") ? parsed.pathname : "";
     result.pathname = `${prefix}${pathname}` || "/";
     result.search = parsed.search;
     result.hash = "";
-    return result;
+    return { ...(gatewayToken === undefined ? {} : { gatewayToken }), url: result };
 }
 
 function requireLoopbackUpstream(value: URL): URL {
@@ -549,28 +584,47 @@ function writeError(response: ServerResponse, statusCode: number, message: strin
     response.end(JSON.stringify({ error: message }));
 }
 
-function readFetchSite(request: IncomingMessage): string | undefined {
-    const header = request.headers["sec-fetch-site"];
+function readHeaderLower(request: IncomingMessage, name: string): string | undefined {
+    const header = request.headers[name];
     const value = Array.isArray(header) ? header[0] : header;
     return value?.trim().toLowerCase();
 }
 
-function isAllowedExtensionHttpOrigin(request: IncomingMessage): boolean {
-    if (!hasSameOrigin(request)) return false;
+function isAllowedExtensionHttpOrigin(
+    request: IncomingMessage,
+    suffix: string | undefined,
+    options: SameOriginOptions,
+): boolean {
+    if (!hasSameOrigin(request, options)) return false;
     const method = (request.method ?? "GET").toUpperCase();
+    const fetchSite = readFetchSiteHeader(request);
     if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+        if (fetchSite === "cross-site" || fetchSite === "same-site") {
+            const fetchMode = readHeaderLower(request, "sec-fetch-mode");
+            const fetchDest = readHeaderLower(request, "sec-fetch-dest");
+            if (fetchMode !== "navigate" || fetchDest !== "document") return false;
+            if (suffix !== undefined) {
+                const suffixPath = new URL(suffix, "http://localhost").pathname;
+                if (suffixPath === "/api" || suffixPath.startsWith("/api/")) return false;
+            }
+        }
         return true;
     }
-    const fetchSite = readFetchSite(request);
     if (fetchSite !== undefined && fetchSite !== "same-origin") {
         return false;
+    }
+    if (hasCookieHeader(request)) {
+        return request.headers.origin !== undefined;
     }
     return request.headers.origin !== undefined || fetchSite === "same-origin";
 }
 
-function isAllowedExtensionUpgradeOrigin(request: IncomingMessage): boolean {
-    if (!hasSameOrigin(request)) return false;
-    const fetchSite = readFetchSite(request);
+function isAllowedExtensionUpgradeOrigin(
+    request: IncomingMessage,
+    options: SameOriginOptions,
+): boolean {
+    if (!hasSameOrigin(request, options)) return false;
+    const fetchSite = readFetchSiteHeader(request);
     return fetchSite === undefined || fetchSite === "same-origin";
 }
 

@@ -307,14 +307,22 @@ export class ControlWebRuntime {
                 assetDirectory: resolveControlWebAssetsDirectory(),
                 basePath,
                 http,
+                ...(this.#publicBaseUrl === undefined
+                    ? {}
+                    : { publicBaseUrl: this.#publicBaseUrl }),
                 remotePath: controlRemoteRpcPath(this.#publicBaseUrl),
                 routeInstaller: (host, webSessions) =>
                     new ExtensionWebGateway({
                         basePath: `${basePath}/extensions`,
                         extensions: this.#options.extensions,
                         loginPath: `${basePath}/`,
+                        ...(this.#publicBaseUrl === undefined
+                            ? {}
+                            : { publicBaseUrl: this.#publicBaseUrl }),
+                        trustProxy: this.#trustProxy,
                     }).install(host, webSessions),
                 sessions,
+                trustProxy: this.#trustProxy,
                 webrtc: {
                     enabled: this.#network?.direct !== false,
                     excludeInterfaces: this.#network?.excludeInterfaces ?? [],
@@ -464,7 +472,6 @@ export class ControlWebRuntime {
             .toLowerCase()
             .replace(/^\[|\]$/gu, "");
         this.#trustProxy =
-            config.network?.mode === "unified" ||
             host === "127.0.0.1" ||
             host === "::1" ||
             host === "localhost" ||

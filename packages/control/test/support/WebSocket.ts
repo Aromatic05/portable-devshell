@@ -23,8 +23,10 @@ export class NodeWebSocketChannel implements Channel {
     }
 
     static async connect(url: string, cookie: string): Promise<NodeWebSocketChannel> {
+        const parsed = new URL(url);
+        const originScheme = parsed.protocol === "wss:" ? "https:" : "http:";
         const socket = new WebSocket(url, CONTROL_REMOTE_RPC_SUBPROTOCOL, {
-            headers: { cookie },
+            headers: { cookie, origin: `${originScheme}//${parsed.host}` },
         });
         await new Promise<void>((resolve, reject) => {
             socket.once("open", resolve);

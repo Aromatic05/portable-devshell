@@ -464,6 +464,7 @@ test("web RPC requires the canonical subprotocol", async (t) => {
 
     const rejected = await openRejected(`${origin.replace("http", "ws")}/web/rpc`, {
         cookie,
+        origin,
         protocol: "wrong-protocol",
     });
     assert.match(rejected, /426|400/iu);
