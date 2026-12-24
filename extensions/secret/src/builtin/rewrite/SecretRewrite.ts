@@ -41,7 +41,11 @@ export function createSecretRewrite(): ToolCallRewriteBinding {
         const values = await readSecretValues(context);
         return {
             ...input.value,
-            payload: mapStrings(input.value.payload, (text) => maskSecretValues(text, values)),
+            payload: mapStrings(
+                input.value.payload,
+                (text) => maskSecretValues(text, values),
+                true,
+            ),
         };
     };
 }
@@ -65,12 +69,17 @@ function payloadHasEscapedReference(value: ExtensionJsonValue): boolean {
 function mapStrings(
     value: ExtensionJsonValue,
     transform: (text: string) => string,
+    transformKeys = false,
 ): ExtensionJsonValue {
     if (typeof value === "string") return transform(value);
-    if (Array.isArray(value)) return value.map((entry) => mapStrings(entry, transform));
+    if (Array.isArray(value))
+        return value.map((entry) => mapStrings(entry, transform, transformKeys));
     if (typeof value !== "object" || value === null) return value;
     return Object.fromEntries(
-        Object.entries(value).map(([key, entry]) => [key, mapStrings(entry, transform)]),
+        Object.entries(value).map(([key, entry]) => [
+            transformKeys ? transform(key) : key,
+            mapStrings(entry, transform, transformKeys),
+        ]),
     );
 }
 

@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { isAbsolute, matchesGlob, resolve } from "node:path";
+import { isAbsolute, matchesGlob, posix, resolve } from "node:path";
 
 import { ExtensionError, type ExtensionJsonValue } from "@portable-devshell/extension";
 import {
@@ -23,6 +23,11 @@ import {
     readAllStdin,
     requireSecretStore,
 } from "./command/SecretStoreArgs.js";
+import {
+    ignoredBySecretScopes,
+    parseSecretIgnore,
+    type SecretIgnoreScope,
+} from "./scan/SecretIgnore.js";
 import { scanSecrets, scanSecretText, type SecretScanFinding } from "./scan/SecretScan.js";
 
 const DEFAULT_SCAN_LIMIT = 200;
@@ -494,6 +499,9 @@ function resolveLocalPath(path: string, ctx: CodeObjectInvocationContext): strin
     return resolve(base, path);
 }
 
+const REMOTE_SKIP_DIRECTORIES = new Set([".git", ".hg", ".svn", "node_modules"]);
+const REMOTE_IGNORE_FILENAMES = new Set([".gitignore", ".ignore", ".secretignore"]);
+
 async function scanRemote(
     session: ExtensionWorkerSession,
     directory: string,
@@ -502,7 +510,9 @@ async function scanRemote(
     signal: AbortSignal,
 ): Promise<{ findings: SecretScanFinding[]; truncated: boolean; truncatedFiles: number }> {
     const root = normalizeModelScanDir(directory);
-    const paths: string[] = [];
+    const rootPosix = root === "." ? "." : root.replace(/^\.\//u, "");
+    const rawPaths: string[] = [];
+    const ignoreFilePaths = new Set<string>();
     let nextCursor: string | undefined;
     do {
         signal.throwIfAborted();
@@ -518,15 +528,37 @@ async function scanRemote(
         for (const entry of Array.isArray(result.entries) ? result.entries : []) {
             const value = asRecord(entry);
             if (typeof value.path !== "string") continue;
-            if (glob !== undefined && !matchesGlob(displayPath(value.path, root), glob)) continue;
-            paths.push(value.path);
-            if (paths.length >= MAX_SCAN_FILES) break;
+            const rel = displayPath(value.path, root);
+            const parts = rel.split("/");
+            if (parts.slice(0, -1).some((part) => REMOTE_SKIP_DIRECTORIES.has(part))) continue;
+            const base = parts[parts.length - 1] ?? "";
+            if (REMOTE_IGNORE_FILENAMES.has(base)) {
+                ignoreFilePaths.add(value.path);
+            }
+            rawPaths.push(value.path);
+            if (rawPaths.length >= MAX_SCAN_FILES) break;
         }
         nextCursor =
-            typeof result.nextCursor === "string" && paths.length < MAX_SCAN_FILES
+            typeof result.nextCursor === "string" && rawPaths.length < MAX_SCAN_FILES
                 ? result.nextCursor
                 : undefined;
     } while (nextCursor !== undefined);
+
+    const ignoreScopes = await loadRemoteIgnoreScopes(
+        session,
+        root,
+        rootPosix,
+        ignoreFilePaths,
+        signal,
+    );
+
+    const paths: string[] = [];
+    for (const candidate of rawPaths) {
+        const rel = displayPath(candidate, root);
+        if (isRemotePathIgnored(rel, rootPosix, ignoreScopes)) continue;
+        if (glob !== undefined && !matchesGlob(rel, glob)) continue;
+        paths.push(candidate);
+    }
 
     const findings: SecretScanFinding[] = [];
     let truncatedFiles = 0;
@@ -559,9 +591,79 @@ async function scanRemote(
     }
     return {
         findings,
-        truncated: paths.length >= MAX_SCAN_FILES || findings.length >= limit,
+        truncated: rawPaths.length >= MAX_SCAN_FILES || findings.length >= limit,
         truncatedFiles,
     };
+}
+
+async function loadRemoteIgnoreScopes(
+    session: ExtensionWorkerSession,
+    root: string,
+    rootPosix: string,
+    discovered: ReadonlySet<string>,
+    signal: AbortSignal,
+): Promise<SecretIgnoreScope[]> {
+    const prefix = root === "." ? "./" : `${root}/`;
+    const candidates = new Set<string>(discovered);
+    for (const name of REMOTE_IGNORE_FILENAMES) candidates.add(`${prefix}${name}`);
+    const ordered = [...candidates];
+    const byDirectory = new Map<string, ReturnType<typeof parseSecretIgnore>[number][]>();
+
+    for (let offset = 0; offset < ordered.length; offset += SCAN_READ_BATCH) {
+        signal.throwIfAborted();
+        let result: Record<string, unknown>;
+        try {
+            result = asRecord(
+                await session.callTool(
+                    "file_read",
+                    {
+                        files: ordered
+                            .slice(offset, offset + SCAN_READ_BATCH)
+                            .map((path) => ({ path })),
+                    },
+                    { signal },
+                ),
+            );
+        } catch {
+            continue;
+        }
+        for (const entry of Array.isArray(result.files) ? result.files : []) {
+            const value = asRecord(entry);
+            if (typeof value.path !== "string" || typeof value.content !== "string") continue;
+            const rel = displayPath(value.path, root);
+            const base = posix.basename(rel);
+            if (!REMOTE_IGNORE_FILENAMES.has(base)) continue;
+            const dir = posix.dirname(rel);
+            const scopeDir = dir === "." ? `/${rootPosix}` : `/${rootPosix}/${dir}`;
+            const rules = parseSecretIgnore(stripLineNumbers(value.content));
+            if (rules.length === 0) continue;
+            const bucket = byDirectory.get(scopeDir) ?? [];
+            bucket.push(...rules);
+            byDirectory.set(scopeDir, bucket);
+        }
+    }
+
+    return [...byDirectory.entries()]
+        .sort(
+            ([left], [right]) =>
+                left.split("/").length - right.split("/").length || left.localeCompare(right),
+        )
+        .map(([directory, rules]) => ({ directory, rules }));
+}
+
+function isRemotePathIgnored(
+    relPath: string,
+    rootPosix: string,
+    scopes: readonly SecretIgnoreScope[],
+): boolean {
+    if (scopes.length === 0) return false;
+    const parts = relPath.split("/");
+    let current = `/${rootPosix}`;
+    for (let index = 0; index < parts.length - 1; index += 1) {
+        current = `${current}/${parts[index]!}`;
+        if (ignoredBySecretScopes(current, true, scopes)) return true;
+    }
+    return ignoredBySecretScopes(`/${rootPosix}/${relPath}`, false, scopes);
 }
 
 function normalizeModelScanDir(value: string): string {

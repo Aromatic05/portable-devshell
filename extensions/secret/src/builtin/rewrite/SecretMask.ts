@@ -5,6 +5,7 @@ export type SecretMaskMap = Readonly<Record<string, string | SecretRewriteValue>
 const SECRET_PREFIX = `$` + `{SECRET:`;
 const SECRET_B64_PREFIX = `$` + `{SECRET_B64:`;
 const SECRET_REFERENCE_SEGMENT = new RegExp(`(\\` + `$\\{(?:SECRET|SECRET_B64):[^{}]+\\})`, "gu");
+const MIN_TRIMMED_MASK_LENGTH = 4;
 
 export function maskSecretValues(text: string, environment: SecretMaskMap): string {
     const candidates: Array<{
@@ -13,26 +14,25 @@ export function maskSecretValues(text: string, environment: SecretMaskMap): stri
         name: string;
     }> = [];
     const knownReferences = new Set<string>();
+    const addUtf8Candidates = (name: string, raw: string) => {
+        if (raw.length === 0) return;
+        const placeholder = `${SECRET_PREFIX}${name}}`;
+        candidates.push({ name, placeholder, value: raw });
+        const trimmed = raw.replace(/[\r\n]+$/u, "");
+        if (trimmed !== raw && trimmed.length >= MIN_TRIMMED_MASK_LENGTH) {
+            candidates.push({ name, placeholder, value: trimmed });
+        }
+    };
 
     for (const [name, entry] of Object.entries(environment)) {
         knownReferences.add(`${SECRET_PREFIX}${name}}`);
         knownReferences.add(`${SECRET_B64_PREFIX}${name}}`);
         if (typeof entry === "string") {
-            if (entry.length > 0) {
-                candidates.push({
-                    name,
-                    placeholder: `${SECRET_PREFIX}${name}}`,
-                    value: entry,
-                });
-            }
+            addUtf8Candidates(name, entry);
             continue;
         }
-        if (entry.utf8 !== undefined && entry.utf8.length > 0) {
-            candidates.push({
-                name,
-                placeholder: `${SECRET_PREFIX}${name}}`,
-                value: entry.utf8,
-            });
+        if (entry.utf8 !== undefined) {
+            addUtf8Candidates(name, entry.utf8);
         }
         if (entry.base64.length > 0) {
             candidates.push({

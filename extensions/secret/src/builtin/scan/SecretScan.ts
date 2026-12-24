@@ -154,7 +154,7 @@ async function walk(
 
 async function readIgnoreScope(directory: string): Promise<SecretIgnoreScope | undefined> {
     const rules = [];
-    for (const name of [".gitignore", ".ignore"]) {
+    for (const name of [".gitignore", ".ignore", ".secretignore"]) {
         try {
             rules.push(...parseSecretIgnore(await readFile(resolve(directory, name), "utf8")));
         } catch (error) {
