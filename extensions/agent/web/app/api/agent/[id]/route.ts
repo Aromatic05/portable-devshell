@@ -4,12 +4,16 @@ import { startRpcSession, getRpcSession, setRpcSessionTools } from "@/lib/rpc-ma
 import { cwdMissingBody, missingCwdFromBody } from "@/lib/missing-cwd";
 import { EXTENSION_REPORTED_CODE } from "@/lib/agent-client";
 import { errorMessage, httpErrorStatus, refusal } from "@/lib/errors";
+import { hasJsonContentType } from "@/lib/request-security";
 
 // POST /api/agent/[id] - Send a command to an existing session
 export async function POST(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  if (!hasJsonContentType(req)) {
+    return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
+  }
   const { id } = await params;
   let commandType: string | undefined;
   let promptAccepted = false;

@@ -153,6 +153,7 @@ class OpenCodeRuntime {
         const mcp = await McpToolBridge.start(input.modelTools);
         const child = spawn(input.command, ["acp", "--cwd", input.localCwd], {
             cwd: input.localCwd,
+            detached: process.platform !== "win32",
             env: {
                 ...process.env,
                 HOME: home,
@@ -252,8 +253,10 @@ class OpenCodeRuntime {
             pending.reject(new Error("OpenCode Agent stopped."));
         this.#toolCalls.clear();
         await this.#mcp.close();
-        this.#process.kill("SIGTERM");
-        await waitForExit(this.#process, 2_000).catch(() => this.#process.kill("SIGKILL"));
+        killChildProcessGroup(this.#process, "SIGTERM");
+        await waitForExit(this.#process, 2_000).catch(() =>
+            killChildProcessGroup(this.#process, "SIGKILL"),
+        );
     }
 
     async callTool(toolName: string, input: unknown): Promise<OpenCodeToolCallOutcome> {
@@ -441,6 +444,25 @@ async function closeServer(server: HttpServer): Promise<void> {
     await new Promise<void>((resolve, reject) => {
         server.close((error) => (error === undefined ? resolve() : reject(error)));
     });
+}
+
+function killChildProcessGroup(
+    child: ChildProcessWithoutNullStreams,
+    signal: NodeJS.Signals,
+): void {
+    if (process.platform !== "win32" && typeof child.pid === "number" && child.pid > 0) {
+        try {
+            process.kill(-child.pid, signal);
+            return;
+        } catch {
+            // Fall back to direct child kill if not a process group leader.
+        }
+    }
+    try {
+        child.kill(signal);
+    } catch {
+        // Ignore already-exited process.
+    }
 }
 
 function toError(error: unknown): Error {

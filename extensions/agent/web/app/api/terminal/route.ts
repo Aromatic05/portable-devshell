@@ -3,6 +3,7 @@ import { resolve } from "path";
 import { NextResponse } from "next/server";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { cwdMissingBody } from "@/lib/missing-cwd";
+import { hasJsonContentType } from "@/lib/request-security";
 import { createTerminal } from "@/lib/terminal-manager";
 import { errorMessage } from "@/lib/errors";
 
@@ -10,6 +11,9 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function POST(req: Request) {
+  if (!hasJsonContentType(req)) {
+    return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
+  }
   try {
     const body = await req.json() as { id?: unknown; cwd?: unknown; cols?: unknown; rows?: unknown };
     if (body.id !== undefined && (typeof body.id !== "string" || !/^[a-f0-9]{32}$/.test(body.id))) {
@@ -36,13 +40,21 @@ export async function POST(req: Request) {
     if (!isExistingFilePathAllowed(cwd, roots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
-    const id = createTerminal(
-      cwd,
-      typeof body.cols === "number" ? body.cols : 80,
-      typeof body.rows === "number" ? body.rows : 24,
-      body.id as string | undefined,
-    );
-    return NextResponse.json({ id });
+    try {
+      const id = createTerminal(
+        cwd,
+        typeof body.cols === "number" ? body.cols : 80,
+        typeof body.rows === "number" ? body.rows : 24,
+        body.id as string | undefined,
+      );
+      return NextResponse.json({ id });
+    } catch (error) {
+      const message = errorMessage(error);
+      if (message.includes("disabled")) {
+        return NextResponse.json({ error: message }, { status: 501 });
+      }
+      throw error;
+    }
   } catch (error) {
     return NextResponse.json({ error: errorMessage(error) }, { status: 500 });
   }

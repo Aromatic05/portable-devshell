@@ -21,6 +21,7 @@ import { PI_PROVIDER_ID, PI_PROVIDER_VERSION } from "../provider/pi/runtime/Prov
 export const AGENT_WEB_RELATIVE_PATH = "extensions/agent/";
 
 export interface AgentExtensionRuntimeOptions {
+    piWebBasePath?: string;
     piWebRoot?: string;
     providers?: readonly AgentProvider[];
     registry?: AgentProviderRegistry;
@@ -30,10 +31,12 @@ export interface AgentExtensionRuntimeOptions {
 export class AgentExtensionRuntime {
     readonly #context: ExtensionContext;
     readonly #host: AgentHost;
+    readonly #piWebBasePath?: string;
     readonly #piWebRoot?: string;
     readonly #processes: ExtensionProcessCapability;
     readonly #providers: AgentProviderRegistry;
     readonly #resolveProvider?: (requested?: string) => Promise<string>;
+    #disposed = false;
     #piWebServer?: PiWebServer;
     #piWebStarting?: Promise<PiWebServer>;
 
@@ -43,6 +46,7 @@ export class AgentExtensionRuntime {
         if (processes === undefined)
             throw new Error("Agent Extension requires the processes capability.");
         this.#processes = processes;
+        this.#piWebBasePath = options.piWebBasePath;
         this.#piWebRoot = options.piWebRoot;
         this.#providers = options.registry ?? new AgentProviderRegistry(options.providers ?? []);
         this.#resolveProvider = options.resolveProvider;
@@ -125,6 +129,9 @@ export class AgentExtensionRuntime {
     }
 
     async webUpstream(): Promise<URL | undefined> {
+        if (this.#disposed) {
+            throw new Error("Agent Extension runtime has been disposed.");
+        }
         const provider = await this.#selectWebProvider();
         if (provider === PI_PROVIDER_ID) {
             const webRoot = this.#piWebRoot ?? PiWebServer.resolveDefaultWebRoot();
@@ -181,17 +188,27 @@ export class AgentExtensionRuntime {
     }
 
     async #ensurePiWebServer(webRoot: string): Promise<PiWebServer> {
+        if (this.#disposed) {
+            throw new Error("Agent Extension runtime has been disposed.");
+        }
         if (this.#piWebServer?.isAlive()) {
             return this.#piWebServer;
         }
         if (this.#piWebStarting !== undefined) {
             return await this.#piWebStarting;
         }
+        const basePath =
+            this.#piWebBasePath?.trim() ||
+            process.env.PI_WEB_BASE_PATH?.trim() ||
+            "/web/extensions/agent";
         const starting = (async () => {
             const managedPi = await this.#resolveManagedPiInstallation();
+            if (this.#disposed) {
+                throw new Error("Agent Extension runtime has been disposed.");
+            }
             return await PiWebServer.start({
                 adaptExtensionPath: PiWebServer.resolveDefaultAdaptExtensionPath(),
-                basePath: "/web/extensions/agent",
+                basePath,
                 cacheDirectory: join(this.#context.paths.stateDirectory, "pi-web"),
                 ...(managedPi === undefined
                     ? {}
@@ -206,6 +223,10 @@ export class AgentExtensionRuntime {
         this.#piWebStarting = starting;
         try {
             const server = await starting;
+            if (this.#disposed) {
+                await server.stop().catch(() => undefined);
+                throw new Error("Agent Extension runtime has been disposed.");
+            }
             this.#piWebServer = server;
             return server;
         } finally {
@@ -216,6 +237,7 @@ export class AgentExtensionRuntime {
     }
 
     async dispose(): Promise<void> {
+        this.#disposed = true;
         const pendingPiWeb = this.#piWebStarting;
         const piWeb =
             this.#piWebServer ??

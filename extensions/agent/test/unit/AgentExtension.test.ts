@@ -282,6 +282,24 @@ test("Agent provider mutations require local-owner Extension command authority",
             ),
         /local owner/u,
     );
+    const nonOwnerNative = {
+        audience: "native" as const,
+        localOwner: false,
+        parentCallId: "p2",
+        requestId: "r2",
+        signal: new AbortController().signal,
+    };
+    for (const [method, input] of [
+        ["start", { target: "dev:/repo" }],
+        ["send", { agentId: "a1", message: "hi" }],
+        ["stop", { agentId: "a1" }],
+        ["abort", { agentId: "a1" }],
+        ["web", {}],
+    ] as const) {
+        await assert.rejects(async () => await binding.invoke(method, input, nonOwnerNative), {
+            code: "control.ownerAccessDenied",
+        });
+    }
 });
 
 test("Agent Extension activation binds capability object, Web, and TUI management surfaces", async () => {

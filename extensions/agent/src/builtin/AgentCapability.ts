@@ -200,6 +200,7 @@ export function createAgentCapabilityBinding(
         ctx: CodeObjectInvocationContext,
     ): Promise<ExtensionJsonValue> => {
         ctx.signal.throwIfAborted();
+        assertNativeOwner(ctx, `agent.${kind}`);
         const agentId = requireTrimmed(args.agentId, "agent id is required");
         if (ctx.audience === "model") requireScoped(runtime, agentId, ctx);
         const message = requireTrimmed(args.message, "Agent message must not be empty.");
@@ -213,6 +214,7 @@ export function createAgentCapabilityBinding(
         ctx: CodeObjectInvocationContext,
     ): Promise<ExtensionJsonValue> => {
         ctx.signal.throwIfAborted();
+        assertNativeOwner(ctx, `agent.${kind}`);
         const agentId = requireTrimmed(args.agentId, "agent id is required");
         if (ctx.audience === "model") requireScoped(runtime, agentId, ctx);
         await runtime[kind]({ agentId });
@@ -276,6 +278,7 @@ export function createAgentCapabilityBinding(
         },
         start: async (args, ctx) => {
             ctx.signal.throwIfAborted();
+            assertNativeOwner(ctx, "agent.start");
             const provider =
                 args.provider === undefined
                     ? undefined
@@ -312,12 +315,14 @@ export function createAgentCapabilityBinding(
         steer: (args, ctx) => deliverMessage("steer", args, ctx),
         stop: async (args, ctx) => {
             ctx.signal.throwIfAborted();
+            assertNativeOwner(ctx, "agent.stop");
             const agentId = requireTrimmed(args.agentId, "agent id is required");
             if (ctx.audience === "model") requireScoped(runtime, agentId, ctx);
             return recordToJson(await runtime.stop({ agentId }));
         },
         wait: async (args, ctx) => {
             ctx.signal.throwIfAborted();
+            assertNativeOwner(ctx, "agent.wait");
             const agentId = requireTrimmed(args.agentId, "agent id is required");
             if (ctx.audience === "model") requireScoped(runtime, agentId, ctx);
             await runtime.waitForIdle({ agentId });
@@ -326,6 +331,7 @@ export function createAgentCapabilityBinding(
         web: async (_args, ctx) => {
             ctx.signal.throwIfAborted();
             requireNative(ctx);
+            assertNativeOwner(ctx, "agent.web");
             return {
                 available: (await runtime.webUpstream?.()) !== undefined,
                 webPath: AGENT_WEB_RELATIVE_PATH,
@@ -353,6 +359,16 @@ function requireScoped(
 function requireNative(ctx: CodeObjectInvocationContext): void {
     if (ctx.audience !== "native") {
         throw new TypeError("This Agent operation is only available on the native CLI.");
+    }
+}
+
+function assertNativeOwner(ctx: CodeObjectInvocationContext, label: string): void {
+    if (ctx.audience === "native" && !ctx.localOwner) {
+        throw new ExtensionError({
+            code: "control.ownerAccessDenied",
+            message: `${label} requires native local owner authority.`,
+            retryable: false,
+        });
     }
 }
 

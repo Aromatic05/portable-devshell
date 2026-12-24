@@ -275,15 +275,32 @@ export function isManagedPiGuiRequest(method: string, pathname: string): boolean
     return false;
 }
 
+const SAFE_BASE_PATH_RE = /^\/(?:[A-Za-z0-9._~/@-]*)$/u;
+
 function normalizeBasePath(value: string): string {
     const trimmed = value.trim();
     if (!trimmed.startsWith("/")) throw new TypeError("Pi GUI base path must be absolute.");
+    if (
+        trimmed.startsWith("//") ||
+        trimmed.includes("//") ||
+        trimmed.split("/").some((segment) => segment === "..") ||
+        !SAFE_BASE_PATH_RE.test(trimmed)
+    ) {
+        throw new TypeError("Pi GUI base path contains disallowed characters.");
+    }
     return `${trimmed.replace(/\/+$/u, "")}/`;
 }
 
 function forwardedBasePath(value: string | string[] | undefined, fallback: string): string {
     const forwarded = Array.isArray(value) ? value[0] : value;
-    return normalizeBasePath(forwarded ?? fallback);
+    if (forwarded !== undefined) {
+        try {
+            return normalizeBasePath(forwarded);
+        } catch {
+            return normalizeBasePath(fallback);
+        }
+    }
+    return normalizeBasePath(fallback);
 }
 
 function proxyRequestHeaders(headers: IncomingHttpHeaders, port: number): IncomingHttpHeaders {

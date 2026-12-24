@@ -19,7 +19,18 @@ export async function POST(req: Request) {
 
   try {
     const { package: pkg, scope, cwd } = await req.json() as { package?: string; scope?: string; cwd?: string };
-    if (!pkg?.trim()) return NextResponse.json({ error: "package required" }, { status: 400 });
+    const trimmedPkg = typeof pkg === "string" ? pkg.trim() : "";
+    if (!trimmedPkg) return NextResponse.json({ error: "package required" }, { status: 400 });
+    if (
+      trimmedPkg.startsWith("-")
+      || /[\s\x00-\x1f\x7f]/.test(trimmedPkg)
+      || !/^[A-Za-z0-9@._/:~+#-]+$/.test(trimmedPkg)
+    ) {
+      return NextResponse.json(
+        { error: "Invalid skill package specification" },
+        { status: 400 },
+      );
+    }
 
     const isGlobal = scope !== "project";
     if (!isGlobal) {
@@ -35,8 +46,7 @@ export async function POST(req: Request) {
         );
       }
     }
-    const args = ["skills", "add", pkg.trim(), "-y", "--agent", "pi"];
-    if (isGlobal) args.push("-g");
+    const args = ["skills", "add", "-y", "--agent", "pi", ...(isGlobal ? ["-g"] : []), "--", trimmedPkg];
 
     console.log(`[skills/install] running: npx ${args.join(" ")}`);
     const { stdout, stderr } = await runNpx(args, {
