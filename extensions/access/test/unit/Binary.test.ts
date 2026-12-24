@@ -147,6 +147,57 @@ test("AccessBinaryManager verifies and extracts frpc from a pinned FRP tarball",
     }
 });
 
+test("AccessBinaryManager.dispose terminates in-flight managed downloads", async () => {
+    const directory = await createTestTempDirectory("access-binary-dispose");
+    let terminated = false;
+    let resolveStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+        resolveStarted = resolve;
+    });
+    let resolveClosed!: (exit: { code?: number; signal?: string }) => void;
+    const closed = new Promise<{ code?: number; signal?: string }>((resolve) => {
+        resolveClosed = resolve;
+    });
+    const processes: ExtensionProcessCapability = {
+        async start() {
+            resolveStarted();
+            return {
+                closed,
+                onMessage: () => () => undefined,
+                onStderr: () => () => undefined,
+                onStdout: () => () => undefined,
+                async send() {},
+                async terminate() {
+                    terminated = true;
+                    resolveClosed({ signal: "SIGTERM" });
+                },
+            };
+        },
+    };
+    const manager = new AccessBinaryManager(directory, {
+        arch: "x64",
+        platform: "linux",
+        processes,
+        resolveManagedAsset: () => ({
+            archive: "raw",
+            sha256: sha256(Buffer.from("unused")),
+            url: "https://downloads.example/cloudflared",
+            version: "2026.9.3",
+        }),
+    });
+    try {
+        const pending = manager.resolve("cloudflared");
+        const pendingRejection = assert.rejects(pending, /disposed/u);
+        await started;
+        await new Promise((resolve) => setImmediate(resolve));
+        await manager.dispose();
+        assert.equal(terminated, true);
+        await pendingRejection;
+    } finally {
+        await rm(directory, { force: true, recursive: true });
+    }
+});
+
 function fakeFetch(
     requests: string[],
     responses: Readonly<Record<string, Response>>,

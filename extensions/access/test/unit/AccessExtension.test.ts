@@ -24,7 +24,11 @@ test("Access Extension manifest is eager, process-managed, and declares Config o
 
     assert.equal(manifest.id, "access");
     assert.equal(manifest.activation, "eager");
-    assert.deepEqual(manifest.capabilities, ["processes", "config.core"]);
+    assert.deepEqual(manifest.capabilities, ["processes", "config.core", "secrets"]);
+    assert.deepEqual(
+        manifest.secrets?.slots.map((slot) => slot.key),
+        ["CLOUDFLARED_TOKEN", "FRP_TOKEN"],
+    );
     assert.deepEqual(manifest.config?.default, { endpoints: [] });
     assert.equal(manifest.config?.coreAccess?.["mcp.listenPort"], "read");
     assert.equal(manifest.config?.coreAccess?.["mcp.publicBaseUrl"], "read-write");
