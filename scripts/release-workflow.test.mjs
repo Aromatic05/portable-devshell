@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { versionManagedFiles } from "./version-state.mjs";
+
 const releaseWorkflowPath = fileURLToPath(
     new URL("../.github/workflows/release.yml", import.meta.url),
 );
@@ -73,17 +75,41 @@ test("release verifies the tagged commit belongs to the default branch before as
     );
 });
 
-test("release automation writes a scoped conventional version bump commit", async () => {
+test("release build-worker runs cross-platform packaging commands in separate fail-fast steps", async () => {
     const workflow = await readReleaseWorkflow();
-    assert.match(
-        workflow,
-        /git diff --quiet -- package\.json crates\/devshell-worker\/Cargo\.toml crates\/devshell-android-container\/Cargo\.toml Cargo\.lock scripts\/install-local\.test\.mjs/u,
+    const buildStart = workflow.indexOf("    build-worker:\n");
+    const publishStart = workflow.indexOf("    publish:\n", buildStart);
+    assert.ok(buildStart >= 0 && publishStart > buildStart, "release build-worker job must exist");
+    const buildJob = workflow.slice(buildStart, publishStart);
+    for (const command of [
+        'pnpm build:worker "${{ matrix.target }}" --output-dir ./release-assets',
+        'pnpm package:app -- --target "${{ matrix.target }}" --output-dir ./release-assets',
+        'pnpm package:computer-runtime -- --target "${{ matrix.target }}" --output-dir ./release-assets',
+        'pnpm package:web-runtime -- --target "${{ matrix.target }}" --output-dir ./release-assets',
+    ]) {
+        assert.ok(
+            buildJob.includes(`run: ${command}\n`),
+            `release build-worker must run ${command} as a standalone step so Windows pwsh fails fast`,
+        );
+    }
+});
+
+test("release automation writes a scoped conventional version bump commit for all version-managed files", async () => {
+    const workflow = await readReleaseWorkflow();
+    const bumpStart = workflow.indexOf("    bump-next-development-version:\n");
+    assert.ok(bumpStart > 0, "release workflow must include bump-next-development-version");
+    const bumpJob = workflow.slice(bumpStart);
+    const arrayMatch = /VERSION_FILES=\(([\s\S]*?)\)/u.exec(bumpJob);
+    assert.ok(arrayMatch !== null, "bump-next-development-version must define VERSION_FILES");
+    const workflowFiles = arrayMatch[1].trim().split(/\s+/u).filter(Boolean);
+    assert.deepEqual(
+        workflowFiles,
+        versionManagedFiles,
+        "release workflow VERSION_FILES must stay synchronized with scripts/version-state.mjs",
     );
-    assert.match(
-        workflow,
-        /git add package\.json crates\/devshell-worker\/Cargo\.toml crates\/devshell-android-container\/Cargo\.toml Cargo\.lock scripts\/install-local\.test\.mjs/u,
-    );
-    assert.match(workflow, /git commit -m "chore\(release\): bump version to \$next_version"/u);
+    assert.match(bumpJob, /git diff --quiet -- "\$\{VERSION_FILES\[@\]\}"/u);
+    assert.match(bumpJob, /git add "\$\{VERSION_FILES\[@\]\}"/u);
+    assert.match(bumpJob, /git commit -m "chore\(release\): bump version to \$next_version"/u);
 });
 
 test("release publish hashes installer scripts using bare filenames inside release-assets", async () => {
