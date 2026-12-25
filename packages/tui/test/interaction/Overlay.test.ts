@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { asInstanceName } from "@portable-devshell/shared";
 import { TuiKeyDispatcher, type TuiKeyPress } from "../../src/interaction/Input.ts";
 import { TuiCommandDispatcherOverlay } from "../../src/interaction/command/Overlay.ts";
 import { TuiCommandDispatcherFocus } from "../../src/interaction/command/navigation/Focus.ts";
 import type { TuiUiIntent } from "../../src/state/Interaction.ts";
+import { currentTuiRoute } from "../../src/state/route/State.ts";
+import { clampFooterText } from "../../src/view/component/chrome/Footer.tsx";
 import { deferred, round4Tui } from "../support/TuiTestHarness.ts";
 
 type Harness = ReturnType<typeof round4Tui>;
@@ -419,3 +422,95 @@ for (const type of ["approval.decide", "approval.confirmDeny"] as const) {
         ]);
     });
 }
+
+test("approval overlay y/n/i shortcuts, global a jump, toolForm default JSON, and narrow footer clamp", async () => {
+    const harness = round4Tui();
+    harness.domains.setApprovals("alpha", [
+        {
+            approvalId: "appr-42",
+            callId: "call-42",
+            createdAt: "2026-12-25T00:00:00.000Z",
+            ctxId: "ctx-1",
+            expiresAt: "2026-12-25T00:05:00.000Z",
+            inputSummary: '{"path":"/etc/hosts"}',
+            instance: asInstanceName("alpha"),
+            reason: "review required",
+            riskLevel: "high",
+            source: "mcp",
+            status: "pending",
+            toolName: "file_write",
+            workspace: "/repo",
+        },
+    ]);
+
+    // Global `a` jumps from overview directly into the pending approval overlay
+    harness.store.setSelectedPage("overview");
+    harness.store.setFocusScope("mainBoxes");
+    await press(harness, { input: "a", key: {} });
+    assert.equal(harness.store.getState().ui.selectedPage, "audit");
+    assert.equal(harness.top()?.kind, "approval");
+
+    // `i` opens input text detail; Esc closes back to approval overlay
+    await press(harness, { input: "i", key: {} });
+    assert.equal(harness.top()?.kind, "text-detail");
+    await press(harness, { input: "", key: { escape: true } });
+    assert.equal(harness.top()?.kind, "approval");
+
+    // `y` opens Confirm Approval dialog with Cancel focused
+    await press(harness, { input: "y", key: {} });
+    const confirmApprove = harness.top();
+    assert.equal(confirmApprove?.kind, "confirmation");
+    assert.equal(
+        confirmApprove?.kind === "confirmation" ? confirmApprove.selectedAction : "",
+        "cancel",
+    );
+    assert.equal(
+        confirmApprove?.kind === "confirmation" ? confirmApprove.confirmLabel : "",
+        "Approve",
+    );
+    await press(harness, { input: "", key: { escape: true } });
+
+    // `n` opens Confirm Deny dialog with Cancel focused
+    await press(harness, { input: "n", key: {} });
+    const confirmDeny = harness.top();
+    assert.equal(confirmDeny?.kind, "confirmation");
+    assert.equal(confirmDeny?.kind === "confirmation" ? confirmDeny.confirmLabel : "", "Deny");
+    await press(harness, { input: "", key: { escape: true } });
+    await press(harness, { input: "", key: { escape: true } });
+    assert.equal(harness.top(), undefined);
+
+    // Repeated `a` jump does not stack duplicate audit routes
+    await press(harness, { input: "a", key: {} });
+    assert.equal(harness.top()?.kind, "approval");
+    await press(harness, { input: "", key: { escape: true } });
+    assert.equal(harness.top(), undefined);
+    await press(harness, { input: "", key: { escape: true } });
+    assert.equal(currentTuiRoute(harness.store.getState()).view, "contexts");
+
+    // toolForm.open uses '{}' for non-bash_run tools and '{"command":""}' for bash_run
+    await harness.dispatcher.dispatch({
+        instance: "alpha",
+        toolName: "file_read",
+        type: "toolForm.open",
+    });
+    const readForm = harness.top();
+    assert.equal(readForm?.kind === "tool-form" ? readForm.input : "", "{}");
+    await harness.dispatcher.dispatch({ type: "toolForm.cancel" });
+
+    await harness.dispatcher.dispatch({
+        instance: "alpha",
+        toolName: "bash_run",
+        type: "toolForm.open",
+    });
+    const bashForm = harness.top();
+    assert.equal(bashForm?.kind === "tool-form" ? bashForm.input : "", '{"command":""}');
+    await harness.dispatcher.dispatch({ type: "toolForm.cancel" });
+
+    // Footer clamps cleanly on narrow terminals (< 100 cols)
+    const longFooter =
+        "overview / instances  |  ← sidebar · enter instance · a approvals · r · / · esc back · shift+1-9 instances";
+    const clamped60 = clampFooterText(longFooter, 60);
+    assert.ok(clamped60.length <= 56 && clamped60.endsWith("…"));
+    assert.equal(clampFooterText("short footer", 80), "short footer");
+    assert.equal(clampFooterText("中文", 6), "…");
+});

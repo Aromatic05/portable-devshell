@@ -71,7 +71,7 @@ export function selectHeaderSummary(state: TuiAppState, domains: TuiDomainReader
         overview?.counts.instancesReady ??
         instances.filter((instance) => instance.snapshot?.ready === true).length;
     const approvals = overview?.counts.pendingApprovals ?? 0;
-    return `instances ${instances.length} | live ${live} | approvals ${approvals}`;
+    return `instances ${instances.length} | live ${live} | approvals ${approvals}${approvals > 0 ? " (a)" : ""}`;
 }
 
 export function selectSidebarModel(state: TuiAppState, domains: TuiDomainReader): TuiSidebarModel {
@@ -308,7 +308,7 @@ export function selectFooterShortcuts(state: TuiAppState): string[] {
             ];
         case "mainBoxes":
             if (state.ui.selectedPage === "overview") {
-                return ["← sidebar", "enter instance", "r", "/", "esc back"];
+                return ["← sidebar", "enter instance", "a approvals", "r", "/", "esc back"];
             }
             if (route.page === "audit" && route.view === "message") {
                 return ["space expand", "↑↓ draft", "enter edit", "esc back"];
@@ -372,8 +372,9 @@ export function selectFooterShortcuts(state: TuiAppState): string[] {
         case "confirm":
             return ["tab", "←→", "enter", "esc"];
         case "approvalDetail":
+            return ["tab/←→", "y approve", "n deny", "i input", "enter", "esc"];
         case "denyConfirm":
-            return ["tab", "↑↓", "enter", "esc"];
+            return ["tab/←→", "n deny", "enter", "esc"];
         case "reverseInvites":
             return ["↑↓/jk select", "c create", "x revoke", "r refresh", "esc"];
         case "reverseInvitesForm":
