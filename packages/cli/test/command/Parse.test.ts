@@ -542,6 +542,54 @@ test("CliParser supports @<instance> prefix shorthand and enforces canonical nam
             ["@aromatic-server", "instance", "env", "show"],
             { instance: "aromatic-server", kind: "instance.env.show" },
         ],
+        [["approval", "list"], { kind: "approval.list" }],
+        [
+            ["@aromatic-server", "approval", "list"],
+            { instance: "aromatic-server", kind: "approval.list" },
+        ],
+        [
+            ["@aromatic-server", "approval", "show", "appr-1"],
+            { approvalId: "appr-1", instance: "aromatic-server", kind: "approval.show" },
+        ],
+        [
+            ["@aromatic-server", "approval", "approve", "appr-1", "--remember"],
+            {
+                approvalId: "appr-1",
+                decision: "approve",
+                instance: "aromatic-server",
+                kind: "approval.decide",
+                remember: true,
+            },
+        ],
+        [
+            ["@aromatic-server", "tool", "calls", "--limit", "10"],
+            { instance: "aromatic-server", kind: "tool.calls", limit: 10 },
+        ],
+        [
+            ["@aromatic-server", "terminal", "list", "--all"],
+            { all: true, instance: "aromatic-server", kind: "terminal.list" },
+        ],
+        [
+            ["@aromatic-server", "terminal", "attach", "dev-shell", "--takeover"],
+            {
+                instance: "aromatic-server",
+                kind: "terminal.attach",
+                takeover: true,
+                target: "dev-shell",
+            },
+        ],
+        [
+            ["@aromatic-server", "instance", "status"],
+            { instance: "aromatic-server", kind: "instance.status" },
+        ],
+        [
+            ["@aromatic-server", "instance", "logs", "-f"],
+            { follow: true, instance: "aromatic-server", kind: "instance.logs" },
+        ],
+        [
+            ["@aromatic-server", "instance", "cleanup", "retry"],
+            { instance: "aromatic-server", kind: "instance.cleanup.retry" },
+        ],
         [
             ["config", "validate", "@draft.json"],
             { draftSource: "@draft.json", kind: "config.validate" },
@@ -561,6 +609,15 @@ test("CliParser supports @<instance> prefix shorthand and enforces canonical nam
         [
             ["@aromatic-server", "web", "runtime", "list", "-iother-box"],
             /Cannot combine @<instance> prefix with -i\/--instance/u,
+        ],
+        [
+            ["@aromatic-server", "approval", "list", "other-box"],
+            /Cannot combine @<instance> prefix with -i\/--instance/u,
+        ],
+        [["@aromatic-server", "instance", "status", "other-box"], /status requires <instance>/u],
+        [
+            ["@aromatic-server", "instance", "list"],
+            /Cannot use @aromatic-server prefix with this command/u,
         ],
         [["@aromatic-server", "start"], /Cannot use @aromatic-server prefix with this command/u],
         [

@@ -11,7 +11,11 @@ import { cliExitCodes } from "../../app/Failure.js";
 import type { CliDispatchContext } from "../Dispatch.js";
 import type { CliParsedCommand } from "../Parse.js";
 import { runControlChecks } from "./ChecksControl.js";
-import { resolveWorkerBinaryPath, runHostAndConfigChecks } from "./ChecksHost.js";
+import {
+    checkStaleControlSocket,
+    resolveWorkerBinaryPath,
+    runHostAndConfigChecks,
+} from "./ChecksHost.js";
 import { runSandboxChecks } from "./ChecksSandbox.js";
 import { renderDoctorReport } from "./Render.js";
 
@@ -78,11 +82,17 @@ export async function runDoctorReport(
         clients: context.clients,
         controlOnline,
         diskConfig: hostResult.diskConfig?.config,
+        fix,
         instanceFilter: options.instance,
         quick,
         sections,
     });
     checks.push(...controlResult.checks);
+
+    if (!controlOnline && want.has("control") && context.remoteControl !== true) {
+        const staleSocket = await checkStaleControlSocket(context.xdgRuntimeDir, fix);
+        if (staleSocket !== undefined) checks.push(staleSocket);
+    }
 
     if (want.has("sandbox")) {
         checks.push(
