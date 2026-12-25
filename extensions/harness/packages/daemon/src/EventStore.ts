@@ -4,9 +4,11 @@ import { dirname } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import type {
+    ApprovalProfile,
     ApprovalRecord,
     ApprovalStatus,
     BoardPostRecord,
+    CapabilityBoundary,
     ChannelAdapterStatus,
     DiffCommentRecord,
     DiffFileRecord,
@@ -14,19 +16,26 @@ import type {
     DriverKind,
     DriverStatusEntry,
     ExecutionMode,
+    FavoriteModelRef,
     HarnessEvent,
     InstanceStatusEntry,
     InteractMode,
     JsonValue,
     MemoryRecord,
     MemoryScope,
+    PermissionRule,
+    PermissionRuleScope,
     ProjectRecord,
+    ProjectScriptRecord,
+    ReasoningEffort,
     RunState,
     ScheduleRecord,
     SessionRecord,
     ShellSnapshot,
+    SlashCommandDescriptor,
     StepItem,
     StoredEventEnvelope,
+    SuggestedPermissionRule,
     TargetSpec,
     ThreadDetailSnapshot,
     ThreadLifecycle,
@@ -60,6 +69,12 @@ export interface ListEventsResult {
     events: StoredEventEnvelope[];
 }
 
+export interface ListPollEventsResult {
+    valid: boolean;
+    events: StoredEventEnvelope[];
+    highestScannedSeq: number;
+}
+
 export interface SearchMemoriesQuery {
     scope?: MemoryScope;
     projectId?: string;
@@ -79,6 +94,11 @@ export interface ShellRuntimeInfo {
     instances: InstanceStatusEntry[];
     channels: ChannelAdapterStatus[];
     controlConnected: boolean;
+    skills?: readonly SlashCommandDescriptor[];
+}
+
+export interface ThreadDetailExtras {
+    availableCommands?: readonly SlashCommandDescriptor[];
 }
 
 export type EventStoreListener = (envelope: StoredEventEnvelope) => void;
@@ -92,6 +112,16 @@ const ACTIVE_RUN_STATES: readonly RunState[] = [
     "waiting_approval",
     "settling",
 ];
+
+const POLL_RELEVANT_EVENT_TYPES = ["thread.created", "turn.completed", "item.appended"] as const;
+
+const BUILTIN_DRIVER_IDS: ReadonlySet<string> = new Set([
+    "native-default",
+    "claude-cli",
+    "codex-cli",
+    "agy-acp",
+    "acp-generic",
+]);
 
 function asString(value: unknown): string {
     return typeof value === "string" ? value : "";
@@ -122,12 +152,14 @@ function parseOptionalJson<T>(raw: unknown): T | undefined {
     return JSON.parse(raw) as T;
 }
 
+function escapeLikePattern(value: string): string {
+    return value.replace(/[\\%_]/gu, (ch) => `\\${ch}`);
+}
+
 function toFtsQuery(query: string): string {
-    const tokens = query
-        .trim()
-        .split(/\s+/u)
-        .map((token) => token.replace(/["*^():]/gu, "").trim())
-        .filter((token) => token.length > 0);
+    const normalized = query.replace(/[^\p{L}\p{N}_]+/gu, " ").trim();
+    if (normalized.length === 0) return "";
+    const tokens = normalized.split(/\s+/u).filter((token) => token.length > 0);
     if (tokens.length === 0) return "";
     return tokens.map((token) => `"${token}"*`).join(" AND ");
 }
@@ -174,7 +206,7 @@ function applyItemDelta(
     }
 }
 
-function buildDefaultDriverConfigs(
+export function buildDefaultDriverConfigs(
     env: Readonly<Record<string, string | undefined>>,
 ): DriverInstanceConfig[] {
     const hasOpenAiKey = Boolean(env.OPENAI_API_KEY && env.OPENAI_API_KEY.trim().length > 0);
@@ -188,6 +220,7 @@ function buildDefaultDriverConfigs(
             model: hasOpenAiKey ? "gpt-5.4" : "native-mock",
             models: ["native-mock", "gpt-5.4", "claude-sonnet-4-6"],
             defaultExecutionMode: "local-hybrid",
+            defaultApprovalProfile: "workspace-auto",
         },
         {
             id: "claude-cli",
@@ -196,6 +229,7 @@ function buildDefaultDriverConfigs(
             enabled: true,
             command: "claude",
             defaultExecutionMode: "local-hybrid",
+            defaultApprovalProfile: "workspace-auto",
         },
         {
             id: "codex-cli",
@@ -204,6 +238,18 @@ function buildDefaultDriverConfigs(
             enabled: true,
             command: "codex",
             defaultExecutionMode: "local-hybrid",
+            defaultApprovalProfile: "workspace-auto",
+        },
+        {
+            id: "agy-acp",
+            name: "Antigravity (agy)",
+            driver: "acp",
+            enabled: true,
+            command: "agy",
+            args: ["acp"],
+            accountTag: "AG",
+            defaultExecutionMode: "local-hybrid",
+            defaultApprovalProfile: "workspace-auto",
         },
         {
             id: "acp-generic",
@@ -213,6 +259,7 @@ function buildDefaultDriverConfigs(
             command: "opencode",
             args: ["acp"],
             defaultExecutionMode: "local-hybrid",
+            defaultApprovalProfile: "workspace-auto",
         },
     ];
 }
@@ -233,6 +280,7 @@ export class EventStore {
         }
         this.#maxEvents = options.maxEvents ?? 50_000;
         this.#db = new DatabaseSync(dbPath);
+        this.#db.exec("PRAGMA busy_timeout = 5000;");
         this.#db.exec("PRAGMA journal_mode = WAL;");
         this.#db.exec("PRAGMA synchronous = NORMAL;");
         this.#db.exec("PRAGMA foreign_keys = ON;");
@@ -323,6 +371,7 @@ export class EventStore {
 
         if (this.#maxEvents > 0 && this.#seq % 1000 === 0) {
             this.pruneOldEvents(this.#maxEvents);
+            this.pruneOldIdempotencyKeys(2_000);
         }
 
         for (const listener of this.#listeners) {
@@ -341,6 +390,21 @@ export class EventStore {
         const cutoffSeq = this.#seq - maxKeep;
         if (cutoffSeq <= 0) return 0;
         const result = this.#db.prepare("DELETE FROM events WHERE seq <= ?").run(cutoffSeq);
+        return asNumber(result.changes);
+    }
+
+    pruneOldIdempotencyKeys(maxKeep = 2_000): number {
+        if (maxKeep < 0) return 0;
+        const result = this.#db
+            .prepare(
+                `DELETE FROM idempotency_keys
+                 WHERE key NOT IN (
+                     SELECT key FROM idempotency_keys
+                     ORDER BY created_at DESC, rowid DESC
+                     LIMIT ?
+                 )`,
+            )
+            .run(maxKeep);
         return asNumber(result.changes);
     }
 
@@ -394,6 +458,76 @@ export class EventStore {
         };
     }
 
+    /**
+     * Targeted SQL query for `agent_poll` (B-6): filters directly by `thread_id IN (...)`
+     * and non-delta poll-relevant event types so high-frequency `item.delta` bursts never
+     * crowd out child completions or caller messages, and `highestScannedSeq` never skips
+     * over unreturned matching events when `limit` is reached.
+     */
+    listPollEventsAfter(
+        eventLogId: string,
+        afterSeq: number,
+        targetThreadIds: readonly string[],
+        limit = 200,
+    ): ListPollEventsResult {
+        if (eventLogId !== this.#eventLogId) {
+            return { valid: false, events: [], highestScannedSeq: afterSeq };
+        }
+        if (!Number.isInteger(afterSeq) || afterSeq < 0 || afterSeq > this.#seq) {
+            return { valid: false, events: [], highestScannedSeq: afterSeq };
+        }
+        if (afterSeq < this.#seq) {
+            const oldest = this.getOldestAvailableSeq();
+            if (oldest !== undefined && afterSeq < oldest - 1) {
+                return { valid: false, events: [], highestScannedSeq: afterSeq };
+            }
+        }
+
+        const clampedLimit = Math.min(Math.max(1, limit), 1000);
+        const currentLatestSeq = this.#seq;
+        if (targetThreadIds.length === 0) {
+            return {
+                valid: true,
+                events: [],
+                highestScannedSeq: Math.max(afterSeq, currentLatestSeq),
+            };
+        }
+
+        const threadPlaceholders = targetThreadIds.map(() => "?").join(", ");
+        const typePlaceholders = POLL_RELEVANT_EVENT_TYPES.map(() => "?").join(", ");
+        const params: SQLInputValue[] = [
+            afterSeq,
+            ...targetThreadIds,
+            ...POLL_RELEVANT_EVENT_TYPES,
+            clampedLimit + 1,
+        ];
+
+        const rows = this.#db
+            .prepare(
+                `SELECT seq, event_log_id, timestamp, project_id, sid, thread_id, payload
+                 FROM events
+                 WHERE seq > ?
+                   AND thread_id IN (${threadPlaceholders})
+                   AND event_type IN (${typePlaceholders})
+                 ORDER BY seq ASC
+                 LIMIT ?`,
+            )
+            .all(...params) as DbRow[];
+
+        const hasMore = rows.length > clampedLimit;
+        const pageRows = hasMore ? rows.slice(0, clampedLimit) : rows;
+        const events = pageRows.map((row) => this.#rowToEnvelope(row));
+        const highestScannedSeq = hasMore
+            ? events[events.length - 1]!.seq
+            : Math.max(afterSeq, currentLatestSeq);
+
+        return {
+            valid: true,
+            events,
+            highestScannedSeq,
+        };
+    }
+
     getShellSnapshot(runtime: ShellRuntimeInfo): ShellSnapshot {
         return {
             eventLogId: this.#eventLogId,
@@ -406,12 +540,16 @@ export class EventStore {
             instances: runtime.instances,
             channels: runtime.channels,
             controlConnected: runtime.controlConnected,
+            schedules: this.listSchedules(),
+            favoriteModels: this.listFavoriteModels(),
+            skills: runtime.skills ?? [],
         };
     }
 
     getThreadDetail(
         threadId: string,
         diff: DiffFileRecord[] = [],
+        extras: ThreadDetailExtras = {},
     ): ThreadDetailSnapshot | undefined {
         const thread = this.getThread(threadId);
         if (!thread) return undefined;
@@ -420,11 +558,14 @@ export class EventStore {
             seq: this.#seq,
             thread,
             turns: this.listTurns(threadId),
+            queuedTurns: this.listQueuedTurns(threadId),
             items: this.listItems(threadId),
             children: this.listChildThreads(threadId),
             pendingApprovals: this.listPendingApprovals(threadId),
             diff,
             diffComments: this.listDiffComments(threadId),
+            permissionRules: this.listEffectivePermissionRules(thread.projectId, thread.id),
+            availableCommands: extras.availableCommands ?? [],
         };
     }
 
@@ -525,10 +666,10 @@ export class EventStore {
             params.push(filter.sid);
         }
         if (trimmed.length > 0) {
-            const like = `%${trimmed}%`;
+            const like = `%${escapeLikePattern(trimmed)}%`;
             clauses.push(
-                `(t.title LIKE ? OR t.path LIKE ? OR EXISTS (
-                    SELECT 1 FROM items i WHERE i.thread_id = t.id AND i.payload_json LIKE ?
+                `(t.title LIKE ? ESCAPE '\\' OR t.path LIKE ? ESCAPE '\\' OR EXISTS (
+                    SELECT 1 FROM items i WHERE i.thread_id = t.id AND i.payload_json LIKE ? ESCAPE '\\'
                 ))`,
             );
             params.push(like, like, like);
@@ -547,7 +688,7 @@ export class EventStore {
         return rows.map((row) => this.#rowToThread(row));
     }
 
-    // ---- Turns & Items ----
+    // ---- Turns, Queued Turns & Items ----
 
     getTurn(turnId: string): TurnRecord | undefined {
         const row = this.#db.prepare("SELECT * FROM turns WHERE id = ?").get(turnId) as
@@ -560,6 +701,15 @@ export class EventStore {
             .prepare("SELECT * FROM turns WHERE thread_id = ? ORDER BY started_at ASC, rowid ASC")
             .all(threadId) as DbRow[];
         return rows.map((row) => this.#rowToTurn(row));
+    }
+
+    listQueuedTurns(threadId: string): TurnRecord[] {
+        const rows = this.#db
+            .prepare(
+                "SELECT * FROM queued_turns WHERE thread_id = ? ORDER BY started_at ASC, rowid ASC",
+            )
+            .all(threadId) as DbRow[];
+        return rows.map((row) => this.#rowToQueuedTurn(row));
     }
 
     getItem(itemId: string): StepItem | undefined {
@@ -584,28 +734,48 @@ export class EventStore {
         return asNumber(row?.max_seq, 0) + 1;
     }
 
-    rollbackThreadProjection(threadId: string, targetTurnId: string): void {
+    computeRollbackDelta(
+        threadId: string,
+        targetTurnId: string,
+    ): { removedTurnIds: string[]; removedItemIds: string[] } {
         const turns = this.listTurns(threadId);
         const targetIndex = turns.findIndex((turn) => turn.id === targetTurnId);
         if (targetIndex === -1) {
             throw new Error(`Turn "${targetTurnId}" not found on thread "${threadId}".`);
         }
-        const turnsToDrop = turns.slice(targetIndex + 1).map((turn) => turn.id);
+        const removedTurnIds = [
+            ...turns.slice(targetIndex + 1).map((turn) => turn.id),
+            ...this.listQueuedTurns(threadId).map((turn) => turn.id),
+        ];
+        const removedItemIds: string[] = [];
+        if (removedTurnIds.length > 0) {
+            const placeholders = removedTurnIds.map(() => "?").join(", ");
+            const itemRows = this.#db
+                .prepare(
+                    `SELECT id FROM items WHERE thread_id = ? AND turn_id IN (${placeholders})`,
+                )
+                .all(threadId, ...removedTurnIds) as DbRow[];
+            for (const row of itemRows) {
+                removedItemIds.push(asString(row.id));
+            }
+        }
+        return { removedTurnIds, removedItemIds };
+    }
+
+    rollbackThreadProjection(
+        threadId: string,
+        targetTurnId: string,
+    ): { removedTurnIds: string[]; removedItemIds: string[] } {
+        const delta = this.computeRollbackDelta(threadId, targetTurnId);
         this.#db.exec("BEGIN IMMEDIATE");
         try {
-            for (const dropTurnId of turnsToDrop) {
-                this.#db
-                    .prepare("DELETE FROM items WHERE thread_id = ? AND turn_id = ?")
-                    .run(threadId, dropTurnId);
-                this.#db
-                    .prepare("DELETE FROM turns WHERE thread_id = ? AND id = ?")
-                    .run(threadId, dropTurnId);
-            }
-            this.#db
-                .prepare(
-                    "UPDATE threads SET last_turn_id = ?, run_state = 'idle', updated_at = ? WHERE id = ?",
-                )
-                .run(targetTurnId, new Date().toISOString(), threadId);
+            this.#applyRollbackDeletion(
+                threadId,
+                targetTurnId,
+                delta.removedTurnIds,
+                delta.removedItemIds,
+                new Date().toISOString(),
+            );
             this.#db.exec("COMMIT");
         } catch (error) {
             try {
@@ -615,6 +785,7 @@ export class EventStore {
             }
             throw error;
         }
+        return delta;
     }
 
     // ---- Approvals ----
@@ -641,7 +812,144 @@ export class EventStore {
         return rows.map((row) => this.#rowToApproval(row));
     }
 
-    // ---- Memories (FTS5 + LIKE fallback) ----
+    // ---- Permission Rules ----
+
+    getPermissionRule(ruleId: string): PermissionRule | undefined {
+        const row = this.#db.prepare("SELECT * FROM permission_rules WHERE id = ?").get(ruleId) as
+            DbRow | undefined;
+        return row ? this.#rowToPermissionRule(row) : undefined;
+    }
+
+    listPermissionRules(filter?: {
+        scope?: PermissionRuleScope;
+        projectId?: string;
+        threadId?: string;
+    }): PermissionRule[] {
+        const clauses: string[] = [];
+        const params: SQLInputValue[] = [];
+        if (filter?.scope !== undefined) {
+            clauses.push("scope = ?");
+            params.push(filter.scope);
+        }
+        if (filter?.projectId !== undefined) {
+            clauses.push("project_id = ?");
+            params.push(filter.projectId);
+        }
+        if (filter?.threadId !== undefined) {
+            clauses.push("thread_id = ?");
+            params.push(filter.threadId);
+        }
+        const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+        const rows = this.#db
+            .prepare(`SELECT * FROM permission_rules ${where} ORDER BY created_at ASC, rowid ASC`)
+            .all(...params) as DbRow[];
+        return rows.map((row) => this.#rowToPermissionRule(row));
+    }
+
+    listEffectivePermissionRules(projectId: string, threadId: string): PermissionRule[] {
+        const project = this.getProject(projectId);
+        const projectEmbedded = project?.approvalRules ?? [];
+        const dbRules = this.#db
+            .prepare(
+                `SELECT * FROM permission_rules
+                 WHERE (scope = 'project' AND project_id = ?)
+                    OR (scope = 'session' AND thread_id = ?)
+                 ORDER BY created_at ASC, rowid ASC`,
+            )
+            .all(projectId, threadId) as DbRow[];
+
+        const merged = new Map<string, PermissionRule>();
+        for (const rule of projectEmbedded) {
+            merged.set(rule.id, rule);
+        }
+        for (const row of dbRules) {
+            const rule = this.#rowToPermissionRule(row);
+            merged.set(rule.id, rule);
+        }
+        return [...merged.values()];
+    }
+
+    upsertPermissionRule(rule: PermissionRule): PermissionRule {
+        this.#db
+            .prepare(
+                `INSERT INTO permission_rules (
+                    id, scope, project_id, thread_id, tool_name, pattern, action, label, created_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(id) DO UPDATE SET
+                    scope = excluded.scope,
+                    project_id = excluded.project_id,
+                    thread_id = excluded.thread_id,
+                    tool_name = excluded.tool_name,
+                    pattern = excluded.pattern,
+                    action = excluded.action,
+                    label = excluded.label`,
+            )
+            .run(
+                rule.id,
+                rule.scope,
+                rule.projectId ?? null,
+                rule.threadId ?? null,
+                rule.toolName,
+                rule.pattern ?? null,
+                rule.action,
+                rule.label ?? null,
+                rule.createdAt,
+            );
+        return rule;
+    }
+
+    deletePermissionRule(ruleId: string): boolean {
+        const result = this.#db.prepare("DELETE FROM permission_rules WHERE id = ?").run(ruleId);
+        return asNumber(result.changes) > 0;
+    }
+
+    clearThreadPermissionRules(threadId: string): void {
+        this.#db
+            .prepare("DELETE FROM permission_rules WHERE scope = 'session' AND thread_id = ?")
+            .run(threadId);
+    }
+
+    // ---- Favorite Models ----
+
+    listFavoriteModels(): FavoriteModelRef[] {
+        const rows = this.#db
+            .prepare(
+                "SELECT driver_instance_id, model FROM favorite_models ORDER BY created_at ASC, rowid ASC",
+            )
+            .all() as DbRow[];
+        return rows.map((row) => ({
+            driverInstanceId: asString(row.driver_instance_id),
+            model: asString(row.model),
+        }));
+    }
+
+    toggleFavoriteModel(
+        driverInstanceId: string,
+        model: string,
+    ): { added: boolean; favoriteModels: FavoriteModelRef[] } {
+        const existing = this.#db
+            .prepare(
+                "SELECT 1 FROM favorite_models WHERE driver_instance_id = ? AND model = ? LIMIT 1",
+            )
+            .get(driverInstanceId, model) as DbRow | undefined;
+        let added: boolean;
+        if (existing) {
+            this.#db
+                .prepare("DELETE FROM favorite_models WHERE driver_instance_id = ? AND model = ?")
+                .run(driverInstanceId, model);
+            added = false;
+        } else {
+            this.#db
+                .prepare(
+                    "INSERT INTO favorite_models (driver_instance_id, model, created_at) VALUES (?, ?, ?)",
+                )
+                .run(driverInstanceId, model, new Date().toISOString());
+            added = true;
+        }
+        return { added, favoriteModels: this.listFavoriteModels() };
+    }
+
+    // ---- Memories (FTS5 + escaped LIKE fallback) ----
 
     getMemory(memoryId: string): MemoryRecord | undefined {
         const row = this.#db.prepare("SELECT * FROM memories WHERE id = ?").get(memoryId) as
@@ -709,15 +1017,18 @@ export class EventStore {
                              LIMIT ?`,
                         )
                         .all(...ftsParams) as DbRow[];
-                    return rows.map((row) => this.#rowToMemory(row));
+                    if (rows.length > 0) {
+                        return rows.map((row) => this.#rowToMemory(row));
+                    }
                 } catch {
-                    // Fall through to LIKE search if FTS query expression fails.
+                    // Fall through to escaped LIKE search if FTS query expression fails.
                 }
             }
 
-            const like = `%${searchText}%`;
+            // Escaped LIKE fallback handles symbol queries such as `node:sqlite` or `c++`
+            const like = `%${escapeLikePattern(searchText)}%`;
             clauses.push(
-                "(m.mem_key LIKE ? OR m.title LIKE ? OR m.content LIKE ? OR m.tags_json LIKE ?)",
+                `(m.mem_key LIKE ? ESCAPE '\\' OR m.title LIKE ? ESCAPE '\\' OR m.content LIKE ? ESCAPE '\\' OR m.tags_json LIKE ? ESCAPE '\\')`,
             );
             params.push(like, like, like, like);
         }
@@ -800,12 +1111,25 @@ export class EventStore {
                  ON CONFLICT(id) DO UPDATE SET config_json = excluded.config_json, updated_at = excluded.updated_at`,
             )
             .run(config.id, JSON.stringify(config), now);
+        if (BUILTIN_DRIVER_IDS.has(config.id)) {
+            const deleted = this.#getDeletedBuiltinDrivers();
+            if (deleted.has(config.id)) {
+                deleted.delete(config.id);
+                this.#saveDeletedBuiltinDrivers(deleted);
+            }
+        }
         return config;
     }
 
     deleteDriverConfig(driverInstanceId: string): boolean {
         const result = this.#db.prepare("DELETE FROM drivers WHERE id = ?").run(driverInstanceId);
-        return asNumber(result.changes) > 0;
+        const deleted = asNumber(result.changes) > 0;
+        if (deleted && BUILTIN_DRIVER_IDS.has(driverInstanceId)) {
+            const deletedSet = this.#getDeletedBuiltinDrivers();
+            deletedSet.add(driverInstanceId);
+            this.#saveDeletedBuiltinDrivers(deletedSet);
+        }
+        return deleted;
     }
 
     // ---- Schedules ----
@@ -886,17 +1210,17 @@ export class EventStore {
             .run(key, JSON.stringify(result), new Date().toISOString());
     }
 
-    // ---- Crash / Restart Recovery (Section 6.4) ----
+    // ---- Crash / Restart Recovery ----
 
-    /**
-     * Marks any orphaned active turns/threads left in queued/starting/running/waiting_approval/settling
-     * as `interrupted` and expires orphaned pending approvals on daemon startup.
-     */
     recoverInterruptedRuns(): { recoveredTurns: number; recoveredThreads: number } {
         const placeholders = ACTIVE_RUN_STATES.map(() => "?").join(", ");
         const orphanTurns = this.#db
             .prepare(`SELECT * FROM turns WHERE state IN (${placeholders})`)
             .all(...ACTIVE_RUN_STATES) as DbRow[];
+
+        const orphanQueued = this.#db
+            .prepare("SELECT * FROM queued_turns ORDER BY rowid ASC")
+            .all() as DbRow[];
 
         const orphanApprovals = this.#db
             .prepare("SELECT * FROM approvals WHERE status = 'pending'")
@@ -921,6 +1245,24 @@ export class EventStore {
                     projectId: thread?.projectId,
                     sid: thread?.sid,
                     threadId: approval.threadId,
+                },
+            );
+        }
+
+        for (const row of orphanQueued) {
+            const qTurn = this.#rowToQueuedTurn(row);
+            const thread = this.getThread(qTurn.threadId);
+            this.appendEvent(
+                {
+                    type: "turn.dequeued",
+                    threadId: qTurn.threadId,
+                    turnId: qTurn.id,
+                    reason: "cancelled",
+                },
+                {
+                    projectId: thread?.projectId,
+                    sid: thread?.sid,
+                    threadId: qTurn.threadId,
                 },
             );
         }
@@ -986,6 +1328,14 @@ export class EventStore {
 
     // ---- Internal Schema & Projection Helpers ----
 
+    #ensureColumn(table: string, column: string, definition: string): void {
+        const rows = this.#db.prepare(`PRAGMA table_info(${table})`).all() as DbRow[];
+        if (rows.some((row) => asString(row.name) === column)) {
+            return;
+        }
+        this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+    }
+
     #initSchema(): void {
         this.#db.exec(`
             CREATE TABLE IF NOT EXISTS meta (
@@ -1005,6 +1355,7 @@ export class EventStore {
             );
             CREATE INDEX IF NOT EXISTS idx_events_thread_seq ON events(thread_id, seq);
             CREATE INDEX IF NOT EXISTS idx_events_sid_seq ON events(sid, seq);
+            CREATE INDEX IF NOT EXISTS idx_events_thread_type_seq ON events(thread_id, event_type, seq);
 
             CREATE TABLE IF NOT EXISTS projects (
                 id TEXT PRIMARY KEY,
@@ -1013,6 +1364,14 @@ export class EventStore {
                 default_driver_instance_id TEXT,
                 git_worktree_default INTEGER,
                 instructions TEXT,
+                default_model TEXT,
+                default_execution_mode TEXT,
+                default_approval_profile TEXT,
+                default_reasoning_effort TEXT,
+                allowed_instances_json TEXT,
+                worktree_base_ref TEXT,
+                approval_rules_json TEXT,
+                scripts_json TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -1046,6 +1405,13 @@ export class EventStore {
                 last_turn_id TEXT,
                 pending_approval_count INTEGER NOT NULL DEFAULT 0,
                 last_activity TEXT,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                unread INTEGER NOT NULL DEFAULT 0,
+                reasoning_effort TEXT,
+                approval_profile TEXT,
+                capability_boundary_json TEXT,
+                context_window INTEGER,
+                total_tokens INTEGER,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -1059,6 +1425,8 @@ export class EventStore {
                 state TEXT NOT NULL,
                 input_text TEXT NOT NULL,
                 mode TEXT NOT NULL,
+                reasoning_effort TEXT,
+                approval_profile TEXT,
                 checkpoint_ref TEXT,
                 error TEXT,
                 token_usage_json TEXT,
@@ -1066,6 +1434,18 @@ export class EventStore {
                 finished_at TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_turns_thread ON turns(thread_id, started_at);
+
+            CREATE TABLE IF NOT EXISTS queued_turns (
+                id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                state TEXT NOT NULL,
+                input_text TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                reasoning_effort TEXT,
+                approval_profile TEXT,
+                started_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_queued_turns_thread ON queued_turns(thread_id, started_at);
 
             CREATE TABLE IF NOT EXISTS items (
                 id TEXT PRIMARY KEY,
@@ -1087,6 +1467,7 @@ export class EventStore {
                 tool_name TEXT NOT NULL,
                 summary TEXT NOT NULL,
                 input_json TEXT,
+                suggested_rule_json TEXT,
                 status TEXT NOT NULL,
                 decision TEXT,
                 reason TEXT,
@@ -1095,6 +1476,26 @@ export class EventStore {
             );
             CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status);
             CREATE INDEX IF NOT EXISTS idx_approvals_thread ON approvals(thread_id, status);
+
+            CREATE TABLE IF NOT EXISTS permission_rules (
+                id TEXT PRIMARY KEY,
+                scope TEXT NOT NULL,
+                project_id TEXT,
+                thread_id TEXT,
+                tool_name TEXT NOT NULL,
+                pattern TEXT,
+                action TEXT NOT NULL,
+                label TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_permission_rules_scope ON permission_rules(scope, project_id, thread_id);
+
+            CREATE TABLE IF NOT EXISTS favorite_models (
+                driver_instance_id TEXT NOT NULL,
+                model TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (driver_instance_id, model)
+            );
 
             CREATE TABLE IF NOT EXISTS memories (
                 id TEXT PRIMARY KEY,
@@ -1160,6 +1561,29 @@ export class EventStore {
             );
         `);
 
+        // Additive migrations for databases created by earlier versions
+        this.#ensureColumn("projects", "default_model", "TEXT");
+        this.#ensureColumn("projects", "default_execution_mode", "TEXT");
+        this.#ensureColumn("projects", "default_approval_profile", "TEXT");
+        this.#ensureColumn("projects", "default_reasoning_effort", "TEXT");
+        this.#ensureColumn("projects", "allowed_instances_json", "TEXT");
+        this.#ensureColumn("projects", "worktree_base_ref", "TEXT");
+        this.#ensureColumn("projects", "approval_rules_json", "TEXT");
+        this.#ensureColumn("projects", "scripts_json", "TEXT");
+
+        this.#ensureColumn("threads", "pinned", "INTEGER NOT NULL DEFAULT 0");
+        this.#ensureColumn("threads", "unread", "INTEGER NOT NULL DEFAULT 0");
+        this.#ensureColumn("threads", "reasoning_effort", "TEXT");
+        this.#ensureColumn("threads", "approval_profile", "TEXT");
+        this.#ensureColumn("threads", "capability_boundary_json", "TEXT");
+        this.#ensureColumn("threads", "context_window", "INTEGER");
+        this.#ensureColumn("threads", "total_tokens", "INTEGER");
+
+        this.#ensureColumn("turns", "reasoning_effort", "TEXT");
+        this.#ensureColumn("turns", "approval_profile", "TEXT");
+
+        this.#ensureColumn("approvals", "suggested_rule_json", "TEXT");
+
         try {
             this.#db.exec(`
                 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
@@ -1201,15 +1625,53 @@ export class EventStore {
         this.#seq = Math.max(metaSeq, maxSeq);
     }
 
-    #seedDefaultDrivers(env: Readonly<Record<string, string | undefined>>): void {
-        const countRow = this.#db.prepare("SELECT COUNT(*) AS cnt FROM drivers").get() as
-            DbRow | undefined;
-        if (asNumber(countRow?.cnt, 0) > 0) {
-            return;
+    #getDeletedBuiltinDrivers(): Set<string> {
+        const row = this.#db
+            .prepare("SELECT value FROM meta WHERE key = 'deleted_builtin_drivers'")
+            .get() as DbRow | undefined;
+        if (!row || typeof row.value !== "string") {
+            return new Set();
         }
+        try {
+            const parsed = JSON.parse(row.value) as unknown;
+            if (Array.isArray(parsed)) {
+                return new Set(parsed.filter((item): item is string => typeof item === "string"));
+            }
+        } catch {
+            // ignore corrupt meta
+        }
+        return new Set();
+    }
+
+    #saveDeletedBuiltinDrivers(deleted: ReadonlySet<string>): void {
+        this.#db
+            .prepare(
+                `INSERT INTO meta (key, value) VALUES ('deleted_builtin_drivers', ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+            )
+            .run(JSON.stringify([...deleted]));
+    }
+
+    #seedDefaultDrivers(env: Readonly<Record<string, string | undefined>>): void {
         const defaults = buildDefaultDriverConfigs(env);
+        const existingIds = new Set(
+            (this.#db.prepare("SELECT id FROM drivers").all() as DbRow[]).map((row) =>
+                asString(row.id),
+            ),
+        );
+        const deletedBuiltins = this.#getDeletedBuiltinDrivers();
+        const now = new Date().toISOString();
+
         for (const config of defaults) {
-            this.upsertDriverConfig(config);
+            if (existingIds.has(config.id) || deletedBuiltins.has(config.id)) {
+                continue;
+            }
+            this.#db
+                .prepare(
+                    `INSERT INTO drivers (id, config_json, updated_at) VALUES (?, ?, ?)
+                     ON CONFLICT(id) DO NOTHING`,
+                )
+                .run(config.id, JSON.stringify(config), now);
         }
     }
 
@@ -1234,15 +1696,21 @@ export class EventStore {
                 threadId ??= event.thread.id;
                 break;
             case "thread.terminated":
+            case "thread.deleted":
+            case "thread.rolled_back":
                 threadId ??= event.threadId;
                 break;
             case "turn.started":
+            case "turn.queued":
             case "turn.completed":
                 threadId ??= event.turn.threadId;
                 break;
+            case "turn.dequeued":
             case "turn.state_changed":
             case "item.delta":
             case "checkpoint.recorded":
+            case "diff.updated":
+            case "diff.comment_resolved":
                 threadId ??= event.threadId;
                 break;
             case "item.appended":
@@ -1262,10 +1730,69 @@ export class EventStore {
             case "diff.comment_added":
                 threadId ??= event.comment.threadId;
                 break;
+            case "permissions.updated":
+                projectId ??= event.projectId;
+                sid ??= event.sid;
+                threadId ??= event.threadId;
+                break;
             case "memory.deleted":
+            case "drivers.updated":
+            case "schedules.updated":
+            case "favorites.updated":
                 break;
         }
         return { projectId, sid, threadId };
+    }
+
+    #applyRollbackDeletion(
+        threadId: string,
+        targetTurnId: string,
+        removedTurnIds: readonly string[],
+        removedItemIds: readonly string[],
+        timestamp: string,
+    ): void {
+        for (const dropItemId of removedItemIds) {
+            this.#db
+                .prepare("DELETE FROM items WHERE thread_id = ? AND id = ?")
+                .run(threadId, dropItemId);
+        }
+        for (const dropTurnId of removedTurnIds) {
+            this.#db
+                .prepare("DELETE FROM items WHERE thread_id = ? AND turn_id = ?")
+                .run(threadId, dropTurnId);
+            this.#db
+                .prepare("DELETE FROM turns WHERE thread_id = ? AND id = ?")
+                .run(threadId, dropTurnId);
+            this.#db
+                .prepare("DELETE FROM queued_turns WHERE thread_id = ? AND id = ?")
+                .run(threadId, dropTurnId);
+        }
+        this.#db
+            .prepare(
+                "UPDATE threads SET last_turn_id = ?, run_state = 'idle', updated_at = ? WHERE id = ?",
+            )
+            .run(targetTurnId.length > 0 ? targetTurnId : null, timestamp, threadId);
+    }
+
+    #deleteThreadCascade(threadId: string): void {
+        if (this.#ftsAvailable) {
+            const memRows = this.#db
+                .prepare("SELECT id FROM memories WHERE thread_id = ?")
+                .all(threadId) as DbRow[];
+            for (const row of memRows) {
+                this.#db
+                    .prepare("DELETE FROM memories_fts WHERE memory_id = ?")
+                    .run(asString(row.id));
+            }
+        }
+        this.#db.prepare("DELETE FROM items WHERE thread_id = ?").run(threadId);
+        this.#db.prepare("DELETE FROM turns WHERE thread_id = ?").run(threadId);
+        this.#db.prepare("DELETE FROM queued_turns WHERE thread_id = ?").run(threadId);
+        this.#db.prepare("DELETE FROM approvals WHERE thread_id = ?").run(threadId);
+        this.#db.prepare("DELETE FROM diff_comments WHERE thread_id = ?").run(threadId);
+        this.#db.prepare("DELETE FROM permission_rules WHERE thread_id = ?").run(threadId);
+        this.#db.prepare("DELETE FROM memories WHERE thread_id = ?").run(threadId);
+        this.#db.prepare("DELETE FROM threads WHERE id = ?").run(threadId);
     }
 
     #applyProjection(event: HarnessEvent, envelope: StoredEventEnvelope): void {
@@ -1276,14 +1803,26 @@ export class EventStore {
                     .prepare(
                         `INSERT INTO projects (
                             id, name, target_json, default_driver_instance_id,
-                            git_worktree_default, instructions, created_at, updated_at
-                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            git_worktree_default, instructions,
+                            default_model, default_execution_mode, default_approval_profile,
+                            default_reasoning_effort, allowed_instances_json, worktree_base_ref,
+                            approval_rules_json, scripts_json,
+                            created_at, updated_at
+                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                          ON CONFLICT(id) DO UPDATE SET
                             name = excluded.name,
                             target_json = excluded.target_json,
                             default_driver_instance_id = excluded.default_driver_instance_id,
                             git_worktree_default = excluded.git_worktree_default,
                             instructions = excluded.instructions,
+                            default_model = excluded.default_model,
+                            default_execution_mode = excluded.default_execution_mode,
+                            default_approval_profile = excluded.default_approval_profile,
+                            default_reasoning_effort = excluded.default_reasoning_effort,
+                            allowed_instances_json = excluded.allowed_instances_json,
+                            worktree_base_ref = excluded.worktree_base_ref,
+                            approval_rules_json = excluded.approval_rules_json,
+                            scripts_json = excluded.scripts_json,
                             updated_at = excluded.updated_at`,
                     )
                     .run(
@@ -1293,6 +1832,16 @@ export class EventStore {
                         p.defaultDriverInstanceId ?? null,
                         p.gitWorktreeDefault === undefined ? null : p.gitWorktreeDefault ? 1 : 0,
                         p.instructions ?? null,
+                        p.defaultModel ?? null,
+                        p.defaultExecutionMode ?? null,
+                        p.defaultApprovalProfile ?? null,
+                        p.defaultReasoningEffort ?? null,
+                        p.allowedInstances !== undefined
+                            ? JSON.stringify(p.allowedInstances)
+                            : null,
+                        p.worktreeBaseRef ?? null,
+                        p.approvalRules !== undefined ? JSON.stringify(p.approvalRules) : null,
+                        p.scripts !== undefined ? JSON.stringify(p.scripts) : null,
                         p.createdAt,
                         p.updatedAt,
                     );
@@ -1300,6 +1849,38 @@ export class EventStore {
             }
 
             case "project.deleted": {
+                const threadRows = this.#db
+                    .prepare("SELECT id FROM threads WHERE project_id = ?")
+                    .all(event.projectId) as DbRow[];
+                for (const row of threadRows) {
+                    this.#deleteThreadCascade(asString(row.id));
+                }
+
+                const sessionRows = this.#db
+                    .prepare("SELECT sid FROM sessions WHERE project_id = ?")
+                    .all(event.projectId) as DbRow[];
+                for (const row of sessionRows) {
+                    this.#db
+                        .prepare("DELETE FROM board_posts WHERE sid = ?")
+                        .run(asString(row.sid));
+                }
+                this.#db.prepare("DELETE FROM sessions WHERE project_id = ?").run(event.projectId);
+
+                if (this.#ftsAvailable) {
+                    const memRows = this.#db
+                        .prepare("SELECT id FROM memories WHERE project_id = ?")
+                        .all(event.projectId) as DbRow[];
+                    for (const row of memRows) {
+                        this.#db
+                            .prepare("DELETE FROM memories_fts WHERE memory_id = ?")
+                            .run(asString(row.id));
+                    }
+                }
+                this.#db.prepare("DELETE FROM memories WHERE project_id = ?").run(event.projectId);
+                this.#db
+                    .prepare("DELETE FROM permission_rules WHERE project_id = ?")
+                    .run(event.projectId);
+                this.#db.prepare("DELETE FROM schedules WHERE project_id = ?").run(event.projectId);
                 this.#db.prepare("DELETE FROM projects WHERE id = ?").run(event.projectId);
                 return;
             }
@@ -1329,8 +1910,11 @@ export class EventStore {
                             id, sid, project_id, path, parent_thread_id, parent_path,
                             origin, lifecycle, run_state, driver_instance_id, driver_kind,
                             model, execution_mode, target_json, title, external_session_id,
-                            last_turn_id, pending_approval_count, last_activity, created_at, updated_at
-                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            last_turn_id, pending_approval_count, last_activity,
+                            pinned, unread, reasoning_effort, approval_profile,
+                            capability_boundary_json, context_window, total_tokens,
+                            created_at, updated_at
+                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                          ON CONFLICT(id) DO UPDATE SET
                             lifecycle = excluded.lifecycle,
                             run_state = excluded.run_state,
@@ -1344,6 +1928,13 @@ export class EventStore {
                             last_turn_id = excluded.last_turn_id,
                             pending_approval_count = excluded.pending_approval_count,
                             last_activity = excluded.last_activity,
+                            pinned = excluded.pinned,
+                            unread = excluded.unread,
+                            reasoning_effort = excluded.reasoning_effort,
+                            approval_profile = excluded.approval_profile,
+                            capability_boundary_json = excluded.capability_boundary_json,
+                            context_window = excluded.context_window,
+                            total_tokens = excluded.total_tokens,
                             updated_at = excluded.updated_at`,
                     )
                     .run(
@@ -1366,6 +1957,15 @@ export class EventStore {
                         t.lastTurnId ?? null,
                         t.pendingApprovalCount,
                         t.lastActivity ?? null,
+                        t.pinned ? 1 : 0,
+                        t.unread ? 1 : 0,
+                        t.reasoningEffort ?? null,
+                        t.approvalProfile ?? null,
+                        t.capabilityBoundary !== undefined
+                            ? JSON.stringify(t.capabilityBoundary)
+                            : null,
+                        t.contextWindow ?? null,
+                        t.totalTokens ?? null,
                         t.createdAt,
                         t.updatedAt,
                     );
@@ -1386,19 +1986,86 @@ export class EventStore {
                          WHERE id = ?`,
                     )
                     .run(envelope.timestamp, event.threadId);
+                this.#db
+                    .prepare("DELETE FROM queued_turns WHERE thread_id = ?")
+                    .run(event.threadId);
+                return;
+            }
+
+            case "thread.deleted": {
+                this.#deleteThreadCascade(event.threadId);
+                return;
+            }
+
+            case "thread.rolled_back": {
+                this.#applyRollbackDeletion(
+                    event.threadId,
+                    event.targetTurnId,
+                    event.removedTurnIds,
+                    event.removedItemIds,
+                    envelope.timestamp,
+                );
+                return;
+            }
+
+            case "turn.queued": {
+                // Deliberately does NOT overwrite threads.run_state or threads.last_turn_id (B-4)
+                const turn = event.turn;
+                this.#db
+                    .prepare(
+                        `INSERT INTO queued_turns (
+                            id, thread_id, state, input_text, mode,
+                            reasoning_effort, approval_profile, started_at
+                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT(id) DO UPDATE SET
+                            state = excluded.state,
+                            input_text = excluded.input_text,
+                            mode = excluded.mode,
+                            reasoning_effort = excluded.reasoning_effort,
+                            approval_profile = excluded.approval_profile`,
+                    )
+                    .run(
+                        turn.id,
+                        turn.threadId,
+                        turn.state,
+                        turn.inputText,
+                        turn.mode,
+                        turn.reasoningEffort ?? null,
+                        turn.approvalProfile ?? null,
+                        turn.startedAt,
+                    );
+                return;
+            }
+
+            case "turn.dequeued": {
+                if (event.reason === "edited" && event.newInputText !== undefined) {
+                    this.#db
+                        .prepare(
+                            "UPDATE queued_turns SET input_text = ? WHERE id = ? AND thread_id = ?",
+                        )
+                        .run(event.newInputText, event.turnId, event.threadId);
+                } else {
+                    this.#db
+                        .prepare("DELETE FROM queued_turns WHERE id = ? AND thread_id = ?")
+                        .run(event.turnId, event.threadId);
+                }
                 return;
             }
 
             case "turn.started": {
                 const turn = event.turn;
+                this.#db.prepare("DELETE FROM queued_turns WHERE id = ?").run(turn.id);
                 this.#db
                     .prepare(
                         `INSERT INTO turns (
                             id, thread_id, state, input_text, mode,
+                            reasoning_effort, approval_profile,
                             checkpoint_ref, error, token_usage_json, started_at, finished_at
-                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                          ON CONFLICT(id) DO UPDATE SET
                             state = excluded.state,
+                            reasoning_effort = excluded.reasoning_effort,
+                            approval_profile = excluded.approval_profile,
                             checkpoint_ref = excluded.checkpoint_ref,
                             error = excluded.error,
                             token_usage_json = excluded.token_usage_json,
@@ -1410,6 +2077,8 @@ export class EventStore {
                         turn.state,
                         turn.inputText,
                         turn.mode,
+                        turn.reasoningEffort ?? null,
+                        turn.approvalProfile ?? null,
                         turn.checkpointRef ?? null,
                         turn.error ?? null,
                         turn.tokenUsage ? JSON.stringify(turn.tokenUsage) : null,
@@ -1473,16 +2142,28 @@ export class EventStore {
                         turn.finishedAt ?? envelope.timestamp,
                         turn.id,
                     );
+                const turnTokenDelta = turn.tokenUsage
+                    ? turn.tokenUsage.inputTokens + turn.tokenUsage.outputTokens
+                    : 0;
                 this.#db
                     .prepare(
                         `UPDATE threads
-                         SET run_state = ?, last_turn_id = ?, last_activity = ?, updated_at = ?
+                         SET run_state = ?,
+                             last_turn_id = ?,
+                             last_activity = ?,
+                             total_tokens = CASE
+                                 WHEN ? > 0 THEN COALESCE(total_tokens, 0) + ?
+                                 ELSE total_tokens
+                             END,
+                             updated_at = ?
                          WHERE id = ?`,
                     )
                     .run(
                         turn.state,
                         turn.id,
                         turn.finishedAt ?? envelope.timestamp,
+                        turnTokenDelta,
+                        turnTokenDelta,
                         envelope.timestamp,
                         turn.threadId,
                     );
@@ -1531,8 +2212,9 @@ export class EventStore {
                     .prepare(
                         `INSERT INTO approvals (
                             id, thread_id, thread_path, turn_id, source, tool_name,
-                            summary, input_json, status, decision, reason, created_at, resolved_at
-                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            summary, input_json, suggested_rule_json, status, decision, reason,
+                            created_at, resolved_at
+                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                          ON CONFLICT(id) DO UPDATE SET
                             status = excluded.status,
                             decision = excluded.decision,
@@ -1548,6 +2230,7 @@ export class EventStore {
                         a.toolName,
                         a.summary,
                         a.input !== undefined ? JSON.stringify(a.input) : null,
+                        a.suggestedRule !== undefined ? JSON.stringify(a.suggestedRule) : null,
                         a.status,
                         a.decision ?? null,
                         a.reason ?? null,
@@ -1574,7 +2257,6 @@ export class EventStore {
                         a.id,
                     );
                 this.#syncPendingApprovalCount(a.threadId, envelope.timestamp);
-                // Also update matching approval StepItem if present
                 const itemRows = this.#db
                     .prepare(
                         "SELECT id, payload_json FROM items WHERE thread_id = ? AND kind = 'approval'",
@@ -1691,6 +2373,47 @@ export class EventStore {
                     );
                 return;
             }
+
+            case "diff.comment_resolved": {
+                this.#db
+                    .prepare("UPDATE diff_comments SET resolved = ? WHERE id = ? AND thread_id = ?")
+                    .run(event.resolved ? 1 : 0, event.commentId, event.threadId);
+                return;
+            }
+
+            case "permissions.updated": {
+                if (
+                    event.threadId !== undefined &&
+                    (event.approvalProfile !== undefined || event.boundary !== undefined)
+                ) {
+                    const current = this.getThread(event.threadId);
+                    if (current) {
+                        this.#db
+                            .prepare(
+                                `UPDATE threads
+                                 SET approval_profile = COALESCE(?, approval_profile),
+                                     capability_boundary_json = COALESCE(?, capability_boundary_json),
+                                     updated_at = ?
+                                 WHERE id = ?`,
+                            )
+                            .run(
+                                event.approvalProfile ?? null,
+                                event.boundary !== undefined
+                                    ? JSON.stringify(event.boundary)
+                                    : null,
+                                envelope.timestamp,
+                                event.threadId,
+                            );
+                    }
+                }
+                return;
+            }
+
+            case "diff.updated":
+            case "drivers.updated":
+            case "schedules.updated":
+            case "favorites.updated":
+                return;
         }
     }
 
@@ -1725,6 +2448,18 @@ export class EventStore {
         const defaultDriverInstanceId = asOptionalString(row.default_driver_instance_id);
         const instructions = asOptionalString(row.instructions);
         const gitWorktreeRaw = row.git_worktree_default;
+        const defaultModel = asOptionalString(row.default_model);
+        const defaultExecutionMode = asOptionalString(row.default_execution_mode) as
+            ExecutionMode | undefined;
+        const defaultApprovalProfile = asOptionalString(row.default_approval_profile) as
+            ApprovalProfile | undefined;
+        const defaultReasoningEffort = asOptionalString(row.default_reasoning_effort) as
+            ReasoningEffort | undefined;
+        const allowedInstances = parseOptionalJson<string[]>(row.allowed_instances_json);
+        const worktreeBaseRef = asOptionalString(row.worktree_base_ref);
+        const approvalRules = parseOptionalJson<PermissionRule[]>(row.approval_rules_json);
+        const scripts = parseOptionalJson<ProjectScriptRecord[]>(row.scripts_json);
+
         return {
             id: asString(row.id),
             name: asString(row.name),
@@ -1734,6 +2469,14 @@ export class EventStore {
                 ? { gitWorktreeDefault: asNumber(gitWorktreeRaw) !== 0 }
                 : {}),
             ...(instructions !== undefined ? { instructions } : {}),
+            ...(defaultModel !== undefined ? { defaultModel } : {}),
+            ...(defaultExecutionMode !== undefined ? { defaultExecutionMode } : {}),
+            ...(defaultApprovalProfile !== undefined ? { defaultApprovalProfile } : {}),
+            ...(defaultReasoningEffort !== undefined ? { defaultReasoningEffort } : {}),
+            ...(allowedInstances !== undefined ? { allowedInstances } : {}),
+            ...(worktreeBaseRef !== undefined ? { worktreeBaseRef } : {}),
+            ...(approvalRules !== undefined ? { approvalRules } : {}),
+            ...(scripts !== undefined ? { scripts } : {}),
             createdAt: asString(row.created_at),
             updatedAt: asString(row.updated_at),
         };
@@ -1757,6 +2500,18 @@ export class EventStore {
         const externalSessionId = asOptionalString(row.external_session_id);
         const lastTurnId = asOptionalString(row.last_turn_id);
         const lastActivity = asOptionalString(row.last_activity);
+        const pinned = asNumber(row.pinned, 0) !== 0;
+        const unread = asNumber(row.unread, 0) !== 0;
+        const reasoningEffort = asOptionalString(row.reasoning_effort) as
+            ReasoningEffort | undefined;
+        const approvalProfile = asOptionalString(row.approval_profile) as
+            ApprovalProfile | undefined;
+        const capabilityBoundary = parseOptionalJson<CapabilityBoundary>(
+            row.capability_boundary_json,
+        );
+        const contextWindow = asOptionalNumber(row.context_window);
+        const totalTokens = asOptionalNumber(row.total_tokens);
+
         return {
             id: asString(row.id),
             sid: asString(row.sid),
@@ -1777,12 +2532,23 @@ export class EventStore {
             ...(lastTurnId !== undefined ? { lastTurnId } : {}),
             pendingApprovalCount: asNumber(row.pending_approval_count),
             ...(lastActivity !== undefined ? { lastActivity } : {}),
+            ...(pinned ? { pinned: true } : {}),
+            ...(unread ? { unread: true } : {}),
+            ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+            ...(approvalProfile !== undefined ? { approvalProfile } : {}),
+            ...(capabilityBoundary !== undefined ? { capabilityBoundary } : {}),
+            ...(contextWindow !== undefined ? { contextWindow } : {}),
+            ...(totalTokens !== undefined ? { totalTokens } : {}),
             createdAt: asString(row.created_at),
             updatedAt: asString(row.updated_at),
         };
     }
 
     #rowToTurn(row: DbRow): TurnRecord {
+        const reasoningEffort = asOptionalString(row.reasoning_effort) as
+            ReasoningEffort | undefined;
+        const approvalProfile = asOptionalString(row.approval_profile) as
+            ApprovalProfile | undefined;
         const checkpointRef = asOptionalString(row.checkpoint_ref);
         const error = asOptionalString(row.error);
         const tokenUsage = parseOptionalJson<TokenUsage>(row.token_usage_json);
@@ -1793,6 +2559,8 @@ export class EventStore {
             state: asString(row.state) as RunState,
             inputText: asString(row.input_text),
             mode: asString(row.mode) as InteractMode,
+            ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+            ...(approvalProfile !== undefined ? { approvalProfile } : {}),
             ...(checkpointRef !== undefined ? { checkpointRef } : {}),
             ...(error !== undefined ? { error } : {}),
             ...(tokenUsage !== undefined ? { tokenUsage } : {}),
@@ -1801,9 +2569,27 @@ export class EventStore {
         };
     }
 
+    #rowToQueuedTurn(row: DbRow): TurnRecord {
+        const reasoningEffort = asOptionalString(row.reasoning_effort) as
+            ReasoningEffort | undefined;
+        const approvalProfile = asOptionalString(row.approval_profile) as
+            ApprovalProfile | undefined;
+        return {
+            id: asString(row.id),
+            threadId: asString(row.thread_id),
+            state: asString(row.state) as RunState,
+            inputText: asString(row.input_text),
+            mode: asString(row.mode) as InteractMode,
+            ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+            ...(approvalProfile !== undefined ? { approvalProfile } : {}),
+            startedAt: asString(row.started_at),
+        };
+    }
+
     #rowToApproval(row: DbRow): ApprovalRecord {
         const turnId = asOptionalString(row.turn_id);
         const input = parseOptionalJson<JsonValue>(row.input_json);
+        const suggestedRule = parseOptionalJson<SuggestedPermissionRule>(row.suggested_rule_json);
         const decision = asOptionalString(row.decision) as ApprovalRecord["decision"];
         const reason = asOptionalString(row.reason);
         const resolvedAt = asOptionalString(row.resolved_at);
@@ -1816,11 +2602,30 @@ export class EventStore {
             toolName: asString(row.tool_name),
             summary: asString(row.summary),
             ...(input !== undefined ? { input } : {}),
+            ...(suggestedRule !== undefined ? { suggestedRule } : {}),
             status: asString(row.status) as ApprovalStatus,
             ...(decision !== undefined ? { decision } : {}),
             ...(reason !== undefined ? { reason } : {}),
             createdAt: asString(row.created_at),
             ...(resolvedAt !== undefined ? { resolvedAt } : {}),
+        };
+    }
+
+    #rowToPermissionRule(row: DbRow): PermissionRule {
+        const projectId = asOptionalString(row.project_id);
+        const threadId = asOptionalString(row.thread_id);
+        const pattern = asOptionalString(row.pattern);
+        const label = asOptionalString(row.label);
+        return {
+            id: asString(row.id),
+            scope: asString(row.scope) as PermissionRuleScope,
+            ...(projectId !== undefined ? { projectId } : {}),
+            ...(threadId !== undefined ? { threadId } : {}),
+            toolName: asString(row.tool_name),
+            ...(pattern !== undefined ? { pattern } : {}),
+            action: asString(row.action) as "allow" | "deny",
+            ...(label !== undefined ? { label } : {}),
+            createdAt: asString(row.created_at),
         };
     }
 

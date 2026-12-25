@@ -1,12 +1,14 @@
-import { timingSafeEqual } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import { lstat, mkdir, open, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { extname, join, resolve } from "node:path";
+import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Duplex } from "node:stream";
 
 import {
     HARNESS_PROTOCOL_VERSION,
+    type AttachmentRecord,
     type HarnessCommand,
     type JsonValue,
     type MemoryRecord,
@@ -35,6 +37,24 @@ export const HARNESS_DEVSHELL_RPC_SUBPROTOCOL = "portable-devshell-harness-v1" a
 export const HARNESS_RPC_PORT = "harness" as const;
 export const HARNESS_RPC_SERVER_HOST = "harness-daemon" as const;
 
+const WS_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
+const MAX_WORKSPACE_FILE_READ_BYTES = 256 * 1024;
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+const MAX_ATTACHMENT_REQUEST_BYTES = 12 * 1024 * 1024;
+const MAX_INLINE_PREVIEW_BYTES = 512 * 1024;
+const TERMINAL_EXEC_TIMEOUT_MS = 30_000;
+const TERMINAL_EXEC_MAX_BUFFER = 2 * 1024 * 1024;
+const SAFE_ATTACHMENT_ID_PATTERN = /^[A-Za-z0-9-]+$/u;
+
+const IGNORED_WORKSPACE_DIRS: ReadonlySet<string> = new Set([
+    ".git",
+    "node_modules",
+    "dist",
+    ".next",
+    "target",
+    ".harness-worktrees",
+]);
+
 const MIME_TYPES: Readonly<Record<string, string>> = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -60,6 +80,7 @@ export interface HarnessDaemonServerOptions {
     readonly gatewayToken?: string;
     readonly webDistDir?: string;
     readonly basePath?: string;
+    readonly dataDir?: string;
 }
 
 export interface StartedHarnessDaemonServer {
@@ -94,6 +115,13 @@ interface RpcClientSession {
     close(): void;
 }
 
+interface StoredAttachmentMeta {
+    readonly id: string;
+    readonly name: string;
+    readonly mimeType: string;
+    readonly size: number;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -103,6 +131,47 @@ function constantTimeTokenMatch(expected: string, candidate: string): boolean {
     const b = Buffer.from(candidate, "utf8");
     if (a.length !== b.length) return false;
     return timingSafeEqual(a, b);
+}
+
+function isJsonContentType(req: IncomingMessage): boolean {
+    const raw = req.headers["content-type"];
+    const value = Array.isArray(raw) ? raw[0] : raw;
+    if (typeof value !== "string") return false;
+    return /^application\/json(?:\s*;|$)/iu.test(value.trim());
+}
+
+function isAllowedUpgradeOrigin(req: IncomingMessage): boolean {
+    const originHeader = req.headers.origin;
+    const rawOrigin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
+    if (rawOrigin === undefined || rawOrigin.trim().length === 0) {
+        // Non-browser clients (CLI, TUI, Node ws) do not send Origin
+        return true;
+    }
+    let originUrl: URL;
+    try {
+        originUrl = new URL(rawOrigin);
+    } catch {
+        return false;
+    }
+    const hostname = originUrl.hostname.toLowerCase();
+    if (
+        hostname === "localhost" ||
+        hostname === "127.0.0.1" ||
+        hostname === "::1" ||
+        hostname === "[::1]"
+    ) {
+        return true;
+    }
+    const reqHost = req.headers.host?.trim().toLowerCase();
+    if (reqHost && originUrl.host.toLowerCase() === reqHost) {
+        return true;
+    }
+    return false;
+}
+
+function isPathInsideDirectory(rootDir: string, candidatePath: string): boolean {
+    const rel = relative(rootDir, candidatePath);
+    return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
 function extractGatewayToken(req: IncomingMessage, url: URL): string | undefined {
@@ -240,6 +309,163 @@ function extractErrorInfo(error: unknown): { code: string; message: string } {
     return { code: "command.failed", message: String(error) };
 }
 
+async function walkWorkspaceFiles(
+    workspaceRoot: string,
+    query: string,
+    limit: number,
+): Promise<string[]> {
+    const resolvedRoot = resolve(workspaceRoot);
+    const results: string[] = [];
+    const normalizedQuery = query.trim().toLowerCase();
+    const maxEntriesVisited = 2_000;
+    const maxDepth = 8;
+    let visited = 0;
+
+    const visit = async (dir: string, depth: number): Promise<void> => {
+        if (depth > maxDepth || visited >= maxEntriesVisited || results.length >= limit) {
+            return;
+        }
+        let entries;
+        try {
+            entries = await readdir(dir, { withFileTypes: true });
+        } catch {
+            return;
+        }
+        entries.sort((a, b) => a.name.localeCompare(b.name));
+        for (const entry of entries) {
+            if (visited >= maxEntriesVisited || results.length >= limit) {
+                return;
+            }
+            visited += 1;
+            if (entry.isSymbolicLink()) {
+                continue;
+            }
+            const fullPath = join(dir, entry.name);
+            if (entry.isDirectory()) {
+                if (IGNORED_WORKSPACE_DIRS.has(entry.name)) {
+                    continue;
+                }
+                await visit(fullPath, depth + 1);
+            } else if (entry.isFile()) {
+                const relPath = relative(resolvedRoot, fullPath).replace(/\\/gu, "/");
+                if (
+                    normalizedQuery.length === 0 ||
+                    relPath.toLowerCase().includes(normalizedQuery)
+                ) {
+                    results.push(relPath);
+                }
+            }
+        }
+    };
+
+    await visit(resolvedRoot, 0);
+    return results;
+}
+
+async function readBoundedWorkspaceFile(
+    workspaceRoot: string,
+    requestedPath: string,
+): Promise<{ path: string; content: string; truncated: boolean }> {
+    const resolvedRoot = resolve(workspaceRoot);
+    const candidate = resolve(resolvedRoot, requestedPath);
+    if (!isPathInsideDirectory(resolvedRoot, candidate)) {
+        throw new OrchestratorError(
+            "workspace.path_forbidden",
+            `Path "${requestedPath}" escapes the thread workspace.`,
+        );
+    }
+
+    const linkStat = await lstat(candidate).catch(() => undefined);
+    if (!linkStat) {
+        throw new OrchestratorError(
+            "workspace.file_not_found",
+            `File "${requestedPath}" not found.`,
+        );
+    }
+    if (linkStat.isSymbolicLink()) {
+        throw new OrchestratorError(
+            "workspace.symlink_forbidden",
+            `Symlink "${requestedPath}" is not permitted.`,
+        );
+    }
+    if (!linkStat.isFile()) {
+        throw new OrchestratorError(
+            "workspace.not_a_file",
+            `Path "${requestedPath}" is not a regular file.`,
+        );
+    }
+
+    const [realRoot, realCandidate] = await Promise.all([
+        realpath(resolvedRoot),
+        realpath(candidate),
+    ]);
+    if (!isPathInsideDirectory(realRoot, realCandidate)) {
+        throw new OrchestratorError(
+            "workspace.path_forbidden",
+            `Path "${requestedPath}" escapes the thread workspace.`,
+        );
+    }
+
+    const truncated = linkStat.size > MAX_WORKSPACE_FILE_READ_BYTES;
+    const bytesToRead = Math.min(linkStat.size, MAX_WORKSPACE_FILE_READ_BYTES);
+    const handle = await open(realCandidate, "r");
+    try {
+        const buffer = Buffer.alloc(bytesToRead);
+        if (bytesToRead > 0) {
+            const { bytesRead } = await handle.read(buffer, 0, bytesToRead, 0);
+            return {
+                path: relative(resolvedRoot, candidate).replace(/\\/gu, "/"),
+                content: buffer.subarray(0, bytesRead).toString("utf8"),
+                truncated,
+            };
+        }
+        return {
+            path: relative(resolvedRoot, candidate).replace(/\\/gu, "/"),
+            content: "",
+            truncated: false,
+        };
+    } finally {
+        await handle.close();
+    }
+}
+
+async function execWorkspaceTerminalCommand(
+    cwd: string,
+    command: string,
+): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+    const shell = process.platform === "win32" ? "cmd.exe" : process.env.SHELL || "/bin/sh";
+    const shellArgs = process.platform === "win32" ? ["/c", command] : ["-lc", command];
+    return await new Promise((resolveExec) => {
+        execFile(
+            shell,
+            shellArgs,
+            {
+                cwd,
+                timeout: TERMINAL_EXEC_TIMEOUT_MS,
+                maxBuffer: TERMINAL_EXEC_MAX_BUFFER,
+                env: process.env,
+            },
+            (error, stdout, stderr) => {
+                if (!error) {
+                    resolveExec({
+                        stdout: String(stdout ?? ""),
+                        stderr: String(stderr ?? ""),
+                        exitCode: 0,
+                    });
+                    return;
+                }
+                const errObj = error as NodeJS.ErrnoException & { code?: number | string };
+                const exitCode = typeof errObj.code === "number" ? errObj.code : 1;
+                resolveExec({
+                    stdout: String(stdout ?? ""),
+                    stderr: String(stderr ?? "") || error.message,
+                    exitCode,
+                });
+            },
+        );
+    });
+}
+
 export class HarnessDaemonServer {
     readonly #orchestrator: HarnessOrchestrator;
     readonly #host: string;
@@ -247,6 +473,7 @@ export class HarnessDaemonServer {
     readonly #gatewayToken?: string;
     readonly #webDistDir?: string;
     readonly #basePath?: string;
+    readonly #dataDir: string;
     readonly #startedAt = Date.now();
 
     #httpServer?: Server;
@@ -266,6 +493,7 @@ export class HarnessDaemonServer {
                 : undefined;
         this.#webDistDir = options.webDistDir ? resolve(options.webDistDir) : undefined;
         this.#basePath = options.basePath;
+        this.#dataDir = options.dataDir ? resolve(options.dataDir) : options.orchestrator.dataDir;
     }
 
     async start(): Promise<StartedHarnessDaemonServer> {
@@ -278,9 +506,13 @@ export class HarnessDaemonServer {
             });
         });
 
-        const wss = new WebSocketServer({ noServer: true });
+        const wss = new WebSocketServer({
+            noServer: true,
+            maxPayload: WS_MAX_PAYLOAD_BYTES,
+        });
         const rpcWss = new WebSocketServer({
             noServer: true,
+            maxPayload: WS_MAX_PAYLOAD_BYTES,
             handleProtocols: (protocols) =>
                 protocols.has(HARNESS_DEVSHELL_RPC_SUBPROTOCOL)
                     ? HARNESS_DEVSHELL_RPC_SUBPROTOCOL
@@ -288,6 +520,12 @@ export class HarnessDaemonServer {
         });
 
         httpServer.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+            if (!isAllowedUpgradeOrigin(req)) {
+                socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+                socket.destroy();
+                return;
+            }
+
             const url = this.#parseUrl(req);
             const routePath = stripBasePrefix(url.pathname, this.#basePath);
             if (routePath === "/ws") {
@@ -404,6 +642,7 @@ export class HarnessDaemonServer {
         if (this.#httpServer) {
             const server = this.#httpServer;
             this.#httpServer = undefined;
+            server.closeIdleConnections?.();
             await new Promise<void>((resolveClose) => {
                 server.close(() => resolveClose());
             });
@@ -435,29 +674,50 @@ export class HarnessDaemonServer {
             return;
         }
 
-        // Health endpoint is open for Control gateway probes
+        // B-8: Lightweight health endpoint (never calls getShellSnapshot or spawns CLIs!)
         if (method === "GET" && routePath === "/api/health") {
-            const snapshot = await this.#orchestrator.getShellSnapshot();
+            const latestSeq = this.#orchestrator.store.latestSeq;
             writeJson(res, 200, {
                 ok: true,
                 version: DAEMON_SERVER_VERSION,
                 protocolVersion: HARNESS_PROTOCOL_VERSION,
-                eventLogId: snapshot.eventLogId,
-                latestSeq: snapshot.seq,
-                controlConnected: snapshot.controlConnected,
+                eventLogId: this.#orchestrator.store.eventLogId,
+                seq: latestSeq,
+                latestSeq,
+                controlConnected: this.#orchestrator.isControlConnected(),
+                pid: process.pid,
                 uptimeMs: Date.now() - this.#startedAt,
             });
             return;
         }
 
-        // Inbound channel webhooks (uses channel-level secret if configured)
+        // B-1: Block browser simple-request CSRF on all POST /api/* & /api/webhooks/* routes
+        if (method === "POST" && routePath.startsWith("/api/")) {
+            if (!isJsonContentType(req)) {
+                writeJson(res, 415, {
+                    ok: false,
+                    code: "unsupported_media_type",
+                    message: "Content-Type must be application/json.",
+                });
+                return;
+            }
+        }
+
+        // Inbound channel webhooks (uses channel-level secret with fail-closed timingSafeEqual)
         if (method === "POST" && routePath.startsWith("/api/webhooks/")) {
             const channelId = decodeURIComponent(routePath.slice("/api/webhooks/".length));
             if (!channelId) {
                 writeJson(res, 404, { ok: false, message: "Missing channelId." });
                 return;
             }
-            const body = (await readJsonBody(req)) as JsonValue;
+            let body: JsonValue;
+            try {
+                body = (await readJsonBody(req)) as JsonValue;
+            } catch (error: unknown) {
+                const info = extractErrorInfo(error);
+                writeJson(res, 400, { ok: false, code: "invalid_json", message: info.message });
+                return;
+            }
             const headers: Record<string, string | undefined> = {};
             for (const [k, v] of Object.entries(req.headers)) {
                 headers[k.toLowerCase()] = Array.isArray(v) ? v[0] : v;
@@ -471,7 +731,7 @@ export class HarnessDaemonServer {
                 writeJson(res, 200, { ok: true, result });
             } catch (error: unknown) {
                 const info = extractErrorInfo(error);
-                writeJson(res, 400, { ok: false, code: info.code, message: info.message });
+                writeJson(res, 403, { ok: false, code: info.code, message: info.message });
             }
             return;
         }
@@ -504,6 +764,108 @@ export class HarnessDaemonServer {
                 return;
             }
 
+            // Thread sub-routes: /api/threads/:id/files, /api/threads/:id/file, /api/threads/:id/exec
+            const threadSubMatch = /^\/api\/threads\/([^/]+)\/(files|file|exec)$/u.exec(routePath);
+            if (threadSubMatch) {
+                const threadId = decodeURIComponent(threadSubMatch[1]);
+                const subAction = threadSubMatch[2];
+                const thread = this.#orchestrator.store.getThread(threadId);
+                if (!thread) {
+                    writeJson(res, 404, {
+                        ok: false,
+                        code: "thread.not_found",
+                        message: `Thread "${threadId}" not found.`,
+                    });
+                    return;
+                }
+                const workPath = thread.target.worktree?.path ?? thread.target.path;
+                if (
+                    !workPath ||
+                    (thread.target.instance !== "local" && thread.target.instance !== "")
+                ) {
+                    writeJson(res, 400, {
+                        ok: false,
+                        code: "workspace.unavailable",
+                        message: "Thread workspace is not locally accessible.",
+                    });
+                    return;
+                }
+
+                if (method === "GET" && subAction === "files") {
+                    const q = url.searchParams.get("q") ?? "";
+                    const limitRaw = url.searchParams.get("limit");
+                    const parsedLimit = limitRaw ? Number.parseInt(limitRaw, 10) : 100;
+                    const limit = Math.min(
+                        Math.max(1, Number.isFinite(parsedLimit) ? parsedLimit : 100),
+                        500,
+                    );
+                    const files = await walkWorkspaceFiles(workPath, q, limit);
+                    writeJson(res, 200, { files });
+                    return;
+                }
+
+                if (method === "GET" && subAction === "file") {
+                    const relPath = url.searchParams.get("path");
+                    if (!relPath || relPath.trim().length === 0) {
+                        writeJson(res, 400, {
+                            ok: false,
+                            code: "invalid_request",
+                            message: "Missing required 'path' query parameter.",
+                        });
+                        return;
+                    }
+                    try {
+                        const result = await readBoundedWorkspaceFile(workPath, relPath);
+                        writeJson(res, 200, result);
+                    } catch (error: unknown) {
+                        const info = extractErrorInfo(error);
+                        const status =
+                            info.code === "workspace.path_forbidden" ||
+                            info.code === "workspace.symlink_forbidden"
+                                ? 403
+                                : info.code === "workspace.file_not_found"
+                                  ? 404
+                                  : 400;
+                        writeJson(res, status, {
+                            ok: false,
+                            code: info.code,
+                            message: info.message,
+                        });
+                    }
+                    return;
+                }
+
+                if (method === "POST" && subAction === "exec") {
+                    let body: unknown;
+                    try {
+                        body = await readJsonBody(req);
+                    } catch (error: unknown) {
+                        const info = extractErrorInfo(error);
+                        writeJson(res, 400, {
+                            ok: false,
+                            code: "invalid_json",
+                            message: info.message,
+                        });
+                        return;
+                    }
+                    if (
+                        !isRecord(body) ||
+                        typeof body.command !== "string" ||
+                        !body.command.trim()
+                    ) {
+                        writeJson(res, 400, {
+                            ok: false,
+                            code: "invalid_request",
+                            message: "POST /exec requires a non-empty string 'command'.",
+                        });
+                        return;
+                    }
+                    const execResult = await execWorkspaceTerminalCommand(workPath, body.command);
+                    writeJson(res, 200, execResult);
+                    return;
+                }
+            }
+
             if (method === "GET" && routePath.startsWith("/api/threads/")) {
                 const threadId = decodeURIComponent(routePath.slice("/api/threads/".length));
                 const detail = await this.#orchestrator.getThreadDetail(threadId);
@@ -516,6 +878,106 @@ export class HarnessDaemonServer {
                     return;
                 }
                 writeJson(res, 200, detail);
+                return;
+            }
+
+            if (method === "POST" && routePath === "/api/attachments") {
+                let body: unknown;
+                try {
+                    body = await readJsonBody(req, MAX_ATTACHMENT_REQUEST_BYTES);
+                } catch (error: unknown) {
+                    const info = extractErrorInfo(error);
+                    writeJson(res, 400, { ok: false, code: "invalid_json", message: info.message });
+                    return;
+                }
+                if (
+                    !isRecord(body) ||
+                    typeof body.name !== "string" ||
+                    !body.name.trim() ||
+                    typeof body.mimeType !== "string" ||
+                    !body.mimeType.trim() ||
+                    typeof body.dataBase64 !== "string"
+                ) {
+                    writeJson(res, 400, {
+                        ok: false,
+                        code: "invalid_attachment",
+                        message: "POST /api/attachments requires name, mimeType, and dataBase64.",
+                    });
+                    return;
+                }
+                const buffer = Buffer.from(body.dataBase64, "base64");
+                if (buffer.byteLength > MAX_ATTACHMENT_BYTES) {
+                    writeJson(res, 413, {
+                        ok: false,
+                        code: "attachment_too_large",
+                        message: `Attachment exceeds maximum size (${MAX_ATTACHMENT_BYTES} bytes).`,
+                    });
+                    return;
+                }
+                const id = randomUUID();
+                const attachmentsDir = join(this.#dataDir, "attachments");
+                await mkdir(attachmentsDir, { recursive: true });
+                const binPath = join(attachmentsDir, `${id}.bin`);
+                const metaPath = join(attachmentsDir, `${id}.json`);
+                const meta: StoredAttachmentMeta = {
+                    id,
+                    name: body.name.trim(),
+                    mimeType: body.mimeType.trim(),
+                    size: buffer.byteLength,
+                };
+                await writeFile(binPath, buffer, { mode: 0o600 });
+                await writeFile(metaPath, JSON.stringify(meta), { encoding: "utf8", mode: 0o600 });
+
+                const record: AttachmentRecord = {
+                    id: meta.id,
+                    name: meta.name,
+                    mimeType: meta.mimeType,
+                    size: meta.size,
+                    path: binPath,
+                    url: `/api/attachments/${id}`,
+                    ...(meta.mimeType.startsWith("image/") && meta.size <= MAX_INLINE_PREVIEW_BYTES
+                        ? { previewDataUrl: `data:${meta.mimeType};base64,${body.dataBase64}` }
+                        : {}),
+                };
+                writeJson(res, 200, { attachment: record });
+                return;
+            }
+
+            if (method === "GET" && routePath.startsWith("/api/attachments/")) {
+                const attachmentId = decodeURIComponent(
+                    routePath.slice("/api/attachments/".length),
+                );
+                if (!SAFE_ATTACHMENT_ID_PATTERN.test(attachmentId)) {
+                    writeJson(res, 400, {
+                        ok: false,
+                        code: "invalid_attachment_id",
+                        message: "Invalid attachment id.",
+                    });
+                    return;
+                }
+                const attachmentsDir = join(this.#dataDir, "attachments");
+                const binPath = join(attachmentsDir, `${attachmentId}.bin`);
+                const metaPath = join(attachmentsDir, `${attachmentId}.json`);
+                try {
+                    const [metaRaw, data] = await Promise.all([
+                        readFile(metaPath, "utf8"),
+                        readFile(binPath),
+                    ]);
+                    const meta = JSON.parse(metaRaw) as StoredAttachmentMeta;
+                    res.writeHead(200, {
+                        "content-type": meta.mimeType || "application/octet-stream",
+                        "content-length": data.byteLength,
+                        "cache-control": "private, max-age=3600",
+                        "x-content-type-options": "nosniff",
+                    });
+                    res.end(data);
+                } catch {
+                    writeJson(res, 404, {
+                        ok: false,
+                        code: "attachment.not_found",
+                        message: `Attachment "${attachmentId}" not found.`,
+                    });
+                }
                 return;
             }
 
@@ -537,8 +999,6 @@ export class HarnessDaemonServer {
 
                 let memories: MemoryRecord[];
                 if (scope === undefined && (projectId !== undefined || threadId !== undefined)) {
-                    // When scope is omitted alongside projectId/threadId, return global + project + thread
-                    // memories relevant to the context instead of filtering out global or thread scopes.
                     const byId = new Map<string, MemoryRecord>();
                     const addAll = (items: readonly MemoryRecord[]) => {
                         for (const item of items) {
@@ -649,8 +1109,6 @@ export class HarnessDaemonServer {
                 readFirstHeader(req, "x-forwarded-prefix"),
             );
 
-            // Redirect direct non-trailing-slash mount requests (or proxies supplying x-forwarded-uri)
-            // so relative `./assets/*` URLs never resolve against the parent path and 404.
             if (routePath === "/") {
                 const forwardedUri =
                     readFirstHeader(req, "x-forwarded-uri") ??
@@ -704,8 +1162,8 @@ export class HarnessDaemonServer {
         const cleanRelative = routePath === "/" ? "index.html" : routePath.replace(/^\/+/u, "");
         const candidate = resolve(this.#webDistDir, cleanRelative);
 
-        // Guard against path traversal
-        if (!candidate.startsWith(this.#webDistDir)) {
+        // B-8: use relative() check to avoid prefix-sibling path traversal bugs
+        if (!isPathInsideDirectory(this.#webDistDir, candidate)) {
             return false;
         }
 
@@ -829,7 +1287,6 @@ export class HarnessDaemonServer {
             }
 
             case "subscribe_shell": {
-                session.subscribedShell = true;
                 if (msg.cursor) {
                     const replay = this.#orchestrator.store.listEventsAfter(
                         msg.cursor.eventLogId,
@@ -843,19 +1300,31 @@ export class HarnessDaemonServer {
                                 events: shellEvents,
                             });
                         }
+                        session.subscribedShell = true;
                         return;
                     }
                 }
+                // B-8: Capture & send snapshot BEFORE subscribing to live deltas (no delta-before-snapshot race)
                 const snapshot = await this.#orchestrator.getShellSnapshot();
                 this.#sendWs(session, {
                     type: "shell_snapshot",
                     snapshot,
                 });
+                session.subscribedShell = true;
+                if (this.#orchestrator.store.latestSeq > snapshot.seq) {
+                    const catchup = this.#orchestrator.store.listEventsAfter(
+                        snapshot.eventLogId,
+                        snapshot.seq,
+                    );
+                    const delta = catchup.valid ? catchup.events.filter(isShellRelevantEvent) : [];
+                    if (delta.length > 0) {
+                        this.#sendWs(session, { type: "event_delta", events: delta });
+                    }
+                }
                 return;
             }
 
             case "subscribe_thread": {
-                session.subscribedThreads.add(msg.threadId);
                 if (msg.cursor) {
                     const replay = this.#orchestrator.store.listEventsAfter(
                         msg.cursor.eventLogId,
@@ -869,6 +1338,7 @@ export class HarnessDaemonServer {
                                 events: replay.events,
                             });
                         }
+                        session.subscribedThreads.add(msg.threadId);
                         return;
                     }
                 }
@@ -878,6 +1348,20 @@ export class HarnessDaemonServer {
                         type: "thread_snapshot",
                         snapshot: detail,
                     });
+                    session.subscribedThreads.add(msg.threadId);
+                    if (this.#orchestrator.store.latestSeq > detail.seq) {
+                        const catchup = this.#orchestrator.store.listEventsAfter(
+                            detail.eventLogId,
+                            detail.seq,
+                            { threadId: msg.threadId },
+                        );
+                        if (catchup.valid && catchup.events.length > 0) {
+                            this.#sendWs(session, {
+                                type: "event_delta",
+                                events: catchup.events,
+                            });
+                        }
+                    }
                 }
                 return;
             }
@@ -989,7 +1473,6 @@ export class HarnessDaemonServer {
 
         rpc.handle("subscribeShell", async (payload, ctx) => {
             bindPeerEventSender(ctx);
-            session.subscribedShell = true;
             const cursor = isRecord(payload) ? parseReplayCursor(payload.cursor) : undefined;
             if (cursor !== undefined) {
                 const replay = this.#orchestrator.store.listEventsAfter(
@@ -997,10 +1480,13 @@ export class HarnessDaemonServer {
                     cursor.seq,
                 );
                 if (replay.valid) {
+                    session.subscribedShell = true;
                     return { events: replay.events.filter(isShellRelevantEvent) };
                 }
             }
+            // B-8: Subscribe AFTER snapshot capture
             const snapshot = await this.#orchestrator.getShellSnapshot();
+            session.subscribedShell = true;
             return { snapshot };
         });
 
@@ -1013,7 +1499,6 @@ export class HarnessDaemonServer {
             if (!threadId) {
                 throw Object.assign(new Error("Missing threadId."), { code: "invalid_request" });
             }
-            session.subscribedThreads.add(threadId);
             const cursor = isRecord(payload) ? parseReplayCursor(payload.cursor) : undefined;
             if (cursor !== undefined) {
                 const replay = this.#orchestrator.store.listEventsAfter(
@@ -1022,11 +1507,16 @@ export class HarnessDaemonServer {
                     { threadId },
                 );
                 if (replay.valid) {
+                    session.subscribedThreads.add(threadId);
                     return { events: replay.events };
                 }
             }
             const snapshot = await this.#orchestrator.getThreadDetail(threadId);
-            return snapshot ? { snapshot } : {};
+            if (snapshot) {
+                session.subscribedThreads.add(threadId);
+                return { snapshot };
+            }
+            return {};
         });
 
         rpc.handle("unsubscribeThread", (payload, ctx) => {

@@ -1,6 +1,5 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -12,6 +11,7 @@ export type HarnessProcessExit = Awaited<HarnessManagedProcess["closed"]>;
 
 export const DAEMON_ENTRY_ENV = "DEVSHELL_HARNESS_DAEMON_ENTRY";
 export const WEB_DIST_ENV = "DEVSHELL_HARNESS_WEB_DIST";
+export const GATEWAY_TOKEN_ENV = "DEVSHELL_HARNESS_GATEWAY_TOKEN";
 
 const STARTUP_TIMEOUT_MS = 30_000;
 const STOP_GRACE_MS = 5_000;
@@ -21,6 +21,16 @@ const PROBE_INTERVAL_MS = 150;
 const INHERITED_ENV_KEYS = [
     "PORTABLE_DEVSHELL_HOME",
     "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "TMPDIR",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "SSH_AUTH_SOCK",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
     "DEVSHELL_CONTROL_URL",
     "DEVSHELL_CONTROL_TOKEN",
     "PATH",
@@ -208,7 +218,7 @@ export class HarnessDaemonSupervisor {
         return join(roots[0]!, "packages", "web", "dist");
     }
 
-    #buildChildEnvironment(useTsx: boolean): Record<string, string> {
+    #buildChildEnvironment(useTsx: boolean, gatewayToken: string): Record<string, string> {
         const environment: Record<string, string> = {};
         for (const key of INHERITED_ENV_KEYS) {
             const value = this.#env[key];
@@ -216,6 +226,8 @@ export class HarnessDaemonSupervisor {
                 environment[key] = value;
             }
         }
+        // B-3: Pass gatewayToken exclusively via environment (never in process argv!)
+        environment[GATEWAY_TOKEN_ENV] = gatewayToken;
         if (useTsx) {
             const explicitTsconfig = this.#env.TSX_TSCONFIG_PATH?.trim();
             if (explicitTsconfig !== undefined && explicitTsconfig.length > 0) {
@@ -236,24 +248,24 @@ export class HarnessDaemonSupervisor {
     async #startDaemon(): Promise<ManagedDaemonInstance> {
         const daemonEntrypoint = this.#resolveDaemonEntrypoint();
         const webDistDir = this.#resolveWebDistDir();
-        const port = await allocateLoopbackPort();
         const gatewayToken = randomBytes(32).toString("hex");
         const useTsx = /\.(?:mts|ts)$/u.test(daemonEntrypoint);
+        // B-3: Use --port 0 --json --watch-stdin to eliminate port TOCTOU and orphan daemons
         const args = [
             ...(useTsx ? ["--import", "tsx"] : []),
             daemonEntrypoint,
             "--host",
             "127.0.0.1",
             "--port",
-            String(port),
+            "0",
             "--data-dir",
             this.#stateDirectory,
             "--web-dist",
             webDistDir,
-            "--gateway-token",
-            gatewayToken,
+            "--json",
+            "--watch-stdin",
         ];
-        const environment = this.#buildChildEnvironment(useTsx);
+        const environment = this.#buildChildEnvironment(useTsx, gatewayToken);
         const abortController = new AbortController();
         this.#startAbort = abortController;
         this.#state = "starting";
@@ -279,27 +291,71 @@ export class HarnessDaemonSupervisor {
             stderrTail = (stderrTail + chunk).slice(-STDERR_TAIL_LIMIT);
         });
 
+        let stdoutBuffer = "";
+        let resolvePort!: (port: number) => void;
+        let portResolved = false;
+        const readyPortPromise = new Promise<number>((resolveReadyPort) => {
+            resolvePort = (boundPort) => {
+                if (portResolved) return;
+                portResolved = true;
+                resolveReadyPort(boundPort);
+            };
+        });
+
+        const unsubscribeStdout = proc.onStdout((chunk) => {
+            if (portResolved) return;
+            stdoutBuffer += chunk;
+            const lines = stdoutBuffer.split(/\r?\n/u);
+            stdoutBuffer = lines.pop() ?? "";
+            for (const line of lines) {
+                const parsedPort = parseReadinessPort(line);
+                if (parsedPort !== undefined) {
+                    resolvePort(parsedPort);
+                    return;
+                }
+            }
+            // Also check single-line buffer in case the chunk didn't end with a newline yet
+            const trailingPort = parseReadinessPort(stdoutBuffer);
+            if (trailingPort !== undefined) {
+                resolvePort(trailingPort);
+            }
+        });
+
         let exit: HarnessProcessExit | undefined;
         const closed = proc.closed.then(
             (result) => {
                 exit = result;
                 unsubscribeStderr();
+                unsubscribeStdout();
                 return result;
             },
             () => {
                 exit = {};
                 unsubscribeStderr();
+                unsubscribeStdout();
                 return {} as HarnessProcessExit;
             },
         );
 
-        const upstream = new URL(`http://devshell:${gatewayToken}@127.0.0.1:${port}/`);
-        const probeUrl = new URL(`http://127.0.0.1:${port}/api/health`);
-
+        const deadline = Date.now() + this.#startupTimeoutMs;
+        let port: number;
         try {
+            port = await waitForReadyPort({
+                abortSignal: abortController.signal,
+                closed,
+                deadline,
+                getExit: () => exit,
+                readStderr: () => stderrTail,
+                readyPortPromise,
+                timeoutMs: this.#startupTimeoutMs,
+            });
+            unsubscribeStdout();
+
+            const probeUrl = new URL(`http://127.0.0.1:${port}/api/health`);
             await waitForHealth({
                 abortSignal: abortController.signal,
                 closed,
+                deadline,
                 gatewayToken,
                 getExit: () => exit,
                 probeUrl,
@@ -309,6 +365,7 @@ export class HarnessDaemonSupervisor {
         } catch (error) {
             await terminateProcess(proc, closed, this.#stopGraceMs).catch(() => undefined);
             unsubscribeStderr();
+            unsubscribeStdout();
             this.#startAbort = undefined;
             this.#lastExit = exit;
             this.#lastError = formatErrorMessage(error);
@@ -316,6 +373,7 @@ export class HarnessDaemonSupervisor {
             throw error;
         }
 
+        const upstream = new URL(`http://devshell:${gatewayToken}@127.0.0.1:${port}/`);
         this.#startAbort = undefined;
         const instance: ManagedDaemonInstance = {
             alive: exit === undefined,
@@ -368,37 +426,109 @@ export class HarnessDaemonSupervisor {
     }
 }
 
-async function allocateLoopbackPort(): Promise<number> {
-    return await new Promise<number>((resolvePort, reject) => {
-        const server = createServer();
-        server.once("error", reject);
-        server.listen(0, "127.0.0.1", () => {
-            const address = server.address();
-            if (typeof address !== "object" || address === null) {
-                server.close();
-                reject(new Error("Failed to allocate loopback port for Harness daemon."));
-                return;
-            }
-            const { port } = address;
-            server.close((error) => {
-                if (error) reject(error);
-                else resolvePort(port);
-            });
-        });
-    });
+function parseReadinessPort(line: string): number | undefined {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+        return undefined;
+    }
+    try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+            return undefined;
+        }
+        const record = parsed as Record<string, unknown>;
+        if (
+            record.ready === true &&
+            typeof record.port === "number" &&
+            Number.isInteger(record.port) &&
+            record.port > 0 &&
+            record.port <= 65535
+        ) {
+            return record.port;
+        }
+    } catch {
+        return undefined;
+    }
+    return undefined;
+}
+
+async function waitForReadyPort(options: {
+    abortSignal: AbortSignal;
+    closed: Promise<HarnessProcessExit>;
+    deadline: number;
+    getExit: () => HarnessProcessExit | undefined;
+    readStderr: () => string;
+    readyPortPromise: Promise<number>;
+    timeoutMs: number;
+}): Promise<number> {
+    if (options.abortSignal.aborted) {
+        throw new Error("Harness daemon startup cancelled.");
+    }
+    const existingExit = options.getExit();
+    if (existingExit !== undefined) {
+        throw new Error(formatEarlyExitError(existingExit, options.readStderr()));
+    }
+
+    const remaining = Math.max(1, options.deadline - Date.now());
+    let timer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
+
+    type RaceOutcome =
+        | { kind: "port"; port: number }
+        | { kind: "exit"; exit: HarnessProcessExit }
+        | { kind: "abort" }
+        | { kind: "timeout" };
+
+    try {
+        const outcome = await Promise.race<RaceOutcome>([
+            options.readyPortPromise.then((port) => ({ kind: "port" as const, port })),
+            options.closed.then((exit) => ({ kind: "exit" as const, exit })),
+            new Promise<RaceOutcome>((resolveRace) => {
+                timer = setTimeout(() => resolveRace({ kind: "timeout" }), remaining);
+                timer.unref();
+                onAbort = () => resolveRace({ kind: "abort" });
+                options.abortSignal.addEventListener("abort", onAbort, { once: true });
+            }),
+        ]);
+
+        if (outcome.kind === "port") {
+            return outcome.port;
+        }
+        if (outcome.kind === "abort") {
+            throw new Error("Harness daemon startup cancelled.");
+        }
+        if (outcome.kind === "exit") {
+            throw new Error(formatEarlyExitError(outcome.exit, options.readStderr()));
+        }
+        const finalExit = options.getExit();
+        if (finalExit !== undefined) {
+            throw new Error(formatEarlyExitError(finalExit, options.readStderr()));
+        }
+        const stderr = options.readStderr().trim();
+        throw new Error(
+            stderr.length > 0
+                ? `Harness daemon did not emit readiness JSON within ${options.timeoutMs}ms: ${stderr}`
+                : `Harness daemon did not emit readiness JSON within ${options.timeoutMs}ms.`,
+        );
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        if (onAbort !== undefined) {
+            options.abortSignal.removeEventListener("abort", onAbort);
+        }
+    }
 }
 
 async function waitForHealth(options: {
     abortSignal: AbortSignal;
     closed: Promise<HarnessProcessExit>;
+    deadline: number;
     gatewayToken: string;
     getExit: () => HarnessProcessExit | undefined;
     probeUrl: URL;
     readStderr: () => string;
     timeoutMs: number;
 }): Promise<void> {
-    const deadline = Date.now() + options.timeoutMs;
-    while (Date.now() < deadline) {
+    while (Date.now() < options.deadline) {
         if (options.abortSignal.aborted) {
             throw new Error("Harness daemon startup cancelled.");
         }
@@ -407,7 +537,7 @@ async function waitForHealth(options: {
             throw new Error(formatEarlyExitError(exited, options.readStderr()));
         }
         try {
-            const remaining = Math.max(1, deadline - Date.now());
+            const remaining = Math.max(1, options.deadline - Date.now());
             const response = await fetch(options.probeUrl, {
                 headers: { "x-devshell-gateway-token": options.gatewayToken },
                 signal: AbortSignal.any([
@@ -425,7 +555,7 @@ async function waitForHealth(options: {
         if (exitedAfterProbe !== undefined) {
             throw new Error(formatEarlyExitError(exitedAfterProbe, options.readStderr()));
         }
-        const delay = Math.min(PROBE_INTERVAL_MS, Math.max(0, deadline - Date.now()));
+        const delay = Math.min(PROBE_INTERVAL_MS, Math.max(0, options.deadline - Date.now()));
         if (delay > 0) {
             await settlesWithin(options.closed, delay, options.abortSignal);
         }

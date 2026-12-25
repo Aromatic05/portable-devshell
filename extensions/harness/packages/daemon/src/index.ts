@@ -9,24 +9,29 @@ export {
     type WebhookChannelAdapterOptions,
 } from "./ChannelManager.js";
 export {
+    DEFAULT_HARNESS_PORT,
     parseDaemonCliArgs,
     runCli,
     startHarnessDaemon,
     type DaemonCliOptions,
+    type DaemonCliSubcommand,
     type RunningHarnessDaemon,
 } from "./Cli.js";
 export { seedDemoWorkspace, type DemoSeedSummary } from "./DemoSeed.js";
 export { EffectWorker, type EffectLane, type EffectWorkerOptions } from "./EffectWorker.js";
 export {
     EventStore,
+    buildDefaultDriverConfigs,
     type EventScope,
     type EventStoreListener,
     type EventStoreOptions,
     type ListEventsFilter,
     type ListEventsResult,
+    type ListPollEventsResult,
     type SearchMemoriesQuery,
     type SearchThreadsFilter,
     type ShellRuntimeInfo,
+    type ThreadDetailExtras,
 } from "./EventStore.js";
 export {
     ApprovalQueue,
@@ -35,8 +40,17 @@ export {
     HarnessOrchestrator,
     OrchestratorError,
     type ApprovalRequestInput,
+    type ApprovalResolveRuleOptions,
     type HarnessOrchestratorOptions,
 } from "./Orchestrator.js";
+export {
+    getRuntimeStatePath,
+    isProcessAlive,
+    readRuntimeState,
+    removeRuntimeState,
+    writeRuntimeState,
+    type HarnessRuntimeState,
+} from "./RuntimeState.js";
 export {
     MAX_AGENT_POLL_TIMEOUT_MS,
     MCP_PROTOCOL_VERSION,

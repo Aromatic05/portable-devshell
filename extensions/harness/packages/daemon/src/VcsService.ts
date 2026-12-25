@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -15,6 +15,18 @@ const execFileAsync = promisify(execFile);
 
 const MAX_GIT_BUFFER_BYTES = 8 * 1024 * 1024;
 const MAX_UNTRACKED_PATCH_BYTES = 64 * 1024;
+const CHECKPOINT_REF_PREFIX = "refs/harness/checkpoints/";
+const INVALID_GIT_REF_CHARS = /[\s~^:?*[\]\\@{}]/u;
+
+function hasControlChar(value: string): boolean {
+    for (let i = 0; i < value.length; i += 1) {
+        const code = value.charCodeAt(i);
+        if (code < 0x20 || code === 0x7f) {
+            return true;
+        }
+    }
+    return false;
+}
 
 export interface VcsServiceOptions {
     gitBin?: string;
@@ -29,6 +41,37 @@ interface GitExecResult {
 function sanitizeRefSegment(value: string): string {
     const cleaned = value.replace(/[^A-Za-z0-9._-]+/gu, "_").replace(/^[-.]+|[-.]+$/gu, "");
     return cleaned.length > 0 ? cleaned : "ref";
+}
+
+function validateGitRefName(label: string, ref: string): string {
+    const trimmed = ref.trim();
+    if (trimmed.length === 0) {
+        throw new Error(`Invalid ${label}: must not be empty.`);
+    }
+    if (trimmed.startsWith("-") || trimmed.startsWith("/") || trimmed.endsWith("/")) {
+        throw new Error(`Invalid ${label}: "${ref}" must not start with '-' or '/'.`);
+    }
+    if (
+        trimmed.includes("..") ||
+        trimmed.includes("//") ||
+        trimmed.endsWith(".") ||
+        trimmed.endsWith(".lock") ||
+        hasControlChar(trimmed) ||
+        INVALID_GIT_REF_CHARS.test(trimmed)
+    ) {
+        throw new Error(`Invalid ${label}: "${ref}" contains forbidden Git ref characters.`);
+    }
+    return trimmed;
+}
+
+function validateCheckpointRef(checkpointRef: string): string {
+    const trimmed = checkpointRef.trim();
+    if (!trimmed.startsWith(CHECKPOINT_REF_PREFIX)) {
+        throw new Error(
+            `Invalid checkpoint ref "${checkpointRef}": must start with "${CHECKPOINT_REF_PREFIX}".`,
+        );
+    }
+    return validateGitRefName("checkpointRef", trimmed);
 }
 
 function parseStatusChar(code: string): DiffFileStatus {
@@ -66,15 +109,37 @@ function parsePerFilePatches(rawDiff: string): Map<string, string> {
     return map;
 }
 
-function parseNumstat(rawNumstat: string): Map<string, { additions: number; deletions: number }> {
+/**
+ * Parses `git diff --numstat -z` output, handling both normal entries
+ * (`add\tdel\tpath\0`) and rename/copy entries (`add\tdel\t\0oldPath\0newPath\0`).
+ */
+function parseNumstatZ(rawNumstat: string): Map<string, { additions: number; deletions: number }> {
     const stats = new Map<string, { additions: number; deletions: number }>();
-    for (const line of rawNumstat.split(/\r?\n/u)) {
-        if (!line.trim()) continue;
-        const parts = line.split("\t");
-        if (parts.length < 3) continue;
-        const additions = parts[0] === "-" ? 0 : Number.parseInt(parts[0], 10) || 0;
-        const deletions = parts[1] === "-" ? 0 : Number.parseInt(parts[1], 10) || 0;
-        const filePath = parts[parts.length - 1];
+    if (rawNumstat.length === 0) {
+        return stats;
+    }
+    const tokens = rawNumstat.split("\0");
+    for (let i = 0; i < tokens.length; i += 1) {
+        const entry = tokens[i];
+        if (!entry) continue;
+        const firstTab = entry.indexOf("\t");
+        if (firstTab === -1) continue;
+        const secondTab = entry.indexOf("\t", firstTab + 1);
+        if (secondTab === -1) continue;
+        const addStr = entry.slice(0, firstTab);
+        const delStr = entry.slice(firstTab + 1, secondTab);
+        const pathPart = entry.slice(secondTab + 1);
+        const additions = addStr === "-" ? 0 : Number.parseInt(addStr, 10) || 0;
+        const deletions = delStr === "-" ? 0 : Number.parseInt(delStr, 10) || 0;
+
+        let filePath = pathPart;
+        if (filePath.length === 0) {
+            // Rename/copy format: empty path followed by source path token and dest path token
+            const destPath = tokens[i + 2];
+            i += 2;
+            if (!destPath) continue;
+            filePath = destPath;
+        }
         stats.set(filePath, { additions, deletions });
     }
     return stats;
@@ -129,22 +194,63 @@ export class VcsService {
         worktreePath: string,
         baseRef?: string,
     ): Promise<WorktreeSpec> {
+        const safeBranch = validateGitRefName("branchName", branchName);
+        const safeBaseRef =
+            baseRef !== undefined && baseRef.trim().length > 0
+                ? validateGitRefName("baseRef", baseRef)
+                : undefined;
+
         const isRepo = await this.isGitRepo(repoPath);
         if (!isRepo) {
             throw new Error(`Path "${repoPath}" is not a Git repository.`);
         }
 
         const resolvedWorktree = resolve(worktreePath);
-        const args = ["worktree", "add", "-b", branchName, resolvedWorktree];
-        if (baseRef) {
-            args.push(baseRef);
+        const args = ["worktree", "add", "-b", safeBranch, "--", resolvedWorktree];
+        if (safeBaseRef !== undefined) {
+            // `git worktree add -b <branch> <path> <commit-ish>` does not accept `--` before path
+            await this.#git(repoPath, [
+                "worktree",
+                "add",
+                "-b",
+                safeBranch,
+                resolvedWorktree,
+                safeBaseRef,
+            ]);
+        } else {
+            await this.#git(
+                repoPath,
+                args.filter((arg) => arg !== "--"),
+            );
         }
-        await this.#git(repoPath, args);
         return {
-            branch: branchName,
+            branch: safeBranch,
             path: resolvedWorktree,
-            ...(baseRef !== undefined ? { baseRef } : {}),
+            ...(safeBaseRef !== undefined ? { baseRef: safeBaseRef } : {}),
         };
+    }
+
+    async removeWorktree(
+        repoPath: string,
+        worktreePath: string,
+        branchName?: string,
+    ): Promise<void> {
+        const resolvedWorktree = resolve(worktreePath);
+        if (await this.isGitRepo(repoPath)) {
+            await this.#git(repoPath, ["worktree", "remove", "--force", resolvedWorktree]).catch(
+                () => undefined,
+            );
+            await this.#git(repoPath, ["worktree", "prune"]).catch(() => undefined);
+            if (branchName !== undefined && branchName.startsWith("harness/")) {
+                try {
+                    const safeBranch = validateGitRefName("branchName", branchName);
+                    await this.#git(repoPath, ["branch", "-D", safeBranch]).catch(() => undefined);
+                } catch {
+                    // Ignore invalid branch names on cleanup
+                }
+            }
+        }
+        await rm(resolvedWorktree, { recursive: true, force: true }).catch(() => undefined);
     }
 
     /**
@@ -163,7 +269,7 @@ export class VcsService {
 
         const safeThread = sanitizeRefSegment(threadId);
         const safeTurn = sanitizeRefSegment(turnId);
-        const checkpointRef = `refs/harness/checkpoints/${safeThread}/${safeTurn}`;
+        const checkpointRef = `${CHECKPOINT_REF_PREFIX}${safeThread}/${safeTurn}`;
 
         const tempDir = await mkdtemp(join(tmpdir(), "devshell-harness-git-"));
         const tempIndex = join(tempDir, `index-${randomUUID()}`);
@@ -213,12 +319,13 @@ export class VcsService {
      * without altering branch HEAD or polluting the real Git index.
      */
     async restoreCheckpoint(repoPath: string, checkpointRef: string): Promise<boolean> {
+        const safeRef = validateCheckpointRef(checkpointRef);
         if (!(await this.isGitRepo(repoPath))) {
             return false;
         }
 
         try {
-            await this.#git(repoPath, ["rev-parse", "--verify", `${checkpointRef}^{tree}`]);
+            await this.#git(repoPath, ["rev-parse", "--verify", `${safeRef}^{tree}`]);
         } catch {
             return false;
         }
@@ -236,7 +343,7 @@ export class VcsService {
                 "-r",
                 "--name-only",
                 "-z",
-                checkpointRef,
+                safeRef,
             ]);
             const checkpointFiles = new Set(
                 checkpointFilesRaw.stdout.split("\0").filter((entry) => entry.length > 0),
@@ -260,7 +367,7 @@ export class VcsService {
                 }
             }
 
-            await this.#git(repoPath, ["read-tree", checkpointRef], env);
+            await this.#git(repoPath, ["read-tree", safeRef], env);
             await this.#git(repoPath, ["checkout-index", "-a", "-f"], env);
             return true;
         } finally {
@@ -273,7 +380,13 @@ export class VcsService {
             return [];
         }
 
-        const statusRes = await this.#git(repoPath, ["status", "--porcelain=v1", "-z"]);
+        const statusRes = await this.#git(repoPath, [
+            "-c",
+            "core.quotepath=false",
+            "status",
+            "--porcelain=v1",
+            "-z",
+        ]);
         const rawTokens = statusRes.stdout.split("\0").filter((entry) => entry.length > 0);
         if (rawTokens.length === 0) {
             return [];
@@ -288,18 +401,31 @@ export class VcsService {
 
         const diffTargetArgs = hasHead ? ["HEAD"] : [];
         const [diffRes, numstatRes] = await Promise.all([
-            this.#git(repoPath, ["diff", "--no-color", ...diffTargetArgs]).catch(() => ({
+            this.#git(repoPath, [
+                "-c",
+                "core.quotepath=false",
+                "diff",
+                "--no-color",
+                ...diffTargetArgs,
+            ]).catch(() => ({
                 stdout: "",
                 stderr: "",
             })),
-            this.#git(repoPath, ["diff", "--numstat", ...diffTargetArgs]).catch(() => ({
+            this.#git(repoPath, [
+                "-c",
+                "core.quotepath=false",
+                "diff",
+                "--numstat",
+                "-z",
+                ...diffTargetArgs,
+            ]).catch(() => ({
                 stdout: "",
                 stderr: "",
             })),
         ]);
 
         const patchByPath = parsePerFilePatches(diffRes.stdout);
-        const statByPath = parseNumstat(numstatRes.stdout);
+        const statByPath = parseNumstatZ(numstatRes.stdout);
 
         const files: DiffFileRecord[] = [];
         const seen = new Set<string>();
@@ -326,8 +452,13 @@ export class VcsService {
                 let additions = 0;
                 let patch = `diff --git a/${filePath} b/${filePath}\nnew file mode 100644`;
                 try {
-                    const info = await stat(absPath);
-                    if (info.isFile() && info.size <= MAX_UNTRACKED_PATCH_BYTES) {
+                    // Use lstat so symlinks are never dereferenced outside the workspace
+                    const info = await lstat(absPath);
+                    if (
+                        !info.isSymbolicLink() &&
+                        info.isFile() &&
+                        info.size <= MAX_UNTRACKED_PATCH_BYTES
+                    ) {
                         const content = await readFile(absPath, "utf8");
                         const formatted = formatUntrackedPatch(filePath, content);
                         additions = formatted.additions;

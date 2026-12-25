@@ -1,11 +1,19 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isAbsolute, relative, resolve } from "node:path";
 
-import type { BridgeToolSurface } from "@portable-devshell/harness-bridge-devshell";
 import {
+    extractRequestedInstance,
+    isInstanceAllowed,
+    type BridgeToolSurface,
+} from "@portable-devshell/harness-bridge-devshell";
+import {
+    evaluatePermissionRules,
+    extractCommandOrTargetText,
     isDescendantPath,
     parseAgentPath,
     resolveAgentReference,
+    suggestPermissionRule,
     type AgentInteractInput,
     type AgentInteractResult,
     type AgentManageAction,
@@ -17,15 +25,19 @@ import {
     type AgentSpawnInput,
     type AgentSpawnResult,
     type ApprovalDecision,
+    type ApprovalProfile,
     type BoardPostRecord,
     type DriverKind,
+    type EffectivePermissionPolicy,
     type ExecutionMode,
     type InteractMode,
     type JsonObject,
     type JsonValue,
     type MemoryRecord,
     type MemoryScope,
+    type ReasoningEffort,
     type StoredEventEnvelope,
+    type SuggestedPermissionRule,
     type ThreadRecord,
 } from "@portable-devshell/harness-contracts";
 import type {
@@ -39,6 +51,32 @@ import type { EventStore } from "./EventStore.js";
 export const MAX_AGENT_POLL_TIMEOUT_MS = 25_000;
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
 
+const READ_ONLY_BRIDGE_TOOLS: ReadonlySet<string> = new Set([
+    "ds_file_read",
+    "ds_file_glob",
+    "ds_file_grep",
+    "ds_task_inspect",
+    "ds_instance_list",
+]);
+
+const WORKSPACE_FILE_EDIT_TOOLS: ReadonlySet<string> = new Set(["ds_file_edit"]);
+
+const VALID_DRIVER_KINDS: ReadonlySet<string> = new Set(["native", "claude", "codex", "acp"]);
+const VALID_EXECUTION_MODES: ReadonlySet<string> = new Set(["local-hybrid", "devshell-strict"]);
+const VALID_APPROVAL_PROFILES: ReadonlySet<string> = new Set([
+    "plan",
+    "supervised",
+    "workspace-auto",
+    "full-auto",
+]);
+const VALID_REASONING_EFFORTS: ReadonlySet<string> = new Set([
+    "none",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+]);
+
 export interface BridgeScopeGrant {
     readonly threadId: string;
     readonly sid: string;
@@ -47,6 +85,10 @@ export interface BridgeScopeGrant {
     readonly parentPath?: string;
     readonly projectId: string;
     readonly executionMode: ExecutionMode;
+    readonly approvalProfile?: ApprovalProfile;
+    readonly policy?: EffectivePermissionPolicy;
+    readonly workspacePath?: string;
+    readonly primaryInstance?: string;
     readonly allowedInstances?: readonly string[];
     readonly allowedSessions: readonly string[];
     readonly maxDepth: number;
@@ -84,9 +126,15 @@ export interface ScopedBridgeHost {
     ): Promise<AgentManageResult>;
     upsertMemory(scope: BridgeScopeGrant, input: BridgeMemoryUpsertInput): Promise<MemoryRecord>;
     postBoard(scope: BridgeScopeGrant, title: string, content: string): Promise<BoardPostRecord>;
+    getEffectivePolicy?(scope: BridgeScopeGrant): EffectivePermissionPolicy;
     requestBridgeApproval?(
         scope: BridgeScopeGrant,
-        req: { toolName: string; summary: string; input?: JsonValue },
+        req: {
+            toolName: string;
+            summary: string;
+            input?: JsonValue;
+            suggestedRule?: SuggestedPermissionRule;
+        },
     ): Promise<ApprovalDecision>;
 }
 
@@ -182,6 +230,52 @@ function writeJsonRpc(
     res.end(body);
 }
 
+function isMutatingBridgeTool(toolName: string): boolean {
+    return !READ_ONLY_BRIDGE_TOOLS.has(toolName);
+}
+
+function extractInputPaths(input: JsonValue): string[] {
+    if (!isRecord(input)) return [];
+    const paths: string[] = [];
+    for (const key of ["path", "filePath", "file_path", "cwd"] as const) {
+        const val = input[key];
+        if (typeof val === "string" && val.trim().length > 0) {
+            paths.push(val.trim());
+        }
+    }
+    if (Array.isArray(input.files)) {
+        for (const item of input.files) {
+            if (typeof item === "string" && item.trim().length > 0) {
+                paths.push(item.trim());
+            } else if (isRecord(item)) {
+                for (const key of ["path", "filePath", "file_path"] as const) {
+                    const val = item[key];
+                    if (typeof val === "string" && val.trim().length > 0) {
+                        paths.push(val.trim());
+                    }
+                }
+            }
+        }
+    }
+    return paths;
+}
+
+function isPathWithinRoot(rootPath: string, candidatePath: string): boolean {
+    const resolvedRoot = resolve(rootPath);
+    const resolvedCandidate = resolve(resolvedRoot, candidatePath);
+    const rel = relative(resolvedRoot, resolvedCandidate);
+    return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+function buildBridgeApprovalSummary(toolName: string, input: JsonValue): string {
+    const target = extractCommandOrTargetText(input);
+    if (target.length > 0) {
+        const clipped = target.length > 140 ? `${target.slice(0, 140)}...` : target;
+        return `${toolName}: ${clipped}`;
+    }
+    return `Execute bridge tool ${toolName}`;
+}
+
 const MEMORY_TOOL_DESCRIPTORS: readonly DriverToolDescriptor[] = [
     {
         name: "memory_search",
@@ -259,6 +353,14 @@ const AGENT_SPAWN_DESCRIPTOR: DriverToolDescriptor = {
             model: { type: "string" },
             worktree: { type: "boolean" },
             executionMode: { type: "string", enum: ["local-hybrid", "devshell-strict"] },
+            approvalProfile: {
+                type: "string",
+                enum: ["plan", "supervised", "workspace-auto", "full-auto"],
+            },
+            reasoningEffort: {
+                type: "string",
+                enum: ["none", "low", "medium", "high", "xhigh"],
+            },
         },
     },
 };
@@ -396,11 +498,16 @@ export class ScopedMcpBridge {
     }
 
     listToolsForScope(scope: BridgeScopeGrant): readonly DriverToolDescriptor[] {
+        const policy = this.#resolveEffectivePolicy(scope);
+        const isPlanMode = policy.approvalProfile === "plan";
         const tools: DriverToolDescriptor[] = [];
 
-        // 1. DevShell Tools (filtered by BridgeToolSurface according to executionMode & allowedInstances)
+        // 1. DevShell Tools (filtered by BridgeToolSurface AND plan mode)
         if (scope.toolSurface) {
             for (const dsTool of scope.toolSurface.tools) {
+                if (isPlanMode && isMutatingBridgeTool(dsTool.name)) {
+                    continue;
+                }
                 tools.push({
                     name: dsTool.name,
                     description: dsTool.description,
@@ -414,7 +521,12 @@ export class ScopedMcpBridge {
         tools.push(...MEMORY_TOOL_DESCRIPTORS);
 
         // 3. Heterogeneous Agent Collaboration 4-Primitives (progressive disclosure)
-        if (scope.canSpawn && scope.currentDepth < scope.maxDepth) {
+        const canSpawnEffective =
+            scope.canSpawn &&
+            policy.boundary.canSpawn &&
+            scope.currentDepth < scope.maxDepth &&
+            policy.boundary.maxDepth > 0;
+        if (canSpawnEffective) {
             tools.push(AGENT_SPAWN_DESCRIPTOR);
         }
 
@@ -427,7 +539,7 @@ export class ScopedMcpBridge {
             tools.push(...AGENT_COLLAB_EXPANDED_DESCRIPTORS);
         }
 
-        if (scope.canSpawn || hasChildren || hasPeers || hasParent) {
+        if (canSpawnEffective || hasChildren || hasPeers || hasParent) {
             tools.push(...BOARD_TOOL_DESCRIPTORS);
         }
 
@@ -443,8 +555,12 @@ export class ScopedMcpBridge {
         signal.throwIfAborted();
         const input: Record<string, unknown> = isRecord(rawInput) ? rawInput : {};
 
-        // Group 1: DevShell bridge tools
+        // Group 1: DevShell bridge tools (enforces CapabilityBoundary + ApprovalProfile + PermissionRules, B-2)
         if (scope.toolSurface?.tools.some((tool) => tool.name === toolName)) {
+            const gateError = await this.#enforceBridgeToolPolicy(scope, toolName, rawInput);
+            if (gateError !== undefined) {
+                return toErrorResult(gateError);
+            }
             try {
                 const res = await scope.toolSurface.callTool({
                     toolName,
@@ -561,8 +677,13 @@ export class ScopedMcpBridge {
         }
 
         const abortController = new AbortController();
-        const onClose = () => abortController.abort();
-        req.on("close", onClose);
+        // B-6: listen on res.close rather than req.close so completed POST body does not falsely abort long-poll
+        const onClose = () => {
+            if (!res.writableEnded) {
+                abortController.abort();
+            }
+        };
+        res.on("close", onClose);
 
         try {
             switch (method) {
@@ -653,14 +774,157 @@ export class ScopedMcpBridge {
             }
         } catch (error: unknown) {
             const message = error instanceof Error ? error.message : String(error);
-            writeJsonRpc(res, 200, {
-                jsonrpc: "2.0",
-                id,
-                error: { code: -32603, message },
-            });
+            if (!res.headersSent) {
+                writeJsonRpc(res, 200, {
+                    jsonrpc: "2.0",
+                    id,
+                    error: { code: -32603, message },
+                });
+            }
         } finally {
-            req.off("close", onClose);
+            res.off("close", onClose);
         }
+    }
+
+    // ---- Policy & Approval Gate for DevShell Bridge Tools (B-2 / INV-8) ----
+
+    #resolveEffectivePolicy(scope: BridgeScopeGrant): EffectivePermissionPolicy {
+        if (this.#host.getEffectivePolicy) {
+            return this.#host.getEffectivePolicy(scope);
+        }
+        if (scope.policy) {
+            return {
+                ...scope.policy,
+                rules: this.#host.store.listEffectivePermissionRules(
+                    scope.projectId,
+                    scope.threadId,
+                ),
+            };
+        }
+        const thread = this.#host.store.getThread(scope.threadId);
+        const approvalProfile: ApprovalProfile =
+            thread?.approvalProfile ?? scope.approvalProfile ?? "workspace-auto";
+        const boundary = thread?.capabilityBoundary ?? {
+            executionMode: scope.executionMode,
+            ...(scope.allowedInstances !== undefined
+                ? { allowedInstances: scope.allowedInstances }
+                : {}),
+            workspaceScope: "project-root",
+            canSpawn: scope.canSpawn,
+            maxDepth: Math.max(0, scope.maxDepth - scope.currentDepth),
+        };
+        const rules = this.#host.store.listEffectivePermissionRules(
+            scope.projectId,
+            scope.threadId,
+        );
+        return {
+            approvalProfile,
+            boundary,
+            rules,
+        };
+    }
+
+    async #enforceBridgeToolPolicy(
+        scope: BridgeScopeGrant,
+        toolName: string,
+        rawInput: JsonValue,
+    ): Promise<string | undefined> {
+        const policy = this.#resolveEffectivePolicy(scope);
+        const primaryInstance =
+            scope.primaryInstance ?? scope.toolSurface?.session.instance ?? "local";
+
+        // 1. Physical CapabilityBoundary checks (apply to ALL profiles, including full-auto)
+        let requestedInstance: string | undefined;
+        try {
+            requestedInstance = extractRequestedInstance({
+                toolName,
+                input: rawInput,
+            });
+        } catch (error: unknown) {
+            return error instanceof Error ? error.message : "Unknown or unavailable instance.";
+        }
+
+        const effectiveAllowedInstances =
+            policy.boundary.allowedInstances ?? scope.allowedInstances;
+        if (
+            effectiveAllowedInstances !== undefined &&
+            !isInstanceAllowed(requestedInstance, {
+                allowedInstances: effectiveAllowedInstances,
+                primaryInstance,
+            })
+        ) {
+            return "Unknown or unavailable instance.";
+        }
+
+        const isRemoteTarget =
+            requestedInstance !== undefined && requestedInstance !== primaryInstance;
+        const mutating = isMutatingBridgeTool(toolName);
+
+        // Enforce workspaceScope confinement for local paths
+        if (
+            !isRemoteTarget &&
+            policy.boundary.workspaceScope !== "unrestricted" &&
+            scope.workspacePath !== undefined &&
+            scope.workspacePath.length > 0
+        ) {
+            for (const candidatePath of extractInputPaths(rawInput)) {
+                if (!isPathWithinRoot(scope.workspacePath, candidatePath)) {
+                    return `Path "${candidatePath}" escapes the permitted ${policy.boundary.workspaceScope} boundary.`;
+                }
+            }
+        }
+
+        // 2. Plan mode: hard read-only — block any mutating/exec tool
+        if (policy.approvalProfile === "plan" && mutating) {
+            return `Plan mode is read-only; tool "${toolName}" is not permitted.`;
+        }
+
+        // 3. Explicit PermissionRules (deny always wins)
+        const ruleDecision = evaluatePermissionRules(policy.rules, toolName, rawInput);
+        if (ruleDecision === "deny") {
+            return `Tool "${toolName}" is denied by permission policy.`;
+        }
+
+        // Read-only tools are auto-allowed inside boundary
+        if (!mutating) {
+            return undefined;
+        }
+
+        // 4. Approval profile evaluation for mutating/exec tools
+        if (policy.approvalProfile === "full-auto") {
+            return undefined;
+        }
+
+        if (ruleDecision === "allow") {
+            return undefined;
+        }
+
+        if (
+            policy.approvalProfile === "workspace-auto" &&
+            WORKSPACE_FILE_EDIT_TOOLS.has(toolName) &&
+            !isRemoteTarget
+        ) {
+            return undefined;
+        }
+
+        // Otherwise prompt via unified ApprovalQueue (INV-8)
+        if (!this.#host.requestBridgeApproval) {
+            return `Tool "${toolName}" requires approval, but approval handler is unavailable.`;
+        }
+
+        const suggestedRule = suggestPermissionRule(toolName, rawInput);
+        const decision = await this.#host.requestBridgeApproval(scope, {
+            toolName,
+            summary: buildBridgeApprovalSummary(toolName, rawInput),
+            input: rawInput,
+            suggestedRule,
+        });
+
+        if (decision === "deny") {
+            return `Execution of "${toolName}" was denied by approval policy.`;
+        }
+
+        return undefined;
     }
 
     // ---- Internal Tool Implementations ----
@@ -765,15 +1029,29 @@ export class ScopedMcpBridge {
         if (!key || !title || content === undefined) {
             return toErrorResult("memory_upsert requires scope, key, title, and content.");
         }
-        const record = await this.#host.upsertMemory(scope, {
-            id: asString(input.id),
-            scope: memScope,
-            key,
-            title,
-            content,
-            tags: asStringArray(input.tags),
-        });
-        return toJsonResult({ memory: record });
+
+        // B-5: prevent IDOR overwrite of another project's/thread's memory by id
+        const id = asString(input.id);
+        if (id) {
+            const existing = this.#host.store.getMemory(id);
+            if (existing && !this.#canReadMemory(scope, existing)) {
+                return toErrorResult("Memory not found.");
+            }
+        }
+
+        try {
+            const record = await this.#host.upsertMemory(scope, {
+                id,
+                scope: memScope,
+                key,
+                title,
+                content,
+                tags: asStringArray(input.tags),
+            });
+            return toJsonResult({ memory: record });
+        } catch (error: unknown) {
+            return toErrorResult(error instanceof Error ? error.message : String(error));
+        }
     }
 
     #handleRecallThreads(
@@ -804,7 +1082,13 @@ export class ScopedMcpBridge {
         scope: BridgeScopeGrant,
         input: Record<string, unknown>,
     ): Promise<DriverToolExecutionResult> {
-        if (!scope.canSpawn || scope.currentDepth >= scope.maxDepth) {
+        const policy = this.#resolveEffectivePolicy(scope);
+        if (
+            !scope.canSpawn ||
+            !policy.boundary.canSpawn ||
+            scope.currentDepth >= scope.maxDepth ||
+            policy.boundary.maxDepth <= 0
+        ) {
             return toErrorResult(
                 `Agent spawning is disabled or maxDepth (${scope.maxDepth}) reached.`,
             );
@@ -815,14 +1099,48 @@ export class ScopedMcpBridge {
             return toErrorResult("agent_spawn requires non-empty 'name' and 'task'.");
         }
 
+        // B-5: strict enum validation
+        const rawDriver = asString(input.driver);
+        if (rawDriver !== undefined && !VALID_DRIVER_KINDS.has(rawDriver)) {
+            return toErrorResult(
+                `Invalid driver "${rawDriver}"; expected "native", "claude", "codex", or "acp".`,
+            );
+        }
+        if (
+            rawDriver !== undefined &&
+            policy.boundary.allowedDrivers !== undefined &&
+            !policy.boundary.allowedDrivers.includes(rawDriver as DriverKind)
+        ) {
+            return toErrorResult(`Driver "${rawDriver}" is not permitted by capability boundary.`);
+        }
+
+        const rawExecutionMode = asString(input.executionMode);
+        if (rawExecutionMode !== undefined && !VALID_EXECUTION_MODES.has(rawExecutionMode)) {
+            return toErrorResult(
+                `Invalid executionMode "${rawExecutionMode}"; expected "local-hybrid" or "devshell-strict".`,
+            );
+        }
+
+        const rawApprovalProfile = asString(input.approvalProfile);
+        if (rawApprovalProfile !== undefined && !VALID_APPROVAL_PROFILES.has(rawApprovalProfile)) {
+            return toErrorResult(
+                `Invalid approvalProfile "${rawApprovalProfile}"; expected "plan", "supervised", "workspace-auto", or "full-auto".`,
+            );
+        }
+
+        const rawReasoningEffort = asString(input.reasoningEffort);
+        if (rawReasoningEffort !== undefined && !VALID_REASONING_EFFORTS.has(rawReasoningEffort)) {
+            return toErrorResult(
+                `Invalid reasoningEffort "${rawReasoningEffort}"; expected "none", "low", "medium", "high", or "xhigh".`,
+            );
+        }
+
         const spawnInput: AgentSpawnInput = {
             name,
             task,
             ...(asString(input.profile) !== undefined ? { profile: asString(input.profile) } : {}),
             ...(asBoolean(input.fork) !== undefined ? { fork: asBoolean(input.fork) } : {}),
-            ...(asString(input.driver) !== undefined
-                ? { driver: asString(input.driver) as DriverKind }
-                : {}),
+            ...(rawDriver !== undefined ? { driver: rawDriver as DriverKind } : {}),
             ...(asString(input.driverInstanceId) !== undefined
                 ? { driverInstanceId: asString(input.driverInstanceId) }
                 : {}),
@@ -830,8 +1148,14 @@ export class ScopedMcpBridge {
             ...(asBoolean(input.worktree) !== undefined
                 ? { worktree: asBoolean(input.worktree) }
                 : {}),
-            ...(asString(input.executionMode) !== undefined
-                ? { executionMode: asString(input.executionMode) as ExecutionMode }
+            ...(rawExecutionMode !== undefined
+                ? { executionMode: rawExecutionMode as ExecutionMode }
+                : {}),
+            ...(rawApprovalProfile !== undefined
+                ? { approvalProfile: rawApprovalProfile as ApprovalProfile }
+                : {}),
+            ...(rawReasoningEffort !== undefined
+                ? { reasoningEffort: rawReasoningEffort as ReasoningEffort }
                 : {}),
         };
 
@@ -875,10 +1199,22 @@ export class ScopedMcpBridge {
         }
 
         const targetIds = new Set(targetThreads.keys());
-        const collectEvents = (afterSeq: number): AgentPollEvent[] => {
-            const listed = this.#host.store.listEventsAfter(this.#host.store.eventLogId, afterSeq, {
-                limit: 200,
-            });
+        const targetIdList = [...targetIds];
+        const collectEvents = (
+            afterSeq: number,
+        ): { events: AgentPollEvent[]; highestScannedSeq: number } => {
+            const listed = this.#host.store.listPollEventsAfter(
+                this.#host.store.eventLogId,
+                afterSeq,
+                targetIdList,
+                200,
+            );
+            if (!listed.valid) {
+                return {
+                    events: [],
+                    highestScannedSeq: Math.max(afterSeq, this.#host.store.latestSeq),
+                };
+            }
             const events: AgentPollEvent[] = [];
             for (const env of listed.events) {
                 const pollEvent = this.#envelopeToPollEvent(env, targetIds, scope.threadId);
@@ -886,12 +1222,12 @@ export class ScopedMcpBridge {
                     events.push(pollEvent);
                 }
             }
-            return events;
+            return { events, highestScannedSeq: listed.highestScannedSeq };
         };
 
-        let events = collectEvents(cursor);
+        let collected = collectEvents(cursor);
 
-        if (events.length === 0 && timeoutMs > 0 && !signal.aborted) {
+        if (collected.events.length === 0 && timeoutMs > 0 && !signal.aborted) {
             await new Promise<void>((resolveWait) => {
                 let done = false;
                 const finish = () => {
@@ -911,7 +1247,7 @@ export class ScopedMcpBridge {
                 const timer = setTimeout(finish, timeoutMs);
                 signal.addEventListener("abort", finish, { once: true });
             });
-            events = collectEvents(cursor);
+            collected = collectEvents(cursor);
         }
 
         // Refresh latest agent states
@@ -929,15 +1265,10 @@ export class ScopedMcpBridge {
             });
         }
 
-        const nextCursor =
-            events.length > 0
-                ? events[events.length - 1].seq
-                : Math.max(cursor, this.#host.store.latestSeq);
-
         const result: AgentPollResult = {
             self: scope.selfPath,
-            cursor: nextCursor,
-            events,
+            cursor: collected.highestScannedSeq,
+            events: collected.events,
             agents,
         };
         return toJsonResult(result);
@@ -960,6 +1291,19 @@ export class ScopedMcpBridge {
         const target = this.#resolveAuthorizedThread(scope, agentRef);
         if (!target) {
             return toErrorResult("Unknown Agent");
+        }
+
+        // B-5: forbid self-targeting and forbid interrupting non-descendants
+        if (target.id === scope.threadId) {
+            return toErrorResult("Cannot execute agent_interact on self.");
+        }
+        if (
+            mode === "interrupt" &&
+            (target.sid !== scope.sid || !isDescendantPath(target.path, scope.selfPath))
+        ) {
+            return toErrorResult(
+                'Mode "interrupt" is only permitted for descendant agents within the same session.',
+            );
         }
 
         try {
@@ -993,11 +1337,11 @@ export class ScopedMcpBridge {
             return toErrorResult("Unknown Agent");
         }
 
-        // Cannot manage self or unauthorized ancestor in same session
+        // B-5: unconditional same-session descendant requirement (never self, ancestor, sibling, or cross-session)
         if (target.id === scope.threadId) {
             return toErrorResult("Cannot execute agent_manage on self.");
         }
-        if (target.sid === scope.sid && !isDescendantPath(target.path, scope.selfPath)) {
+        if (target.sid !== scope.sid || !isDescendantPath(target.path, scope.selfPath)) {
             return toErrorResult("Unknown Agent");
         }
 

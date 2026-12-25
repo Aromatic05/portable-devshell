@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { dirname, resolve } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -15,6 +16,7 @@ import type { WebApplicationBinding, WebPageBinding } from "@portable-devshell/e
 
 import {
     DAEMON_ENTRY_ENV,
+    GATEWAY_TOKEN_ENV,
     HarnessDaemonSupervisor,
     WEB_DIST_ENV,
     type HarnessManagedProcess,
@@ -28,6 +30,7 @@ type ProcessStartInput = Parameters<HarnessProcessCapability["start"]>[0];
 interface FakeProcessRecord {
     readonly input: ProcessStartInput;
     readonly signals: string[];
+    readonly boundPort?: number;
     emitStderr(chunk: string): void;
     forceClose(exit: HarnessProcessExit): void;
 }
@@ -73,6 +76,9 @@ class FakeProcessHarness {
             const emitStderr = (chunk: string) => {
                 for (const listener of stderrListeners) listener(chunk);
             };
+            const emitStdout = (chunk: string) => {
+                for (const listener of stdoutListeners) listener(chunk);
+            };
 
             let server: Server | undefined;
             const closeServerAndExit = (exit: HarnessProcessExit) => {
@@ -86,21 +92,18 @@ class FakeProcessHarness {
                 }
             };
 
-            const record: FakeProcessRecord = {
-                emitStderr,
-                forceClose: closeServerAndExit,
-                input,
-                signals,
-            };
-            this.records.push(record);
-
             const mode = this.#options.mode ?? "healthy";
             const ignoreSigterm = this.#options.ignoreSigterm ?? false;
+            let boundPort: number | undefined;
 
             if (mode === "healthy") {
                 const args = input.args ?? [];
-                const port = Number(readFlag(args, "--port"));
-                const token = readFlag(args, "--gateway-token");
+                const requestedPort = Number(readFlag(args, "--port"));
+                const token = input.environment?.[GATEWAY_TOKEN_ENV];
+                assert.ok(
+                    typeof token === "string" && token.length > 0,
+                    `Expected ${GATEWAY_TOKEN_ENV} in child environment`,
+                );
                 const delayMs = this.#options.healthDelayMs ?? 0;
                 const readyAt = Date.now() + delayMs;
                 const httpServer = createServer((req, res) => {
@@ -125,10 +128,24 @@ class FakeProcessHarness {
                 });
                 await new Promise<void>((resolveListen, rejectListen) => {
                     httpServer.once("error", rejectListen);
-                    httpServer.listen(port, "127.0.0.1", () => resolveListen());
+                    httpServer.listen(requestedPort, "127.0.0.1", () => resolveListen());
                 });
+                boundPort = (httpServer.address() as AddressInfo).port;
                 server = httpServer;
                 this.#servers.add(httpServer);
+
+                // Emit --json readiness line after listeners attach (omitting gatewayToken per B-3)
+                const portToEmit = boundPort;
+                setTimeout(() => {
+                    emitStdout(
+                        `${JSON.stringify({
+                            ready: true,
+                            host: "127.0.0.1",
+                            port: portToEmit,
+                            url: `http://127.0.0.1:${portToEmit}`,
+                        })}\n`,
+                    );
+                }, 5);
             } else if (mode === "early-exit") {
                 const chunks = this.#options.earlyExitStderr ?? ["fatal: failed to bind\n"];
                 const code = this.#options.earlyExitCode ?? 1;
@@ -137,6 +154,15 @@ class FakeProcessHarness {
                     closeServerAndExit({ code });
                 }, 5);
             }
+
+            const record: FakeProcessRecord = {
+                boundPort,
+                emitStderr,
+                forceClose: closeServerAndExit,
+                input,
+                signals,
+            };
+            this.records.push(record);
 
             return {
                 closed,
@@ -208,17 +234,27 @@ describe("HarnessDaemonSupervisor", () => {
         fake = undefined;
     });
 
-    it("lazy-starts once under concurrent ensureUpstream() calls and passes expected CLI & env", async () => {
+    it("lazy-starts once with --port 0 --json --watch-stdin, passes gatewayToken via env only, and inherits allowed env keys", async () => {
         fake = new FakeProcessHarness({ healthDelayMs: 40 });
         const supervisor = new HarnessDaemonSupervisor({
             daemonEntrypoint: "/tmp/fake-daemon/Cli.js",
             env: {
+                ANTHROPIC_API_KEY: "sk-ant-test",
                 DEVSHELL_CONTROL_TOKEN: "ctrl-tok-123",
                 DEVSHELL_CONTROL_URL: "http://127.0.0.1:4321",
+                GEMINI_API_KEY: "gem-test",
                 HOME: "/home/tester",
+                HTTPS_PROXY: "http://127.0.0.1:7890",
+                HTTP_PROXY: "http://127.0.0.1:7890",
+                NO_PROXY: "localhost,127.0.0.1",
+                OPENAI_API_KEY: "sk-openai-test",
                 PATH: "/usr/bin:/bin",
                 PORTABLE_DEVSHELL_HOME: "/tmp/devshell-home",
+                SSH_AUTH_SOCK: "/tmp/ssh.sock",
+                TMPDIR: "/tmp",
                 UNRELATED_SECRET: "must-not-leak",
+                XDG_CONFIG_HOME: "/home/tester/.config",
+                XDG_DATA_HOME: "/home/tester/.local/share",
                 XDG_RUNTIME_DIR: "/run/user/1000",
             },
             processes: fake.capability,
@@ -242,27 +278,46 @@ describe("HarnessDaemonSupervisor", () => {
 
         const record = fake.records[0]!;
         const args = record.input.args ?? [];
-        const port = readFlag(args, "--port");
-        const token = readFlag(args, "--gateway-token");
         assert.equal(readFlag(args, "--host"), "127.0.0.1");
+        assert.equal(readFlag(args, "--port"), "0");
         assert.equal(readFlag(args, "--data-dir"), "/tmp/harness-state");
         assert.equal(readFlag(args, "--web-dist"), "/tmp/fake-web/dist");
-        assert.equal(token.length, 64);
-        assert.equal(url1.toString(), `http://devshell:${token}@127.0.0.1:${port}/`);
+        assert.ok(args.includes("--json"), "must pass --json");
+        assert.ok(args.includes("--watch-stdin"), "must pass --watch-stdin");
+        assert.ok(
+            !args.includes("--gateway-token"),
+            "gatewayToken must NEVER be passed via process argv (B-3)",
+        );
+
+        const token = record.input.environment?.[GATEWAY_TOKEN_ENV];
+        assert.ok(typeof token === "string" && token.length === 64);
+        assert.ok(record.boundPort !== undefined && record.boundPort > 0);
+        assert.equal(url1.toString(), `http://devshell:${token}@127.0.0.1:${record.boundPort}/`);
 
         assert.deepEqual(record.input.environment, {
+            ANTHROPIC_API_KEY: "sk-ant-test",
             DEVSHELL_CONTROL_TOKEN: "ctrl-tok-123",
             DEVSHELL_CONTROL_URL: "http://127.0.0.1:4321",
+            DEVSHELL_HARNESS_GATEWAY_TOKEN: token,
+            GEMINI_API_KEY: "gem-test",
             HOME: "/home/tester",
+            HTTPS_PROXY: "http://127.0.0.1:7890",
+            HTTP_PROXY: "http://127.0.0.1:7890",
+            NO_PROXY: "localhost,127.0.0.1",
+            OPENAI_API_KEY: "sk-openai-test",
             PATH: "/usr/bin:/bin",
             PORTABLE_DEVSHELL_HOME: "/tmp/devshell-home",
+            SSH_AUTH_SOCK: "/tmp/ssh.sock",
+            TMPDIR: "/tmp",
+            XDG_CONFIG_HOME: "/home/tester/.config",
+            XDG_DATA_HOME: "/home/tester/.local/share",
             XDG_RUNTIME_DIR: "/run/user/1000",
         });
 
         const status = supervisor.status();
         assert.equal(status.state, "running");
-        assert.equal(status.port, Number(port));
-        assert.equal(status.upstream, `http://127.0.0.1:${port}/`);
+        assert.equal(status.port, record.boundPort);
+        assert.equal(status.upstream, `http://127.0.0.1:${record.boundPort}/`);
         assert.ok(!status.upstream.includes(token), "status().upstream must not leak gatewayToken");
 
         await supervisor.stop();

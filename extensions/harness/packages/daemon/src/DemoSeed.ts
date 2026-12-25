@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 
-import type {
-    ApprovalRecord,
-    BoardPostRecord,
-    DiffCommentRecord,
-    ProjectRecord,
-    SessionRecord,
-    ThreadRecord,
-    TurnRecord,
+import {
+    suggestPermissionRule,
+    type ApprovalRecord,
+    type BoardPostRecord,
+    type DiffCommentRecord,
+    type ProjectRecord,
+    type SessionRecord,
+    type ThreadRecord,
+    type TurnRecord,
 } from "@portable-devshell/harness-contracts";
 
 import type { EventStore } from "./EventStore.js";
@@ -23,16 +24,8 @@ export interface DemoSeedSummary {
 }
 
 /**
- * Opt-in demo workspace seeder (invoked ONLY via `--seed-demo` or explicit API call,
+ * Opt-in demo workspace seeder (invoked ONLY via `--demo` / `--seed-demo` or explicit API call,
  * never automatically during normal production or test boot).
- *
- * Populates a realistic multi-project, multi-agent scenario showcasing:
- * - Native coordinator (`/demo7k2m/main`)
- * - Claude Code implementation child (`/demo7k2m/main/claude-impl`)
- * - Codex review child (`/demo7k2m/main/codex-review`)
- * - A pending unified approval
- * - Diff summary with inline review comment
- * - Cross-model shared memories & session board posts
  */
 export async function seedDemoWorkspace(
     orchestrator: HarnessOrchestrator,
@@ -41,14 +34,54 @@ export async function seedDemoWorkspace(
     const now = new Date().toISOString();
     const sid = "demo7k2m";
 
+    // Ensure agy-acp preset is enabled and ready in the demo workspace
+    const existingAgy = store.getDriverConfig("agy-acp");
+    if (!existingAgy) {
+        store.upsertDriverConfig({
+            id: "agy-acp",
+            name: "Antigravity (agy)",
+            driver: "acp",
+            enabled: true,
+            command: "agy",
+            args: ["acp"],
+            accountTag: "AG",
+            defaultExecutionMode: "local-hybrid",
+            defaultApprovalProfile: "workspace-auto",
+        });
+    } else if (!existingAgy.enabled) {
+        store.upsertDriverConfig({ ...existingAgy, enabled: true });
+    }
+
     const projectA: ProjectRecord = {
         id: "proj-portable-devshell",
         name: "portable-devshell",
         target: { instance: "local", path: process.cwd() },
         defaultDriverInstanceId: "native-default",
         gitWorktreeDefault: true,
+        defaultApprovalProfile: "workspace-auto",
+        defaultReasoningEffort: "medium",
         instructions:
             "Follow strict TypeScript (no any), ESM .js extensions, and architecture boundaries.",
+        scripts: [
+            {
+                id: "script-test",
+                name: "Test Daemon",
+                command: "pnpm --filter @portable-devshell/harness-daemon test",
+                description: "Run the harness daemon unit & integration test suite",
+            },
+            {
+                id: "script-build",
+                name: "Build Harness",
+                command: 'pnpm --filter "@portable-devshell/harness-*" build',
+                description: "Build all harness packages",
+            },
+            {
+                id: "script-lint",
+                name: "Lint & Format Check",
+                command: "pnpm lint && pnpm format:check:js",
+                description: "Verify ESLint and Prettier rules",
+            },
+        ],
         createdAt: now,
         updatedAt: now,
     };
@@ -59,6 +92,9 @@ export async function seedDemoWorkspace(
         target: { instance: "ssh-gpu-01", path: "/srv/ml/trainer" },
         defaultDriverInstanceId: "claude-cli",
         gitWorktreeDefault: false,
+        defaultExecutionMode: "devshell-strict",
+        defaultApprovalProfile: "supervised",
+        allowedInstances: ["ssh-gpu-01"],
         instructions: "Always run commands in devshell-strict mode on remote GPU hosts.",
         createdAt: now,
         updatedAt: now,
@@ -89,6 +125,10 @@ export async function seedDemoWorkspace(
         driverKind: "native",
         model: process.env.OPENAI_API_KEY?.trim() ? "gpt-5.4" : "native-mock",
         executionMode: "local-hybrid",
+        approvalProfile: "workspace-auto",
+        reasoningEffort: "medium",
+        contextWindow: 200_000,
+        totalTokens: 2_260,
         target: projectA.target,
         title: "Coordinator: Native Harness Rollout",
         pendingApprovalCount: 0,
@@ -111,12 +151,16 @@ export async function seedDemoWorkspace(
         driverKind: "claude",
         model: "claude-sonnet-4-6",
         executionMode: "local-hybrid",
+        approvalProfile: "workspace-auto",
+        reasoningEffort: "high",
+        contextWindow: 200_000,
+        totalTokens: 17_040,
         target: {
             instance: "local",
             path: projectA.target.path,
             worktree: {
                 branch: `harness/${sid}/claude-impl`,
-                path: `${projectA.target.path}/.harness-worktrees/claude-impl`,
+                path: `${orchestrator.dataDir}/worktrees/${projectA.id}/${sid}-claude-impl`,
             },
         },
         title: "claude-impl (EventStore + MCP Bridge)",
@@ -140,6 +184,10 @@ export async function seedDemoWorkspace(
         driverKind: "codex",
         model: "gpt-5.4",
         executionMode: "local-hybrid",
+        approvalProfile: "workspace-auto",
+        reasoningEffort: "medium",
+        contextWindow: 400_000,
+        totalTokens: 9_520,
         target: projectA.target,
         title: "codex-review (Security & ACL Audit)",
         pendingApprovalCount: 0,
@@ -468,6 +516,7 @@ export async function seedDemoWorkspace(
     );
     store.appendEvent({ type: "turn.completed", turn: codexTurn }, codexScope);
 
+    const approvalInput = { command: "pnpm --filter @portable-devshell/harness-daemon test" };
     const pendingApproval: ApprovalRecord = {
         id: "approval-demo-1",
         threadId: claudeThread.id,
@@ -476,7 +525,8 @@ export async function seedDemoWorkspace(
         source: "bridge",
         toolName: "ds_bash_run",
         summary: "Run `pnpm --filter @portable-devshell/harness-daemon test` on local workspace",
-        input: { command: "pnpm --filter @portable-devshell/harness-daemon test" },
+        input: approvalInput,
+        suggestedRule: suggestPermissionRule("ds_bash_run", approvalInput),
         status: "pending",
         createdAt: now,
     };
@@ -489,7 +539,7 @@ export async function seedDemoWorkspace(
                 id: `approval-item:${pendingApproval.id}`,
                 threadId: claudeThread.id,
                 turnId: claudeTurn.id,
-                seq: 2,
+                seq: 6,
                 approvalId: pendingApproval.id,
                 source: pendingApproval.source,
                 toolName: pendingApproval.toolName,

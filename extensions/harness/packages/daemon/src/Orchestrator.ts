@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
@@ -8,10 +10,14 @@ import {
     type ControlClientLike,
 } from "@portable-devshell/harness-bridge-devshell";
 import {
+    attenuatePermissionPolicy,
     createChildAgentPath,
     createMainAgentPath,
+    evaluatePermissionRules,
     generateSessionId,
+    isDescendantPath,
     parseAgentPath,
+    suggestPermissionRule,
     type AgentInteractInput,
     type AgentInteractResult,
     type AgentManageInput,
@@ -19,25 +25,35 @@ import {
     type AgentSpawnInput,
     type AgentSpawnResult,
     type ApprovalDecision,
+    type ApprovalProfile,
     type ApprovalRecord,
     type ApprovalSource,
+    type AttachmentRecord,
+    type AttachmentRef,
     type BoardPostRecord,
+    type CapabilityBoundary,
     type DiffCommentRecord,
     type DiffFileRecord,
     type DriverInstanceConfig,
     type DriverStatusEntry,
+    type EffectivePermissionPolicy,
     type ExecutionMode,
     type HarnessCommand,
     type InstanceStatusEntry,
     type InteractMode,
     type JsonValue,
     type MemoryRecord,
+    type ModelDescriptor,
+    type PermissionRule,
     type ProjectRecord,
+    type ReasoningEffort,
     type RunState,
     type ScheduleRecord,
     type SessionRecord,
     type ShellSnapshot,
+    type SlashCommandDescriptor,
     type StepItem,
+    type SuggestedPermissionRule,
     type ThreadDetailSnapshot,
     type ThreadRecord,
     type ToolCallStepItem,
@@ -68,6 +84,8 @@ import { VcsService } from "./VcsService.js";
 
 export const DEFAULT_MAX_AGENT_DEPTH = 2;
 export const DEFAULT_MAX_AUTO_WAKEUPS = 6;
+const DRIVER_STATUS_CACHE_TTL_MS = 30_000;
+const SKILLS_CACHE_TTL_MS = 60_000;
 
 export class OrchestratorError extends Error {
     readonly code: string;
@@ -87,13 +105,101 @@ export interface ApprovalRequestInput {
     readonly toolName: string;
     readonly summary: string;
     readonly input?: JsonValue;
+    readonly suggestedRule?: SuggestedPermissionRule;
     readonly signal?: AbortSignal;
+}
+
+export interface ApprovalResolveRuleOptions {
+    readonly rulePattern?: string;
+    readonly ruleLabel?: string;
 }
 
 interface PendingApprovalEntry {
     readonly approval: ApprovalRecord;
     readonly resolve: (decision: ApprovalDecision) => void;
     readonly cleanup: () => void;
+}
+
+interface QueuedTurnOverrides {
+    readonly executionMode?: ExecutionMode;
+    readonly driverInstanceId?: string;
+    readonly model?: string;
+    readonly reasoningEffort?: ReasoningEffort;
+    readonly approvalProfile?: ApprovalProfile;
+}
+
+interface QueuedTurnEntry {
+    turn: TurnRecord;
+    readonly abortEpoch: number;
+    readonly overrides?: QueuedTurnOverrides;
+    readonly attachments?: readonly (AttachmentRecord | AttachmentRef)[];
+}
+
+function sanitizeWorktreeName(value: string): string {
+    const cleaned = value.replace(/[^A-Za-z0-9._-]+/gu, "-").replace(/^-+|-+$/gu, "");
+    return cleaned.length > 0 ? cleaned.slice(0, 48) : "agent";
+}
+
+function normalizeAttachments(
+    attachments?: readonly (AttachmentRecord | AttachmentRef)[],
+): AttachmentRecord[] | undefined {
+    if (!attachments || attachments.length === 0) return undefined;
+    return attachments.map((att, idx) => ({
+        id: att.id ?? `att-${idx}`,
+        name: att.name,
+        mimeType: att.mimeType ?? "application/octet-stream",
+        size: att.size ?? 0,
+        ...(att.path !== undefined ? { path: att.path } : {}),
+        ...(att.url !== undefined ? { url: att.url } : {}),
+        ...(att.previewDataUrl !== undefined ? { previewDataUrl: att.previewDataUrl } : {}),
+    }));
+}
+
+function parseSkillFrontmatter(content: string): { name?: string; description?: string } {
+    const match = /^---\r?\n([\s\S]*?)\r?\n---/u.exec(content);
+    if (!match) return {};
+    let name: string | undefined;
+    let description: string | undefined;
+    for (const line of match[1].split(/\r?\n/u)) {
+        const nameMatch = /^name\s*:\s*(.+)$/u.exec(line);
+        if (nameMatch) {
+            name = nameMatch[1].trim().replace(/^["']|["']$/gu, "");
+            continue;
+        }
+        const descMatch = /^description\s*:\s*(.+)$/u.exec(line);
+        if (descMatch) {
+            description = descMatch[1].trim().replace(/^["']|["']$/gu, "");
+        }
+    }
+    return { name, description };
+}
+
+async function scanSkillsDirectory(dir: string): Promise<SlashCommandDescriptor[]> {
+    const found: SlashCommandDescriptor[] = [];
+    let entries;
+    try {
+        entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+        return found;
+    }
+    for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const skillFile = join(dir, entry.name, "SKILL.md");
+        try {
+            const raw = await readFile(skillFile, "utf8");
+            const meta = parseSkillFrontmatter(raw);
+            const name = meta.name?.trim() || entry.name;
+            const description = meta.description?.trim() || `Skill ${name}`;
+            found.push({
+                name,
+                description,
+                source: "skill",
+            });
+        } catch {
+            // Skip directories without readable SKILL.md
+        }
+    }
+    return found;
 }
 
 /**
@@ -121,9 +227,25 @@ export class ApprovalQueue {
         req: ApprovalRequestInput,
         signal?: AbortSignal,
     ): Promise<ApprovalDecision> {
+        const thread = this.#store.getThread(req.threadId);
+        if (thread) {
+            const effectiveRules = this.#store.listEffectivePermissionRules(
+                thread.projectId,
+                thread.id,
+            );
+            const ruleMatch = evaluatePermissionRules(effectiveRules, req.toolName, req.input);
+            if (ruleMatch === "deny") {
+                return "deny";
+            }
+            if (ruleMatch === "allow") {
+                return "approve_rule";
+            }
+        }
+
         if (this.isSessionApproved(req.threadId, req.toolName)) {
             return "approve_session";
         }
+
         const effectiveSignal =
             req.signal !== undefined && signal !== undefined
                 ? AbortSignal.any([req.signal, signal])
@@ -134,7 +256,7 @@ export class ApprovalQueue {
 
         const now = new Date().toISOString();
         const approvalId = randomUUID();
-        const thread = this.#store.getThread(req.threadId);
+        const suggestedRule = req.suggestedRule ?? suggestPermissionRule(req.toolName, req.input);
         const approval: ApprovalRecord = {
             id: approvalId,
             threadId: req.threadId,
@@ -144,6 +266,7 @@ export class ApprovalQueue {
             toolName: req.toolName,
             summary: req.summary,
             ...(req.input !== undefined ? { input: req.input } : {}),
+            suggestedRule,
             status: "pending",
             createdAt: now,
         };
@@ -220,6 +343,7 @@ export class ApprovalQueue {
         approvalId: string,
         decision: ApprovalDecision,
         reason?: string,
+        ruleOptions?: ApprovalResolveRuleOptions,
     ): ApprovalRecord {
         const stored = this.#store.getApproval(approvalId);
         if (!stored) {
@@ -235,6 +359,14 @@ export class ApprovalQueue {
             );
         }
 
+        const resolvedAt = new Date().toISOString();
+        const thread = this.#store.getThread(stored.threadId);
+        const scope = {
+            projectId: thread?.projectId,
+            sid: thread?.sid,
+            threadId: stored.threadId,
+        };
+
         if (decision === "approve_session") {
             let set = this.#sessionApproved.get(stored.threadId);
             if (!set) {
@@ -242,9 +374,40 @@ export class ApprovalQueue {
                 this.#sessionApproved.set(stored.threadId, set);
             }
             set.add(stored.toolName);
+        } else if (decision === "approve_rule" || decision === "approve_project_rule") {
+            const isProjectScope = decision === "approve_project_rule" && thread !== undefined;
+            const pattern = ruleOptions?.rulePattern ?? stored.suggestedRule?.pattern;
+            const label =
+                ruleOptions?.ruleLabel ?? stored.suggestedRule?.label ?? `Allow ${stored.toolName}`;
+            const rule: PermissionRule = {
+                id: randomUUID(),
+                scope: isProjectScope ? "project" : "session",
+                ...(thread !== undefined ? { projectId: thread.projectId } : {}),
+                ...(!isProjectScope ? { threadId: stored.threadId } : {}),
+                toolName: stored.toolName,
+                ...(pattern !== undefined && pattern.length > 0 ? { pattern } : {}),
+                action: "allow",
+                label,
+                createdAt: resolvedAt,
+            };
+            this.#store.upsertPermissionRule(rule);
+            if (thread) {
+                this.#store.appendEvent(
+                    {
+                        type: "permissions.updated",
+                        projectId: thread.projectId,
+                        sid: thread.sid,
+                        threadId: thread.id,
+                        rules: this.#store.listEffectivePermissionRules(
+                            thread.projectId,
+                            thread.id,
+                        ),
+                    },
+                    scope,
+                );
+            }
         }
 
-        const resolvedAt = new Date().toISOString();
         const updated: ApprovalRecord = {
             ...stored,
             status: decision === "deny" ? "denied" : "approved",
@@ -253,12 +416,6 @@ export class ApprovalQueue {
             resolvedAt,
         };
 
-        const thread = this.#store.getThread(stored.threadId);
-        const scope = {
-            projectId: thread?.projectId,
-            sid: thread?.sid,
-            threadId: stored.threadId,
-        };
         this.#store.appendEvent({ type: "approval.resolved", approval: updated }, scope);
 
         if (
@@ -303,12 +460,14 @@ export interface HarnessOrchestratorOptions {
     readonly registry?: DriverRegistry;
     readonly vcs?: VcsService;
     readonly controlClient?: ControlClientLike;
+    readonly dataDir?: string;
     readonly maxAgentDepth?: number;
     readonly maxAutoWakeups?: number;
     readonly bridgeEndpointUrl?: string;
     readonly scheduleTickIntervalMs?: number;
     readonly autoStartSchedules?: boolean;
     readonly registerDefaultWebhook?: boolean;
+    readonly defaultWebhookSecret?: string;
 }
 
 export class HarnessOrchestrator {
@@ -321,10 +480,17 @@ export class HarnessOrchestrator {
     readonly channels: ChannelManager;
 
     readonly #controlClient?: ControlClientLike;
+    readonly #dataDir: string;
     readonly #maxAgentDepth: number;
     readonly #maxAutoWakeups: number;
     readonly #activeTurnControllers = new Map<string, AbortController>();
+    readonly #busyThreads = new Set<string>();
+    readonly #abortEpochs = new Map<string, number>();
+    readonly #queuedTurnsByThread = new Map<string, QueuedTurnEntry[]>();
     readonly #autoWakeupCounts = new Map<string, number>();
+    readonly #threadAvailableCommands = new Map<string, readonly SlashCommandDescriptor[]>();
+    #driverStatusCache?: { expiresAt: number; entries: DriverStatusEntry[] };
+    #skillsCache?: { expiresAt: number; skills: SlashCommandDescriptor[] };
     #bridgeEndpointUrl?: string;
 
     constructor(options: HarnessOrchestratorOptions) {
@@ -333,6 +499,7 @@ export class HarnessOrchestrator {
         this.registry = options.registry ?? new DriverRegistry();
         this.vcs = options.vcs ?? new VcsService();
         this.#controlClient = options.controlClient;
+        this.#dataDir = options.dataDir ?? join(tmpdir(), "devshell-harness-data");
         this.#maxAgentDepth = options.maxAgentDepth ?? DEFAULT_MAX_AGENT_DEPTH;
         this.#maxAutoWakeups = options.maxAutoWakeups ?? DEFAULT_MAX_AUTO_WAKEUPS;
         this.#bridgeEndpointUrl = options.bridgeEndpointUrl;
@@ -362,6 +529,30 @@ export class HarnessOrchestrator {
             upsertMemory: async (scope, input) => this.#bridgeUpsertMemory(scope, input),
             postBoard: async (scope, title, content) =>
                 this.#bridgePostBoard(scope, title, content),
+            getEffectivePolicy: (scope) => {
+                const thread = this.store.getThread(scope.threadId);
+                if (thread) {
+                    return this.getEffectivePermissionPolicy(thread);
+                }
+                return (
+                    scope.policy ?? {
+                        approvalProfile: scope.approvalProfile ?? "workspace-auto",
+                        boundary: {
+                            executionMode: scope.executionMode,
+                            ...(scope.allowedInstances !== undefined
+                                ? { allowedInstances: scope.allowedInstances }
+                                : {}),
+                            workspaceScope: "project-root",
+                            canSpawn: scope.canSpawn,
+                            maxDepth: Math.max(0, scope.maxDepth - scope.currentDepth),
+                        },
+                        rules: this.store.listEffectivePermissionRules(
+                            scope.projectId,
+                            scope.threadId,
+                        ),
+                    }
+                );
+            },
             requestBridgeApproval: async (scope, req) => {
                 const activeController = this.#activeTurnControllers.get(scope.threadId);
                 const activeThread = this.store.getThread(scope.threadId);
@@ -376,6 +567,9 @@ export class HarnessOrchestrator {
                         toolName: req.toolName,
                         summary: req.summary,
                         input: req.input,
+                        ...(req.suggestedRule !== undefined
+                            ? { suggestedRule: req.suggestedRule }
+                            : {}),
                     },
                     activeController?.signal,
                 );
@@ -392,14 +586,25 @@ export class HarnessOrchestrator {
             },
         );
 
-        if (options.registerDefaultWebhook !== false) {
+        // B-1: NEVER auto-register an unauthenticated default webhook.
+        const webhookSecret = options.defaultWebhookSecret?.trim();
+        if (options.registerDefaultWebhook === true && webhookSecret && webhookSecret.length > 0) {
             this.channels.registerAdapter(
                 new WebhookChannelAdapter({
                     id: "default-webhook",
                     name: "Inbound Webhook",
+                    secret: webhookSecret,
                 }),
             );
         }
+    }
+
+    get dataDir(): string {
+        return this.#dataDir;
+    }
+
+    isControlConnected(): boolean {
+        return this.#controlClient?.isConnected() ?? false;
     }
 
     setBridgeEndpointUrl(url: string): void {
@@ -414,26 +619,76 @@ export class HarnessOrchestrator {
     async close(): Promise<void> {
         await this.channels.stop();
         this.approvals.cancelAll();
-        for (const controller of this.#activeTurnControllers.values()) {
+        for (const [threadId, controller] of this.#activeTurnControllers.entries()) {
+            this.#bumpAbortEpoch(threadId);
             controller.abort();
         }
         this.#activeTurnControllers.clear();
+        this.#busyThreads.clear();
+        this.#queuedTurnsByThread.clear();
         await this.effects.close();
         await this.registry.disposeAll();
+    }
+
+    // ---- Effective Permission Policy ----
+
+    getEffectivePermissionPolicy(thread: ThreadRecord): EffectivePermissionPolicy {
+        const project = this.store.getProject(thread.projectId);
+        const driverConfig = this.store.getDriverConfig(thread.driverInstanceId);
+        const parsedPath = parseAgentPath(thread.path);
+        const currentDepth = Math.max(0, parsedPath.segments.length - 1);
+
+        const approvalProfile: ApprovalProfile =
+            thread.approvalProfile ??
+            project?.defaultApprovalProfile ??
+            driverConfig?.defaultApprovalProfile ??
+            "workspace-auto";
+
+        const defaultBoundary: CapabilityBoundary = {
+            executionMode: thread.executionMode,
+            ...(project?.allowedInstances !== undefined
+                ? { allowedInstances: project.allowedInstances }
+                : {}),
+            workspaceScope: thread.target.worktree ? "worktree-only" : "project-root",
+            canSpawn: currentDepth < this.#maxAgentDepth,
+            maxDepth: Math.max(0, this.#maxAgentDepth - currentDepth),
+            maxAutoWakeups: this.#maxAutoWakeups,
+        };
+
+        const boundary: CapabilityBoundary = thread.capabilityBoundary
+            ? {
+                  ...defaultBoundary,
+                  ...thread.capabilityBoundary,
+                  executionMode:
+                      thread.executionMode === "devshell-strict" ||
+                      thread.capabilityBoundary.executionMode === "devshell-strict"
+                          ? "devshell-strict"
+                          : thread.capabilityBoundary.executionMode,
+              }
+            : defaultBoundary;
+
+        const rules = this.store.listEffectivePermissionRules(thread.projectId, thread.id);
+        return {
+            approvalProfile,
+            boundary,
+            rules,
+        };
     }
 
     // ---- Snapshot & Query Helpers ----
 
     async getShellSnapshot(): Promise<ShellSnapshot> {
-        const [drivers, instances] = await Promise.all([
+        const [drivers, instances, skills] = await Promise.all([
             this.getDriverStatuses(),
             this.getInstanceStatuses(),
+            this.getDiscoveredSkills(),
         ]);
         return this.store.getShellSnapshot({
             drivers,
             instances,
             channels: this.channels.listStatuses(),
-            controlConnected: this.#controlClient?.isConnected() ?? false,
+            controlConnected: this.isControlConnected(),
+            skills,
         });
     }
 
@@ -445,12 +700,21 @@ export class HarnessOrchestrator {
         if (workPath && (thread.target.instance === "local" || thread.target.instance === "")) {
             diff = await this.vcs.getWorkingDiff(workPath).catch(() => []);
         }
-        return this.store.getThreadDetail(threadId, diff);
+        const availableCommands = this.#threadAvailableCommands.get(threadId) ?? [];
+        return this.store.getThreadDetail(threadId, diff, { availableCommands });
     }
 
-    async getDriverStatuses(): Promise<DriverStatusEntry[]> {
+    invalidateDriverStatusCache(): void {
+        this.#driverStatusCache = undefined;
+    }
+
+    async getDriverStatuses(forceRefresh = false): Promise<DriverStatusEntry[]> {
+        const now = Date.now();
+        if (!forceRefresh && this.#driverStatusCache && now < this.#driverStatusCache.expiresAt) {
+            return this.#driverStatusCache.entries;
+        }
         const configs = this.store.listDriverConfigs();
-        return await Promise.all(
+        const entries = await Promise.all(
             configs.map(async (config): Promise<DriverStatusEntry> => {
                 const driver = this.registry.get(config.driver);
                 if (!driver) {
@@ -483,11 +747,30 @@ export class HarnessOrchestrator {
                 }
                 try {
                     const health = await driver.probe(config);
+                    const models: readonly ModelDescriptor[] | undefined =
+                        health.modelDescriptors !== undefined
+                            ? health.modelDescriptors
+                            : health.models !== undefined
+                              ? health.models.map((id) => ({ id }))
+                              : undefined;
                     return {
                         config,
                         capabilities: driver.capabilities,
                         available: health.available,
                         ...(health.detail !== undefined ? { detail: health.detail } : {}),
+                        ...(health.version !== undefined ? { version: health.version } : {}),
+                        ...(models !== undefined ? { models } : {}),
+                        ...(health.modes !== undefined ? { modes: health.modes } : {}),
+                        ...(health.reasoningLevels !== undefined
+                            ? { reasoningLevels: health.reasoningLevels }
+                            : {}),
+                        ...(health.commands !== undefined ? { commands: health.commands } : {}),
+                        ...(health.accountLabel !== undefined
+                            ? { accountLabel: health.accountLabel }
+                            : {}),
+                        ...(health.quotaSummary !== undefined
+                            ? { quotaSummary: health.quotaSummary }
+                            : {}),
                     };
                 } catch (error: unknown) {
                     return {
@@ -499,6 +782,37 @@ export class HarnessOrchestrator {
                 }
             }),
         );
+        this.#driverStatusCache = {
+            expiresAt: Date.now() + DRIVER_STATUS_CACHE_TTL_MS,
+            entries,
+        };
+        return entries;
+    }
+
+    async getDiscoveredSkills(): Promise<SlashCommandDescriptor[]> {
+        const now = Date.now();
+        if (this.#skillsCache && now < this.#skillsCache.expiresAt) {
+            return this.#skillsCache.skills;
+        }
+        const dirs = [
+            join(homedir(), ".devshell", "skills"),
+            join(process.cwd(), ".agents", "skills"),
+        ];
+        const lists = await Promise.all(dirs.map((dir) => scanSkillsDirectory(dir)));
+        const byName = new Map<string, SlashCommandDescriptor>();
+        for (const list of lists) {
+            for (const skill of list) {
+                if (!byName.has(skill.name)) {
+                    byName.set(skill.name, skill);
+                }
+            }
+        }
+        const skills = [...byName.values()];
+        this.#skillsCache = {
+            expiresAt: Date.now() + SKILLS_CACHE_TTL_MS,
+            skills,
+        };
+        return skills;
     }
 
     async getInstanceStatuses(): Promise<InstanceStatusEntry[]> {
@@ -528,11 +842,25 @@ export class HarnessOrchestrator {
             case "project.update":
                 return this.#handleProjectUpdate(command);
             case "project.delete":
-                return this.#handleProjectDelete(command.projectId);
+                return await this.#handleProjectDelete(command.projectId);
             case "thread.create":
                 return await this.#handleThreadCreate(command);
+            case "thread.update":
+                return this.#handleThreadUpdate(command);
+            case "thread.delete":
+                return await this.#handleThreadDelete(command.threadId);
             case "thread.send":
                 return await this.#handleThreadSend(command, false);
+            case "thread.cancel_queued_turn":
+                return this.#handleCancelQueuedTurn(command.threadId, command.turnId);
+            case "thread.edit_queued_turn":
+                return this.#handleEditQueuedTurn(
+                    command.threadId,
+                    command.turnId,
+                    command.message,
+                );
+            case "thread.compact":
+                return this.#handleThreadCompact(command.threadId);
             case "thread.abort":
                 return await this.#handleThreadAbort(command.threadId);
             case "thread.terminate":
@@ -550,6 +878,14 @@ export class HarnessOrchestrator {
                     command.approvalId,
                     command.decision,
                     command.reason,
+                    {
+                        ...(command.rulePattern !== undefined
+                            ? { rulePattern: command.rulePattern }
+                            : {}),
+                        ...(command.ruleLabel !== undefined
+                            ? { ruleLabel: command.ruleLabel }
+                            : {}),
+                    },
                 );
                 return { approvalId: resolved.id, status: resolved.status };
             }
@@ -561,15 +897,86 @@ export class HarnessOrchestrator {
                 this.store.appendEvent({ type: "memory.deleted", memoryId: command.memoryId });
                 return { memoryId: command.memoryId, deleted: true };
             }
+            case "diff.refresh":
+                return await this.#handleDiffRefresh(command.threadId);
             case "diff.add_comment":
                 return await this.#handleDiffAddComment(command);
+            case "diff.resolve_comment":
+                return this.#handleDiffResolveComment(command);
             case "driver.upsert": {
                 const saved = this.store.upsertDriverConfig(command.config);
+                this.invalidateDriverStatusCache();
+                const drivers = await this.getDriverStatuses(true);
+                this.store.appendEvent({ type: "drivers.updated", drivers });
                 return { driverInstanceId: saved.id };
             }
             case "driver.delete": {
                 const deleted = this.store.deleteDriverConfig(command.driverInstanceId);
+                this.invalidateDriverStatusCache();
+                const drivers = await this.getDriverStatuses(true);
+                this.store.appendEvent({ type: "drivers.updated", drivers });
                 return { driverInstanceId: command.driverInstanceId, deleted };
+            }
+            case "driver.probe": {
+                this.invalidateDriverStatusCache();
+                const drivers = await this.getDriverStatuses(true);
+                this.store.appendEvent({ type: "drivers.updated", drivers });
+                const matched = command.driverInstanceId
+                    ? drivers.filter((d) => d.config.id === command.driverInstanceId)
+                    : drivers;
+                return {
+                    probed: matched.length,
+                    available: matched.filter((d) => d.available).length,
+                };
+            }
+            case "favorites.toggle": {
+                const result = this.store.toggleFavoriteModel(
+                    command.driverInstanceId,
+                    command.model,
+                );
+                this.store.appendEvent({
+                    type: "favorites.updated",
+                    favoriteModels: result.favoriteModels,
+                });
+                return {
+                    added: result.added,
+                    driverInstanceId: command.driverInstanceId,
+                    model: command.model,
+                };
+            }
+            case "permission.upsert_rule": {
+                const existing = command.rule.id
+                    ? this.store.getPermissionRule(command.rule.id)
+                    : undefined;
+                const rule: PermissionRule = {
+                    id: existing?.id ?? command.rule.id ?? randomUUID(),
+                    scope: command.rule.scope,
+                    ...(command.rule.projectId !== undefined
+                        ? { projectId: command.rule.projectId }
+                        : {}),
+                    ...(command.rule.threadId !== undefined
+                        ? { threadId: command.rule.threadId }
+                        : {}),
+                    toolName: command.rule.toolName,
+                    ...(command.rule.pattern !== undefined
+                        ? { pattern: command.rule.pattern }
+                        : {}),
+                    action: command.rule.action,
+                    ...(command.rule.label !== undefined ? { label: command.rule.label } : {}),
+                    createdAt: existing?.createdAt ?? new Date().toISOString(),
+                };
+                this.store.upsertPermissionRule(rule);
+                this.#emitPermissionsUpdatedForRule(rule.projectId, rule.threadId);
+                return { ruleId: rule.id };
+            }
+            case "permission.delete_rule": {
+                const existing = this.store.getPermissionRule(command.ruleId);
+                const deleted = this.store.deletePermissionRule(command.ruleId);
+                this.#emitPermissionsUpdatedForRule(
+                    command.projectId ?? existing?.projectId,
+                    command.threadId ?? existing?.threadId,
+                );
+                return { ruleId: command.ruleId, deleted };
             }
             case "schedule.upsert": {
                 const existing = command.id ? this.store.getSchedule(command.id) : undefined;
@@ -591,10 +998,18 @@ export class HarnessOrchestrator {
                     createdAt: existing?.createdAt ?? new Date().toISOString(),
                 };
                 this.store.upsertSchedule(record);
+                this.store.appendEvent({
+                    type: "schedules.updated",
+                    schedules: this.store.listSchedules(),
+                });
                 return { scheduleId: record.id };
             }
             case "schedule.delete": {
                 const deleted = this.store.deleteSchedule(command.scheduleId);
+                this.store.appendEvent({
+                    type: "schedules.updated",
+                    schedules: this.store.listSchedules(),
+                });
                 return { scheduleId: command.scheduleId, deleted };
             }
             case "schedule.trigger":
@@ -603,6 +1018,48 @@ export class HarnessOrchestrator {
     }
 
     // ---- Command Handlers ----
+
+    #emitPermissionsUpdatedForRule(projectId?: string, threadId?: string): void {
+        if (threadId !== undefined) {
+            const thread = this.store.getThread(threadId);
+            if (thread) {
+                this.store.appendEvent(
+                    {
+                        type: "permissions.updated",
+                        projectId: thread.projectId,
+                        sid: thread.sid,
+                        threadId: thread.id,
+                        rules: this.store.listEffectivePermissionRules(thread.projectId, thread.id),
+                    },
+                    { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
+                );
+                return;
+            }
+        }
+        if (projectId !== undefined) {
+            const projectRules = this.store.listPermissionRules({ scope: "project", projectId });
+            this.store.appendEvent(
+                {
+                    type: "permissions.updated",
+                    projectId,
+                    rules: projectRules,
+                },
+                { projectId },
+            );
+            for (const thread of this.store.listThreads({ projectId })) {
+                this.store.appendEvent(
+                    {
+                        type: "permissions.updated",
+                        projectId: thread.projectId,
+                        sid: thread.sid,
+                        threadId: thread.id,
+                        rules: this.store.listEffectivePermissionRules(thread.projectId, thread.id),
+                    },
+                    { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
+                );
+            }
+        }
+    }
 
     #handleProjectCreate(cmd: Extract<HarnessCommand, { type: "project.create" }>): JsonValue {
         const now = new Date().toISOString();
@@ -617,6 +1074,22 @@ export class HarnessOrchestrator {
                 ? { gitWorktreeDefault: cmd.gitWorktreeDefault }
                 : {}),
             ...(cmd.instructions !== undefined ? { instructions: cmd.instructions } : {}),
+            ...(cmd.defaultModel !== undefined ? { defaultModel: cmd.defaultModel } : {}),
+            ...(cmd.defaultExecutionMode !== undefined
+                ? { defaultExecutionMode: cmd.defaultExecutionMode }
+                : {}),
+            ...(cmd.defaultApprovalProfile !== undefined
+                ? { defaultApprovalProfile: cmd.defaultApprovalProfile }
+                : {}),
+            ...(cmd.defaultReasoningEffort !== undefined
+                ? { defaultReasoningEffort: cmd.defaultReasoningEffort }
+                : {}),
+            ...(cmd.allowedInstances !== undefined
+                ? { allowedInstances: [...cmd.allowedInstances] }
+                : {}),
+            ...(cmd.worktreeBaseRef !== undefined ? { worktreeBaseRef: cmd.worktreeBaseRef } : {}),
+            ...(cmd.approvalRules !== undefined ? { approvalRules: [...cmd.approvalRules] } : {}),
+            ...(cmd.scripts !== undefined ? { scripts: [...cmd.scripts] } : {}),
             createdAt: now,
             updatedAt: now,
         };
@@ -632,17 +1105,67 @@ export class HarnessOrchestrator {
                 `Project "${cmd.projectId}" not found.`,
             );
         }
+
+        const nextDefaultDriver =
+            cmd.defaultDriverInstanceId === null
+                ? undefined
+                : (cmd.defaultDriverInstanceId ?? existing.defaultDriverInstanceId);
+        const nextInstructions =
+            cmd.instructions === null ? undefined : (cmd.instructions ?? existing.instructions);
+        const nextDefaultModel =
+            cmd.defaultModel === null ? undefined : (cmd.defaultModel ?? existing.defaultModel);
+        const nextDefaultExec =
+            cmd.defaultExecutionMode === null
+                ? undefined
+                : (cmd.defaultExecutionMode ?? existing.defaultExecutionMode);
+        const nextDefaultApproval =
+            cmd.defaultApprovalProfile === null
+                ? undefined
+                : (cmd.defaultApprovalProfile ?? existing.defaultApprovalProfile);
+        const nextDefaultReasoning =
+            cmd.defaultReasoningEffort === null
+                ? undefined
+                : (cmd.defaultReasoningEffort ?? existing.defaultReasoningEffort);
+        const nextAllowedInstances =
+            cmd.allowedInstances === null
+                ? undefined
+                : (cmd.allowedInstances ?? existing.allowedInstances);
+        const nextWorktreeBaseRef =
+            cmd.worktreeBaseRef === null
+                ? undefined
+                : (cmd.worktreeBaseRef ?? existing.worktreeBaseRef);
+        const nextApprovalRules =
+            cmd.approvalRules === null ? undefined : (cmd.approvalRules ?? existing.approvalRules);
+        const nextScripts = cmd.scripts === null ? undefined : (cmd.scripts ?? existing.scripts);
+
         const updated: ProjectRecord = {
-            ...existing,
-            ...(cmd.name !== undefined ? { name: cmd.name.trim() } : {}),
-            ...(cmd.target !== undefined ? { target: cmd.target } : {}),
-            ...(cmd.defaultDriverInstanceId !== undefined
-                ? { defaultDriverInstanceId: cmd.defaultDriverInstanceId }
+            id: existing.id,
+            name: cmd.name !== undefined ? cmd.name.trim() : existing.name,
+            target: cmd.target ?? existing.target,
+            ...(nextDefaultDriver !== undefined
+                ? { defaultDriverInstanceId: nextDefaultDriver }
                 : {}),
             ...(cmd.gitWorktreeDefault !== undefined
                 ? { gitWorktreeDefault: cmd.gitWorktreeDefault }
+                : existing.gitWorktreeDefault !== undefined
+                  ? { gitWorktreeDefault: existing.gitWorktreeDefault }
+                  : {}),
+            ...(nextInstructions !== undefined ? { instructions: nextInstructions } : {}),
+            ...(nextDefaultModel !== undefined ? { defaultModel: nextDefaultModel } : {}),
+            ...(nextDefaultExec !== undefined ? { defaultExecutionMode: nextDefaultExec } : {}),
+            ...(nextDefaultApproval !== undefined
+                ? { defaultApprovalProfile: nextDefaultApproval }
                 : {}),
-            ...(cmd.instructions !== undefined ? { instructions: cmd.instructions } : {}),
+            ...(nextDefaultReasoning !== undefined
+                ? { defaultReasoningEffort: nextDefaultReasoning }
+                : {}),
+            ...(nextAllowedInstances !== undefined
+                ? { allowedInstances: [...nextAllowedInstances] }
+                : {}),
+            ...(nextWorktreeBaseRef !== undefined ? { worktreeBaseRef: nextWorktreeBaseRef } : {}),
+            ...(nextApprovalRules !== undefined ? { approvalRules: [...nextApprovalRules] } : {}),
+            ...(nextScripts !== undefined ? { scripts: [...nextScripts] } : {}),
+            createdAt: existing.createdAt,
             updatedAt: new Date().toISOString(),
         };
         this.store.appendEvent(
@@ -652,7 +1175,16 @@ export class HarnessOrchestrator {
         return { projectId: updated.id };
     }
 
-    #handleProjectDelete(projectId: string): JsonValue {
+    async #handleProjectDelete(projectId: string): Promise<JsonValue> {
+        const projectThreads = this.store.listThreads({ projectId });
+        for (const thread of projectThreads) {
+            await this.#handleThreadAbort(thread.id).catch(() => undefined);
+            this.bridge.revokeThreadScopes(thread.id);
+            this.approvals.clearThreadSessionApprovals(thread.id);
+            this.#autoWakeupCounts.delete(thread.id);
+            this.#threadAvailableCommands.delete(thread.id);
+            await this.#cleanupThreadWorktree(thread);
+        }
         this.store.appendEvent({ type: "project.deleted", projectId }, { projectId });
         return { projectId, deleted: true };
     }
@@ -743,13 +1275,22 @@ export class HarnessOrchestrator {
             (await this.vcs.isGitRepo(target.path))
         ) {
             const parsed = parseAgentPath(path);
-            const branchName = `harness/${sid}/${parsed.name}-${randomUUID().slice(0, 4)}`;
+            const safeName = sanitizeWorktreeName(parsed.name);
+            const suffix = randomUUID().slice(0, 8);
+            const branchName = `harness/${sid}/${safeName}-${suffix}`;
+            // B-7: store worktrees strictly OUTSIDE the repo under dataDir/worktrees/<projectId>/
             const worktreePath = join(
-                target.path,
-                ".harness-worktrees",
-                `${sid}-${parsed.name}-${randomUUID().slice(0, 4)}`,
+                this.#dataDir,
+                "worktrees",
+                project.id,
+                `${sid}-${safeName}-${suffix}`,
             );
-            const worktree = await this.vcs.createWorktree(target.path, branchName, worktreePath);
+            const worktree = await this.vcs.createWorktree(
+                target.path,
+                branchName,
+                worktreePath,
+                project.worktreeBaseRef,
+            );
             target = {
                 ...target,
                 worktree,
@@ -757,8 +1298,53 @@ export class HarnessOrchestrator {
         }
 
         const executionMode: ExecutionMode =
-            cmd.executionMode ?? driverConfig.defaultExecutionMode ?? "local-hybrid";
-        const model = cmd.model ?? driverConfig.model;
+            cmd.executionMode ??
+            project.defaultExecutionMode ??
+            driverConfig.defaultExecutionMode ??
+            "local-hybrid";
+        const approvalProfile: ApprovalProfile =
+            cmd.approvalProfile ??
+            project.defaultApprovalProfile ??
+            driverConfig.defaultApprovalProfile ??
+            "workspace-auto";
+        const reasoningEffort: ReasoningEffort | undefined =
+            cmd.reasoningEffort ??
+            project.defaultReasoningEffort ??
+            driverConfig.defaultReasoningEffort;
+        const model =
+            cmd.model ??
+            (driverConfig.id === project.defaultDriverInstanceId
+                ? project.defaultModel
+                : undefined) ??
+            driverConfig.model;
+
+        const parsedPath = parseAgentPath(path);
+        const currentDepth = Math.max(0, parsedPath.segments.length - 1);
+        const capabilityBoundary: CapabilityBoundary | undefined =
+            cmd.capabilityBoundary !== undefined
+                ? {
+                      executionMode: cmd.capabilityBoundary.executionMode ?? executionMode,
+                      ...(cmd.capabilityBoundary.allowedInstances !== undefined
+                          ? { allowedInstances: cmd.capabilityBoundary.allowedInstances }
+                          : project.allowedInstances !== undefined
+                            ? { allowedInstances: project.allowedInstances }
+                            : {}),
+                      workspaceScope:
+                          cmd.capabilityBoundary.workspaceScope ??
+                          (target.worktree ? "worktree-only" : "project-root"),
+                      canSpawn:
+                          cmd.capabilityBoundary.canSpawn ?? currentDepth < this.#maxAgentDepth,
+                      ...(cmd.capabilityBoundary.allowedDrivers !== undefined
+                          ? { allowedDrivers: cmd.capabilityBoundary.allowedDrivers }
+                          : {}),
+                      maxDepth:
+                          cmd.capabilityBoundary.maxDepth ??
+                          Math.max(0, this.#maxAgentDepth - currentDepth),
+                      ...(cmd.capabilityBoundary.maxAutoWakeups !== undefined
+                          ? { maxAutoWakeups: cmd.capabilityBoundary.maxAutoWakeups }
+                          : { maxAutoWakeups: this.#maxAutoWakeups }),
+                  }
+                : undefined;
 
         const thread: ThreadRecord = {
             id: randomUUID(),
@@ -774,6 +1360,9 @@ export class HarnessOrchestrator {
             driverKind: driverConfig.driver,
             ...(model !== undefined ? { model } : {}),
             executionMode,
+            approvalProfile,
+            ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+            ...(capabilityBoundary !== undefined ? { capabilityBoundary } : {}),
             target,
             title: cmd.title?.trim() || parseAgentPath(path).name,
             pendingApprovalCount: 0,
@@ -791,6 +1380,193 @@ export class HarnessOrchestrator {
             sid: thread.sid,
             path: thread.path,
         };
+    }
+
+    #handleThreadUpdate(cmd: Extract<HarnessCommand, { type: "thread.update" }>): JsonValue {
+        const existing = this.store.getThread(cmd.threadId);
+        if (!existing) {
+            throw new OrchestratorError("thread.not_found", `Thread "${cmd.threadId}" not found.`);
+        }
+
+        const now = new Date().toISOString();
+        const currentPolicy = this.getEffectivePermissionPolicy(existing);
+        const nextExecutionMode = cmd.executionMode ?? existing.executionMode;
+        const nextApprovalProfile = cmd.approvalProfile ?? existing.approvalProfile;
+        const nextBoundary: CapabilityBoundary | undefined =
+            cmd.capabilityBoundary !== undefined || cmd.executionMode !== undefined
+                ? {
+                      ...currentPolicy.boundary,
+                      ...(cmd.capabilityBoundary ?? {}),
+                      executionMode:
+                          cmd.capabilityBoundary?.executionMode ??
+                          cmd.executionMode ??
+                          currentPolicy.boundary.executionMode,
+                  }
+                : existing.capabilityBoundary;
+
+        const nextLifecycle =
+            cmd.archived === undefined
+                ? existing.lifecycle
+                : cmd.archived
+                  ? "archived"
+                  : existing.lifecycle === "archived"
+                    ? "alive"
+                    : existing.lifecycle;
+
+        const updated: ThreadRecord = {
+            ...existing,
+            ...(cmd.title !== undefined ? { title: cmd.title.trim() || existing.title } : {}),
+            ...(cmd.pinned !== undefined ? { pinned: cmd.pinned } : {}),
+            ...(cmd.unread !== undefined ? { unread: cmd.unread } : {}),
+            lifecycle: nextLifecycle,
+            executionMode: nextExecutionMode,
+            ...(nextApprovalProfile !== undefined ? { approvalProfile: nextApprovalProfile } : {}),
+            ...(cmd.reasoningEffort !== undefined ? { reasoningEffort: cmd.reasoningEffort } : {}),
+            ...(nextBoundary !== undefined ? { capabilityBoundary: nextBoundary } : {}),
+            updatedAt: now,
+        };
+
+        this.store.appendEvent(
+            { type: "thread.updated", thread: updated },
+            { projectId: updated.projectId, sid: updated.sid, threadId: updated.id },
+        );
+
+        const permissionsChanged =
+            cmd.approvalProfile !== undefined ||
+            cmd.executionMode !== undefined ||
+            cmd.capabilityBoundary !== undefined;
+
+        const updatedPolicy = this.getEffectivePermissionPolicy(updated);
+        if (permissionsChanged) {
+            this.store.appendEvent(
+                {
+                    type: "permissions.updated",
+                    projectId: updated.projectId,
+                    sid: updated.sid,
+                    threadId: updated.id,
+                    approvalProfile: updatedPolicy.approvalProfile,
+                    boundary: updatedPolicy.boundary,
+                    rules: updatedPolicy.rules,
+                },
+                { projectId: updated.projectId, sid: updated.sid, threadId: updated.id },
+            );
+        }
+
+        const propagatedThreadIds: string[] = [];
+        if (cmd.propagateToChildren === true && permissionsChanged) {
+            const sessionThreads = this.store.listSessionThreads(updated.sid);
+            for (const candidate of sessionThreads) {
+                if (
+                    candidate.id === updated.id ||
+                    candidate.lifecycle !== "alive" ||
+                    !isDescendantPath(candidate.path, updated.path)
+                ) {
+                    continue;
+                }
+                const candidatePolicy = this.getEffectivePermissionPolicy(candidate);
+                const attenuated = attenuatePermissionPolicy(updatedPolicy, {
+                    approvalProfile: candidatePolicy.approvalProfile,
+                    boundary: candidatePolicy.boundary,
+                });
+                const updatedChild: ThreadRecord = {
+                    ...candidate,
+                    executionMode: attenuated.boundary.executionMode,
+                    approvalProfile: attenuated.approvalProfile,
+                    capabilityBoundary: attenuated.boundary,
+                    updatedAt: now,
+                };
+                this.store.appendEvent(
+                    { type: "thread.updated", thread: updatedChild },
+                    {
+                        projectId: updatedChild.projectId,
+                        sid: updatedChild.sid,
+                        threadId: updatedChild.id,
+                    },
+                );
+                this.store.appendEvent(
+                    {
+                        type: "permissions.updated",
+                        projectId: updatedChild.projectId,
+                        sid: updatedChild.sid,
+                        threadId: updatedChild.id,
+                        approvalProfile: attenuated.approvalProfile,
+                        boundary: attenuated.boundary,
+                        rules: this.store.listEffectivePermissionRules(
+                            updatedChild.projectId,
+                            updatedChild.id,
+                        ),
+                    },
+                    {
+                        projectId: updatedChild.projectId,
+                        sid: updatedChild.sid,
+                        threadId: updatedChild.id,
+                    },
+                );
+                propagatedThreadIds.push(updatedChild.id);
+            }
+        }
+
+        return {
+            threadId: updated.id,
+            ...(propagatedThreadIds.length > 0 ? { propagatedThreadIds } : {}),
+        };
+    }
+
+    async #handleThreadDelete(threadId: string): Promise<JsonValue> {
+        const thread = this.store.getThread(threadId);
+        if (!thread) {
+            throw new OrchestratorError("thread.not_found", `Thread "${threadId}" not found.`);
+        }
+        await this.#handleThreadAbort(threadId);
+        this.bridge.revokeThreadScopes(threadId);
+        this.approvals.clearThreadSessionApprovals(threadId);
+        this.#autoWakeupCounts.delete(threadId);
+        this.#threadAvailableCommands.delete(threadId);
+        await this.#cleanupThreadWorktree(thread);
+        this.store.appendEvent(
+            { type: "thread.deleted", threadId: thread.id },
+            { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
+        );
+        return { threadId: thread.id, deleted: true };
+    }
+
+    #handleThreadCompact(threadId: string): JsonValue {
+        const thread = this.store.getThread(threadId);
+        if (!thread) {
+            throw new OrchestratorError("thread.not_found", `Thread "${threadId}" not found.`);
+        }
+        const turns = this.store.listTurns(threadId);
+        const items = this.store.listItems(threadId);
+        const toolCalls = items.filter((item) => item.kind === "tool_call").length;
+        const assistantMessages = items.filter((item) => item.kind === "assistant_message");
+        const lastAssistant = assistantMessages[assistantMessages.length - 1];
+        const summaryLines = [
+            `Context compacted (${turns.length} turns, ${items.length} items, ${toolCalls} tool calls).`,
+            ...(lastAssistant && lastAssistant.kind === "assistant_message"
+                ? [
+                      `Latest highlight: ${lastAssistant.text.trim().slice(0, 240)}${lastAssistant.text.length > 240 ? "..." : ""}`,
+                  ]
+                : []),
+        ];
+        const summaryText = summaryLines.join("\n");
+        const noticeId = `notice:compact:${randomUUID()}`;
+        this.store.appendEvent(
+            {
+                type: "item.appended",
+                item: {
+                    kind: "system_notice",
+                    id: noticeId,
+                    threadId: thread.id,
+                    ...(thread.lastTurnId !== undefined ? { turnId: thread.lastTurnId } : {}),
+                    seq: this.store.nextItemSeq(thread.id),
+                    level: "info",
+                    text: summaryText,
+                    createdAt: new Date().toISOString(),
+                },
+            },
+            { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
+        );
+        return { threadId: thread.id, noticeId, summary: summaryText };
     }
 
     async #handleThreadSend(
@@ -819,39 +1595,44 @@ export class HarnessOrchestrator {
             this.#autoWakeupCounts.delete(thread.id);
         }
 
-        // Apply optional per-send overrides
-        if (
+        const mode: InteractMode = cmd.mode ?? "followUp";
+        const overrides: QueuedTurnOverrides | undefined =
             cmd.executionMode !== undefined ||
             cmd.driverInstanceId !== undefined ||
-            cmd.model !== undefined
-        ) {
-            const nextDriver =
-                cmd.driverInstanceId !== undefined
-                    ? this.#resolveDriverConfig(cmd.driverInstanceId)
-                    : this.#resolveDriverConfig(thread.driverInstanceId);
-            const switchedDriverKind = nextDriver.driver !== thread.driverKind;
-            thread = {
-                ...thread,
-                driverInstanceId: nextDriver.id,
-                driverKind: nextDriver.driver,
-                model: cmd.model ?? (switchedDriverKind ? nextDriver.model : thread.model),
-                executionMode: cmd.executionMode ?? thread.executionMode,
-                ...(switchedDriverKind ? { externalSessionId: undefined } : {}),
-                updatedAt: new Date().toISOString(),
-            };
-            this.store.appendEvent(
-                { type: "thread.updated", thread },
-                { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
-            );
-        }
+            cmd.model !== undefined ||
+            cmd.reasoningEffort !== undefined ||
+            cmd.approvalProfile !== undefined
+                ? {
+                      ...(cmd.executionMode !== undefined
+                          ? { executionMode: cmd.executionMode }
+                          : {}),
+                      ...(cmd.driverInstanceId !== undefined
+                          ? { driverInstanceId: cmd.driverInstanceId }
+                          : {}),
+                      ...(cmd.model !== undefined ? { model: cmd.model } : {}),
+                      ...(cmd.reasoningEffort !== undefined
+                          ? { reasoningEffort: cmd.reasoningEffort }
+                          : {}),
+                      ...(cmd.approvalProfile !== undefined
+                          ? { approvalProfile: cmd.approvalProfile }
+                          : {}),
+                  }
+                : undefined;
 
-        const mode: InteractMode = cmd.mode ?? "followUp";
-        const driverConfig = this.#resolveDriverConfig(thread.driverInstanceId);
+        const isBusy =
+            this.#busyThreads.has(thread.id) || this.#activeTurnControllers.has(thread.id);
+        const driverConfig = this.#resolveDriverConfig(
+            overrides?.driverInstanceId ?? thread.driverInstanceId,
+        );
         const driver = this.registry.require(driverConfig.driver);
 
         // Live steering when thread is currently running
-        const isActive = this.#activeTurnControllers.has(thread.id);
-        if (isActive && mode === "steer" && driver.capabilities.steer && driver.steer) {
+        if (
+            this.#activeTurnControllers.has(thread.id) &&
+            mode === "steer" &&
+            driver.capabilities.steer &&
+            driver.steer
+        ) {
             const steered = await driver.steer(thread.id, cmd.message);
             if (steered) {
                 const steerTurnId = thread.lastTurnId ?? randomUUID();
@@ -884,24 +1665,81 @@ export class HarnessOrchestrator {
             }
         }
 
-        if (isActive && mode === "interrupt") {
+        const now = new Date().toISOString();
+        const turnId = randomUUID();
+        const scope = {
+            projectId: thread.projectId,
+            sid: thread.sid,
+            threadId: thread.id,
+        };
+
+        // B-4: If busy and NOT interrupting, enqueue into queuedTurns WITHOUT overwriting active runState/lastTurnId
+        if (isBusy && mode !== "interrupt") {
+            const queuedTurn: TurnRecord = {
+                id: turnId,
+                threadId: thread.id,
+                state: "queued",
+                inputText: cmd.message,
+                mode,
+                ...(overrides?.reasoningEffort !== undefined
+                    ? { reasoningEffort: overrides.reasoningEffort }
+                    : thread.reasoningEffort !== undefined
+                      ? { reasoningEffort: thread.reasoningEffort }
+                      : {}),
+                ...(overrides?.approvalProfile !== undefined
+                    ? { approvalProfile: overrides.approvalProfile }
+                    : thread.approvalProfile !== undefined
+                      ? { approvalProfile: thread.approvalProfile }
+                      : {}),
+                startedAt: now,
+            };
+            const queue = this.#queuedTurnsByThread.get(thread.id) ?? [];
+            queue.push({
+                turn: queuedTurn,
+                abortEpoch: this.#getAbortEpoch(thread.id),
+                ...(overrides !== undefined ? { overrides } : {}),
+                ...(cmd.attachments !== undefined ? { attachments: cmd.attachments } : {}),
+            });
+            this.#queuedTurnsByThread.set(thread.id, queue);
+            this.store.appendEvent({ type: "turn.queued", turn: queuedTurn }, scope);
+
+            const result: JsonValue = {
+                threadId: thread.id,
+                turnId,
+                acceptedMode: mode,
+                status: "queued",
+            };
+            if (cmd.idempotencyKey) {
+                this.store.setIdempotentResult(cmd.idempotencyKey, result);
+            }
+            return result;
+        }
+
+        if (isBusy && mode === "interrupt") {
             await this.#handleThreadAbort(thread.id);
         }
 
-        const now = new Date().toISOString();
-        const turnId = randomUUID();
+        // Apply optional per-send overrides immediately for a turn starting now
+        if (overrides !== undefined) {
+            thread = this.#applyThreadSendOverrides(thread, overrides);
+        }
+
+        const epoch = this.#getAbortEpoch(thread.id);
+        this.#busyThreads.add(thread.id);
+
         const turn: TurnRecord = {
             id: turnId,
             threadId: thread.id,
             state: "queued",
             inputText: cmd.message,
             mode,
+            ...(thread.reasoningEffort !== undefined
+                ? { reasoningEffort: thread.reasoningEffort }
+                : {}),
+            ...(thread.approvalProfile !== undefined
+                ? { approvalProfile: thread.approvalProfile }
+                : {}),
             startedAt: now,
-        };
-        const scope = {
-            projectId: thread.projectId,
-            sid: thread.sid,
-            threadId: thread.id,
         };
 
         this.store.appendEvent({ type: "turn.started", turn }, scope);
@@ -925,7 +1763,14 @@ export class HarnessOrchestrator {
         // Schedule asynchronous execution on the per-thread "driver" lane (INV-4)
         void this.effects
             .enqueue("driver", thread.id, async () => {
-                await this.#executeTurn(thread.id, turnId, cmd.message, mode);
+                await this.#executeTurn(
+                    thread.id,
+                    turnId,
+                    cmd.message,
+                    mode,
+                    epoch,
+                    cmd.attachments,
+                );
             })
             .catch(() => undefined);
 
@@ -941,11 +1786,74 @@ export class HarnessOrchestrator {
         return result;
     }
 
+    #handleCancelQueuedTurn(threadId: string, turnId: string): JsonValue {
+        const thread = this.store.getThread(threadId);
+        if (!thread) {
+            throw new OrchestratorError("thread.not_found", `Thread "${threadId}" not found.`);
+        }
+        const queue = this.#queuedTurnsByThread.get(threadId);
+        const index = queue?.findIndex((entry) => entry.turn.id === turnId) ?? -1;
+        if (!queue || index === -1) {
+            throw new OrchestratorError(
+                "turn.not_found",
+                `Queued turn "${turnId}" not found on thread "${threadId}".`,
+            );
+        }
+        queue.splice(index, 1);
+        if (queue.length === 0) {
+            this.#queuedTurnsByThread.delete(threadId);
+        }
+        this.store.appendEvent(
+            {
+                type: "turn.dequeued",
+                threadId,
+                turnId,
+                reason: "cancelled",
+            },
+            { projectId: thread.projectId, sid: thread.sid, threadId },
+        );
+        return { threadId, turnId, cancelled: true };
+    }
+
+    #handleEditQueuedTurn(threadId: string, turnId: string, message: string): JsonValue {
+        const thread = this.store.getThread(threadId);
+        if (!thread) {
+            throw new OrchestratorError("thread.not_found", `Thread "${threadId}" not found.`);
+        }
+        const queue = this.#queuedTurnsByThread.get(threadId);
+        const entry = queue?.find((item) => item.turn.id === turnId);
+        if (!entry) {
+            throw new OrchestratorError(
+                "turn.not_found",
+                `Queued turn "${turnId}" not found on thread "${threadId}".`,
+            );
+        }
+        entry.turn = {
+            ...entry.turn,
+            inputText: message,
+        };
+        this.store.appendEvent(
+            {
+                type: "turn.dequeued",
+                threadId,
+                turnId,
+                reason: "edited",
+                newInputText: message,
+            },
+            { projectId: thread.projectId, sid: thread.sid, threadId },
+        );
+        return { threadId, turnId, edited: true };
+    }
+
     async #handleThreadAbort(threadId: string): Promise<JsonValue> {
         const thread = this.store.getThread(threadId);
         if (!thread) {
             throw new OrchestratorError("thread.not_found", `Thread "${threadId}" not found.`);
         }
+        // B-4: increment abortEpoch and cancel all queued turns BEFORE aborting active controller
+        this.#bumpAbortEpoch(threadId);
+        this.#cancelQueuedTurnsForThread(thread);
+
         const controller = this.#activeTurnControllers.get(threadId);
         if (controller) {
             controller.abort();
@@ -965,6 +1873,8 @@ export class HarnessOrchestrator {
         await this.#handleThreadAbort(threadId);
         this.bridge.revokeThreadScopes(threadId);
         this.approvals.clearThreadSessionApprovals(threadId);
+        this.#autoWakeupCounts.delete(threadId);
+        await this.#cleanupThreadWorktree(thread);
         this.store.appendEvent(
             {
                 type: "thread.terminated",
@@ -986,8 +1896,18 @@ export class HarnessOrchestrator {
         const driverConfig = this.#resolveDriverConfig(thread.driverInstanceId);
         const driver = this.registry.require(driverConfig.driver);
 
-        // Honest capability invariant (INV-5 & Section 5.1): check BEFORE touching VCS!
+        // Honest capability invariant (INV-5): check BEFORE touching VCS or state!
         assertCapabilities(driver, ["rollbackConversation"]);
+
+        // B-4: ensure no active or queued turns race with rollback
+        if (
+            this.#busyThreads.has(threadId) ||
+            this.#activeTurnControllers.has(threadId) ||
+            (this.#queuedTurnsByThread.get(threadId)?.length ?? 0) > 0
+        ) {
+            await this.#handleThreadAbort(threadId);
+            await this.effects.drain("driver", threadId);
+        }
 
         // Wait for any in-flight VCS checkpoints on this thread before restoring
         await this.effects.drain("vcs", threadId);
@@ -1008,21 +1928,44 @@ export class HarnessOrchestrator {
         }
 
         let vcsRestored = false;
+        const workPath = thread.target.worktree?.path ?? thread.target.path;
         if (targetTurn.checkpointRef) {
-            const workPath = thread.target.worktree?.path ?? thread.target.path;
             if (workPath && (thread.target.instance === "local" || thread.target.instance === "")) {
                 vcsRestored = await this.vcs.restoreCheckpoint(workPath, targetTurn.checkpointRef);
             }
         }
 
-        this.store.rollbackThreadProjection(threadId, turnId);
+        const scope = { projectId: thread.projectId, sid: thread.sid, threadId };
+        const { removedTurnIds, removedItemIds } = this.store.computeRollbackDelta(
+            threadId,
+            turnId,
+        );
+
+        // Emit authoritative thread.rolled_back event (which also projects the SQLite rollback)
+        this.store.appendEvent(
+            {
+                type: "thread.rolled_back",
+                threadId,
+                targetTurnId: turnId,
+                removedTurnIds,
+                removedItemIds,
+            },
+            scope,
+        );
+
+        // Clear session approval cache for rolled-back thread (B-4)
+        this.approvals.clearThreadSessionApprovals(threadId);
+
         const refreshed = this.store.getThread(threadId);
         if (refreshed) {
-            this.store.appendEvent(
-                { type: "thread.updated", thread: refreshed },
-                { projectId: refreshed.projectId, sid: refreshed.sid, threadId: refreshed.id },
-            );
+            this.store.appendEvent({ type: "thread.updated", thread: refreshed }, scope);
         }
+
+        if (workPath && (thread.target.instance === "local" || thread.target.instance === "")) {
+            const files = await this.vcs.getWorkingDiff(workPath).catch(() => []);
+            this.store.appendEvent({ type: "diff.updated", threadId, files }, scope);
+        }
+
         this.store.appendEvent(
             {
                 type: "item.appended",
@@ -1037,10 +1980,10 @@ export class HarnessOrchestrator {
                     createdAt: new Date().toISOString(),
                 },
             },
-            { projectId: thread.projectId, sid: thread.sid, threadId },
+            scope,
         );
 
-        return { threadId, turnId, vcsRestored };
+        return { threadId, turnId, vcsRestored, removedTurnIds, removedItemIds };
     }
 
     #handleThreadSwitchDriver(
@@ -1071,6 +2014,23 @@ export class HarnessOrchestrator {
             driverInstanceId: updated.driverInstanceId,
             driverKind: updated.driverKind,
         };
+    }
+
+    async #handleDiffRefresh(threadId: string): Promise<JsonValue> {
+        const thread = this.store.getThread(threadId);
+        if (!thread) {
+            throw new OrchestratorError("thread.not_found", `Thread "${threadId}" not found.`);
+        }
+        const workPath = thread.target.worktree?.path ?? thread.target.path;
+        const files =
+            workPath && (thread.target.instance === "local" || thread.target.instance === "")
+                ? await this.vcs.getWorkingDiff(workPath).catch(() => [])
+                : [];
+        this.store.appendEvent(
+            { type: "diff.updated", threadId: thread.id, files },
+            { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
+        );
+        return { threadId: thread.id, fileCount: files.length };
     }
 
     async #handleDiffAddComment(
@@ -1109,16 +2069,115 @@ export class HarnessOrchestrator {
         return { commentId: comment.id };
     }
 
+    #handleDiffResolveComment(
+        cmd: Extract<HarnessCommand, { type: "diff.resolve_comment" }>,
+    ): JsonValue {
+        const thread = this.store.getThread(cmd.threadId);
+        if (!thread) {
+            throw new OrchestratorError("thread.not_found", `Thread "${cmd.threadId}" not found.`);
+        }
+        this.store.appendEvent(
+            {
+                type: "diff.comment_resolved",
+                threadId: thread.id,
+                commentId: cmd.commentId,
+                resolved: cmd.resolved,
+            },
+            { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
+        );
+        return { threadId: thread.id, commentId: cmd.commentId, resolved: cmd.resolved };
+    }
+
     // ---- Turn Execution Pipeline (Driver Lane) ----
+
+    #getAbortEpoch(threadId: string): number {
+        return this.#abortEpochs.get(threadId) ?? 0;
+    }
+
+    #bumpAbortEpoch(threadId: string): number {
+        const next = this.#getAbortEpoch(threadId) + 1;
+        this.#abortEpochs.set(threadId, next);
+        return next;
+    }
+
+    #cancelQueuedTurnsForThread(thread: ThreadRecord): void {
+        const queue = this.#queuedTurnsByThread.get(thread.id);
+        if (!queue || queue.length === 0) return;
+        this.#queuedTurnsByThread.delete(thread.id);
+        const scope = { projectId: thread.projectId, sid: thread.sid, threadId: thread.id };
+        for (const entry of queue) {
+            this.store.appendEvent(
+                {
+                    type: "turn.dequeued",
+                    threadId: thread.id,
+                    turnId: entry.turn.id,
+                    reason: "cancelled",
+                },
+                scope,
+            );
+        }
+    }
+
+    #applyThreadSendOverrides(thread: ThreadRecord, overrides: QueuedTurnOverrides): ThreadRecord {
+        const nextDriver =
+            overrides.driverInstanceId !== undefined
+                ? this.#resolveDriverConfig(overrides.driverInstanceId)
+                : this.#resolveDriverConfig(thread.driverInstanceId);
+        const switchedDriverKind = nextDriver.driver !== thread.driverKind;
+        const updated: ThreadRecord = {
+            ...thread,
+            driverInstanceId: nextDriver.id,
+            driverKind: nextDriver.driver,
+            model: overrides.model ?? (switchedDriverKind ? nextDriver.model : thread.model),
+            executionMode: overrides.executionMode ?? thread.executionMode,
+            ...(overrides.reasoningEffort !== undefined
+                ? { reasoningEffort: overrides.reasoningEffort }
+                : {}),
+            ...(overrides.approvalProfile !== undefined
+                ? { approvalProfile: overrides.approvalProfile }
+                : {}),
+            ...(switchedDriverKind ? { externalSessionId: undefined } : {}),
+            updatedAt: new Date().toISOString(),
+        };
+        this.store.appendEvent(
+            { type: "thread.updated", thread: updated },
+            { projectId: updated.projectId, sid: updated.sid, threadId: updated.id },
+        );
+        return updated;
+    }
+
+    async #cleanupThreadWorktree(thread: ThreadRecord): Promise<void> {
+        if (
+            thread.target.worktree &&
+            (thread.target.instance === "local" || thread.target.instance === "")
+        ) {
+            await this.vcs
+                .removeWorktree(
+                    thread.target.path,
+                    thread.target.worktree.path,
+                    thread.target.worktree.branch,
+                )
+                .catch(() => undefined);
+        }
+    }
 
     async #executeTurn(
         threadId: string,
         turnId: string,
         inputText: string,
         mode: InteractMode,
+        epoch: number,
+        attachments?: readonly (AttachmentRecord | AttachmentRef)[],
     ): Promise<void> {
+        // B-4: abortEpoch guard before starting
+        if (this.#getAbortEpoch(threadId) !== epoch) {
+            this.#drainNextQueuedTurnOrIdle(threadId, epoch);
+            return;
+        }
+
         const thread = this.store.getThread(threadId);
         if (!thread || thread.lifecycle !== "alive") {
+            this.#busyThreads.delete(threadId);
             return;
         }
 
@@ -1156,11 +2215,15 @@ export class HarnessOrchestrator {
                 eventScope,
             );
 
+            const effectivePolicy = this.getEffectivePermissionPolicy(thread);
+            const workPath = thread.target.worktree?.path ?? thread.target.path;
+            const primaryInstance =
+                thread.target.instance === "" ? "local" : thread.target.instance;
+
             // Optional Control IPC workspace session for DevShell Bridge tools
             let toolSurface: BridgeToolSurface | undefined;
             if (this.#controlClient && this.#controlClient.isConnected()) {
                 try {
-                    const workPath = thread.target.worktree?.path ?? thread.target.path;
                     controlSession = await this.#controlClient.openWorkspaceSession({
                         instance:
                             thread.target.instance === "local" ? undefined : thread.target.instance,
@@ -1170,9 +2233,14 @@ export class HarnessOrchestrator {
                     toolSurface = new BridgeToolSurface({
                         client: this.#controlClient,
                         session: controlSession,
-                        executionMode: thread.executionMode,
+                        executionMode: effectivePolicy.boundary.executionMode,
                         excludeLocalBuiltins:
-                            thread.executionMode === "local-hybrid" && driver.kind !== "native",
+                            effectivePolicy.boundary.executionMode === "local-hybrid" &&
+                            driver.kind !== "native",
+                        // B-5: forward effective CapabilityBoundary allowedInstances
+                        ...(effectivePolicy.boundary.allowedInstances !== undefined
+                            ? { allowedInstances: effectivePolicy.boundary.allowedInstances }
+                            : {}),
                     });
                 } catch (error) {
                     if (!isControlOfflineError(error)) {
@@ -1193,11 +2261,19 @@ export class HarnessOrchestrator {
                     : {}),
                 ...(thread.parentPath !== undefined ? { parentPath: thread.parentPath } : {}),
                 projectId: thread.projectId,
-                executionMode: thread.executionMode,
+                executionMode: effectivePolicy.boundary.executionMode,
+                approvalProfile: effectivePolicy.approvalProfile,
+                policy: effectivePolicy,
+                workspacePath: workPath,
+                primaryInstance,
+                ...(effectivePolicy.boundary.allowedInstances !== undefined
+                    ? { allowedInstances: effectivePolicy.boundary.allowedInstances }
+                    : {}),
                 allowedSessions: [],
-                maxDepth: this.#maxAgentDepth,
+                maxDepth: currentDepth + effectivePolicy.boundary.maxDepth,
                 currentDepth,
-                canSpawn: currentDepth < this.#maxAgentDepth,
+                canSpawn:
+                    effectivePolicy.boundary.canSpawn && effectivePolicy.boundary.maxDepth > 0,
                 ...(toolSurface !== undefined ? { toolSurface } : {}),
             };
             const issued = this.bridge.issueScope(scopeGrant);
@@ -1242,6 +2318,11 @@ export class HarnessOrchestrator {
                 switch (ev.type) {
                     case "startup_phase":
                         return;
+
+                    case "available_commands": {
+                        this.#threadAvailableCommands.set(threadId, [...ev.commands]);
+                        return;
+                    }
 
                     case "thinking_delta": {
                         if (!createdItems.has(ev.itemId)) {
@@ -1421,11 +2502,20 @@ export class HarnessOrchestrator {
             };
 
             const latestThread = this.store.getThread(threadId) ?? thread;
+            const normalizedAttachments = normalizeAttachments(attachments);
             const result = await driver.runTurn(driverConfig, {
                 thread: latestThread,
                 turnId,
                 inputText,
                 mode,
+                approvalProfile: effectivePolicy.approvalProfile,
+                ...(latestThread.reasoningEffort !== undefined
+                    ? { reasoningEffort: latestThread.reasoningEffort }
+                    : {}),
+                capabilityBoundary: effectivePolicy.boundary,
+                ...(normalizedAttachments !== undefined
+                    ? { attachments: normalizedAttachments }
+                    : {}),
                 history,
                 memorySnippets,
                 ...(project?.instructions !== undefined
@@ -1482,10 +2572,10 @@ export class HarnessOrchestrator {
 
             const existingTurn = this.store.getTurn(turnId);
             const finalState: RunState =
-                result.status === "completed"
-                    ? "completed"
-                    : result.status === "aborted"
-                      ? "aborted"
+                abortController.signal.aborted || result.status === "aborted"
+                    ? "aborted"
+                    : result.status === "completed"
+                      ? "completed"
                       : "failed";
             const finishedAt = new Date().toISOString();
             const completedTurn: TurnRecord = {
@@ -1494,6 +2584,12 @@ export class HarnessOrchestrator {
                 state: finalState,
                 inputText,
                 mode,
+                ...(existingTurn?.reasoningEffort !== undefined
+                    ? { reasoningEffort: existingTurn.reasoningEffort }
+                    : {}),
+                ...(existingTurn?.approvalProfile !== undefined
+                    ? { approvalProfile: existingTurn.approvalProfile }
+                    : {}),
                 ...(existingTurn?.checkpointRef !== undefined
                     ? { checkpointRef: existingTurn.checkpointRef }
                     : {}),
@@ -1504,8 +2600,7 @@ export class HarnessOrchestrator {
             };
             this.store.appendEvent({ type: "turn.completed", turn: completedTurn }, eventScope);
 
-            // Enqueue VCS hidden ref checkpoint asynchronously (INV-4)
-            const workPath = latestThread.target.worktree?.path ?? latestThread.target.path;
+            // Enqueue VCS hidden ref checkpoint + diff.updated asynchronously (INV-4)
             if (
                 finalState === "completed" &&
                 workPath &&
@@ -1530,6 +2625,10 @@ export class HarnessOrchestrator {
                             );
                         }
                         const diff = await this.vcs.getWorkingDiff(workPath);
+                        this.store.appendEvent(
+                            { type: "diff.updated", threadId, files: diff },
+                            eventScope,
+                        );
                         if (diff.length > 0) {
                             this.store.appendEvent(
                                 {
@@ -1557,8 +2656,11 @@ export class HarnessOrchestrator {
                     .catch(() => undefined);
             }
 
-            // Reactive Wakeup to parent thread when child finishes or fails
+            // Reactive Wakeup to parent thread when child finishes or fails (only if not aborted/terminated)
+            const currentThreadAfter = this.store.getThread(threadId);
             if (
+                this.#getAbortEpoch(threadId) === epoch &&
+                currentThreadAfter?.lifecycle === "alive" &&
                 latestThread.parentThreadId &&
                 (finalState === "completed" || finalState === "failed")
             ) {
@@ -1574,23 +2676,36 @@ export class HarnessOrchestrator {
                 );
             }
         } catch (error: unknown) {
+            const wasAborted = abortController.signal.aborted;
             const message = error instanceof Error ? error.message : String(error);
             const existingTurn = this.store.getTurn(turnId);
             const finishedAt = new Date().toISOString();
-            const failedTurn: TurnRecord = {
+            const terminalTurn: TurnRecord = {
                 id: turnId,
                 threadId,
-                state: "failed",
+                state: wasAborted ? "aborted" : "failed",
                 inputText,
                 mode,
-                error: message,
+                ...(existingTurn?.reasoningEffort !== undefined
+                    ? { reasoningEffort: existingTurn.reasoningEffort }
+                    : {}),
+                ...(existingTurn?.approvalProfile !== undefined
+                    ? { approvalProfile: existingTurn.approvalProfile }
+                    : {}),
+                ...(!wasAborted ? { error: message } : {}),
                 startedAt: existingTurn?.startedAt ?? finishedAt,
                 finishedAt,
             };
-            this.store.appendEvent({ type: "turn.completed", turn: failedTurn }, eventScope);
+            this.store.appendEvent({ type: "turn.completed", turn: terminalTurn }, eventScope);
 
+            // B-4 / B-10: do not trigger failure wakeup when turn was intentionally aborted or terminated
             const latest = this.store.getThread(threadId);
-            if (latest?.parentThreadId) {
+            if (
+                !wasAborted &&
+                this.#getAbortEpoch(threadId) === epoch &&
+                latest?.lifecycle === "alive" &&
+                latest.parentThreadId
+            ) {
                 this.#scheduleParentWakeup(
                     latest.parentThreadId,
                     latest.path,
@@ -1611,7 +2726,88 @@ export class HarnessOrchestrator {
             if (controlSession) {
                 await controlSession.close().catch(() => undefined);
             }
+            this.#drainNextQueuedTurnOrIdle(threadId, epoch);
         }
+    }
+
+    #drainNextQueuedTurnOrIdle(threadId: string, finishedEpoch: number): void {
+        const thread = this.store.getThread(threadId);
+        const queue = this.#queuedTurnsByThread.get(threadId);
+        if (
+            !thread ||
+            thread.lifecycle !== "alive" ||
+            this.#getAbortEpoch(threadId) !== finishedEpoch ||
+            !queue ||
+            queue.length === 0
+        ) {
+            this.#busyThreads.delete(threadId);
+            return;
+        }
+
+        const next = queue.shift()!;
+        if (queue.length === 0) {
+            this.#queuedTurnsByThread.delete(threadId);
+        }
+
+        const scope = { projectId: thread.projectId, sid: thread.sid, threadId: thread.id };
+        this.store.appendEvent(
+            {
+                type: "turn.dequeued",
+                threadId: thread.id,
+                turnId: next.turn.id,
+                reason: "started",
+            },
+            scope,
+        );
+
+        let updatedThread = thread;
+        if (next.overrides !== undefined) {
+            updatedThread = this.#applyThreadSendOverrides(thread, next.overrides);
+        }
+
+        const now = new Date().toISOString();
+        const startedTurn: TurnRecord = {
+            ...next.turn,
+            state: "queued",
+            ...(updatedThread.reasoningEffort !== undefined
+                ? { reasoningEffort: updatedThread.reasoningEffort }
+                : {}),
+            ...(updatedThread.approvalProfile !== undefined
+                ? { approvalProfile: updatedThread.approvalProfile }
+                : {}),
+            startedAt: now,
+        };
+
+        this.store.appendEvent({ type: "turn.started", turn: startedTurn }, scope);
+        this.store.appendEvent(
+            {
+                type: "item.appended",
+                item: {
+                    kind: "user_message",
+                    id: `user:${startedTurn.id}`,
+                    threadId: updatedThread.id,
+                    turnId: startedTurn.id,
+                    seq: this.store.nextItemSeq(updatedThread.id),
+                    text: startedTurn.inputText,
+                    ...(next.attachments ? { attachments: next.attachments } : {}),
+                    createdAt: now,
+                },
+            },
+            scope,
+        );
+
+        void this.effects
+            .enqueue("driver", updatedThread.id, async () => {
+                await this.#executeTurn(
+                    updatedThread.id,
+                    startedTurn.id,
+                    startedTurn.inputText,
+                    startedTurn.mode,
+                    next.abortEpoch,
+                    next.attachments,
+                );
+            })
+            .catch(() => undefined);
     }
 
     // ---- Reactive Wakeup ----
@@ -1652,8 +2848,10 @@ export class HarnessOrchestrator {
             eventScope,
         );
 
+        const parentPolicy = this.getEffectivePermissionPolicy(parent);
+        const maxWakeups = parentPolicy.boundary.maxAutoWakeups ?? this.#maxAutoWakeups;
         const count = this.#autoWakeupCounts.get(parentThreadId) ?? 0;
-        if (count >= this.#maxAutoWakeups) {
+        if (count >= maxWakeups) {
             this.store.appendEvent(
                 {
                     type: "item.appended",
@@ -1663,7 +2861,7 @@ export class HarnessOrchestrator {
                         threadId: parent.id,
                         seq: this.store.nextItemSeq(parent.id),
                         level: "warning",
-                        text: `Auto-wakeup limit (${this.#maxAutoWakeups}) reached for ${parent.path}; manual intervention required.`,
+                        text: `Auto-wakeup limit (${maxWakeups}) reached for ${parent.path}; manual intervention required.`,
                         createdAt: now,
                     },
                 },
@@ -1714,6 +2912,23 @@ export class HarnessOrchestrator {
         scope: BridgeScopeGrant,
         input: AgentSpawnInput,
     ): Promise<AgentSpawnResult> {
+        const parentThread = this.store.getThread(scope.threadId);
+        if (!parentThread) {
+            throw new OrchestratorError(
+                "thread.not_found",
+                `Parent thread "${scope.threadId}" not found.`,
+            );
+        }
+
+        // B-5: Monotonic child capability & permission attenuation (zero privilege escalation!)
+        const parentPolicy = this.getEffectivePermissionPolicy(parentThread);
+        if (!parentPolicy.boundary.canSpawn || parentPolicy.boundary.maxDepth <= 0) {
+            throw new OrchestratorError(
+                "agent.spawn_forbidden",
+                "Agent spawning is disabled or maxDepth reached.",
+            );
+        }
+
         let driverInstanceId = input.driverInstanceId;
         if (!driverInstanceId && input.driver) {
             const matching = this.store
@@ -1725,6 +2940,30 @@ export class HarnessOrchestrator {
             driverInstanceId = matching?.id ?? fallback?.id;
         }
 
+        const resolvedDriver = this.#resolveDriverConfig(
+            driverInstanceId ?? parentThread.driverInstanceId,
+        );
+        if (
+            parentPolicy.boundary.allowedDrivers !== undefined &&
+            !parentPolicy.boundary.allowedDrivers.includes(resolvedDriver.driver)
+        ) {
+            throw new OrchestratorError(
+                "agent.driver_forbidden",
+                `Driver "${resolvedDriver.driver}" is not permitted by parent capability boundary.`,
+            );
+        }
+
+        const childPolicy = attenuatePermissionPolicy(parentPolicy, {
+            ...(input.approvalProfile !== undefined
+                ? { approvalProfile: input.approvalProfile }
+                : {}),
+            boundary: {
+                ...(input.executionMode !== undefined
+                    ? { executionMode: input.executionMode }
+                    : {}),
+            },
+        });
+
         const createdRaw = await this.#handleThreadCreate({
             type: "thread.create",
             projectId: scope.projectId,
@@ -1732,10 +2971,15 @@ export class HarnessOrchestrator {
             name: input.name,
             title: input.name,
             origin: "agent",
-            ...(driverInstanceId !== undefined ? { driverInstanceId } : {}),
+            driverInstanceId: resolvedDriver.id,
             ...(input.model !== undefined ? { model: input.model } : {}),
             ...(input.worktree !== undefined ? { worktree: input.worktree } : {}),
-            ...(input.executionMode !== undefined ? { executionMode: input.executionMode } : {}),
+            executionMode: childPolicy.boundary.executionMode,
+            approvalProfile: childPolicy.approvalProfile,
+            ...(input.reasoningEffort !== undefined
+                ? { reasoningEffort: input.reasoningEffort }
+                : {}),
+            capabilityBoundary: childPolicy.boundary,
         });
 
         const created = createdRaw as { threadId: string; path: string };
@@ -1795,7 +3039,7 @@ export class HarnessOrchestrator {
                 message: input.task,
                 mode: "followUp",
             },
-            false,
+            true,
         );
 
         return {
@@ -1826,6 +3070,7 @@ export class HarnessOrchestrator {
             };
         }
 
+        // B-10: pass isAutoWakeup = true so inter-agent traffic never resets #autoWakeupCounts
         const res = (await this.#handleThreadSend(
             {
                 type: "thread.send",
@@ -1833,7 +3078,7 @@ export class HarnessOrchestrator {
                 message: `[Message from ${scope.selfPath}]\n${input.message}`,
                 mode,
             },
-            false,
+            true,
         )) as { turnId?: string; acceptedMode: InteractMode; status: RunState };
 
         return {
@@ -1865,7 +3110,20 @@ export class HarnessOrchestrator {
         };
     }
 
+    #canScopeAccessMemory(scope: BridgeScopeGrant, memory: MemoryRecord): boolean {
+        if (memory.scope === "global") return true;
+        if (memory.scope === "project") return memory.projectId === scope.projectId;
+        return memory.threadId === scope.threadId;
+    }
+
     #bridgeUpsertMemory(scope: BridgeScopeGrant, input: BridgeMemoryUpsertInput): MemoryRecord {
+        // B-5: Defense-in-depth IDOR check before overwriting existing memory by id
+        if (input.id) {
+            const existing = this.store.getMemory(input.id);
+            if (existing && !this.#canScopeAccessMemory(scope, existing)) {
+                throw new OrchestratorError("memory.forbidden", "Memory not found.");
+            }
+        }
         return this.#upsertMemoryRecord({
             id: input.id,
             scope: input.scope,

@@ -1,3 +1,5 @@
+import { timingSafeEqual } from "node:crypto";
+
 import type {
     ApprovalDecision,
     ChannelAdapterStatus,
@@ -11,6 +13,8 @@ import type {
 
 import type { EffectWorker } from "./EffectWorker.js";
 import type { EventStore } from "./EventStore.js";
+
+const OUTBOUND_WEBHOOK_TIMEOUT_MS = 10_000;
 
 export interface ChannelAdapterHost {
     readonly store: EventStore;
@@ -48,6 +52,13 @@ function asString(value: unknown): string | undefined {
     return typeof value === "string" ? value : undefined;
 }
 
+function constantTimeSecretMatch(expected: string, provided: string): boolean {
+    const a = Buffer.from(expected, "utf8");
+    const b = Buffer.from(provided, "utf8");
+    if (a.length !== b.length) return false;
+    return timingSafeEqual(a, b);
+}
+
 export class WebhookChannelAdapter implements ChannelAdapter {
     readonly id: string;
     readonly kind: ChannelKind = "webhook";
@@ -64,7 +75,8 @@ export class WebhookChannelAdapter implements ChannelAdapter {
         this.id = options.id;
         this.name = options.name;
         this.#outboundUrl = options.outboundUrl;
-        this.#secret = options.secret;
+        this.#secret =
+            options.secret && options.secret.trim().length > 0 ? options.secret.trim() : undefined;
         this.#defaultProjectId = options.defaultProjectId;
         this.#fetch = options.fetch ?? globalThis.fetch;
     }
@@ -85,7 +97,11 @@ export class WebhookChannelAdapter implements ChannelAdapter {
             kind: this.kind,
             name: this.name,
             connected: this.#connected,
-            detail: this.#outboundUrl ? `Outbound: ${this.#outboundUrl}` : "Inbound webhook ready",
+            detail: this.#outboundUrl
+                ? `Outbound: ${this.#outboundUrl}`
+                : this.#secret
+                  ? "Inbound webhook ready (authenticated)"
+                  : "Inbound webhook disabled (secret unset)",
         };
     }
 
@@ -96,11 +112,13 @@ export class WebhookChannelAdapter implements ChannelAdapter {
         if (!this.#host) {
             throw new Error(`Webhook adapter "${this.id}" is not started.`);
         }
-        if (this.#secret) {
-            const provided = headers["x-webhook-secret"] ?? headers["x-harness-webhook-secret"];
-            if (provided !== this.#secret) {
-                throw new Error("Invalid webhook secret.");
-            }
+        // Fail closed when no secret is configured (B-1: prevents unauthenticated CSRF/RCE)
+        if (!this.#secret) {
+            throw new Error("Webhook secret is not configured; inbound requests are disabled.");
+        }
+        const provided = headers["x-webhook-secret"] ?? headers["x-harness-webhook-secret"];
+        if (!provided || !constantTimeSecretMatch(this.#secret, provided)) {
+            throw new Error("Invalid webhook secret.");
         }
         if (!isRecord(payload)) {
             throw new Error("Webhook payload must be a JSON object.");
@@ -110,7 +128,11 @@ export class WebhookChannelAdapter implements ChannelAdapter {
         const decision = asString(payload.decision) as ApprovalDecision | undefined;
         if (
             approvalId &&
-            (decision === "approve" || decision === "approve_session" || decision === "deny")
+            (decision === "approve" ||
+                decision === "approve_session" ||
+                decision === "approve_rule" ||
+                decision === "approve_project_rule" ||
+                decision === "deny")
         ) {
             return await this.#host.dispatchCommand({
                 type: "approval.resolve",
@@ -183,6 +205,7 @@ export class WebhookChannelAdapter implements ChannelAdapter {
                     timestamp: envelope.timestamp,
                     event,
                 }),
+                signal: AbortSignal.timeout(OUTBOUND_WEBHOOK_TIMEOUT_MS),
             });
         } catch {
             // Outbound webhook delivery failures must never crash the daemon.
@@ -265,6 +288,7 @@ export class ScheduleRunner {
     readonly #tickIntervalMs: number;
     readonly #autoStartTimer: boolean;
     #timer?: ReturnType<typeof setInterval>;
+    #ticking = false;
 
     constructor(
         store: EventStore,
@@ -293,18 +317,26 @@ export class ScheduleRunner {
     }
 
     async tick(now = new Date()): Promise<string[]> {
-        const triggered: string[] = [];
-        for (const schedule of this.#store.listSchedules()) {
-            if (isScheduleDue(schedule, now)) {
-                try {
-                    await this.triggerSchedule(schedule.id);
-                    triggered.push(schedule.id);
-                } catch {
-                    // Schedule errors are isolated per schedule entry.
+        if (this.#ticking) {
+            return [];
+        }
+        this.#ticking = true;
+        try {
+            const triggered: string[] = [];
+            for (const schedule of this.#store.listSchedules()) {
+                if (isScheduleDue(schedule, now)) {
+                    try {
+                        await this.triggerSchedule(schedule.id);
+                        triggered.push(schedule.id);
+                    } catch {
+                        // Schedule errors are isolated per schedule entry.
+                    }
                 }
             }
+            return triggered;
+        } finally {
+            this.#ticking = false;
         }
-        return triggered;
     }
 
     async triggerSchedule(scheduleId: string): Promise<JsonValue> {
@@ -389,6 +421,10 @@ export class ChannelManager {
         }
         this.#unsubscribeStore?.();
         this.#unsubscribeStore = this.#store.subscribe((envelope) => {
+            // Avoid flooding the channel lane with high-frequency streaming item deltas (B-10)
+            if (envelope.event.type === "item.delta") {
+                return;
+            }
             for (const adapter of this.#adapters.values()) {
                 if (!adapter.onEvent) continue;
                 const listener = adapter.onEvent.bind(adapter);

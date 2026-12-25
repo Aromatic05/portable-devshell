@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { describe, it } from "node:test";
 import { promisify } from "node:util";
 
+import {
+    BridgeToolSurface,
+    type ControlBridgeSession,
+} from "@portable-devshell/harness-bridge-devshell";
 import { HarnessClient } from "@portable-devshell/harness-client-runtime";
 import type {
     DriverCapabilities,
@@ -29,9 +33,17 @@ import {
 } from "@portable-devshell/harness-driver-native";
 import { WebSocket } from "ws";
 
+import { WebhookChannelAdapter } from "../src/ChannelManager.js";
+import { parseDaemonCliArgs } from "../src/Cli.js";
 import { seedDemoWorkspace } from "../src/DemoSeed.js";
 import { EventStore } from "../src/EventStore.js";
 import { HarnessOrchestrator } from "../src/Orchestrator.js";
+import {
+    getRuntimeStatePath,
+    readRuntimeState,
+    removeRuntimeState,
+    writeRuntimeState,
+} from "../src/RuntimeState.js";
 import { HarnessDaemonServer } from "../src/Server.js";
 import { VcsService } from "../src/VcsService.js";
 
@@ -1136,6 +1148,1043 @@ describe("@portable-devshell/harness-daemon", () => {
         } finally {
             await orchestrator.close();
             store.close();
+        }
+    });
+
+    it("B-1: rejects unauthenticated webhooks, fails closed when secret unset, and blocks non-JSON CSRF POST requests", async () => {
+        const store = new EventStore({ env: {} });
+        const orchestrator = new HarnessOrchestrator({ store });
+        // Register an explicit webhook adapter WITHOUT secret to verify fail-closed behavior
+        orchestrator.channels.registerAdapter(
+            new WebhookChannelAdapter({ id: "no-secret-hook", name: "No Secret Hook" }),
+        );
+        orchestrator.channels.registerAdapter(
+            new WebhookChannelAdapter({
+                id: "auth-hook",
+                name: "Auth Hook",
+                secret: "super-secret-webhook-key",
+            }),
+        );
+        await orchestrator.start();
+
+        const server = new HarnessDaemonServer({
+            orchestrator,
+            port: 0,
+            gatewayToken: "gw-token-b1",
+        });
+        const started = await server.start();
+
+        try {
+            const { projectId } = (await orchestrator.handleCommand({
+                type: "project.create",
+                name: "WebhookProj",
+                target: { instance: "local", path: tmpdir() },
+            })) as { projectId: string };
+
+            // 1. Default unauthenticated webhook is NOT auto-registered
+            const defaultHookRes = await fetch(`${started.url}/api/webhooks/default-webhook`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ projectId, message: "RCE attempt" }),
+            });
+            assert.equal(defaultHookRes.status, 403);
+
+            // 2. Adapter without secret fails closed
+            const noSecretRes = await fetch(`${started.url}/api/webhooks/no-secret-hook`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ projectId, message: "RCE attempt" }),
+            });
+            assert.equal(noSecretRes.status, 403);
+
+            // 3. Browser simple-request CSRF (text/plain Content-Type) rejected with 415
+            const csrfRes = await fetch(`${started.url}/api/webhooks/auth-hook`, {
+                method: "POST",
+                headers: {
+                    "content-type": "text/plain",
+                    "x-webhook-secret": "super-secret-webhook-key",
+                },
+                body: JSON.stringify({ projectId, message: "CSRF" }),
+            });
+            assert.equal(csrfRes.status, 415);
+
+            const cmdCsrfRes = await fetch(`${started.url}/api/commands`, {
+                method: "POST",
+                headers: {
+                    "content-type": "application/x-www-form-urlencoded",
+                    authorization: "Bearer gw-token-b1",
+                },
+                body: "type=project.create",
+            });
+            assert.equal(cmdCsrfRes.status, 415);
+
+            // 4. Wrong secret rejected with 403
+            const badSecretRes = await fetch(`${started.url}/api/webhooks/auth-hook`, {
+                method: "POST",
+                headers: {
+                    "content-type": "application/json",
+                    "x-webhook-secret": "wrong-secret",
+                },
+                body: JSON.stringify({ projectId, message: "Bad secret" }),
+            });
+            assert.equal(badSecretRes.status, 403);
+
+            // 5. Valid secret + application/json succeeds
+            const okRes = await fetch(`${started.url}/api/webhooks/auth-hook`, {
+                method: "POST",
+                headers: {
+                    "content-type": "application/json",
+                    "x-webhook-secret": "super-secret-webhook-key",
+                },
+                body: JSON.stringify({ projectId, message: "Valid webhook ping" }),
+            });
+            assert.equal(okRes.status, 200);
+        } finally {
+            await started.close();
+            await orchestrator.close();
+            store.close();
+        }
+    });
+
+    it("B-2: enforces Bridge approval gating across plan/workspace-auto/full-auto and persists approve_rule + approve_project_rule", async () => {
+        const store = new EventStore({ env: {} });
+        const orchestrator = new HarnessOrchestrator({ store });
+        await orchestrator.start();
+
+        const executedCalls: Array<{ toolName: string; input: unknown }> = [];
+        const workspaceRoot = await mkdtemp(join(tmpdir(), "harness-b2-ws-"));
+
+        const fakeSession: ControlBridgeSession = {
+            sessionId: "sess-b2",
+            instance: "local",
+            remoteManagement: true,
+            tools: [
+                {
+                    name: "ds_file_read",
+                    devshellName: "file_read",
+                    description: "Read file",
+                    inputSchema: { type: "object", properties: { path: { type: "string" } } },
+                    supportsRemote: true,
+                },
+                {
+                    name: "ds_file_edit",
+                    devshellName: "file_edit",
+                    description: "Edit file",
+                    inputSchema: { type: "object", properties: { path: { type: "string" } } },
+                    supportsRemote: true,
+                },
+                {
+                    name: "ds_bash_run",
+                    devshellName: "bash_run",
+                    description: "Run bash command",
+                    inputSchema: { type: "object", properties: { command: { type: "string" } } },
+                    supportsRemote: true,
+                },
+            ],
+            callTool: async (req) => {
+                executedCalls.push({ toolName: req.toolName, input: req.input });
+                return { text: `ok:${req.toolName}` };
+            },
+            close: async () => undefined,
+        };
+
+        try {
+            const { projectId } = (await orchestrator.handleCommand({
+                type: "project.create",
+                name: "ApprovalProj",
+                target: { instance: "local", path: workspaceRoot },
+                allowedInstances: ["local"],
+            })) as { projectId: string };
+
+            const t1 = (await orchestrator.handleCommand({
+                type: "thread.create",
+                projectId,
+                approvalProfile: "plan",
+                driverInstanceId: "native-default",
+            })) as { threadId: string; sid: string; path: string };
+
+            const t2 = (await orchestrator.handleCommand({
+                type: "thread.create",
+                projectId,
+                approvalProfile: "workspace-auto",
+                driverInstanceId: "native-default",
+            })) as { threadId: string; sid: string; path: string };
+
+            const surface = new BridgeToolSurface({
+                session: fakeSession,
+                executionMode: "devshell-strict",
+                allowedInstances: ["local"],
+            });
+
+            // 1. Plan mode hides write/exec tools from tools/list AND hard-rejects if called
+            const planScope = {
+                threadId: t1.threadId,
+                sid: t1.sid,
+                selfPath: t1.path,
+                projectId,
+                executionMode: "devshell-strict" as const,
+                approvalProfile: "plan" as const,
+                workspacePath: workspaceRoot,
+                primaryInstance: "local",
+                allowedInstances: ["local"],
+                allowedSessions: [],
+                maxDepth: 2,
+                currentDepth: 0,
+                canSpawn: true,
+                toolSurface: surface,
+            };
+            const planToolNames = orchestrator.bridge
+                .listToolsForScope(planScope)
+                .map((t) => t.name);
+            assert.ok(planToolNames.includes("ds_file_read"));
+            assert.ok(!planToolNames.includes("ds_file_edit"));
+            assert.ok(!planToolNames.includes("ds_bash_run"));
+
+            const planCallRes = await orchestrator.bridge.callToolForScope(
+                planScope,
+                "ds_bash_run",
+                { command: "echo hi" },
+                new AbortController().signal,
+            );
+            assert.equal(planCallRes.isError, true);
+            assert.match(planCallRes.output, /Plan mode is read-only/u);
+            assert.equal(executedCalls.length, 0);
+
+            // 2. workspace-auto auto-allows local ds_file_edit, prompts for ds_bash_run with suggestedRule
+            const wsAutoScope = {
+                ...planScope,
+                threadId: t2.threadId,
+                sid: t2.sid,
+                selfPath: t2.path,
+                approvalProfile: "workspace-auto" as const,
+            };
+            const editRes = await orchestrator.bridge.callToolForScope(
+                wsAutoScope,
+                "ds_file_edit",
+                { path: "src/app.ts" },
+                new AbortController().signal,
+            );
+            assert.equal(editRes.isError, undefined);
+            assert.equal(executedCalls.length, 1);
+
+            const bashPromise = orchestrator.bridge.callToolForScope(
+                wsAutoScope,
+                "ds_bash_run",
+                { command: "pnpm test" },
+                new AbortController().signal,
+            );
+            await waitForCondition(() => store.listPendingApprovals(t2.threadId).length === 1);
+            const pendingApproval = store.listPendingApprovals(t2.threadId)[0]!;
+            assert.equal(pendingApproval.toolName, "ds_bash_run");
+            assert.equal(pendingApproval.suggestedRule?.pattern, "pnpm *");
+
+            // Resolve with approve_rule -> persists session PermissionRule & emits permissions.updated
+            const permEvents: string[] = [];
+            const unsub = store.subscribe((env) => {
+                if (env.event.type === "permissions.updated") {
+                    permEvents.push(env.event.threadId ?? "project");
+                }
+            });
+            await orchestrator.handleCommand({
+                type: "approval.resolve",
+                approvalId: pendingApproval.id,
+                decision: "approve_rule",
+            });
+            unsub();
+            const bashRes = await bashPromise;
+            assert.equal(bashRes.isError, undefined);
+            assert.ok(permEvents.includes(t2.threadId));
+
+            // Subsequent matching `pnpm build` runs WITHOUT prompting!
+            const bashRes2 = await orchestrator.bridge.callToolForScope(
+                wsAutoScope,
+                "ds_bash_run",
+                { command: "pnpm build" },
+                new AbortController().signal,
+            );
+            assert.equal(bashRes2.isError, undefined);
+            assert.equal(store.listPendingApprovals(t2.threadId).length, 0);
+
+            // Different command (`git status`) prompts -> resolve with approve_project_rule!
+            const gitPromise = orchestrator.bridge.callToolForScope(
+                wsAutoScope,
+                "ds_bash_run",
+                { command: "git status" },
+                new AbortController().signal,
+            );
+            await waitForCondition(() => store.listPendingApprovals(t2.threadId).length === 1);
+            const gitApproval = store.listPendingApprovals(t2.threadId)[0]!;
+            await orchestrator.handleCommand({
+                type: "approval.resolve",
+                approvalId: gitApproval.id,
+                decision: "approve_project_rule",
+            });
+            const gitRes = await gitPromise;
+            assert.equal(gitRes.isError, undefined);
+
+            // New thread in the same project inherits the project-scoped `git *` rule!
+            const t3 = (await orchestrator.handleCommand({
+                type: "thread.create",
+                projectId,
+                approvalProfile: "supervised",
+                driverInstanceId: "native-default",
+            })) as { threadId: string; sid: string; path: string };
+            const t3Scope = {
+                ...wsAutoScope,
+                threadId: t3.threadId,
+                sid: t3.sid,
+                selfPath: t3.path,
+                approvalProfile: "supervised" as const,
+            };
+            const t3GitRes = await orchestrator.bridge.callToolForScope(
+                t3Scope,
+                "ds_bash_run",
+                { command: "git diff" },
+                new AbortController().signal,
+            );
+            assert.equal(t3GitRes.isError, undefined);
+            assert.equal(store.listPendingApprovals(t3.threadId).length, 0);
+
+            // 3. full-auto STILL hard-rejects physical workspaceScope & allowedInstances boundary violations
+            await orchestrator.handleCommand({
+                type: "thread.update",
+                threadId: t2.threadId,
+                approvalProfile: "full-auto",
+            });
+            const escapeRes = await orchestrator.bridge.callToolForScope(
+                wsAutoScope,
+                "ds_file_edit",
+                { path: "../../etc/passwd" },
+                new AbortController().signal,
+            );
+            assert.equal(escapeRes.isError, true);
+            assert.match(escapeRes.output, /escapes/u);
+
+            const remoteEscapeRes = await orchestrator.bridge.callToolForScope(
+                wsAutoScope,
+                "ds_bash_run",
+                { command: "ls", instance: "ssh-forbidden" },
+                new AbortController().signal,
+            );
+            assert.equal(remoteEscapeRes.isError, true);
+            assert.match(remoteEscapeRes.output, /instance/iu);
+        } finally {
+            await orchestrator.close();
+            store.close();
+            await rm(workspaceRoot, { recursive: true, force: true });
+        }
+    });
+
+    it("B-5: enforces monotonic child attenuation (blocking devshell-strict & plan escape), IDOR memory check, and strict manage/interact ACL", async () => {
+        const store = new EventStore({ env: {} });
+        const registry = new DriverRegistry();
+        registry.register(new NativeDriver({ channelFactory: () => new MockModelChannel() }));
+        registry.register(new FakeExternalDriver("codex", false));
+
+        const orchestrator = new HarnessOrchestrator({ store, registry });
+        await orchestrator.start();
+
+        try {
+            const { projectId: projA } = (await orchestrator.handleCommand({
+                type: "project.create",
+                name: "StrictProj",
+                target: { instance: "local", path: tmpdir() },
+                defaultExecutionMode: "devshell-strict",
+                defaultApprovalProfile: "plan",
+                allowedInstances: ["local"],
+            })) as { projectId: string };
+
+            const { projectId: projB } = (await orchestrator.handleCommand({
+                type: "project.create",
+                name: "OtherProj",
+                target: { instance: "local", path: tmpdir() },
+            })) as { projectId: string };
+
+            // Secret memory belonging to projB
+            const otherMem = (await orchestrator.handleCommand({
+                type: "memory.upsert",
+                scope: "project",
+                projectId: projB,
+                key: "secret-key",
+                title: "Secret B",
+                content: "Do not overwrite",
+            })) as { memoryId: string };
+
+            const parent = (await orchestrator.handleCommand({
+                type: "thread.create",
+                projectId: projA,
+                sid: "sec12345",
+                executionMode: "devshell-strict",
+                approvalProfile: "plan",
+                driverInstanceId: "native-default",
+            })) as { threadId: string; sid: string; path: string };
+
+            const parentScope = {
+                threadId: parent.threadId,
+                sid: parent.sid,
+                selfPath: parent.path,
+                projectId: projA,
+                executionMode: "devshell-strict" as const,
+                approvalProfile: "plan" as const,
+                allowedInstances: ["local"],
+                allowedSessions: [],
+                maxDepth: 2,
+                currentDepth: 0,
+                canSpawn: true,
+            };
+
+            // 1. Memory IDOR overwrite attempt must fail
+            const idorRes = await orchestrator.bridge.callToolForScope(
+                parentScope,
+                "memory_upsert",
+                {
+                    id: otherMem.memoryId,
+                    scope: "project",
+                    key: "pwned",
+                    title: "Overwritten",
+                    content: "Malicious",
+                },
+                new AbortController().signal,
+            );
+            assert.equal(idorRes.isError, true);
+            assert.equal(store.getMemory(otherMem.memoryId)?.content, "Do not overwrite");
+
+            // 2. Spawn child attempting to escalate to local-hybrid + full-auto -> attenuated!
+            const spawnRes = await orchestrator.bridge.callToolForScope(
+                parentScope,
+                "agent_spawn",
+                {
+                    name: "worker-1",
+                    task: "Check policy",
+                    driver: "codex",
+                    executionMode: "local-hybrid",
+                    approvalProfile: "full-auto",
+                },
+                new AbortController().signal,
+            );
+            assert.equal(spawnRes.isError, undefined);
+            const spawned = JSON.parse(spawnRes.output) as { threadId: string; agent: string };
+            const childThread = store.getThread(spawned.threadId)!;
+            assert.equal(childThread.executionMode, "devshell-strict");
+            assert.equal(childThread.approvalProfile, "plan");
+            assert.deepEqual(childThread.capabilityBoundary?.allowedInstances, ["local"]);
+            assert.equal(childThread.capabilityBoundary?.maxDepth, 1);
+
+            // 3. Invalid enum on agent_spawn rejected
+            const badEnumRes = await orchestrator.bridge.callToolForScope(
+                parentScope,
+                "agent_spawn",
+                { name: "bad", task: "x", driver: "invalid-driver" },
+                new AbortController().signal,
+            );
+            assert.equal(badEnumRes.isError, true);
+
+            // 4. Self-targeting interact and non-descendant interrupt/manage rejected
+            const selfInteract = await orchestrator.bridge.callToolForScope(
+                parentScope,
+                "agent_interact",
+                { agent: parent.path, message: "talk to self" },
+                new AbortController().signal,
+            );
+            assert.equal(selfInteract.isError, true);
+
+            const childScope = {
+                threadId: childThread.id,
+                sid: childThread.sid,
+                selfPath: childThread.path,
+                parentThreadId: parent.threadId,
+                parentPath: parent.path,
+                projectId: projA,
+                executionMode: "devshell-strict" as const,
+                approvalProfile: "plan" as const,
+                allowedSessions: [],
+                maxDepth: 2,
+                currentDepth: 1,
+                canSpawn: true,
+            };
+            const interruptParent = await orchestrator.bridge.callToolForScope(
+                childScope,
+                "agent_interact",
+                { agent: "parent", message: "stop!", mode: "interrupt" },
+                new AbortController().signal,
+            );
+            assert.equal(interruptParent.isError, true);
+
+            const manageParent = await orchestrator.bridge.callToolForScope(
+                childScope,
+                "agent_manage",
+                { agent: "parent", action: "terminate" },
+                new AbortController().signal,
+            );
+            assert.equal(manageParent.isError, true);
+            assert.equal(manageParent.output, "Unknown Agent");
+
+            await orchestrator.effects.drain();
+        } finally {
+            await orchestrator.close();
+            store.close();
+        }
+    });
+
+    it("B-4: queues followUp turns without clobbering active turn, supports edit/cancel queued turns, and propagates permissions to children", async () => {
+        const store = new EventStore({ env: {} });
+        let releaseFirstTurn!: () => void;
+        const firstTurnGate = new Promise<void>((resolveGate) => {
+            releaseFirstTurn = resolveGate;
+        });
+        let firstTurnStarted = false;
+        const seenInputs: string[] = [];
+
+        const registry = new DriverRegistry();
+        registry.register(
+            new NativeDriver({
+                channelFactory: () => ({
+                    async *stream(req) {
+                        const lastUser = [...req.messages].reverse().find((m) => m.role === "user");
+                        const text = lastUser?.content ?? "";
+                        seenInputs.push(text);
+                        if (seenInputs.length === 1) {
+                            firstTurnStarted = true;
+                            await firstTurnGate;
+                        }
+                        yield { type: "text_delta", delta: `Reply:${text}` };
+                        yield { type: "done" };
+                    },
+                }),
+            }),
+        );
+
+        const orchestrator = new HarnessOrchestrator({ store, registry });
+        await orchestrator.start();
+
+        try {
+            const { projectId } = (await orchestrator.handleCommand({
+                type: "project.create",
+                name: "QueueProj",
+                target: { instance: "local", path: tmpdir() },
+            })) as { projectId: string };
+
+            const { threadId } = (await orchestrator.handleCommand({
+                type: "thread.create",
+                projectId,
+                driverInstanceId: "native-default",
+            })) as { threadId: string };
+
+            // Start active turn 1
+            const turn1 = (await orchestrator.handleCommand({
+                type: "thread.send",
+                threadId,
+                message: "First turn",
+            })) as { turnId: string };
+            await waitForCondition(() => firstTurnStarted);
+
+            const runningThread = store.getThread(threadId)!;
+            assert.equal(runningThread.runState, "running");
+            assert.equal(runningThread.lastTurnId, turn1.turnId);
+
+            // Send two followUp turns while Turn 1 is active
+            const turn2 = (await orchestrator.handleCommand({
+                type: "thread.send",
+                threadId,
+                message: "Second turn (original)",
+                mode: "followUp",
+                model: "gpt-5.4",
+            })) as { turnId: string };
+
+            const turn3 = (await orchestrator.handleCommand({
+                type: "thread.send",
+                threadId,
+                message: "Third turn (to cancel)",
+                mode: "followUp",
+            })) as { turnId: string };
+
+            // Active thread runState and lastTurnId MUST NOT be clobbered!
+            assert.equal(store.getThread(threadId)?.runState, "running");
+            assert.equal(store.getThread(threadId)?.lastTurnId, turn1.turnId);
+            assert.equal(store.listQueuedTurns(threadId).length, 2);
+
+            // Edit Turn 2 and cancel Turn 3 while queued
+            await orchestrator.handleCommand({
+                type: "thread.edit_queued_turn",
+                threadId,
+                turnId: turn2.turnId,
+                message: "Second turn (edited)",
+            });
+            await orchestrator.handleCommand({
+                type: "thread.cancel_queued_turn",
+                threadId,
+                turnId: turn3.turnId,
+            });
+            assert.equal(store.listQueuedTurns(threadId).length, 1);
+            assert.equal(store.listQueuedTurns(threadId)[0]?.inputText, "Second turn (edited)");
+
+            // Release Turn 1 -> Turn 2 dequeues automatically with its saved model override!
+            releaseFirstTurn();
+            await orchestrator.effects.drain("driver", threadId);
+
+            assert.equal(store.listQueuedTurns(threadId).length, 0);
+            assert.deepEqual(seenInputs, ["First turn", "Second turn (edited)"]);
+            assert.equal(store.getThread(threadId)?.model, "gpt-5.4");
+            assert.equal(store.getThread(threadId)?.runState, "completed");
+
+            // Verify thread.update propagateToChildren attenuates child permissions
+            const child = (await orchestrator.handleCommand({
+                type: "thread.create",
+                projectId,
+                parentThreadId: threadId,
+                name: "sub",
+                approvalProfile: "full-auto",
+                driverInstanceId: "native-default",
+            })) as { threadId: string };
+
+            await orchestrator.handleCommand({
+                type: "thread.update",
+                threadId,
+                approvalProfile: "plan",
+                propagateToChildren: true,
+            });
+            assert.equal(store.getThread(child.threadId)?.approvalProfile, "plan");
+        } finally {
+            releaseFirstTurn();
+            await orchestrator.close();
+            store.close();
+        }
+    });
+
+    it("B-6: agent_poll never loses child completion events under a 250 item.delta flood", async () => {
+        const store = new EventStore({ env: {} });
+        const orchestrator = new HarnessOrchestrator({ store });
+        await orchestrator.start();
+
+        try {
+            const { projectId } = (await orchestrator.handleCommand({
+                type: "project.create",
+                name: "PollProj",
+                target: { instance: "local", path: tmpdir() },
+            })) as { projectId: string };
+
+            const parent = (await orchestrator.handleCommand({
+                type: "thread.create",
+                projectId,
+                sid: "p2221234",
+                driverInstanceId: "native-default",
+            })) as { threadId: string; sid: string; path: string };
+
+            const child = (await orchestrator.handleCommand({
+                type: "thread.create",
+                projectId,
+                parentThreadId: parent.threadId,
+                name: "noisy-child",
+                driverInstanceId: "native-default",
+            })) as { threadId: string; sid: string; path: string };
+
+            const startCursor = store.latestSeq;
+            const now = new Date().toISOString();
+            const childScope = { projectId, sid: parent.sid, threadId: child.threadId };
+
+            store.appendEvent(
+                {
+                    type: "turn.started",
+                    turn: {
+                        id: "turn-noisy",
+                        threadId: child.threadId,
+                        state: "running",
+                        inputText: "stream lots",
+                        mode: "followUp",
+                        startedAt: now,
+                    },
+                },
+                childScope,
+            );
+            store.appendEvent(
+                {
+                    type: "item.appended",
+                    item: {
+                        kind: "assistant_message",
+                        id: "item-noisy",
+                        threadId: child.threadId,
+                        turnId: "turn-noisy",
+                        seq: 1,
+                        text: "",
+                        streaming: true,
+                        createdAt: now,
+                    },
+                },
+                childScope,
+            );
+
+            // Emit 250 item.delta events (more than the 200 poll limit!)
+            for (let i = 0; i < 250; i += 1) {
+                store.appendEvent(
+                    {
+                        type: "item.delta",
+                        threadId: child.threadId,
+                        turnId: "turn-noisy",
+                        itemId: "item-noisy",
+                        field: "text",
+                        delta: "x",
+                    },
+                    childScope,
+                );
+            }
+
+            // Emit child turn.completed AFTER the 250 deltas
+            store.appendEvent(
+                {
+                    type: "turn.completed",
+                    turn: {
+                        id: "turn-noisy",
+                        threadId: child.threadId,
+                        state: "completed",
+                        inputText: "stream lots",
+                        mode: "followUp",
+                        startedAt: now,
+                        finishedAt: now,
+                    },
+                },
+                childScope,
+            );
+
+            const parentScope = {
+                threadId: parent.threadId,
+                sid: parent.sid,
+                selfPath: parent.path,
+                projectId,
+                executionMode: "local-hybrid" as const,
+                allowedSessions: [],
+                maxDepth: 2,
+                currentDepth: 0,
+                canSpawn: true,
+            };
+
+            const pollRes = await orchestrator.bridge.callToolForScope(
+                parentScope,
+                "agent_poll",
+                { cursor: startCursor, timeoutMs: 0 },
+                new AbortController().signal,
+            );
+            assert.equal(pollRes.isError, undefined);
+            const parsed = JSON.parse(pollRes.output) as {
+                cursor: number;
+                events: Array<{ kind: string; threadId: string }>;
+            };
+            assert.ok(
+                parsed.events.some(
+                    (ev) => ev.threadId === child.threadId && ev.kind === "completed",
+                ),
+                "agent_poll must capture child completion past 250 item.delta flood",
+            );
+            assert.equal(parsed.cursor, store.latestSeq);
+        } finally {
+            await orchestrator.close();
+            store.close();
+        }
+    });
+
+    it("B-7: creates worktrees outside the repo under dataDir, cleans up on terminate, and hardens VcsService against ref flags & symlinks", async () => {
+        const repoDir = await mkdtemp(join(tmpdir(), "harness-b7-repo-"));
+        const dataDir = await mkdtemp(join(tmpdir(), "harness-b7-data-"));
+        const outsideSecret = join(dataDir, "outside-secret.txt");
+        await writeFile(outsideSecret, "TOP_SECRET_DATA\n");
+
+        const gitEnv = {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+        };
+
+        await execFileAsync("git", ["init"], { cwd: repoDir, env: gitEnv });
+        await writeFile(join(repoDir, "README.md"), "# Test\n");
+        await execFileAsync("git", ["add", "README.md"], { cwd: repoDir, env: gitEnv });
+        await execFileAsync("git", ["commit", "--no-verify", "-m", "chore: init"], {
+            cwd: repoDir,
+            env: gitEnv,
+        });
+
+        const vcs = new VcsService();
+        const store = new EventStore({ env: {} });
+        const orchestrator = new HarnessOrchestrator({ store, vcs, dataDir });
+        await orchestrator.start();
+
+        try {
+            // 1. VcsService rejects leading '-' branchName/baseRef and non-harness checkpointRef
+            await assert.rejects(
+                async () => await vcs.createWorktree(repoDir, "-bad-branch", join(dataDir, "wt1")),
+                /Invalid branchName/u,
+            );
+            await assert.rejects(
+                async () => await vcs.restoreCheckpoint(repoDir, "HEAD"),
+                /must start with "refs\/harness\/checkpoints\/"/u,
+            );
+
+            // 2. Untracked symlink in repo MUST NOT be dereferenced by getWorkingDiff
+            await symlink(outsideSecret, join(repoDir, "leak-link.txt"));
+            const diff = await vcs.getWorkingDiff(repoDir);
+            const linkEntry = diff.find((f) => f.path === "leak-link.txt");
+            assert.ok(linkEntry);
+            assert.ok(
+                !linkEntry.patch.includes("TOP_SECRET_DATA"),
+                "Symlink target contents must never leak into diff patch",
+            );
+
+            // 3. Worktree created via orchestrator lives OUTSIDE repoDir (inside dataDir/worktrees/...)
+            const { projectId } = (await orchestrator.handleCommand({
+                type: "project.create",
+                name: "WtProj",
+                target: { instance: "local", path: repoDir },
+            })) as { projectId: string };
+
+            const created = (await orchestrator.handleCommand({
+                type: "thread.create",
+                projectId,
+                worktree: true,
+                driverInstanceId: "native-default",
+            })) as { threadId: string };
+
+            const thread = store.getThread(created.threadId)!;
+            const wtPath = thread.target.worktree?.path;
+            assert.ok(wtPath);
+            assert.ok(
+                wtPath.startsWith(join(dataDir, "worktrees", projectId)),
+                `Worktree path ${wtPath} must be under dataDir/worktrees/<projectId>`,
+            );
+            assert.ok(
+                relative(repoDir, wtPath).startsWith(".."),
+                "Worktree must live outside the source repository",
+            );
+
+            // 4. Terminating thread removes the external worktree cleanly
+            await orchestrator.handleCommand({
+                type: "thread.terminate",
+                threadId: created.threadId,
+            });
+            await assert.rejects(async () => await stat(wtPath));
+        } finally {
+            await orchestrator.close();
+            store.close();
+            await rm(repoDir, { recursive: true, force: true });
+            await rm(dataDir, { recursive: true, force: true });
+        }
+    });
+
+    it("B-8 / B-9 / Part B: FTS5 symbol search (node:sqlite, c++), lightweight /api/health, workspace APIs, agy-acp preset, and runtime.json 0600 lifecycle", async () => {
+        const wsDir = await mkdtemp(join(tmpdir(), "harness-b8-ws-"));
+        const dataDir = await mkdtemp(join(tmpdir(), "harness-b8-data-"));
+        await writeFile(join(wsDir, "hello.ts"), "export const answer = 42;\n");
+        const outsideFile = join(dataDir, "secret.txt");
+        await writeFile(outsideFile, "SECRET\n");
+        await symlink(outsideFile, join(wsDir, "escape-link.txt"));
+
+        let probeCalls = 0;
+        const countingDriver: EngineDriver = {
+            kind: "acp",
+            capabilities: {
+                streaming: true,
+                thinking: false,
+                resume: true,
+                steer: false,
+                followUp: true,
+                fork: false,
+                rollbackConversation: false,
+                approvalInterception: true,
+                mcpInjection: true,
+                disableBuiltinTools: false,
+                modelSelection: true,
+            },
+            probe: async () => {
+                probeCalls += 1;
+                return { available: true, version: "1.2.3", detail: "agy ready" };
+            },
+            runTurn: async () => ({ status: "completed", assistantText: "ok" }),
+        };
+
+        const store = new EventStore({ env: {} });
+        const registry = new DriverRegistry();
+        registry.register(new NativeDriver({ channelFactory: () => new MockModelChannel() }));
+        registry.register(countingDriver);
+
+        const orchestrator = new HarnessOrchestrator({ store, registry, dataDir });
+        await orchestrator.start();
+
+        const server = new HarnessDaemonServer({
+            orchestrator,
+            port: 0,
+            gatewayToken: "tok-b8",
+            dataDir,
+        });
+        const started = await server.start();
+
+        try {
+            // 1. agy-acp built-in preset is seeded and enabled by default
+            const agyConfig = store.getDriverConfig("agy-acp");
+            assert.ok(agyConfig);
+            assert.equal(agyConfig.command, "agy");
+            assert.deepEqual(agyConfig.args, ["acp"]);
+            assert.equal(agyConfig.enabled, true);
+
+            // 2. FTS5 + LIKE fallback handles symbol queries like `node:sqlite` and `c++`
+            const now = new Date().toISOString();
+            store.appendEvent({
+                type: "memory.upserted",
+                memory: {
+                    id: "sym-1",
+                    scope: "global",
+                    key: "node-sqlite",
+                    title: "Node Builtin",
+                    content: "Use node:sqlite and avoid c++ native addons.",
+                    tags: ["node:sqlite", "c++"],
+                    createdAt: now,
+                    updatedAt: now,
+                },
+            });
+            assert.equal(store.searchMemories({ query: "node:sqlite" }).length, 1);
+            assert.equal(store.searchMemories({ query: "c++" }).length, 1);
+
+            // 3. Lightweight /api/health MUST NOT call driver.probe()
+            const healthRes = await fetch(`${started.url}/api/health`);
+            assert.equal(healthRes.status, 200);
+            const healthBody = (await healthRes.json()) as {
+                ok: boolean;
+                pid: number;
+                seq: number;
+                eventLogId: string;
+            };
+            assert.equal(healthBody.ok, true);
+            assert.equal(healthBody.pid, process.pid);
+            assert.equal(probeCalls, 0, "/api/health must not spawn/probe CLIs");
+
+            // 4. Workspace HTTP APIs: files, file (with symlink & traversal block), attachments, exec
+            const { projectId } = (await orchestrator.handleCommand({
+                type: "project.create",
+                name: "WsApiProj",
+                target: { instance: "local", path: wsDir },
+            })) as { projectId: string };
+            const { threadId } = (await orchestrator.handleCommand({
+                type: "thread.create",
+                projectId,
+                driverInstanceId: "native-default",
+            })) as { threadId: string };
+
+            const authHeaders = {
+                authorization: "Bearer tok-b8",
+                "content-type": "application/json",
+            };
+
+            const filesRes = await fetch(`${started.url}/api/threads/${threadId}/files?q=hello`, {
+                headers: authHeaders,
+            });
+            assert.equal(filesRes.status, 200);
+            const filesJson = (await filesRes.json()) as { files: string[] };
+            assert.deepEqual(filesJson.files, ["hello.ts"]);
+
+            const fileRes = await fetch(
+                `${started.url}/api/threads/${threadId}/file?path=hello.ts`,
+                { headers: authHeaders },
+            );
+            assert.equal(fileRes.status, 200);
+            const fileJson = (await fileRes.json()) as { content: string; truncated: boolean };
+            assert.equal(fileJson.content, "export const answer = 42;\n");
+            assert.equal(fileJson.truncated, false);
+
+            const symlinkRes = await fetch(
+                `${started.url}/api/threads/${threadId}/file?path=escape-link.txt`,
+                { headers: authHeaders },
+            );
+            assert.equal(symlinkRes.status, 403);
+
+            const traversalRes = await fetch(
+                `${started.url}/api/threads/${threadId}/file?path=../secret.txt`,
+                { headers: authHeaders },
+            );
+            assert.equal(traversalRes.status, 403);
+
+            const attachRes = await fetch(`${started.url}/api/attachments`, {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({
+                    name: "note.txt",
+                    mimeType: "text/plain",
+                    dataBase64: Buffer.from("hello attachment").toString("base64"),
+                }),
+            });
+            assert.equal(attachRes.status, 200);
+            const attachJson = (await attachRes.json()) as {
+                attachment: { id: string; url: string };
+            };
+            const fetchAttachRes = await fetch(`${started.url}${attachJson.attachment.url}`, {
+                headers: authHeaders,
+            });
+            assert.equal(fetchAttachRes.status, 200);
+            assert.equal(await fetchAttachRes.text(), "hello attachment");
+
+            const execRes = await fetch(`${started.url}/api/threads/${threadId}/exec`, {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({ command: "printf 'hello-term'" }),
+            });
+            assert.equal(execRes.status, 200);
+            const execJson = (await execRes.json()) as {
+                stdout: string;
+                exitCode: number;
+            };
+            assert.equal(execJson.stdout, "hello-term");
+            assert.equal(execJson.exitCode, 0);
+
+            // 5. runtime.json 0600 lifecycle + stale dead PID cleanup + CLI tokenFromEnv flag
+            await writeRuntimeState(dataDir, {
+                pid: process.pid,
+                host: "127.0.0.1",
+                port: started.port,
+                url: started.url,
+                wsUrl: started.wsUrl,
+                rpcUrl: started.rpcUrl,
+                token: "tok-b8",
+                dataDir,
+                startedAt: now,
+            });
+            const rtStat = await stat(getRuntimeStatePath(dataDir));
+            assert.equal(rtStat.mode & 0o777, 0o600);
+            const readAlive = await readRuntimeState(dataDir);
+            assert.equal(readAlive?.pid, process.pid);
+
+            await writeRuntimeState(dataDir, {
+                pid: 999_999_999,
+                host: "127.0.0.1",
+                port: started.port,
+                url: started.url,
+                wsUrl: started.wsUrl,
+                rpcUrl: started.rpcUrl,
+                dataDir,
+                startedAt: now,
+            });
+            const readStale = await readRuntimeState(dataDir);
+            assert.equal(readStale, undefined, "Stale dead-PID runtime.json must auto-clean");
+            await removeRuntimeState(dataDir);
+
+            const cliEnvParsed = parseDaemonCliArgs(["--port", "0", "--json", "--watch-stdin"], {
+                DEVSHELL_HARNESS_GATEWAY_TOKEN: "env-secret",
+            });
+            assert.equal(cliEnvParsed.tokenFromEnv, true);
+            assert.equal(cliEnvParsed.watchStdin, true);
+            assert.equal(cliEnvParsed.jsonReady, true);
+
+            // 6. DemoSeed approval item seq collision fixed (seq: 6) + suggestedRule populated
+            const demoSummary = await seedDemoWorkspace(orchestrator, store);
+            const claudeItems = store.listItems(demoSummary.claudeThreadId);
+            const approvalItem = claudeItems.find(
+                (item) => item.id === `approval-item:${demoSummary.pendingApprovalId}`,
+            );
+            assert.equal(approvalItem?.seq, 6);
+            const demoApproval = store.getApproval(demoSummary.pendingApprovalId);
+            assert.equal(demoApproval?.suggestedRule?.pattern, "pnpm *");
+        } finally {
+            await started.close();
+            await orchestrator.close();
+            store.close();
+            await rm(wsDir, { recursive: true, force: true });
+            await rm(dataDir, { recursive: true, force: true });
         }
     });
 });
