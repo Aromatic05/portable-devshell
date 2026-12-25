@@ -4,11 +4,15 @@ import type {
     ChannelAdapterStatus,
     DiffCommentRecord,
     DiffFileRecord,
+    FavoriteModelRef,
     HarnessEvent,
     MemoryRecord,
+    PermissionRule,
     ProjectRecord,
+    ScheduleRecord,
     SessionRecord,
     ShellSnapshot,
+    SlashCommandDescriptor,
     StepItem,
     StoredEventEnvelope,
     ThreadDetailSnapshot,
@@ -21,9 +25,12 @@ export interface ThreadDetailState {
     seq: number;
     eventLogId: string;
     turns: TurnRecord[];
+    queuedTurns: TurnRecord[];
     items: StepItem[];
     diff: DiffFileRecord[];
     diffComments: DiffCommentRecord[];
+    permissionRules: PermissionRule[];
+    availableCommands: SlashCommandDescriptor[];
     unsubscribed?: boolean;
 }
 
@@ -40,6 +47,9 @@ export interface HarnessClientState {
     drivers: ShellSnapshot["drivers"];
     instances: ShellSnapshot["instances"];
     channels: ChannelAdapterStatus[];
+    schedules: Record<string, ScheduleRecord>;
+    favoriteModels: FavoriteModelRef[];
+    skills: SlashCommandDescriptor[];
     controlConnected: boolean;
     pendingApprovals: Record<string, ApprovalRecord>;
     memories: Record<string, MemoryRecord>;
@@ -60,6 +70,9 @@ export function createInitialHarnessClientState(): HarnessClientState {
         drivers: [],
         instances: [],
         channels: [],
+        schedules: {},
+        favoriteModels: [],
+        skills: [],
         controlConnected: false,
         pendingApprovals: {},
         memories: {},
@@ -231,6 +244,20 @@ export function applyShellSnapshot(
         drivers: [...snapshot.drivers],
         instances: [...snapshot.instances],
         channels: [...snapshot.channels],
+        schedules:
+            snapshot.schedules !== undefined
+                ? indexById(snapshot.schedules)
+                : logChanged
+                  ? {}
+                  : state.schedules,
+        favoriteModels:
+            snapshot.favoriteModels !== undefined
+                ? [...snapshot.favoriteModels]
+                : logChanged
+                  ? []
+                  : state.favoriteModels,
+        skills:
+            snapshot.skills !== undefined ? [...snapshot.skills] : logChanged ? [] : state.skills,
         controlConnected: snapshot.controlConnected,
         pendingApprovals: indexById(snapshot.pendingApprovals),
         memories: logChanged ? {} : state.memories,
@@ -269,9 +296,12 @@ export function applyThreadSnapshot(
         seq: snapshot.seq,
         eventLogId: snapshot.eventLogId,
         turns: [...snapshot.turns],
+        queuedTurns: [...(snapshot.queuedTurns ?? [])],
         items: [...snapshot.items],
         diff: [...snapshot.diff],
         diffComments: [...snapshot.diffComments],
+        permissionRules: [...(snapshot.permissionRules ?? [])],
+        availableCommands: [...(snapshot.availableCommands ?? [])],
         ...(state.activeThreadId !== undefined && state.activeThreadId !== snapshot.thread.id
             ? { unsubscribed: true }
             : {}),
@@ -297,13 +327,21 @@ function resolveEventThreadId(envelope: StoredEventEnvelope): string | undefined
         case "thread.updated":
             return event.thread.id;
         case "thread.terminated":
+        case "thread.deleted":
+        case "thread.rolled_back":
             return event.threadId;
         case "turn.started":
+        case "turn.queued":
         case "turn.completed":
             return event.turn.threadId;
+        case "turn.dequeued":
         case "turn.state_changed":
         case "item.delta":
         case "checkpoint.recorded":
+        case "diff.updated":
+        case "diff.comment_resolved":
+            return event.threadId;
+        case "permissions.updated":
             return event.threadId;
         case "item.appended":
             return event.item.threadId;
@@ -410,12 +448,82 @@ function applyEventToThreadDetail(
 ): ThreadDetailState {
     const event = envelope.event;
     switch (event.type) {
-        case "turn.started":
+        case "turn.started": {
+            const queuedTurns = detail.queuedTurns.some((turn) => turn.id === event.turn.id)
+                ? detail.queuedTurns.filter((turn) => turn.id !== event.turn.id)
+                : detail.queuedTurns;
+            return {
+                ...detail,
+                seq: envelope.seq,
+                turns: upsertTurn(detail.turns, event.turn),
+                queuedTurns,
+            };
+        }
         case "turn.completed": {
             return {
                 ...detail,
                 seq: envelope.seq,
                 turns: upsertTurn(detail.turns, event.turn),
+            };
+        }
+        case "turn.queued": {
+            return {
+                ...detail,
+                seq: envelope.seq,
+                queuedTurns: upsertTurn(detail.queuedTurns, event.turn),
+            };
+        }
+        case "turn.dequeued": {
+            if (event.reason === "edited" && event.newInputText !== undefined) {
+                const nextInputText = event.newInputText;
+                let changed = false;
+                const queuedTurns = detail.queuedTurns.map((turn) => {
+                    if (turn.id !== event.turnId) {
+                        return turn;
+                    }
+                    changed = true;
+                    return {
+                        ...turn,
+                        inputText: nextInputText,
+                    };
+                });
+                return {
+                    ...detail,
+                    seq: envelope.seq,
+                    queuedTurns: changed ? queuedTurns : detail.queuedTurns,
+                };
+            }
+            const queuedTurns = detail.queuedTurns.filter((turn) => turn.id !== event.turnId);
+            return {
+                ...detail,
+                seq: envelope.seq,
+                queuedTurns:
+                    queuedTurns.length === detail.queuedTurns.length
+                        ? detail.queuedTurns
+                        : queuedTurns,
+            };
+        }
+        case "thread.rolled_back": {
+            const removedTurns = new Set(event.removedTurnIds);
+            const removedItems = new Set(event.removedItemIds);
+            const turns =
+                removedTurns.size > 0
+                    ? detail.turns.filter((turn) => !removedTurns.has(turn.id))
+                    : detail.turns;
+            const queuedTurns =
+                removedTurns.size > 0
+                    ? detail.queuedTurns.filter((turn) => !removedTurns.has(turn.id))
+                    : detail.queuedTurns;
+            const items =
+                removedItems.size > 0
+                    ? detail.items.filter((item) => !removedItems.has(item.id))
+                    : detail.items;
+            return {
+                ...detail,
+                seq: envelope.seq,
+                turns,
+                queuedTurns,
+                items,
             };
         }
         case "turn.state_changed": {
@@ -506,6 +614,13 @@ function applyEventToThreadDetail(
                 turns: changed ? turns : detail.turns,
             };
         }
+        case "diff.updated": {
+            return {
+                ...detail,
+                seq: envelope.seq,
+                diff: [...event.files],
+            };
+        }
         case "diff.comment_added": {
             const index = detail.diffComments.findIndex(
                 (comment) => comment.id === event.comment.id,
@@ -520,6 +635,37 @@ function applyEventToThreadDetail(
                 ...detail,
                 seq: envelope.seq,
                 diffComments,
+            };
+        }
+        case "diff.comment_resolved": {
+            let changed = false;
+            const diffComments = detail.diffComments.map((comment) => {
+                if (comment.id !== event.commentId) {
+                    return comment;
+                }
+                changed = true;
+                return {
+                    ...comment,
+                    resolved: event.resolved,
+                };
+            });
+            return {
+                ...detail,
+                seq: envelope.seq,
+                diffComments: changed ? diffComments : detail.diffComments,
+            };
+        }
+        case "permissions.updated": {
+            if (event.rules === undefined) {
+                return {
+                    ...detail,
+                    seq: envelope.seq,
+                };
+            }
+            return {
+                ...detail,
+                seq: envelope.seq,
+                permissionRules: [...event.rules],
             };
         }
         default: {
@@ -589,6 +735,62 @@ function applyShellEvent(
                     [event.threadId]: {
                         ...existing,
                         lifecycle: "terminated",
+                        updatedAt: envelope.timestamp,
+                    },
+                },
+            };
+        }
+        case "thread.deleted": {
+            const hasThread = event.threadId in state.threads;
+            const hasDetail = event.threadId in state.threadDetails;
+            const isActive = state.activeThreadId === event.threadId;
+
+            let approvalsChanged = false;
+            const pendingApprovals: Record<string, ApprovalRecord> = {};
+            for (const [id, approval] of Object.entries(state.pendingApprovals)) {
+                if (approval.threadId === event.threadId) {
+                    approvalsChanged = true;
+                } else {
+                    pendingApprovals[id] = approval;
+                }
+            }
+
+            if (!hasThread && !hasDetail && !isActive && !approvalsChanged) {
+                return state;
+            }
+
+            let nextThreads = state.threads;
+            if (hasThread) {
+                nextThreads = { ...state.threads };
+                delete nextThreads[event.threadId];
+            }
+
+            let nextDetails = state.threadDetails;
+            if (hasDetail) {
+                nextDetails = { ...state.threadDetails };
+                delete nextDetails[event.threadId];
+            }
+
+            return {
+                ...state,
+                threads: nextThreads,
+                threadDetails: nextDetails,
+                pendingApprovals: approvalsChanged ? pendingApprovals : state.pendingApprovals,
+                ...(isActive ? { activeThreadId: undefined } : {}),
+            };
+        }
+        case "thread.rolled_back": {
+            const existing = state.threads[event.threadId];
+            if (existing === undefined) {
+                return state;
+            }
+            return {
+                ...state,
+                threads: {
+                    ...state.threads,
+                    [event.threadId]: {
+                        ...existing,
+                        lastTurnId: event.targetTurnId.length > 0 ? event.targetTurnId : undefined,
                         updatedAt: envelope.timestamp,
                     },
                 },
@@ -754,9 +956,92 @@ function applyShellEvent(
                 },
             };
         }
+        case "drivers.updated": {
+            return {
+                ...state,
+                drivers: [...event.drivers],
+            };
+        }
+        case "schedules.updated": {
+            return {
+                ...state,
+                schedules: indexById(event.schedules),
+            };
+        }
+        case "permissions.updated": {
+            let nextThreads = state.threads;
+            if (
+                event.threadId !== undefined &&
+                (event.approvalProfile !== undefined || event.boundary !== undefined)
+            ) {
+                const existingThread = state.threads[event.threadId];
+                if (existingThread !== undefined) {
+                    nextThreads = {
+                        ...state.threads,
+                        [event.threadId]: {
+                            ...existingThread,
+                            ...(event.approvalProfile !== undefined
+                                ? { approvalProfile: event.approvalProfile }
+                                : {}),
+                            ...(event.boundary !== undefined
+                                ? { capabilityBoundary: event.boundary }
+                                : {}),
+                            updatedAt: envelope.timestamp,
+                        },
+                    };
+                }
+            }
+
+            let nextProjects = state.projects;
+            if (event.projectId !== undefined && event.rules !== undefined) {
+                const existingProject = state.projects[event.projectId];
+                if (existingProject !== undefined) {
+                    if (event.threadId === undefined) {
+                        nextProjects = {
+                            ...state.projects,
+                            [event.projectId]: {
+                                ...existingProject,
+                                approvalRules: [...event.rules],
+                                updatedAt: envelope.timestamp,
+                            },
+                        };
+                    } else if (event.rules.some((rule) => rule.scope === "project")) {
+                        nextProjects = {
+                            ...state.projects,
+                            [event.projectId]: {
+                                ...existingProject,
+                                approvalRules: event.rules.filter(
+                                    (rule) => rule.scope === "project",
+                                ),
+                                updatedAt: envelope.timestamp,
+                            },
+                        };
+                    }
+                }
+            }
+
+            if (nextThreads === state.threads && nextProjects === state.projects) {
+                return state;
+            }
+            return {
+                ...state,
+                threads: nextThreads,
+                projects: nextProjects,
+            };
+        }
+        case "favorites.updated": {
+            return {
+                ...state,
+                favoriteModels: [...event.favoriteModels],
+            };
+        }
+        case "turn.queued":
+        case "turn.dequeued":
         case "item.delta":
         case "checkpoint.recorded":
+        case "diff.updated":
         case "diff.comment_added":
+        case "diff.comment_resolved":
             return state;
     }
 }
@@ -794,6 +1079,19 @@ export function applyEventEnvelope(
     }
 
     if (shouldApplyDetail && threadId !== undefined && existingDetail !== undefined) {
+        if (envelope.event.type === "thread.deleted") {
+            if (threadId in nextState.threadDetails) {
+                const nextDetails: Record<string, ThreadDetailState> = {
+                    ...nextState.threadDetails,
+                };
+                delete nextDetails[threadId];
+                nextState = {
+                    ...nextState,
+                    threadDetails: nextDetails,
+                };
+            }
+            return nextState;
+        }
         const isUnsubscribedThread =
             (state.activeThreadId !== undefined && threadId !== state.activeThreadId) ||
             existingDetail.unsubscribed === true;

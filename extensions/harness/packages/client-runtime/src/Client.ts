@@ -1,5 +1,6 @@
 import type {
     ApprovalDecision,
+    AttachmentRecord,
     DriverInstanceConfig,
     HarnessCommand,
     JsonValue,
@@ -93,6 +94,33 @@ export interface SearchThreadsQuery {
     projectId?: string;
     sid?: string;
     limit?: number;
+}
+
+export interface ResolveApprovalOptions extends SendCommandOptions {
+    rulePattern?: string;
+    ruleLabel?: string;
+}
+
+export interface WorkspaceFileListResponse {
+    files: string[];
+}
+
+export interface WorkspaceFileContentResponse {
+    path: string;
+    content: string;
+    truncated?: boolean;
+}
+
+export interface UploadAttachmentInput {
+    name: string;
+    mimeType: string;
+    dataBase64: string;
+}
+
+export interface TerminalExecResponse {
+    stdout: string;
+    stderr: string;
+    exitCode: number;
 }
 
 export interface HarnessClientOptions {
@@ -346,11 +374,46 @@ export class HarnessClient {
         return this.sendCommand({ type: "thread.create", ...input }, options);
     }
 
+    updateThread(
+        input: CommandPayload<"thread.update">,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "thread.update", ...input }, options);
+    }
+
+    deleteThread(threadId: string, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand({ type: "thread.delete", threadId }, options);
+    }
+
     sendMessage(
         input: CommandPayload<"thread.send">,
         options?: SendCommandOptions,
     ): Promise<JsonValue> {
         return this.sendCommand({ type: "thread.send", ...input }, options);
+    }
+
+    cancelQueuedTurn(
+        threadId: string,
+        turnId: string,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "thread.cancel_queued_turn", threadId, turnId }, options);
+    }
+
+    editQueuedTurn(
+        threadId: string,
+        turnId: string,
+        message: string,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand(
+            { type: "thread.edit_queued_turn", threadId, turnId, message },
+            options,
+        );
+    }
+
+    compactThread(threadId: string, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand({ type: "thread.compact", threadId }, options);
     }
 
     abortThread(threadId: string, options?: SendCommandOptions): Promise<JsonValue> {
@@ -393,16 +456,40 @@ export class HarnessClient {
     }
 
     resolveApproval(
+        input: CommandPayload<"approval.resolve">,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue>;
+    resolveApproval(
         approvalId: string,
         decision: ApprovalDecision,
         reason?: string,
-        options?: SendCommandOptions,
+        options?: ResolveApprovalOptions,
+    ): Promise<JsonValue>;
+    resolveApproval(
+        approvalIdOrInput: string | CommandPayload<"approval.resolve">,
+        decisionOrOptions?: ApprovalDecision | SendCommandOptions,
+        reason?: string,
+        options?: ResolveApprovalOptions,
     ): Promise<JsonValue> {
+        if (typeof approvalIdOrInput !== "string") {
+            return this.sendCommand(
+                { type: "approval.resolve", ...approvalIdOrInput },
+                decisionOrOptions as SendCommandOptions | undefined,
+            );
+        }
+        const decision = decisionOrOptions as ApprovalDecision;
+        const commandOptions: SendCommandOptions | undefined =
+            options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : undefined;
         return this.sendCommand(
-            reason === undefined
-                ? { type: "approval.resolve", approvalId, decision }
-                : { type: "approval.resolve", approvalId, decision, reason },
-            options,
+            {
+                type: "approval.resolve",
+                approvalId: approvalIdOrInput,
+                decision,
+                ...(reason !== undefined ? { reason } : {}),
+                ...(options?.rulePattern !== undefined ? { rulePattern: options.rulePattern } : {}),
+                ...(options?.ruleLabel !== undefined ? { ruleLabel: options.ruleLabel } : {}),
+            },
+            commandOptions,
         );
     }
 
@@ -417,11 +504,27 @@ export class HarnessClient {
         return this.sendCommand({ type: "memory.delete", memoryId }, options);
     }
 
+    refreshDiff(threadId: string, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand({ type: "diff.refresh", threadId }, options);
+    }
+
     addDiffComment(
         input: CommandPayload<"diff.add_comment">,
         options?: SendCommandOptions,
     ): Promise<JsonValue> {
         return this.sendCommand({ type: "diff.add_comment", ...input }, options);
+    }
+
+    resolveDiffComment(
+        threadId: string,
+        commentId: string,
+        resolved: boolean,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand(
+            { type: "diff.resolve_comment", threadId, commentId, resolved },
+            options,
+        );
     }
 
     upsertDriver(config: DriverInstanceConfig, options?: SendCommandOptions): Promise<JsonValue> {
@@ -430,6 +533,37 @@ export class HarnessClient {
 
     deleteDriver(driverInstanceId: string, options?: SendCommandOptions): Promise<JsonValue> {
         return this.sendCommand({ type: "driver.delete", driverInstanceId }, options);
+    }
+
+    probeDrivers(driverInstanceId?: string, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand(
+            driverInstanceId === undefined
+                ? { type: "driver.probe" }
+                : { type: "driver.probe", driverInstanceId },
+            options,
+        );
+    }
+
+    toggleFavoriteModel(
+        driverInstanceId: string,
+        model: string,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "favorites.toggle", driverInstanceId, model }, options);
+    }
+
+    upsertPermissionRule(
+        rule: Extract<HarnessCommand, { type: "permission.upsert_rule" }>["rule"],
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "permission.upsert_rule", rule }, options);
+    }
+
+    deletePermissionRule(
+        input: CommandPayload<"permission.delete_rule">,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "permission.delete_rule", ...input }, options);
     }
 
     upsertSchedule(
@@ -517,6 +651,54 @@ export class HarnessClient {
             return data.threads as ThreadRecord[];
         }
         return [];
+    }
+
+    async listWorkspaceFiles(
+        threadId: string,
+        query?: string,
+        limit?: number,
+    ): Promise<WorkspaceFileListResponse> {
+        const params = new URLSearchParams();
+        if (query !== undefined && query.length > 0) {
+            params.set("q", query);
+        }
+        if (limit !== undefined) {
+            params.set("limit", String(limit));
+        }
+        const qs = params.toString();
+        const basePath = `/api/threads/${encodeURIComponent(threadId)}/files`;
+        const data = await this.fetchJson(qs.length > 0 ? `${basePath}?${qs}` : basePath);
+        if (isRecord(data) && Array.isArray(data.files)) {
+            return { files: data.files as string[] };
+        }
+        if (Array.isArray(data)) {
+            return { files: data as string[] };
+        }
+        return { files: [] };
+    }
+
+    async readWorkspaceFile(threadId: string, path: string): Promise<WorkspaceFileContentResponse> {
+        const params = new URLSearchParams();
+        params.set("path", path);
+        return (await this.fetchJson(
+            `/api/threads/${encodeURIComponent(threadId)}/file?${params.toString()}`,
+        )) as WorkspaceFileContentResponse;
+    }
+
+    async uploadAttachment(input: UploadAttachmentInput): Promise<AttachmentRecord> {
+        const data = await this.fetchJson("/api/attachments", {
+            method: "POST",
+            body: input,
+        });
+        const record: unknown = isRecord(data) && "attachment" in data ? data.attachment : data;
+        return record as AttachmentRecord;
+    }
+
+    async runTerminalCommand(threadId: string, command: string): Promise<TerminalExecResponse> {
+        return (await this.fetchJson(`/api/threads/${encodeURIComponent(threadId)}/exec`, {
+            method: "POST",
+            body: { command },
+        })) as TerminalExecResponse;
     }
 
     // ---- Internal Transport & Projection Wiring ----
@@ -612,6 +794,15 @@ export class HarnessClient {
                 if (message.events.length === 0) {
                     return;
                 }
+                for (const envelope of message.events) {
+                    if (envelope.event.type === "thread.deleted") {
+                        this.cancelThreadCacheEviction(envelope.event.threadId);
+                        const idx = this.threadCacheOrder.indexOf(envelope.event.threadId);
+                        if (idx !== -1) {
+                            this.threadCacheOrder.splice(idx, 1);
+                        }
+                    }
+                }
                 const next = applyEventEnvelopes(this.state, message.events);
                 this.updateState(next);
                 this.maybeTriggerResync();
@@ -629,7 +820,10 @@ export class HarnessClient {
         this.resync();
     }
 
-    private async fetchJson(path: string): Promise<unknown> {
+    private async fetchJson(
+        path: string,
+        init?: { method?: string; body?: unknown },
+    ): Promise<unknown> {
         const url = `${this.baseUrl}${path.startsWith("/") ? path : `/${path}`}`;
         const headers: Record<string, string> = {
             accept: "application/json",
@@ -643,19 +837,35 @@ export class HarnessClient {
             headers.authorization = `Bearer ${token}`;
         }
 
-        const response = await this.fetchFn(url, { method: "GET", headers });
+        const method = init?.method ?? "GET";
+        let body: string | undefined;
+        if (init?.body !== undefined) {
+            const hasContentType = Object.keys(headers).some(
+                (key) => key.toLowerCase() === "content-type",
+            );
+            if (!hasContentType) {
+                headers["content-type"] = "application/json";
+            }
+            body = JSON.stringify(init.body);
+        }
+
+        const response = await this.fetchFn(url, {
+            method,
+            headers,
+            ...(body !== undefined ? { body } : {}),
+        });
         if (!response.ok) {
-            let body: string | undefined;
+            let responseBody: string | undefined;
             try {
-                body = await response.text();
+                responseBody = await response.text();
             } catch {
-                body = undefined;
+                responseBody = undefined;
             }
             throw new HarnessHttpError(
                 response.status,
                 url,
                 `HTTP ${response.status} ${response.statusText} for ${url}`,
-                body,
+                responseBody,
             );
         }
         return response.json();

@@ -3,11 +3,18 @@ import { describe, it } from "node:test";
 import {
     HARNESS_PROTOCOL_VERSION,
     type ApprovalRecord,
+    type CapabilityBoundary,
     type DiffCommentRecord,
+    type DiffFileRecord,
+    type DriverStatusEntry,
+    type FavoriteModelRef,
     type MemoryRecord,
+    type PermissionRule,
     type ProjectRecord,
+    type ScheduleRecord,
     type SessionRecord,
     type ShellSnapshot,
+    type SlashCommandDescriptor,
     type StepItem,
     type StoredEventEnvelope,
     type ThreadDetailSnapshot,
@@ -1457,6 +1464,614 @@ describe("HarnessClient & ConnectionSupervisor", () => {
         assert.equal(sockets[0].closedWith?.code, 4000);
         assert.ok(sockets.length >= 2);
         assert.equal(sockets[1].url, "ws://127.0.0.1:4310/ws?token=tok_refreshed");
+
+        client.disconnect();
+    });
+
+    it("hydrates Wave 2 snapshot fields and reduces all new event variants immutably", () => {
+        const schedule1: ScheduleRecord = {
+            id: "sched_1",
+            projectId: "proj_1",
+            name: "Nightly",
+            cronExpr: "0 2 * * *",
+            prompt: "Run lint",
+            enabled: true,
+            createdAt: "2026-01-01T00:00:00.000Z",
+        };
+        const schedule2: ScheduleRecord = {
+            id: "sched_2",
+            projectId: "proj_1",
+            name: "Weekly",
+            cronExpr: "0 3 * * 0",
+            prompt: "Audit deps",
+            enabled: false,
+            createdAt: "2026-01-02T00:00:00.000Z",
+        };
+        const fav1: FavoriteModelRef = { driverInstanceId: "drv_native", model: "gpt-5" };
+        const fav2: FavoriteModelRef = { driverInstanceId: "drv_claude", model: "claude-sonnet-4" };
+        const skill1: SlashCommandDescriptor = {
+            name: "review",
+            description: "Review staged diff",
+            source: "skill",
+        };
+        const threadCmd: SlashCommandDescriptor = {
+            name: "compact",
+            description: "Compact context",
+            source: "harness",
+        };
+        const sessionRule: PermissionRule = {
+            id: "rule_sess_1",
+            scope: "session",
+            threadId: "thr_1",
+            toolName: "ds_bash_run",
+            pattern: "pnpm test*",
+            action: "allow",
+            label: "Allow pnpm test",
+            createdAt: "2026-01-01T00:00:00.000Z",
+        };
+        const projectRule: PermissionRule = {
+            id: "rule_proj_1",
+            scope: "project",
+            projectId: "proj_1",
+            toolName: "ds_file_edit",
+            action: "allow",
+            label: "Allow file edits",
+            createdAt: "2026-01-01T00:00:00.000Z",
+        };
+        const boundary: CapabilityBoundary = {
+            executionMode: "devshell-strict",
+            workspaceScope: "worktree-only",
+            canSpawn: false,
+            maxDepth: 1,
+        };
+
+        const thr1 = makeThread("thr_1", {
+            runState: "running",
+            lastTurnId: "turn_active",
+        });
+        const thr2 = makeThread("thr_2", { path: "/a7k2m9/other" });
+
+        const appr1: ApprovalRecord = {
+            id: "appr_1",
+            threadId: "thr_1",
+            threadPath: "/a7k2m9/main",
+            source: "bridge",
+            toolName: "ds_bash_run",
+            summary: "Run test",
+            status: "pending",
+            createdAt: "2026-01-01T00:00:00.000Z",
+        };
+        const appr2: ApprovalRecord = {
+            id: "appr_2",
+            threadId: "thr_2",
+            threadPath: "/a7k2m9/other",
+            source: "bridge",
+            toolName: "ds_bash_run",
+            summary: "Other approval",
+            status: "pending",
+            createdAt: "2026-01-01T00:00:00.000Z",
+        };
+
+        let state = createInitialHarnessClientState();
+        state = applyShellSnapshot(
+            state,
+            makeShellSnapshot({
+                threads: [thr1, thr2],
+                pendingApprovals: [appr1, appr2],
+                schedules: [schedule1],
+                favoriteModels: [fav1],
+                skills: [skill1],
+            }),
+        );
+
+        assert.equal(state.schedules.sched_1.name, "Nightly");
+        assert.deepEqual(state.favoriteModels, [fav1]);
+        assert.deepEqual(state.skills, [skill1]);
+
+        state = setActiveThread(state, "thr_1");
+        const initialQueued = makeTurn("turn_q0", "thr_1", {
+            state: "queued",
+            inputText: "Existing queued",
+        });
+        const turn1 = makeTurn("turn_active", "thr_1", { state: "running" });
+        const turn2 = makeTurn("turn_2", "thr_1", { state: "completed" });
+        const item1: StepItem = {
+            kind: "user_message",
+            id: "item_1",
+            threadId: "thr_1",
+            turnId: "turn_active",
+            seq: 10,
+            text: "Keep me",
+            createdAt: "2026-01-01T00:00:00.000Z",
+        };
+        const item2: StepItem = {
+            kind: "assistant_message",
+            id: "item_2",
+            threadId: "thr_1",
+            turnId: "turn_2",
+            seq: 10,
+            text: "Remove me",
+            createdAt: "2026-01-01T00:00:01.000Z",
+        };
+        const comment1: DiffCommentRecord = {
+            id: "dc_1",
+            threadId: "thr_1",
+            filePath: "src/Client.ts",
+            line: 12,
+            body: "Looks good?",
+            resolved: false,
+            createdAt: "2026-01-01T00:00:00.000Z",
+        };
+
+        state = applyThreadSnapshot(
+            state,
+            makeThreadSnapshot({
+                thread: thr1,
+                turns: [turn1, turn2],
+                items: [item1, item2],
+                diffComments: [comment1],
+                queuedTurns: [initialQueued],
+                permissionRules: [sessionRule],
+                availableCommands: [threadCmd],
+            }),
+        );
+
+        assert.equal(state.threadDetails.thr_1.queuedTurns.length, 1);
+        assert.deepEqual(state.threadDetails.thr_1.permissionRules, [sessionRule]);
+        assert.deepEqual(state.threadDetails.thr_1.availableCommands, [threadCmd]);
+
+        // 1. turn.queued MUST append/upsert into detail.queuedTurns WITHOUT clobbering thread.runState or thread.lastTurnId
+        const beforeQueue = state;
+        const queuedTurn = makeTurn("turn_q1", "thr_1", {
+            state: "queued",
+            inputText: "Follow up after active turn",
+        });
+        state = applyEventEnvelope(state, {
+            seq: 11,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:01:00.000Z",
+            threadId: "thr_1",
+            event: { type: "turn.queued", turn: queuedTurn },
+        });
+        assert.equal(beforeQueue.threadDetails.thr_1.queuedTurns.length, 1);
+        assert.equal(state.threadDetails.thr_1.queuedTurns.length, 2);
+        assert.equal(state.threadDetails.thr_1.queuedTurns[1].id, "turn_q1");
+        assert.equal(state.threads.thr_1.runState, "running");
+        assert.equal(state.threads.thr_1.lastTurnId, "turn_active");
+
+        // 2. turn.dequeued with reason="edited" updates queued turn inputText; reason="cancelled" removes it
+        state = applyEventEnvelope(state, {
+            seq: 12,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:01:05.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "turn.dequeued",
+                threadId: "thr_1",
+                turnId: "turn_q1",
+                reason: "edited",
+                newInputText: "Edited follow up prompt",
+            },
+        });
+        assert.equal(
+            state.threadDetails.thr_1.queuedTurns.find((t) => t.id === "turn_q1")?.inputText,
+            "Edited follow up prompt",
+        );
+        assert.equal(state.threads.thr_1.runState, "running");
+
+        state = applyEventEnvelope(state, {
+            seq: 13,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:01:06.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "turn.dequeued",
+                threadId: "thr_1",
+                turnId: "turn_q0",
+                reason: "cancelled",
+            },
+        });
+        assert.deepEqual(
+            state.threadDetails.thr_1.queuedTurns.map((t) => t.id),
+            ["turn_q1"],
+        );
+
+        // 3. thread.rolled_back removes turns & items live
+        state = applyEventEnvelope(state, {
+            seq: 14,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:01:10.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "thread.rolled_back",
+                threadId: "thr_1",
+                targetTurnId: "turn_active",
+                removedTurnIds: ["turn_2"],
+                removedItemIds: ["item_2"],
+            },
+        });
+        assert.deepEqual(
+            state.threadDetails.thr_1.turns.map((t) => t.id),
+            ["turn_active"],
+        );
+        assert.deepEqual(
+            state.threadDetails.thr_1.items.map((i) => i.id),
+            ["item_1"],
+        );
+        assert.equal(state.threads.thr_1.lastTurnId, "turn_active");
+
+        // 4. diff.updated replaces detail.diff live
+        const diffFiles: DiffFileRecord[] = [
+            {
+                path: "src/Projection.ts",
+                status: "modified",
+                additions: 20,
+                deletions: 3,
+                patch: "@@ -1,3 +1,20 @@",
+            },
+        ];
+        state = applyEventEnvelope(state, {
+            seq: 15,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:01:12.000Z",
+            threadId: "thr_1",
+            event: { type: "diff.updated", threadId: "thr_1", files: diffFiles },
+        });
+        assert.deepEqual(state.threadDetails.thr_1.diff, diffFiles);
+
+        // 5. diff.comment_resolved toggles resolved on matching comment
+        state = applyEventEnvelope(state, {
+            seq: 16,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:01:13.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "diff.comment_resolved",
+                threadId: "thr_1",
+                commentId: "dc_1",
+                resolved: true,
+            },
+        });
+        assert.equal(state.threadDetails.thr_1.diffComments[0].resolved, true);
+
+        // 6. drivers.updated replaces state.drivers
+        const updatedDrivers: DriverStatusEntry[] = [
+            {
+                config: {
+                    id: "drv_claude",
+                    name: "Claude",
+                    driver: "claude",
+                    enabled: true,
+                },
+                capabilities: {
+                    streaming: true,
+                    thinking: true,
+                    resume: true,
+                    steer: false,
+                    followUp: true,
+                    fork: true,
+                    rollbackConversation: true,
+                    approvalInterception: true,
+                    mcpInjection: true,
+                    disableBuiltinTools: false,
+                    modelSelection: true,
+                },
+                available: true,
+                version: "2.1.0",
+            },
+        ];
+        state = applyEventEnvelope(state, {
+            seq: 17,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:01:14.000Z",
+            event: { type: "drivers.updated", drivers: updatedDrivers },
+        });
+        assert.equal(state.drivers.length, 1);
+        assert.equal(state.drivers[0].config.id, "drv_claude");
+
+        // 7. schedules.updated rebuilds state.schedules
+        state = applyEventEnvelope(state, {
+            seq: 18,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:01:15.000Z",
+            event: { type: "schedules.updated", schedules: [schedule2] },
+        });
+        assert.deepEqual(Object.keys(state.schedules), ["sched_2"]);
+        assert.equal(state.schedules.sched_2.name, "Weekly");
+
+        // 8. permissions.updated updates thread profile/boundary/detail rules and project approvalRules
+        const updatedSessionRule: PermissionRule = {
+            ...sessionRule,
+            id: "rule_sess_2",
+            pattern: "pnpm build",
+        };
+        state = applyEventEnvelope(state, {
+            seq: 19,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:01:16.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "permissions.updated",
+                threadId: "thr_1",
+                approvalProfile: "workspace-auto",
+                boundary,
+                rules: [updatedSessionRule],
+            },
+        });
+        assert.equal(state.threads.thr_1.approvalProfile, "workspace-auto");
+        assert.deepEqual(state.threads.thr_1.capabilityBoundary, boundary);
+        assert.deepEqual(state.threadDetails.thr_1.permissionRules, [updatedSessionRule]);
+
+        state = applyEventEnvelope(state, {
+            seq: 20,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:01:17.000Z",
+            projectId: "proj_1",
+            event: {
+                type: "permissions.updated",
+                projectId: "proj_1",
+                rules: [projectRule],
+            },
+        });
+        assert.deepEqual(state.projects.proj_1.approvalRules, [projectRule]);
+
+        // 9. favorites.updated replaces state.favoriteModels
+        state = applyEventEnvelope(state, {
+            seq: 21,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:01:18.000Z",
+            event: { type: "favorites.updated", favoriteModels: [fav2] },
+        });
+        assert.deepEqual(state.favoriteModels, [fav2]);
+
+        // 10. thread.deleted removes thread, threadDetails, pendingApprovals for that thread, and clears activeThreadId
+        state = applyEventEnvelope(state, {
+            seq: 22,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:01:20.000Z",
+            threadId: "thr_1",
+            event: { type: "thread.deleted", threadId: "thr_1" },
+        });
+        assert.equal(state.threads.thr_1, undefined);
+        assert.equal(state.threadDetails.thr_1, undefined);
+        assert.equal(state.pendingApprovals.appr_1, undefined);
+        assert.equal(state.activeThreadId, undefined);
+        // Unrelated thread & its approval remain intact
+        assert.ok(state.threads.thr_2);
+        assert.ok(state.pendingApprovals.appr_2);
+    });
+
+    it("sends Wave 2 commands and workspace HTTP endpoints cleanly", async () => {
+        const sockets: FakeWebSocket[] = [];
+        const httpCalls: Array<{
+            url: string;
+            method?: string;
+            headers?: Record<string, string>;
+            body?: string;
+        }> = [];
+        const mockFetch: FetchLike = async (input, init) => {
+            httpCalls.push({
+                url: input,
+                method: init?.method,
+                headers: init?.headers,
+                body: init?.body,
+            });
+            if (input.includes("/api/threads/thr_1/files")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: "OK",
+                    json: async () => ({ files: ["src/Client.ts", "src/Projection.ts"] }),
+                    text: async () => "",
+                };
+            }
+            if (input.includes("/api/threads/thr_1/file?")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: "OK",
+                    json: async () => ({
+                        path: "src/Client.ts",
+                        content: "export class HarnessClient {}",
+                        truncated: false,
+                    }),
+                    text: async () => "",
+                };
+            }
+            if (input.endsWith("/api/attachments")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: "OK",
+                    json: async () => ({
+                        id: "att_1",
+                        name: "screen.png",
+                        mimeType: "image/png",
+                        size: 12,
+                        url: "/api/attachments/att_1",
+                    }),
+                    text: async () => "",
+                };
+            }
+            if (input.endsWith("/api/threads/thr_1/exec")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: "OK",
+                    json: async () => ({ stdout: "ok\n", stderr: "", exitCode: 0 }),
+                    text: async () => "",
+                };
+            }
+            return {
+                ok: false,
+                status: 404,
+                statusText: "Not Found",
+                json: async () => ({}),
+                text: async () => "not found",
+            };
+        };
+
+        const client = new HarnessClient({
+            baseUrl: "http://127.0.0.1:4310",
+            token: "tok_w2",
+            fetch: mockFetch,
+            webSocketFactory: (url) => {
+                const ws = new FakeWebSocket(url);
+                sockets.push(ws);
+                return ws;
+            },
+        });
+
+        client.connect();
+        completeHandshake(sockets[0]);
+
+        const cmdPromises = [
+            client.updateThread({
+                threadId: "thr_1",
+                title: "Renamed",
+                pinned: true,
+                approvalProfile: "workspace-auto",
+                reasoningEffort: "high",
+            }),
+            client.deleteThread("thr_1"),
+            client.cancelQueuedTurn("thr_1", "turn_q1"),
+            client.editQueuedTurn("thr_1", "turn_q2", "Updated text"),
+            client.compactThread("thr_1"),
+            client.refreshDiff("thr_1"),
+            client.resolveDiffComment("thr_1", "dc_1", true),
+            client.probeDrivers("drv_native"),
+            client.probeDrivers(),
+            client.toggleFavoriteModel("drv_native", "gpt-5"),
+            client.upsertPermissionRule({
+                scope: "session",
+                threadId: "thr_1",
+                toolName: "ds_bash_run",
+                pattern: "pnpm test*",
+                action: "allow",
+            }),
+            client.deletePermissionRule({ ruleId: "rule_1", projectId: "proj_1" }),
+            client.resolveApproval("appr_1", "approve_rule", "safe", {
+                rulePattern: "pnpm *",
+                ruleLabel: "Allow pnpm",
+            }),
+            client.resolveApproval({
+                approvalId: "appr_2",
+                decision: "approve_project_rule",
+                rulePattern: "git status",
+                ruleLabel: "Allow git status",
+            }),
+            client.sendMessage({
+                threadId: "thr_1",
+                message: "Check image",
+                approvalProfile: "supervised",
+                reasoningEffort: "medium",
+                attachments: [{ id: "att_1", name: "screen.png", mimeType: "image/png", size: 12 }],
+            }),
+            client.createThread({
+                projectId: "proj_1",
+                approvalProfile: "plan",
+                reasoningEffort: "high",
+            }),
+            client.createProject({
+                name: "Proj",
+                target: { instance: "local", path: "/repo" },
+                defaultApprovalProfile: "supervised",
+                defaultReasoningEffort: "medium",
+                worktreeBaseRef: "main",
+            }),
+            client.updateProject({
+                projectId: "proj_1",
+                defaultModel: "gpt-5",
+                defaultApprovalProfile: "workspace-auto",
+            }),
+        ];
+
+        const frames = sockets[0].sent.filter(
+            (m): m is Extract<WsClientMessage, { type: "command" }> => m.type === "command",
+        );
+        assert.deepEqual(
+            frames.map((f) => f.command.type),
+            [
+                "thread.update",
+                "thread.delete",
+                "thread.cancel_queued_turn",
+                "thread.edit_queued_turn",
+                "thread.compact",
+                "diff.refresh",
+                "diff.resolve_comment",
+                "driver.probe",
+                "driver.probe",
+                "favorites.toggle",
+                "permission.upsert_rule",
+                "permission.delete_rule",
+                "approval.resolve",
+                "approval.resolve",
+                "thread.send",
+                "thread.create",
+                "project.create",
+                "project.update",
+            ],
+        );
+        assert.deepEqual(frames[12].command, {
+            type: "approval.resolve",
+            approvalId: "appr_1",
+            decision: "approve_rule",
+            reason: "safe",
+            rulePattern: "pnpm *",
+            ruleLabel: "Allow pnpm",
+        });
+        assert.deepEqual(frames[13].command, {
+            type: "approval.resolve",
+            approvalId: "appr_2",
+            decision: "approve_project_rule",
+            rulePattern: "git status",
+            ruleLabel: "Allow git status",
+        });
+
+        for (const frame of frames) {
+            sockets[0].receiveServer({
+                type: "command_ack",
+                requestId: frame.requestId,
+                result: { ok: true },
+            });
+        }
+        await Promise.all(cmdPromises);
+
+        // Workspace HTTP helpers
+        const filesRes = await client.listWorkspaceFiles("thr_1", "Client", 20);
+        assert.deepEqual(filesRes.files, ["src/Client.ts", "src/Projection.ts"]);
+        assert.equal(
+            httpCalls[0].url,
+            "http://127.0.0.1:4310/api/threads/thr_1/files?q=Client&limit=20",
+        );
+        assert.equal(httpCalls[0].method, "GET");
+
+        const fileRes = await client.readWorkspaceFile("thr_1", "src/Client.ts");
+        assert.equal(fileRes.content, "export class HarnessClient {}");
+        assert.equal(
+            httpCalls[1].url,
+            "http://127.0.0.1:4310/api/threads/thr_1/file?path=src%2FClient.ts",
+        );
+
+        const attRes = await client.uploadAttachment({
+            name: "screen.png",
+            mimeType: "image/png",
+            dataBase64: "iVBORw0KGgo=",
+        });
+        assert.equal(attRes.id, "att_1");
+        assert.equal(httpCalls[2].method, "POST");
+        assert.equal(httpCalls[2].headers?.["content-type"], "application/json");
+        assert.deepEqual(JSON.parse(httpCalls[2].body ?? "{}"), {
+            name: "screen.png",
+            mimeType: "image/png",
+            dataBase64: "iVBORw0KGgo=",
+        });
+
+        const execRes = await client.runTerminalCommand("thr_1", "pnpm test");
+        assert.deepEqual(execRes, { stdout: "ok\n", stderr: "", exitCode: 0 });
+        assert.equal(httpCalls[3].url, "http://127.0.0.1:4310/api/threads/thr_1/exec");
+        assert.equal(httpCalls[3].method, "POST");
+        assert.deepEqual(JSON.parse(httpCalls[3].body ?? "{}"), { command: "pnpm test" });
 
         client.disconnect();
     });
