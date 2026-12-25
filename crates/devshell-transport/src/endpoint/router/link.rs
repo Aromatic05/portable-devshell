@@ -10,7 +10,7 @@ use crate::packet::{Packet, RpcPacket};
 use crate::webrtc_bridge::{DirectChannelEvent, DirectChannelHandle};
 
 use super::super::peer::{PeerGrant, PeerScope, is_peer_liveness_ping, now_epoch_ms};
-use super::super::stream::ActiveStreams;
+use super::super::stream::{ActiveStreams, WindowCredit};
 use super::super::{
     EndpointContext, EndpointEvent, dispatch_inbound, handle_endpoint_event, poll_ready_streams,
 };
@@ -160,6 +160,7 @@ pub fn serve_direct_peer_channel(
                 &events_tx,
                 link_id,
                 envelope,
+                None,
             )?;
         }
         loop {
@@ -170,13 +171,18 @@ pub fn serve_direct_peer_channel(
                 link.queue_envelope(&env)?;
             }
             while let Ok(ev) = events_rx.try_recv() {
-                handle_endpoint_event(
-                    ev,
-                    &mut streams,
-                    &mut link.pending_out,
-                    &events_tx,
-                    &context,
-                )?;
+                match ev {
+                    EndpointEvent::FrameWindowConsume { stream_id, bytes } => {
+                        link.consume_window(stream_id, bytes)?;
+                    }
+                    ev => handle_endpoint_event(
+                        ev,
+                        &mut streams,
+                        &mut link.pending_out,
+                        &events_tx,
+                        &context,
+                    )?,
+                }
             }
             poll_ready_streams(&mut streams, &mut link.pending_out, &context)?;
             link.flush_outbound()?;
@@ -190,21 +196,41 @@ pub fn serve_direct_peer_channel(
                     if scope.is_expired(now_epoch_ms()) {
                         break;
                     }
-                    let envelopes = link.feed_bytes(&bytes)?;
-                    for envelope in envelopes {
+                    for (stream_id, byte_len, envelopes) in link.feed_bytes_chunks(&bytes)? {
+                        let credit =
+                            Arc::new(WindowCredit::new(stream_id, byte_len, events_tx.clone()));
+                        let dispatch_result = (|| -> Result<(), String> {
+                            for envelope in envelopes {
+                                if scope.is_expired(now_epoch_ms()) {
+                                    return Ok(());
+                                }
+                                handle_inbound_peer_envelope(
+                                    &router,
+                                    &context,
+                                    &scope,
+                                    &mut link,
+                                    &mut streams,
+                                    &events_tx,
+                                    link_id,
+                                    envelope,
+                                    Some(&credit),
+                                )?;
+                            }
+                            Ok(())
+                        })();
+                        match Arc::try_unwrap(credit) {
+                            Ok(mut unused) => {
+                                unused.disarm();
+                                dispatch_result?;
+                                link.consume_window(stream_id, byte_len)?;
+                            }
+                            Err(_shared) => {
+                                dispatch_result?;
+                            }
+                        }
                         if scope.is_expired(now_epoch_ms()) {
                             return Ok(());
                         }
-                        handle_inbound_peer_envelope(
-                            &router,
-                            &context,
-                            &scope,
-                            &mut link,
-                            &mut streams,
-                            &events_tx,
-                            link_id,
-                            envelope,
-                        )?;
                     }
                 }
                 Ok(DirectChannelEvent::Closed(_)) => break,
@@ -235,12 +261,20 @@ fn handle_inbound_peer_envelope(
     events_tx: &mpsc::Sender<EndpointEvent>,
     link_id: u64,
     envelope: Envelope,
+    window_credit: Option<&Arc<WindowCredit>>,
 ) -> Result<(), String> {
     if scope.is_expired(now_epoch_ms()) {
         return Ok(());
     }
     if matches!(envelope.packet, Packet::Secure(_)) {
-        return dispatch_inbound(envelope, context, link_id, streams, events_tx);
+        return dispatch_inbound(
+            envelope,
+            context,
+            link_id,
+            streams,
+            events_tx,
+            window_credit,
+        );
     }
     if envelope.source.host != scope.peer_host
         || envelope.dest.host != router.local_host()

@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 
 use crate::capability::rpc::codec as rpc_codec;
 use crate::capability::rpc::error::RpcError;
+use crate::capability::rpc::lease::lease_owner;
+use crate::capability::rpc::request::RpcOwner;
 use crate::transport::endpoint::channel::LocalIpcStream;
 use crate::transport::endpoint::{
     EndpointError, MessageStreamSender, MessageStreamServiceFactory, MessageStreamSession,
@@ -335,6 +337,10 @@ impl Drop for TerminalMessageSession {
 }
 
 impl MessageStreamServiceFactory for TerminalStreamFactory {
+    fn handles(&self, port: &str, name: &str) -> bool {
+        port == "terminal" && name == "attach"
+    }
+
     fn open(
         &self,
         port: &str,
@@ -342,14 +348,16 @@ impl MessageStreamServiceFactory for TerminalStreamFactory {
         message: Value,
         sender: MessageStreamSender,
         credential_metadata: Option<&Value>,
+        owner: Option<RpcOwner>,
     ) -> Option<Result<Box<dyn MessageStreamSession>, EndpointError>> {
-        if port != "terminal" || name != "attach" {
+        if !self.handles(port, name) {
             return None;
         }
-        Some(self.open_attach(message, sender, credential_metadata))
+        Some(self.open_attach(message, sender, credential_metadata, owner))
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_authorized_attach_scope(
     instance: &str,
     terminal_id: &str,
@@ -358,7 +366,9 @@ fn resolve_authorized_attach_scope(
     client_seq_offset: i64,
     session_pty: bool,
     credential_metadata: Option<&Value>,
+    owner: Option<&RpcOwner>,
 ) -> Result<AuthorizedDirectScope, EndpointError> {
+    let normalized_owner = lease_owner(owner);
     if let Some(auth) = credential_metadata
         .and_then(|m| m.get("terminalScope"))
         .and_then(Value::as_object)
@@ -405,7 +415,7 @@ fn resolve_authorized_attach_scope(
             allow_takeover: session_pty && auth_allow_takeover,
             instance: instance.to_string(),
             seq_offset: auth_seq_offset,
-            owner: None,
+            owner: normalized_owner,
         });
     }
     Ok(AuthorizedDirectScope {
@@ -414,7 +424,7 @@ fn resolve_authorized_attach_scope(
         allow_takeover: session_pty && req_takeover != Some(false),
         instance: instance.to_string(),
         seq_offset: client_seq_offset,
-        owner: None,
+        owner: normalized_owner,
     })
 }
 
@@ -424,6 +434,7 @@ impl TerminalStreamFactory {
         msg: Value,
         sender: MessageStreamSender,
         credential_metadata: Option<&Value>,
+        owner: Option<RpcOwner>,
     ) -> Result<Box<dyn MessageStreamSession>, EndpointError> {
         let terminal_id = msg["terminalId"]
             .as_str()
@@ -440,6 +451,14 @@ impl TerminalStreamFactory {
         let client_seq_offset = msg["seqOffset"].as_i64().unwrap_or(0);
 
         let client = self.manager.require_client().map_err(EndpointError::from)?;
+        let normalized_owner = lease_owner(owner.as_ref());
+        client
+            .authorize_terminal(
+                &terminal_id,
+                normalized_owner.as_ref(),
+                Duration::from_secs(5),
+            )
+            .map_err(EndpointError::from)?;
         let described = client
             .call_rpc(
                 "process.v1.describe",
@@ -472,6 +491,7 @@ impl TerminalStreamFactory {
             client_seq_offset,
             session.pty,
             credential_metadata,
+            owner.as_ref(),
         )?;
         let worker_from_seq = scope.to_worker_seq(req_from_seq);
         let want_restore = req_from_seq > 0;

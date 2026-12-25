@@ -97,3 +97,18 @@ fn pending_migration_ack_queue_persists_multiple_entries_atomically() {
     assert_eq!(parsed2.spki_sha256, ack2.spki_sha256);
     assert!(!parsed2.ok);
 }
+
+#[test]
+fn cancelled_ids_evicts_oldest_fifo_instead_of_clearing_all() {
+    let mut ctrl = MigrationController::new();
+    for i in 0..MAX_CANCELLED_IDS {
+        ctrl.record_cancelled(format!("mig-{i}"));
+    }
+    assert_eq!(ctrl.cancelled_ids.len(), MAX_CANCELLED_IDS);
+    ctrl.record_cancelled("mig-newest".to_string());
+    assert_eq!(ctrl.cancelled_ids.len(), MAX_CANCELLED_IDS);
+    assert!(!ctrl.cancelled_ids.contains("mig-0"));
+    assert!(ctrl.cancelled_ids.contains("mig-1"));
+    assert!(ctrl.cancelled_ids.contains("mig-63"));
+    assert!(ctrl.cancelled_ids.contains("mig-newest"));
+}

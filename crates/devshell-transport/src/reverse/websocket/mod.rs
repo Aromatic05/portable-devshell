@@ -322,21 +322,9 @@ impl ReverseConnector {
             // Direct candidate receives DSR2:ready, leave Relay immediately
             // without waiting for the old tunnel to deliver Close.
             migration.tick(self);
-            if let Some(migrated) = migration.try_take_promoted() {
-                if migration.is_authorized(&migrated.migration_id) {
-                    let _ = socket.close(None);
-                    return Ok(Some(PromotedSession::Migrated(migrated)));
-                } else {
-                    let mut discarded = migrated;
-                    discarded.bridge.close();
-                    let _ = discarded.socket.close(None);
-                }
-            }
-            if let Some(ref mut ctrl) = controller
-                && let Some(promoted) = ctrl.try_take_promoted()
-            {
+            if let Some(promoted) = take_promoted_session(migration, &mut controller) {
                 let _ = socket.close(None);
-                return Ok(Some(PromotedSession::Direct(promoted)));
+                return Ok(Some(promoted));
             }
             if let Some(ref mut ctrl) = controller {
                 let can_send_diag =
@@ -391,7 +379,13 @@ impl ReverseConnector {
                     self.send_wss_with_bridge(&bridge, &mut socket, Message::Pong(payload))
                         .map_err(|error| error.to_string())?;
                 }
-                Ok(Message::Close(_)) => return Err("controller closed websocket".to_string()),
+                Ok(Message::Close(_)) => {
+                    if let Some(promoted) = take_promoted_session(migration, &mut controller) {
+                        let _ = socket.close(None);
+                        return Ok(Some(promoted));
+                    }
+                    return Err("controller closed websocket".to_string());
+                }
                 Ok(Message::Text(text)) if acknowledged => {
                     if text.as_str() == "DSR2:ready" {
                         remote_frame_received = true;
@@ -481,7 +475,12 @@ impl ReverseConnector {
                         error.kind(),
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     ) => {}
-                Err(error) => return Err(error.to_string()),
+                Err(error) => {
+                    if let Some(promoted) = take_promoted_session(migration, &mut controller) {
+                        return Ok(Some(promoted));
+                    }
+                    return Err(error.to_string());
+                }
             }
         }
 
@@ -624,6 +623,26 @@ impl ReverseConnector {
             CandidateReadyOutcome::TimedOut
         }
     }
+}
+
+fn take_promoted_session(
+    migration: &MigrationController,
+    controller: &mut Option<DirectUpgradeController<'_>>,
+) -> Option<PromotedSession> {
+    while let Some(migrated) = migration.try_take_promoted() {
+        if migration.is_authorized(&migrated.migration_id) {
+            return Some(PromotedSession::Migrated(migrated));
+        }
+        let mut discarded = migrated;
+        discarded.bridge.close();
+        let _ = discarded.socket.close(None);
+    }
+    if let Some(ctrl) = controller.as_mut()
+        && let Some(promoted) = ctrl.try_take_promoted()
+    {
+        return Some(PromotedSession::Direct(promoted));
+    }
+    None
 }
 
 struct ResetAtomicBoolOnDrop(Arc<AtomicBool>);
