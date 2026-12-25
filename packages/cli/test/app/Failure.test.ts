@@ -38,3 +38,25 @@ test("renderCliError preserves diagnostic details and verbose cause chain", () =
     assert.equal(verbose.includes("core.providerFailed"), true);
     assert.equal(verbose.includes("cause-fixture"), true);
 });
+
+test("renderCliError appends concise actionable hints for key control and auth errors", () => {
+    assert.equal(
+        renderCliError({ code: "control.instanceNotFound", message: "Instance missing" }),
+        "Instance missing\nRun: devshell instance list\n",
+    );
+    assert.equal(
+        renderCliError({ code: "control.protocolVersionMismatch", message: "Mismatch" }),
+        "Mismatch\nRun: devshell restart (or align CLI and Control versions)\n",
+    );
+    assert.equal(
+        renderCliError({
+            code: "control.protocolVersionMismatch",
+            message: "Mismatch\nRun devshell stop first.",
+        }),
+        "Mismatch\nRun devshell stop first.\n",
+    );
+    assert.equal(
+        renderCliError({ code: "auth.denied", message: "Access denied" }),
+        "Access denied\nRun: devshell auth explain <path> <method>\n",
+    );
+});

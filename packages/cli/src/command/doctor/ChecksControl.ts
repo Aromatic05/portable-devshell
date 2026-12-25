@@ -1,13 +1,14 @@
 import { accessSync, constants as fsConstants, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
-import type {
-    AuthStatus,
-    ConfigView,
-    DoctorCheck,
-    DoctorSection,
-    ExtensionRuntimeRecord,
-    OperationalOverview,
+import {
+    Errors,
+    type AuthStatus,
+    type ConfigView,
+    type DoctorCheck,
+    type DoctorSection,
+    type ExtensionRuntimeRecord,
+    type OperationalOverview,
 } from "@portable-devshell/shared";
 
 import type { CliClients } from "../../transport/Client.js";
@@ -16,6 +17,7 @@ export interface ControlCheckOptions {
     clients: CliClients;
     controlOnline: boolean;
     diskConfig?: ConfigView;
+    fix?: boolean;
     instanceFilter?: string;
     quick: boolean;
     sections: readonly DoctorSection[];
@@ -60,25 +62,35 @@ export async function runControlChecks(options: ControlCheckOptions): Promise<Co
         return { checks };
     }
 
-    const [overview, config, extensions, authStatus] = await Promise.all([
-        want.has("control") || want.has("instances")
-            ? options.clients.overview.get().catch(() => undefined)
-            : Promise.resolve(undefined),
-        want.has("network") || want.has("instances") || want.has("sandbox")
-            ? (options.clients.config.get() as Promise<ConfigView>).catch(() => undefined)
-            : Promise.resolve(undefined),
-        want.has("extensions")
-            ? options.clients.extension.list().catch(() => undefined)
-            : Promise.resolve(undefined),
-        want.has("network")
-            ? options.clients.mcp.status().catch(() => undefined)
-            : Promise.resolve(undefined),
-    ]);
+    const [overview, config, extensions, authStatus, serverStatus, cleanupDebts] =
+        await Promise.all([
+            want.has("control") || want.has("instances")
+                ? options.clients.overview.get().catch(() => undefined)
+                : Promise.resolve(undefined),
+            want.has("network") || want.has("instances") || want.has("sandbox")
+                ? (options.clients.config.get() as Promise<ConfigView>).catch(() => undefined)
+                : Promise.resolve(undefined),
+            want.has("extensions")
+                ? options.clients.extension.list().catch(() => undefined)
+                : Promise.resolve(undefined),
+            want.has("network")
+                ? options.clients.mcp.status().catch(() => undefined)
+                : Promise.resolve(undefined),
+            want.has("control") && typeof options.clients.server?.status === "function"
+                ? options.clients.server.status().catch(() => undefined)
+                : Promise.resolve(undefined),
+            want.has("instances") &&
+            typeof options.clients.instance?.listCleanupDebts === "function"
+                ? options.clients.instance.listCleanupDebts().catch(() => undefined)
+                : Promise.resolve(undefined),
+        ]);
 
     const effectiveConfig = config ?? options.diskConfig;
 
     if (want.has("control")) {
         checks.push(buildControlDaemonCheck(overview));
+        const staleCheck = buildRuntimeStaleCheck(serverStatus);
+        if (staleCheck !== undefined) checks.push(staleCheck);
     }
 
     if (want.has("network")) {
@@ -94,6 +106,13 @@ export async function runControlChecks(options: ControlCheckOptions): Promise<Co
                 options.quick,
             ),
         );
+        const debtCheck = await buildCleanupDebtCheck(
+            options.clients,
+            cleanupDebts,
+            options.instanceFilter,
+            options.fix === true,
+        );
+        if (debtCheck !== undefined) checks.push(debtCheck);
     }
 
     if (want.has("extensions")) {
@@ -133,6 +152,98 @@ function buildControlDaemonCheck(overview: OperationalOverview | undefined): Doc
         section: "control",
         severity,
         summary: `Control daemon running (pid ${overview.controller.pid}, health=${overview.health}, alerts=${overview.alerts.length})`,
+    };
+}
+
+function buildRuntimeStaleCheck(
+    status: { runtimeStale?: boolean } | undefined,
+): DoctorCheck | undefined {
+    if (status?.runtimeStale !== true) return undefined;
+    return {
+        detail: { runtimeStale: true },
+        hint: "Run `devshell restart` to reload Control with the updated runtime build.",
+        id: "control.runtime_stale",
+        section: "control",
+        severity: "warn",
+        summary: "Control daemon runtime is stale (updated on disk since startup)",
+    };
+}
+
+async function buildCleanupDebtCheck(
+    clients: CliClients,
+    debts: readonly Record<string, string>[] | undefined,
+    instanceFilter: string | undefined,
+    fix: boolean,
+): Promise<DoctorCheck | undefined> {
+    if (debts === undefined) return undefined;
+    const filtered = debts.filter(
+        (debt) => instanceFilter === undefined || debt.instance === instanceFilter,
+    );
+    if (filtered.length === 0) return undefined;
+    const instances = [
+        ...new Set(
+            filtered
+                .map((debt) => debt.instance)
+                .filter((name): name is string => typeof name === "string" && name.length > 0),
+        ),
+    ];
+
+    if (fix && typeof clients.instance?.retryCleanupDebt === "function") {
+        let remaining: readonly Record<string, string>[] | undefined;
+        const retryErrors: Array<{ instance: string; message: string }> = [];
+        for (const name of instances) {
+            try {
+                remaining = await clients.instance.retryCleanupDebt(name);
+            } catch (error) {
+                retryErrors.push({ instance: name, message: Errors.message(error) });
+            }
+        }
+        const postDebts = (
+            retryErrors.length > 0 || remaining === undefined
+                ? await clients.instance.listCleanupDebts().catch(() => filtered)
+                : remaining
+        ).filter((debt) => instanceFilter === undefined || debt.instance === instanceFilter);
+        const remainingInstances = [
+            ...new Set(
+                postDebts
+                    .map((debt) => debt.instance)
+                    .filter((name): name is string => typeof name === "string" && name.length > 0),
+            ),
+        ];
+        const remainingSuffix =
+            remainingInstances.length > 0 ? `: ${remainingInstances.join(", ")}` : "";
+        return {
+            detail: {
+                debtCount: filtered.length,
+                instances,
+                remainingCount: postDebts.length,
+                ...(retryErrors.length === 0 ? {} : { retryErrors }),
+            },
+            fixable: true,
+            fixed: postDebts.length < filtered.length,
+            ...(postDebts.length === 0
+                ? {}
+                : {
+                      hint: "Run `devshell instance cleanup list` to inspect remaining cleanup debts.",
+                  }),
+            id: "instances.cleanup_debts",
+            section: "instances",
+            severity: postDebts.length === 0 && retryErrors.length === 0 ? "pass" : "warn",
+            summary:
+                postDebts.length === 0 && retryErrors.length === 0
+                    ? `Cleared ${filtered.length} instance cleanup debt(s) via retry`
+                    : `Retried cleanup debts (${postDebts.length}/${filtered.length} still pending${remainingSuffix})`,
+        };
+    }
+
+    return {
+        detail: { debtCount: filtered.length, instances },
+        fixable: true,
+        hint: "Run `devshell doctor --fix` or `devshell instance cleanup retry <instance>` to clear pending cleanup debts.",
+        id: "instances.cleanup_debts",
+        section: "instances",
+        severity: "warn",
+        summary: `Found ${filtered.length} pending instance cleanup debt(s) (${instances.join(", ")})`,
     };
 }
 
@@ -310,6 +421,22 @@ function buildInstanceChecks(
                     : `Provider CLI \`${item.provider}\` is missing from PATH`,
             });
         }
+    }
+
+    if (quick && targets.length > inspected.length) {
+        const omitted = targets.length - inspected.length;
+        checks.push({
+            detail: {
+                inspected: inspected.length,
+                omitted,
+                total: targets.length,
+            },
+            hint: "Re-run `devshell doctor` without `--quick` to inspect all instances.",
+            id: "instances.quick_truncated",
+            section: "instances",
+            severity: "skip",
+            summary: `Quick mode inspected ${inspected.length} of ${targets.length} instances (${omitted} omitted)`,
+        });
     }
 
     return checks;

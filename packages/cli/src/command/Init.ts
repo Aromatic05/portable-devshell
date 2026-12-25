@@ -41,6 +41,7 @@ interface CliInitResult {
     preset?: InitPreset;
     sandboxEnabled?: boolean;
     sandboxNote?: string;
+    webUrl?: string;
 }
 
 export async function executeInit(
@@ -85,6 +86,10 @@ export async function executeInit(
     if (existingLocal !== undefined) {
         localInstanceName = existingLocal.name;
         sandboxEnabled = existingLocal.execution?.sandbox !== undefined;
+        if (command.sandbox !== undefined) {
+            sandboxNote = `ignored --sandbox ${command.sandbox}; existing local instance "${existingLocal.name}" was preserved`;
+            context.stderr.write(`warning: ${sandboxNote}\n`);
+        }
     } else {
         const collision = config.instances.find(
             (instance) => instance.name === defaultInitialInstanceName,
@@ -191,6 +196,11 @@ export async function executeInit(
         }
     }
 
+    const webUrl =
+        config.web?.enabled === true
+            ? config.web.publicBaseUrl?.trim() ||
+              localMcpBaseUrl(config.web.listenHost, config.web.listenPort)
+            : undefined;
     const result: CliInitResult = {
         approval: config.mcp.oauth2.approval,
         ...(approvalToken === undefined ? {} : { approvalToken }),
@@ -207,6 +217,7 @@ export async function executeInit(
         ...(command.preset === undefined ? {} : { preset: command.preset }),
         ...(sandboxEnabled === undefined ? {} : { sandboxEnabled }),
         ...(sandboxNote === undefined ? {} : { sandboxNote }),
+        ...(webUrl === undefined ? {} : { webUrl }),
     };
     context.writeValue(result, renderInitResult(result));
     const shouldOfferRemoteAccess =
@@ -253,10 +264,17 @@ function renderInitResult(result: CliInitResult): string {
     ];
     if (result.sandboxEnabled === true) {
         lines.push(
-            `Sandbox: enabled (auto / workspace-write${result.sandboxNote === undefined ? "" : ` — ${result.sandboxNote}`})`,
+            result.instanceCreated
+                ? `Sandbox: enabled (auto / workspace-write${result.sandboxNote === undefined ? "" : ` — ${result.sandboxNote}`})`
+                : `Sandbox: enabled${result.sandboxNote === undefined ? "" : ` (${result.sandboxNote})`}`,
         );
     } else if (result.sandboxNote !== undefined) {
-        lines.push(`Sandbox: skipped (${result.sandboxNote})`);
+        lines.push(
+            `Sandbox: ${result.instanceCreated ? "skipped" : "unchanged"} (${result.sandboxNote})`,
+        );
+    }
+    if (result.webUrl !== undefined) {
+        lines.push("", "Web UI", `  ${result.webUrl}`);
     }
     if (result.endpoint !== undefined) {
         lines.push("", ...renderMcpEndpoints(result.endpoint));

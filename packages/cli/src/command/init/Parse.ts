@@ -6,7 +6,7 @@ export type InitPreset = (typeof INIT_PRESETS)[number];
 export const INIT_SANDBOX_OPTIONS = ["auto", "off"] as const;
 export type InitSandboxOption = (typeof INIT_SANDBOX_OPTIONS)[number];
 
-export const INIT_CLIENT_KINDS = ["claude", "cursor", "codex", "gemini", "openai"] as const;
+export const INIT_CLIENT_KINDS = ["agy", "claude", "cursor", "codex", "gemini", "openai"] as const;
 export type InitClientKind = (typeof INIT_CLIENT_KINDS)[number];
 
 export interface CliInitCommand {
