@@ -1,6 +1,6 @@
 import { extname } from "node:path";
 import { safeFetch } from "./Ssrf.mjs";
-import { parseHtmlToMarkdown, parsePdfToMarkdown, parseTextOrJson } from "./Parse.mjs";
+import { decodeBytes, parseHtmlToMarkdown, parsePdfToMarkdown, parseTextOrJson } from "./Parse.mjs";
 import { stageFetchArtifact } from "./Staging.mjs";
 
 const ARXIV_ABS_PATTERN =
@@ -65,10 +65,30 @@ function sourceFilenameFor(contentType, isPdf, url) {
     return "original.txt";
 }
 
+async function stageCachedFetch(workDir, cache, url, variant) {
+    const cached = await cache.get(url, variant);
+    if (!cached) return undefined;
+    return await stageFetchArtifact(workDir, {
+        ...cached.meta,
+        markdown: cached.markdown,
+        sourceBytes: cached.sourceBytes,
+        sourceFilename: cached.sourceFilename,
+        cached: true,
+    });
+}
+
+export async function runCachedFetch(workDir, cache, args) {
+    const rawUrl = typeof args?.url === "string" ? args.url.trim() : "";
+    const variant = typeof args?.variant === "string" ? args.variant : "fetch:browser";
+    if (!rawUrl || !cache) return null;
+    return (await stageCachedFetch(workDir, cache, rawUrl, variant)) ?? null;
+}
+
 export async function runFetch(workDir, cache, args, options = {}) {
     const rawUrl = typeof args?.url === "string" ? args.url.trim() : "";
     if (!rawUrl) throw new Error("fetch requires a non-empty url.");
     const format = typeof args?.format === "string" ? args.format : "auto";
+    const render = typeof args?.render === "string" ? args.render : "auto";
     const noCache = args?.noCache === true;
     const timeoutMs = Number.isSafeInteger(args?.timeoutMs)
         ? Math.max(1000, Math.min(60_000, args.timeoutMs))
@@ -80,17 +100,12 @@ export async function runFetch(workDir, cache, args, options = {}) {
 
     const cacheVariant = `fetch:${format}`;
     if (!noCache && cache) {
-        const cached = await cache.get(rawUrl, cacheVariant);
-        if (cached) {
-            const staged = await stageFetchArtifact(workDir, {
-                ...cached.meta,
-                markdown: cached.markdown,
-                sourceBytes: cached.sourceBytes,
-                sourceFilename: cached.sourceFilename,
-                cached: true,
-            });
-            return staged;
-        }
+        const cached =
+            (await stageCachedFetch(workDir, cache, rawUrl, cacheVariant)) ??
+            (render !== "http" && format !== "pdf"
+                ? await stageCachedFetch(workDir, cache, rawUrl, "fetch:browser")
+                : undefined);
+        if (cached) return cached;
     }
 
     const targets = normalizeFetchTargets(rawUrl, format);
@@ -129,7 +144,7 @@ export async function runFetch(workDir, cache, args, options = {}) {
         response.contentType.toLowerCase().includes("html") ||
         response.contentType.toLowerCase().includes("xhtml")
     ) {
-        const html = new TextDecoder("utf-8", { fatal: false }).decode(response.bytes);
+        const html = decodeBytes(response.bytes, response.contentType);
         parsed = parseHtmlToMarkdown(html, response.finalUrl, response.status);
     } else {
         parsed = parseTextOrJson(response.bytes, response.contentType, response.finalUrl);

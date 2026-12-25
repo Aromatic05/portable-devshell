@@ -12,6 +12,7 @@ import type {
     CodeObjectBinding,
     CodeObjectInvocationContext,
 } from "@portable-devshell/extension/code";
+import type { ContextScopeTracker } from "@portable-devshell/extension/context";
 import type {
     WebCallContext,
     WebFetchInput,
@@ -255,12 +256,32 @@ function parseConfigValue(key: string, raw: ExtensionJsonValue): unknown {
     return raw;
 }
 
-export function createWebCapabilityBinding(web: WebRuntime): CodeObjectBinding {
+export function createWebCapabilityBinding(
+    web: WebRuntime,
+    scopes?: ContextScopeTracker,
+): CodeObjectBinding {
+    const runScoped = async <T>(
+        instance: string,
+        ctx: CodeObjectInvocationContext,
+        attach: boolean,
+        op: (signal: AbortSignal) => Promise<T>,
+    ): Promise<T> => {
+        const execute = async (signal: AbortSignal): Promise<T> => {
+            if (attach) scopes?.attachSession(instance, instance, ctx.ctxId);
+            return await op(signal);
+        };
+        return scopes === undefined
+            ? await execute(ctx.signal)
+            : await scopes.run(instance, ctx.ctxId, ctx.signal, execute);
+    };
     return webCapability.bind({
         clearCache: async (_args, ctx) => {
             ctx.signal.throwIfAborted();
             assertOwner(ctx, "clearCache");
-            return await web.clearCache(requireInstance(ctx), ctx.signal);
+            const instance = requireInstance(ctx);
+            return await runScoped(instance, ctx, true, (signal) =>
+                web.clearCache(instance, signal),
+            );
         },
         configList: async (args, ctx) => {
             ctx.signal.throwIfAborted();
@@ -288,15 +309,21 @@ export function createWebCapabilityBinding(web: WebRuntime): CodeObjectBinding {
         },
         doctor: async (_args, ctx) => {
             const call = toCallContext(ctx, "doctor");
-            return await web.doctor(call.instance, call.signal);
+            return await runScoped(call.instance, ctx, false, (signal) =>
+                web.doctor(call.instance, signal),
+            );
         },
         fetch: async (args, ctx) => {
             const call = toCallContext(ctx, "fetch");
-            return await web.fetch(args as unknown as WebFetchInput, call);
+            return await runScoped(call.instance, ctx, true, (signal) =>
+                web.fetch(args as unknown as WebFetchInput, { ...call, signal }),
+            );
         },
         repo: async (args, ctx) => {
             const call = toCallContext(ctx, "repo");
-            return await web.repo(args as unknown as WebRepoInput, call);
+            return await runScoped(call.instance, ctx, true, (signal) =>
+                web.repo(args as unknown as WebRepoInput, { ...call, signal }),
+            );
         },
         runtimeInstall: async (args, ctx) => {
             ctx.signal.throwIfAborted();
@@ -307,11 +334,15 @@ export function createWebCapabilityBinding(web: WebRuntime): CodeObjectBinding {
                 "directory",
                 "devshell web runtime install [instance] <runtime-directory>",
             );
-            return await web.install(
-                instance,
-                resolve(ctx.workingDirectory ?? ".", value),
-                ctx.signal,
-            );
+            return await runScoped(instance, ctx, false, async (signal) => {
+                const result = await web.install(
+                    instance,
+                    resolve(ctx.workingDirectory ?? ".", value),
+                    signal,
+                );
+                scopes?.clearSession(instance);
+                return result;
+            });
         },
         runtimeList: async (args, ctx) => {
             ctx.signal.throwIfAborted();
@@ -332,15 +363,23 @@ export function createWebCapabilityBinding(web: WebRuntime): CodeObjectBinding {
                 "generation",
                 "devshell web runtime use [instance] <generation>",
             );
-            return await web.useRuntime(instance, value, ctx.signal);
+            return await runScoped(instance, ctx, false, async (signal) => {
+                const result = await web.useRuntime(instance, value, signal);
+                scopes?.clearSession(instance);
+                return result;
+            });
         },
         search: async (args, ctx) => {
             const call = toCallContext(ctx, "search");
-            return await web.search(args as unknown as WebSearchInput, call);
+            return await runScoped(call.instance, ctx, true, (signal) =>
+                web.search(args as unknown as WebSearchInput, { ...call, signal }),
+            );
         },
         status: async (_args, ctx) => {
             const call = toCallContext(ctx, "status");
-            return await web.status(call.instance, call.signal);
+            return await runScoped(call.instance, ctx, false, (signal) =>
+                web.status(call.instance, signal),
+            );
         },
     });
 }

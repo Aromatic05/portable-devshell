@@ -1,3 +1,4 @@
+import { parseMcpEnvelope } from "./Parse.mjs";
 import { safeFetch } from "./Ssrf.mjs";
 import { stageRepoArtifact } from "./Staging.mjs";
 
@@ -178,24 +179,6 @@ async function queryDeepWiki(ctx) {
         answer,
         references: [`https://deepwiki.com/${ctx.repo}`, `https://github.com/${ctx.repo}`],
     };
-}
-
-function parseMcpEnvelope(raw) {
-    if (raw.startsWith("event:") || raw.startsWith("data:")) {
-        const dataLines = raw
-            .split(/\r?\n/u)
-            .filter((line) => line.startsWith("data:"))
-            .map((line) => line.slice(5).trim())
-            .filter(Boolean);
-        for (let i = dataLines.length - 1; i >= 0; i -= 1) {
-            try {
-                return JSON.parse(dataLines[i]);
-            } catch {
-                // Continue scanning.
-            }
-        }
-    }
-    return JSON.parse(raw);
 }
 
 async function queryGitHubApi(ctx) {
