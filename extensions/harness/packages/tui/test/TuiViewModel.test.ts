@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import net from "node:net";
 import { describe, it } from "node:test";
+import stringWidth from "string-width";
+import WebSocket from "ws";
 import type {
     ApprovalRecord,
     ProjectRecord,
@@ -11,14 +14,22 @@ import {
     type HarnessClientState,
 } from "@portable-devshell/harness-client-runtime";
 import {
+    APPROVAL_DECISION_PAST_TENSE,
     buildTreeRows,
+    computeDetailScrollWindow,
+    computeTreeWindow,
+    deleteLastGrapheme,
+    formatApprovalInputPreview,
     formatStepLine,
     getSelectableThreadRows,
     resolveKeyAction,
+    truncateHeadToWidth,
+    truncateToWidth,
+    wrapLinesToWidth,
     type DetailTab,
     type TuiMode,
 } from "../src/ViewModel.js";
-import { buildAuthHeaders } from "../src/NodeSocketAdapter.js";
+import { NodeWebSocketAdapter, buildAuthHeaders } from "../src/NodeSocketAdapter.js";
 import { DEFAULT_HARNESS_URL, parseCliArgs } from "../src/Cli.js";
 
 function makeProject(id: string, name: string, path = "/workspace/repo"): ProjectRecord {
@@ -525,22 +536,110 @@ describe("resolveKeyAction", () => {
         }
     });
 
-    it("approves or denies top pending approval for active thread only", () => {
+    it("approves, approves for session, or denies top pending approval for active thread only", () => {
         const client = buildFixtureState();
         assert.deepEqual(
             resolveKeyAction({ input: "a" }, "browse", { client, detailTab: "transcript" }),
             { type: "resolve_approval", approvalId: "apr-1", decision: "approve" },
         );
         assert.deepEqual(
+            resolveKeyAction({ input: "s" }, "browse", { client, detailTab: "transcript" }),
+            { type: "resolve_approval", approvalId: "apr-1", decision: "approve_session" },
+        );
+        assert.deepEqual(
             resolveKeyAction({ input: "d" }, "browse", { client, detailTab: "transcript" }),
             { type: "resolve_approval", approvalId: "apr-1", decision: "deny" },
         );
+        assert.deepEqual(APPROVAL_DECISION_PAST_TENSE, {
+            approve: "approved",
+            approve_session: "approved for session",
+            deny: "denied",
+        });
 
         // Active thread t-2 has no pending approvals -> noop.
         const onT2 = { ...client, activeThreadId: "t-2" };
         assert.deepEqual(
             resolveKeyAction({ input: "a" }, "browse", { client: onT2, detailTab: "transcript" }),
             { type: "noop" },
+        );
+        assert.deepEqual(
+            resolveKeyAction({ input: "s" }, "browse", { client: onT2, detailTab: "transcript" }),
+            { type: "noop" },
+        );
+    });
+
+    it("blocks entering compose mode on terminated and archived threads", () => {
+        const project = makeProject("p-1", "Workspace");
+        const terminated = makeThread({
+            id: "t-term",
+            sid: "a7k2m9",
+            projectId: "p-1",
+            path: "/a7k2m9/main",
+            lifecycle: "terminated",
+            runState: "completed",
+        });
+        const archived = makeThread({
+            id: "t-arch",
+            sid: "a7k2m9",
+            projectId: "p-1",
+            path: "/a7k2m9/main/old",
+            lifecycle: "archived",
+            runState: "completed",
+        });
+        const clientTerm = makeState({
+            activeThreadId: "t-term",
+            projects: { [project.id]: project },
+            threads: { [terminated.id]: terminated, [archived.id]: archived },
+        });
+
+        assert.deepEqual(
+            resolveKeyAction({ input: "i" }, "browse", {
+                client: clientTerm,
+                detailTab: "transcript",
+            }),
+            { type: "notify", message: "Thread is terminated (read-only)." },
+        );
+        assert.deepEqual(
+            resolveKeyAction({ return: true }, "browse", {
+                client: clientTerm,
+                detailTab: "transcript",
+            }),
+            { type: "notify", message: "Thread is terminated (read-only)." },
+        );
+
+        const clientArch = { ...clientTerm, activeThreadId: "t-arch" };
+        assert.deepEqual(
+            resolveKeyAction({ input: "i" }, "browse", {
+                client: clientArch,
+                detailTab: "transcript",
+            }),
+            { type: "notify", message: "Thread is archived (read-only)." },
+        );
+    });
+
+    it("maps PgUp/PgDn and Ctrl+U/Ctrl+D to detail scroll actions in browse mode", () => {
+        const client = buildFixtureState();
+        assert.deepEqual(
+            resolveKeyAction({ pageUp: true }, "browse", { client, detailTab: "transcript" }),
+            { type: "scroll_detail", direction: "up" },
+        );
+        assert.deepEqual(
+            resolveKeyAction({ pageDown: true }, "browse", { client, detailTab: "transcript" }),
+            { type: "scroll_detail", direction: "down" },
+        );
+        assert.deepEqual(
+            resolveKeyAction({ ctrl: true, input: "u" }, "browse", {
+                client,
+                detailTab: "diff",
+            }),
+            { type: "scroll_detail", direction: "up" },
+        );
+        assert.deepEqual(
+            resolveKeyAction({ ctrl: true, input: "d" }, "browse", {
+                client,
+                detailTab: "diff",
+            }),
+            { type: "scroll_detail", direction: "down" },
         );
     });
 
@@ -635,6 +734,212 @@ describe("NodeSocketAdapter auth headers and CLI args", () => {
                 thread: undefined,
                 help: false,
             },
+        );
+    });
+
+    it("safely terminates a CONNECTING NodeWebSocketAdapter without crashing on detached error listeners", async () => {
+        const server = net.createServer((socket) => {
+            // Hold TCP connection open without completing WebSocket upgrade so readyState stays CONNECTING.
+            socket.resume();
+        });
+        await new Promise<void>((resolveListen) => {
+            server.listen(0, "127.0.0.1", () => resolveListen());
+        });
+
+        const address = server.address();
+        assert.ok(address !== null && typeof address !== "string");
+
+        const adapter = new NodeWebSocketAdapter(`ws://127.0.0.1:${address.port}/ws`, {
+            handshakeTimeoutMs: 5000,
+        });
+        assert.equal(adapter.readyState, WebSocket.CONNECTING);
+
+        // Attach and detach external error listener (mirrors ConnectionSupervisor cleanup)
+        // before calling close() while CONNECTING.
+        const onError = (): void => {};
+        adapter.addEventListener("error", onError);
+        adapter.removeEventListener("error", onError);
+
+        let closed = false;
+        const closedPromise = new Promise<void>((resolveClose) => {
+            adapter.addEventListener("close", () => {
+                closed = true;
+                resolveClose();
+            });
+        });
+
+        assert.doesNotThrow(() => {
+            adapter.close(1000, "client disconnect");
+        });
+
+        await closedPromise;
+        assert.equal(closed, true);
+
+        await new Promise<void>((resolveServerClose) => {
+            server.close(() => resolveServerClose());
+        });
+    });
+});
+
+describe("computeTreeWindow", () => {
+    function buildManyRows(count: number) {
+        const project = makeProject("p-1", "BigProject");
+        const threads: Record<string, ThreadRecord> = {};
+        for (let i = 0; i < count; i += 1) {
+            const id = `t-${String(i).padStart(2, "0")}`;
+            threads[id] = makeThread({
+                id,
+                sid: `s${String(i).padStart(5, "0")}`,
+                projectId: project.id,
+                path: `/s${String(i).padStart(5, "0")}/main`,
+                createdAt: `2026-01-01T00:00:${String(i).padStart(2, "0")}.000Z`,
+            });
+        }
+        return buildTreeRows(makeState({ projects: { [project.id]: project }, threads }));
+    }
+
+    it("returns all rows with no indicators when rows fit within maxVisibleRows", () => {
+        const rows = buildManyRows(3); // 1 project + 3 threads = 4 rows
+        const win = computeTreeWindow(rows, "t-01", 6);
+        assert.equal(win.rows.length, 4);
+        assert.equal(win.startIndex, 0);
+        assert.equal(win.hasAbove, false);
+        assert.equal(win.hasBelow, false);
+    });
+
+    it("anchors cleanly around the active thread near top, middle, and bottom", () => {
+        const rows = buildManyRows(10); // 11 total rows (index 0 = project, 1..10 = t-00..t-09)
+
+        const topWin = computeTreeWindow(rows, "t-00", 5);
+        assert.equal(topWin.startIndex, 0);
+        assert.equal(topWin.rows.length, 5);
+        assert.equal(topWin.hasAbove, false);
+        assert.equal(topWin.hasBelow, true);
+        assert.ok(topWin.rows.some((r) => r.kind === "thread" && r.threadId === "t-00"));
+
+        const midWin = computeTreeWindow(rows, "t-05", 5);
+        assert.equal(midWin.rows.length, 5);
+        assert.equal(midWin.hasAbove, true);
+        assert.equal(midWin.hasBelow, true);
+        assert.ok(midWin.rows.some((r) => r.kind === "thread" && r.threadId === "t-05"));
+
+        const botWin = computeTreeWindow(rows, "t-09", 5);
+        assert.equal(botWin.startIndex, 6);
+        assert.equal(botWin.rows.length, 5);
+        assert.equal(botWin.hasAbove, true);
+        assert.equal(botWin.hasBelow, false);
+        assert.ok(botWin.rows.some((r) => r.kind === "thread" && r.threadId === "t-09"));
+    });
+
+    it("handles empty rows and zero budget cleanly", () => {
+        assert.deepEqual(computeTreeWindow([], "t-01", 5), {
+            rows: [],
+            startIndex: 0,
+            hasAbove: false,
+            hasBelow: false,
+        });
+        assert.deepEqual(computeTreeWindow(buildManyRows(2), "t-00", 0), {
+            rows: [],
+            startIndex: 0,
+            hasAbove: false,
+            hasBelow: false,
+        });
+    });
+});
+
+describe("Unicode width helpers and wrapLinesToWidth", () => {
+    it("truncates head safely for ASCII, CJK, and multi-codepoint emoji graphemes", () => {
+        assert.equal(truncateHeadToWidth("hello", 10), "hello");
+        assert.equal(truncateHeadToWidth("abcdefghij", 6), "…fghij");
+
+        // CJK double-width characters (each 2 cols)
+        const cjk = truncateHeadToWidth("你好世界测试", 7);
+        assert.equal(cjk, "…界测试");
+        assert.ok(stringWidth(cjk) <= 7);
+
+        // Emoji ZWJ cluster + surrogate pair emoji + CJK Ext B
+        const emojiInput = "abc👨‍👩‍👧‍👦🚀𠮷";
+        const emojiTail = truncateHeadToWidth(emojiInput, 5);
+        assert.equal(emojiTail, "…🚀𠮷");
+        assert.ok(stringWidth(emojiTail) <= 5);
+
+        const zwjTail = truncateHeadToWidth("hello👨‍👩‍👧‍👦", 5);
+        assert.equal(zwjTail, "…lo👨‍👩‍👧‍👦");
+        assert.ok(stringWidth(zwjTail) <= 5);
+
+        const zwjTailNarrow = truncateHeadToWidth("hello👨‍👩‍👧‍👦", 4);
+        assert.equal(zwjTailNarrow, "…o👨‍👩‍👧‍👦");
+        assert.ok(stringWidth(zwjTailNarrow) <= 4);
+
+        // Truncating from right also keeps ZWJ graphemes intact
+        const zwjHead = truncateToWidth("👨‍👩‍👧‍👦hello", 4);
+        assert.equal(zwjHead, "👨‍👩‍👧‍👦h…");
+        assert.ok(stringWidth(zwjHead) <= 4);
+
+        // Grapheme-safe Backspace deletion never splits surrogate pairs or ZWJ sequences
+        assert.equal(deleteLastGrapheme("hi👨‍👩‍👧‍👦"), "hi");
+        assert.equal(deleteLastGrapheme("a𠮷"), "a");
+        assert.equal(deleteLastGrapheme("x"), "");
+        assert.equal(deleteLastGrapheme(""), "");
+    });
+
+    it("wraps prose, multi-line code blocks, unified diffs, CJK, and emoji within maxWidth", () => {
+        assert.deepEqual(wrapLinesToWidth(["hello world from tui"], 11), [
+            "hello world",
+            "from tui",
+        ]);
+
+        const multiLine = wrapLinesToWidth(
+            ["first line\n\n@@ -1,2 +1,2 @@\n+const x = 123456;"],
+            12,
+        );
+        assert.equal(multiLine[0], "first line");
+        assert.equal(multiLine[1], "");
+        for (const line of multiLine) {
+            assert.ok(stringWidth(line) <= 12, `Expected "${line}" to fit within 12 cols`);
+        }
+
+        const cjkWrapped = wrapLinesToWidth(["你好世界测试"], 5);
+        assert.deepEqual(cjkWrapped, ["你好", "世界", "测试"]);
+        for (const line of cjkWrapped) {
+            assert.ok(stringWidth(line) <= 5);
+        }
+
+        const emojiWrapped = wrapLinesToWidth(["👨‍👩‍👧‍👦🎉🚀"], 4);
+        assert.deepEqual(emojiWrapped, ["👨‍👩‍👧‍👦🎉", "🚀"]);
+    });
+
+    it("computes bottom-anchored and top-anchored detail scroll windows cleanly", () => {
+        const lines = ["l0", "l1", "l2", "l3", "l4", "l5"];
+
+        // Bottom-anchored (transcript): offset 0 shows latest lines
+        const bottom0 = computeDetailScrollWindow(lines, 3, 0, "bottom");
+        assert.deepEqual(bottom0.items, ["l3", "l4", "l5"]);
+        assert.equal(bottom0.hasAbove, true);
+        assert.equal(bottom0.hasBelow, false);
+
+        const bottom2 = computeDetailScrollWindow(lines, 3, 2, "bottom");
+        assert.deepEqual(bottom2.items, ["l1", "l2", "l3"]);
+        assert.equal(bottom2.hasAbove, true);
+        assert.equal(bottom2.hasBelow, true);
+
+        // Top-anchored (diff/memory): offset 0 shows earliest lines
+        const top0 = computeDetailScrollWindow(lines, 3, 0, "top");
+        assert.deepEqual(top0.items, ["l0", "l1", "l2"]);
+        assert.equal(top0.hasAbove, false);
+        assert.equal(top0.hasBelow, true);
+
+        const topClamped = computeDetailScrollWindow(lines, 3, 99, "top");
+        assert.deepEqual(topClamped.items, ["l3", "l4", "l5"]);
+        assert.equal(topClamped.clampedOffset, 3);
+    });
+
+    it("formats approval input previews and omits empty objects", () => {
+        assert.equal(formatApprovalInputPreview(undefined), "");
+        assert.equal(formatApprovalInputPreview({}), "");
+        assert.equal(
+            formatApprovalInputPreview({ command: "pnpm test" }),
+            '{"command":"pnpm test"}',
         );
     });
 });

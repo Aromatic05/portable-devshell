@@ -59,6 +59,30 @@ export interface TreeThreadRow {
 
 export type TreeRow = TreeProjectRow | TreeThreadRow;
 
+export interface TreeWindow {
+    readonly rows: readonly TreeRow[];
+    readonly startIndex: number;
+    readonly hasAbove: boolean;
+    readonly hasBelow: boolean;
+}
+
+export interface ScrollWindow<T> {
+    readonly items: readonly T[];
+    readonly startIndex: number;
+    readonly endIndex: number;
+    readonly total: number;
+    readonly maxOffset: number;
+    readonly clampedOffset: number;
+    readonly hasAbove: boolean;
+    readonly hasBelow: boolean;
+}
+
+export const APPROVAL_DECISION_PAST_TENSE: Readonly<Record<ApprovalDecision, string>> = {
+    approve: "approved",
+    approve_session: "approved for session",
+    deny: "denied",
+};
+
 export type StepTone = "default" | "accent" | "muted" | "success" | "warning" | "error";
 
 export interface FormattedStepLine {
@@ -75,6 +99,8 @@ export interface KeyEventInput {
     readonly input?: string;
     readonly upArrow?: boolean;
     readonly downArrow?: boolean;
+    readonly pageUp?: boolean;
+    readonly pageDown?: boolean;
     readonly return?: boolean;
     readonly escape?: boolean;
     readonly tab?: boolean;
@@ -94,6 +120,8 @@ export type KeyAction =
     | { readonly type: "noop" }
     | { readonly type: "select_thread"; readonly threadId: string }
     | { readonly type: "set_mode"; readonly mode: TuiMode }
+    | { readonly type: "notify"; readonly message: string }
+    | { readonly type: "scroll_detail"; readonly direction: "up" | "down" }
     | {
           readonly type: "resolve_approval";
           readonly approvalId: string;
@@ -147,6 +175,10 @@ export function isAbortableRunState(runState: RunState): boolean {
         default:
             return false;
     }
+}
+
+export function isReadOnlyThread(thread: Pick<ThreadRecord, "lifecycle">): boolean {
+    return thread.lifecycle === "terminated" || thread.lifecycle === "archived";
 }
 
 function compareStrings(a: string, b: string): number {
@@ -394,6 +426,70 @@ export function getSelectableThreadRows(rows: readonly TreeRow[]): TreeThreadRow
     return result;
 }
 
+export function computeTreeWindow(
+    rows: readonly TreeRow[],
+    activeThreadId: string | undefined,
+    maxVisibleRows: number,
+): TreeWindow {
+    if (rows.length === 0 || maxVisibleRows <= 0) {
+        return { rows: [], startIndex: 0, hasAbove: false, hasBelow: false };
+    }
+    if (rows.length <= maxVisibleRows) {
+        return { rows: [...rows], startIndex: 0, hasAbove: false, hasBelow: false };
+    }
+
+    const activeIndex =
+        activeThreadId !== undefined
+            ? rows.findIndex((row) => row.kind === "thread" && row.threadId === activeThreadId)
+            : -1;
+
+    const maxStart = rows.length - maxVisibleRows;
+    const rawStart = activeIndex === -1 ? 0 : activeIndex - Math.floor(maxVisibleRows / 2);
+    const startIndex = Math.max(0, Math.min(maxStart, rawStart));
+    const sliced = rows.slice(startIndex, startIndex + maxVisibleRows);
+
+    return {
+        rows: sliced,
+        startIndex,
+        hasAbove: startIndex > 0,
+        hasBelow: startIndex + sliced.length < rows.length,
+    };
+}
+
+export function computeDetailScrollWindow<T>(
+    items: readonly T[],
+    maxLines: number,
+    scrollOffset: number,
+    anchor: "bottom" | "top",
+): ScrollWindow<T> {
+    if (items.length === 0 || maxLines <= 0) {
+        return {
+            items: [],
+            startIndex: 0,
+            endIndex: 0,
+            total: items.length,
+            maxOffset: 0,
+            clampedOffset: 0,
+            hasAbove: false,
+            hasBelow: false,
+        };
+    }
+    const maxOffset = Math.max(0, items.length - maxLines);
+    const clampedOffset = Math.max(0, Math.min(maxOffset, scrollOffset));
+    const startIndex = anchor === "bottom" ? maxOffset - clampedOffset : clampedOffset;
+    const endIndex = Math.min(items.length, startIndex + maxLines);
+    return {
+        items: items.slice(startIndex, endIndex),
+        startIndex,
+        endIndex,
+        total: items.length,
+        maxOffset,
+        clampedOffset,
+        hasAbove: startIndex > 0,
+        hasBelow: endIndex < items.length,
+    };
+}
+
 function collapseWhitespace(text: string): string {
     return text.replace(/\s+/gu, " ").trim();
 }
@@ -412,6 +508,14 @@ function previewJson(value: JsonValue, maxChars = 80): string {
     } catch {
         return "";
     }
+}
+
+export function formatApprovalInputPreview(input: JsonValue | undefined, maxChars = 80): string {
+    if (input === undefined) {
+        return "";
+    }
+    const preview = previewJson(input, maxChars);
+    return preview === "{}" ? "" : preview;
 }
 
 export function formatStepLine(item: StepItem): FormattedStepLine {
@@ -638,6 +742,14 @@ export function resolveKeyAction(
         return { type: "noop" };
     }
 
+    if (key.pageUp || (key.ctrl && key.input === "u")) {
+        return { type: "scroll_detail", direction: "up" };
+    }
+
+    if (key.pageDown || (key.ctrl && key.input === "d")) {
+        return { type: "scroll_detail", direction: "down" };
+    }
+
     if (key.ctrl || key.meta) {
         return { type: "noop" };
     }
@@ -654,6 +766,17 @@ export function resolveKeyAction(
     }
 
     if (key.return || key.input === "i") {
+        const activeId = state.client.activeThreadId;
+        const activeThread = activeId !== undefined ? state.client.threads[activeId] : undefined;
+        if (activeThread !== undefined && isReadOnlyThread(activeThread)) {
+            return {
+                type: "notify",
+                message:
+                    activeThread.lifecycle === "archived"
+                        ? "Thread is archived (read-only)."
+                        : "Thread is terminated (read-only).",
+            };
+        }
         return { type: "set_mode", mode: "compose" };
     }
 
@@ -688,16 +811,18 @@ export function resolveKeyAction(
         return { type: "select_thread", threadId: nextRow.threadId };
     }
 
-    if (key.input === "a" || key.input === "d") {
+    if (key.input === "a" || key.input === "s" || key.input === "d") {
         const pending = getPendingApprovalsForThread(state.client, state.client.activeThreadId);
         const top = pending[0];
         if (top === undefined) {
             return { type: "noop" };
         }
+        const decision: ApprovalDecision =
+            key.input === "a" ? "approve" : key.input === "s" ? "approve_session" : "deny";
         return {
             type: "resolve_approval",
             approvalId: top.id,
-            decision: key.input === "a" ? "approve" : "deny",
+            decision,
         };
     }
 
@@ -716,6 +841,24 @@ export function resolveKeyAction(
     return { type: "noop" };
 }
 
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+export function splitGraphemes(text: string): string[] {
+    const segments: string[] = [];
+    for (const { segment } of graphemeSegmenter.segment(text)) {
+        segments.push(segment);
+    }
+    return segments;
+}
+
+export function deleteLastGrapheme(text: string): string {
+    const segments = splitGraphemes(text);
+    if (segments.length <= 1) {
+        return "";
+    }
+    return segments.slice(0, -1).join("");
+}
+
 export function truncateToWidth(text: string, maxWidth: number): string {
     if (maxWidth <= 0) {
         return "";
@@ -729,13 +872,132 @@ export function truncateToWidth(text: string, maxWidth: number): string {
     let result = "";
     let usedWidth = 0;
     const budget = maxWidth - 1;
-    for (const char of text) {
-        const charWidth = stringWidth(char);
-        if (usedWidth + charWidth > budget) {
+    for (const { segment } of graphemeSegmenter.segment(text)) {
+        const segmentWidth = stringWidth(segment);
+        if (usedWidth + segmentWidth > budget) {
             break;
         }
-        result += char;
-        usedWidth += charWidth;
+        result += segment;
+        usedWidth += segmentWidth;
     }
     return `${result}…`;
+}
+
+export function truncateHeadToWidth(text: string, maxWidth: number): string {
+    if (maxWidth <= 0) {
+        return "";
+    }
+    if (stringWidth(text) <= maxWidth) {
+        return text;
+    }
+    if (maxWidth === 1) {
+        return "…";
+    }
+    const segments = splitGraphemes(text);
+    const kept: string[] = [];
+    let usedWidth = 0;
+    const budget = maxWidth - 1;
+    for (let i = segments.length - 1; i >= 0; i -= 1) {
+        const segment = segments[i];
+        const segmentWidth = stringWidth(segment);
+        if (usedWidth + segmentWidth > budget) {
+            break;
+        }
+        kept.push(segment);
+        usedWidth += segmentWidth;
+    }
+    kept.reverse();
+    return `…${kept.join("")}`;
+}
+
+function isWhitespaceGrapheme(segment: string): boolean {
+    return /^\s+$/u.test(segment);
+}
+
+function wrapSingleLogicalLine(logicalLine: string, maxWidth: number): string[] {
+    const expanded = logicalLine.replace(/\t/gu, "    ");
+    if (expanded.length === 0) {
+        return [""];
+    }
+    if (stringWidth(expanded) <= maxWidth) {
+        return [expanded];
+    }
+
+    const segments = splitGraphemes(expanded);
+    const wrapped: string[] = [];
+    let currentSegments: string[] = [];
+    let currentWidth = 0;
+
+    for (const segment of segments) {
+        const segmentWidth = stringWidth(segment);
+        if (currentWidth + segmentWidth <= maxWidth) {
+            currentSegments.push(segment);
+            currentWidth += segmentWidth;
+            continue;
+        }
+
+        if (currentSegments.length === 0) {
+            // Single grapheme wider than maxWidth (e.g., wide CJK/emoji at maxWidth === 1).
+            wrapped.push(segment);
+            continue;
+        }
+
+        if (isWhitespaceGrapheme(segment)) {
+            wrapped.push(currentSegments.join("").trimEnd());
+            currentSegments = [];
+            currentWidth = 0;
+            continue;
+        }
+
+        // Prefer breaking at the last whitespace that has non-whitespace content before it.
+        let breakIndex = -1;
+        let sawNonWhitespace = false;
+        for (let i = 0; i < currentSegments.length; i += 1) {
+            if (isWhitespaceGrapheme(currentSegments[i])) {
+                if (sawNonWhitespace) {
+                    breakIndex = i;
+                }
+            } else {
+                sawNonWhitespace = true;
+            }
+        }
+
+        if (breakIndex !== -1) {
+            const head = currentSegments.slice(0, breakIndex).join("").trimEnd();
+            const tail = currentSegments.slice(breakIndex + 1);
+            const tailWidth = tail.reduce((sum, item) => sum + stringWidth(item), 0);
+            if (tailWidth + segmentWidth <= maxWidth) {
+                wrapped.push(head);
+                currentSegments = [...tail, segment];
+                currentWidth = tailWidth + segmentWidth;
+                continue;
+            }
+        }
+
+        wrapped.push(currentSegments.join(""));
+        currentSegments = [segment];
+        currentWidth = segmentWidth;
+    }
+
+    if (currentSegments.length > 0) {
+        wrapped.push(currentSegments.join(""));
+    }
+
+    return wrapped;
+}
+
+export function wrapLinesToWidth(lines: readonly string[], maxWidth: number): string[] {
+    if (maxWidth <= 0) {
+        return [];
+    }
+    const result: string[] = [];
+    for (const rawLine of lines) {
+        const logicalLines = rawLine.split(/\r?\n/u);
+        for (const logicalLine of logicalLines) {
+            for (const wrapped of wrapSingleLogicalLine(logicalLine, maxWidth)) {
+                result.push(wrapped);
+            }
+        }
+    }
+    return result;
 }

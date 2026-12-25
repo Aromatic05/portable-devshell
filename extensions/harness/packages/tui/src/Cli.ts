@@ -96,6 +96,14 @@ export async function runHarnessTuiCli(
         return;
     }
 
+    if (!process.stdin.isTTY) {
+        process.stderr.write(
+            "devshell-harness-tui requires an interactive TTY (stdin is not a TTY).\n",
+        );
+        process.exitCode = 1;
+        return;
+    }
+
     const client = new HarnessClient({
         baseUrl: options.url,
         token: options.token,
@@ -107,16 +115,37 @@ export async function runHarnessTuiCli(
 
     client.connect();
 
+    let cleanedUp = false;
     const instance = render(
         React.createElement(HarnessTuiApp, {
             client,
             initialThreadId: options.thread,
+            onQuit: () => {
+                shutdown();
+            },
         }),
     );
+
+    const shutdown = (): void => {
+        if (cleanedUp) {
+            return;
+        }
+        cleanedUp = true;
+        instance.unmount();
+        client.disconnect();
+    };
+
+    const signals: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+    for (const signal of signals) {
+        process.on(signal, shutdown);
+    }
 
     try {
         await instance.waitUntilExit();
     } finally {
+        for (const signal of signals) {
+            process.off(signal, shutdown);
+        }
         client.disconnect();
     }
 }

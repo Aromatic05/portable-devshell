@@ -81,6 +81,10 @@ export class NodeWebSocketAdapter implements WebSocketLike {
                 : {}),
         };
         this.socket = new WebSocket(url, clientOptions);
+        // Keep a persistent no-op error listener so detaching external listeners
+        // during disconnect or handshake timeout can never crash Node with an
+        // unhandled EventEmitter error.
+        this.socket.on("error", () => {});
     }
 
     get readyState(): number {
@@ -92,6 +96,16 @@ export class NodeWebSocketAdapter implements WebSocketLike {
     }
 
     close(code?: number, reason?: string): void {
+        if (this.socket.readyState === WebSocket.CONNECTING) {
+            this.socket.terminate();
+            return;
+        }
+        if (
+            this.socket.readyState === WebSocket.CLOSING ||
+            this.socket.readyState === WebSocket.CLOSED
+        ) {
+            return;
+        }
         this.socket.close(code, reason);
     }
 
