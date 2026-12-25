@@ -189,6 +189,11 @@
     --md-sys-color-purple-container: #ece2ff;
     --md-sys-color-on-purple-container: #2e1758;
 
+    /* Terminal surface (Light) */
+    --md-terminal-bg: #ffffff;
+    --md-terminal-fg: #191c22;
+    --md-terminal-bar-bg: #eaeef6;
+
     --md-sys-elevation-1: 0 1px 2px rgb(15 23 42 / 8%), 0 1px 3px 1px rgb(15 23 42 / 6%);
     --md-sys-elevation-2: 0 2px 6px 2px rgb(15 23 42 / 10%), 0 1px 2px rgb(15 23 42 / 8%);
     --md-sys-elevation-3: 0 8px 24px 4px rgb(15 23 42 / 14%), 0 2px 6px rgb(15 23 42 / 10%);

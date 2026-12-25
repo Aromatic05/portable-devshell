@@ -355,6 +355,10 @@ main {
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+.page-switcher-trigger > .badge {
+    flex-shrink: 0;
+    overflow: visible;
+}
 .page-switcher-menu {
     position: absolute;
     z-index: 30;
@@ -1256,6 +1260,12 @@ pre {
 .extension-page {
     display: grid;
     gap: 1rem;
+}
+.extension-filter-input {
+    width: min(220px, 55vw);
+    min-height: 34px;
+    padding: 0.3rem 0.65rem;
+    font-size: 0.84rem;
 }
 .extensions-manager {
     display: grid;
@@ -3444,12 +3454,14 @@ main.page-terminal > .global-feedback:empty {
     }
 }
 @media (max-width: 440px) {
-    .app:not([data-android-host="true"]) .connection-link {
+    .connection.has-link .connection-status-label {
         display: none;
     }
 
-    .app[data-android-host="true"] .connection.has-link .connection-status-label {
-        display: none;
+    .connection-link {
+        max-width: 92px;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
 }
 @media (prefers-reduced-motion: reduce) {

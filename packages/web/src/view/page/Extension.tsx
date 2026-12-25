@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { WebPageAction, WebPageDescriptor, WebPageSnapshot } from "@portable-devshell/shared";
 
 import { useWebDomains } from "../../app/domain/Context.js";
+import { webRouteHref } from "../../app/Route.js";
 import { ConfirmationDialog } from "../component/Confirm.js";
 
 interface PendingAction {
@@ -25,6 +26,7 @@ export function ExtensionPage({
     const [loading, setLoading] = useState(false);
     const [busy, setBusy] = useState<string>();
     const [pending, setPending] = useState<PendingAction>();
+    const [query, setQuery] = useState("");
 
     const generation = useRef(0);
 
@@ -47,6 +49,7 @@ export function ExtensionPage({
     useEffect(() => {
         setBusy(undefined);
         setPending(undefined);
+        setQuery("");
         setSnapshot(undefined);
         setLoading(false);
         void refresh();
@@ -59,6 +62,12 @@ export function ExtensionPage({
         return (
             <section className="extension-page">
                 <h1>Extension page unavailable</h1>
+                <p className="hint">
+                    This extension page is not currently available.{" "}
+                    <a href={webRouteHref({ page: "explorer", path: "/extensions" })}>
+                        Manage extensions in Explorer →
+                    </a>
+                </p>
             </section>
         );
     }
@@ -81,17 +90,34 @@ export function ExtensionPage({
         }
     }
 
+    const normalizedQuery = query.trim().toLowerCase();
+    const hasRows = snapshot?.tables.some((table) => table.rows.length > 0) ?? false;
+
     return (
         <section className="extension-page">
             <div className="instances-heading">
                 <h1>{descriptor.title}</h1>
-                <button
-                    disabled={disabled || loading || busy !== undefined || pending !== undefined}
-                    onClick={() => void refresh()}
-                    type="button"
-                >
-                    {loading ? "Refreshing…" : "Refresh"}
-                </button>
+                <div className="actions">
+                    {hasRows ? (
+                        <input
+                            aria-label="Filter table rows"
+                            className="extension-filter-input"
+                            onChange={(event) => setQuery(event.target.value)}
+                            placeholder="Filter rows…"
+                            type="search"
+                            value={query}
+                        />
+                    ) : null}
+                    <button
+                        disabled={
+                            disabled || loading || busy !== undefined || pending !== undefined
+                        }
+                        onClick={() => void refresh()}
+                        type="button"
+                    >
+                        {loading ? "Refreshing…" : "Refresh"}
+                    </button>
+                </div>
             </div>
             {error === undefined ? null : (
                 <p className="error" role="alert">
@@ -105,12 +131,23 @@ export function ExtensionPage({
                 <p className="empty">No data reported by this extension yet.</p>
             ) : null}
             {snapshot?.tables.map((table) => {
-                const hasActions = table.rows.some((row) => (row.actions?.length ?? 0) > 0);
+                const filteredRows = normalizedQuery
+                    ? table.rows.filter((row) =>
+                          table.columns.some((column) =>
+                              (row.cells[column.id]?.text ?? "")
+                                  .toLowerCase()
+                                  .includes(normalizedQuery),
+                          ),
+                      )
+                    : table.rows;
+                const hasActions = filteredRows.some((row) => (row.actions?.length ?? 0) > 0);
                 return (
                     <section className="extension-table" key={table.id}>
                         {table.title === undefined ? null : <h2>{table.title}</h2>}
                         {table.rows.length === 0 ? (
                             <p className="empty">No items.</p>
+                        ) : filteredRows.length === 0 ? (
+                            <p className="empty">No matching items.</p>
                         ) : (
                             <div className="extension-table-scroll">
                                 <table>
@@ -123,7 +160,7 @@ export function ExtensionPage({
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {table.rows.map((row) => (
+                                        {filteredRows.map((row) => (
                                             <tr key={row.id}>
                                                 {table.columns.map((column) => {
                                                     const cell = row.cells[column.id];

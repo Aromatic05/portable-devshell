@@ -83,6 +83,10 @@ const EMPTY_STREAM = {
 } as const;
 const MAX_STREAM_EVENTS = 300;
 const REFRESH_DEBOUNCE_MS = 120;
+const ROOT_RECONNECT_BASE_MS = 1_000;
+const ROOT_RECONNECT_MAX_MS = 16_000;
+const ROOT_RECONNECT_MAX_ATTEMPTS = 5;
+const ROOT_STABLE_MS = 5_000;
 
 export class ExplorerViewModel {
     readonly #client: ObjectClient;
@@ -92,7 +96,10 @@ export class ExplorerViewModel {
         node: { epoch: 0 },
         root: { epoch: 0 },
     };
+    #nodeStatuses?: ReadonlyMap<string, string>;
     #refreshTimer?: ReturnType<typeof setTimeout>;
+    #rootReconnectTimer?: ReturnType<typeof setTimeout>;
+    #rootReconnectAttempts = 0;
     #listEpoch = 0;
     #detailEpoch = 0;
     #streamHistoryCap = MAX_STREAM_EVENTS;
@@ -138,18 +145,50 @@ export class ExplorerViewModel {
         if (!active && this.#started) void this.setSpace();
     }
 
+    setNodeStatuses(statuses: ReadonlyMap<string, string>): void {
+        const prev = this.#nodeStatuses;
+        if (
+            prev !== undefined &&
+            prev.size === statuses.size &&
+            Array.from(statuses.entries()).every(([k, v]) => prev.get(k) === v)
+        ) {
+            return;
+        }
+        this.#nodeStatuses = statuses;
+        if (this.#state.filter !== "all" || this.#state.query.trim().length > 0) {
+            this.#patch({
+                filteredRoot: filterExplorerTree(
+                    this.#state.root,
+                    this.#state.query,
+                    this.#state.filter,
+                    this.#nodeStatuses,
+                ),
+            });
+        }
+    }
+
     setFilter(filter: ExplorerFilter): void {
         if (this.#state.filter === filter) return;
         this.#patch({
             filter,
-            filteredRoot: filterExplorerTree(this.#state.root, this.#state.query, filter),
+            filteredRoot: filterExplorerTree(
+                this.#state.root,
+                this.#state.query,
+                filter,
+                this.#nodeStatuses,
+            ),
         });
     }
 
     setQuery(query: string): void {
         if (this.#state.query === query) return;
         this.#patch({
-            filteredRoot: filterExplorerTree(this.#state.root, query, this.#state.filter),
+            filteredRoot: filterExplorerTree(
+                this.#state.root,
+                query,
+                this.#state.filter,
+                this.#nodeStatuses,
+            ),
             query,
         });
     }
@@ -211,7 +250,12 @@ export class ExplorerViewModel {
                 : undefined;
             const selectedPath = selectedNode ? this.#state.selectedPath : undefined;
             this.#patch({
-                filteredRoot: filterExplorerTree(root, this.#state.query, this.#state.filter),
+                filteredRoot: filterExplorerTree(
+                    root,
+                    this.#state.query,
+                    this.#state.filter,
+                    this.#nodeStatuses,
+                ),
                 headers: res.objects,
                 loading: false,
                 policyEpoch: res.policyEpoch,
@@ -481,6 +525,10 @@ export class ExplorerViewModel {
     }
 
     #stopStream(kind: "node" | "root"): void {
+        if (kind === "root" && this.#rootReconnectTimer) {
+            clearTimeout(this.#rootReconnectTimer);
+            this.#rootReconnectTimer = undefined;
+        }
         const slot = this.#streams[kind];
         slot.epoch++;
         const s = slot.stream;
@@ -488,19 +536,23 @@ export class ExplorerViewModel {
         if (s) void s.close().catch(() => undefined);
     }
 
-    async #startRootStream(): Promise<void> {
+    async #startRootStream(isRetry = false): Promise<void> {
         this.#stopStream("root");
+        if (!isRetry) this.#rootReconnectAttempts = 0;
         const slot = this.#streams.root;
         const epoch = ++slot.epoch;
         let stream: MessageStream | undefined;
+        let connectedAt: number | undefined;
         try {
             stream = await this.#client.subscribe("/", this.#asOpt);
             if (this.#closed || epoch !== slot.epoch)
                 return void stream.close().catch(() => undefined);
             slot.stream = stream;
+            connectedAt = Date.now();
             while (!this.#closed && epoch === slot.epoch) {
                 const chunk = await stream.readMessage();
                 if (chunk.type === "close" || chunk.type === "fin") break;
+                this.#rootReconnectAttempts = 0;
                 if (!Input.isRecord(chunk.message) || chunk.message.name !== "event") continue;
                 if (this.#refreshTimer) clearTimeout(this.#refreshTimer);
                 this.#refreshTimer = setTimeout(() => {
@@ -509,9 +561,26 @@ export class ExplorerViewModel {
                 }, REFRESH_DEBOUNCE_MS);
             }
         } catch {
-            // Root subscription is best-effort; manual refresh remains available.
+            // Root subscription is best-effort; bounded reconnect runs below.
         } finally {
             if (stream && slot.stream === stream) slot.stream = undefined;
+            if (!this.#closed && epoch === slot.epoch) {
+                if (connectedAt !== undefined && Date.now() - connectedAt >= ROOT_STABLE_MS) {
+                    this.#rootReconnectAttempts = 0;
+                }
+                if (this.#rootReconnectAttempts < ROOT_RECONNECT_MAX_ATTEMPTS) {
+                    const delay = Math.min(
+                        ROOT_RECONNECT_BASE_MS * 2 ** this.#rootReconnectAttempts++,
+                        ROOT_RECONNECT_MAX_MS,
+                    );
+                    this.#rootReconnectTimer = setTimeout(() => {
+                        this.#rootReconnectTimer = undefined;
+                        if (!this.#closed && epoch === slot.epoch) {
+                            void this.#startRootStream(true);
+                        }
+                    }, delay);
+                }
+            }
         }
     }
 
@@ -569,7 +638,6 @@ export class ExplorerViewModel {
             if (!this.#closed && epoch === slot.epoch) {
                 const msg = Errors.message(err);
                 this.#patch({
-                    detailError: msg,
                     streamConnected: false,
                     streamError: msg,
                     streamStatus: "error",

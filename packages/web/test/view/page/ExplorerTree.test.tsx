@@ -5,7 +5,10 @@ import {
     attachedLogsPath,
     attachedStreamPath,
     buildExplorerTree,
+    countTreeIssues,
+    filterExplorerTree,
     findExplorerNode,
+    findFirstMatchingPath,
     findMountedExtensionCapabilities,
     isSubsidiaryNode,
 } from "../../../src/view/page/explorer/model/Tree.js";
@@ -159,5 +162,52 @@ describe("ExplorerTree and tree helpers", () => {
         const artifactNode = findExplorerNode(root, "/extensions/artifact")!;
         expect(artifactNode.path).toBe("/extensions/artifact");
         expect(isSubsidiaryNode(artifactNode.children[0]!)).toBe(true);
+    });
+
+    it("matches partition metadata & live nodeStatuses in search, counts degraded/failed under Issues, and finds first match", () => {
+        const root = buildExplorerTree([
+            {
+                definitionId: "control.secret",
+                kind: "capability",
+                path: "/control/secret",
+                revision: 1,
+                status: "active",
+                uuid: "sec",
+            },
+            {
+                definitionId: "instance-bundle",
+                kind: "state",
+                path: "/instances/box-ok",
+                revision: 1,
+                status: "active",
+                uuid: "ok",
+            },
+            {
+                definitionId: "instance-bundle",
+                kind: "state",
+                path: "/instances/box-bad",
+                revision: 1,
+                status: "active",
+                uuid: "bad",
+            },
+        ]);
+        const statuses = new Map<string, string>([
+            ["/instances/box-ok", "ready"],
+            ["/instances/box-bad", "degraded"],
+        ]);
+
+        // Partition metadata description match ("vault" -> /control/secret)
+        const vaultTree = filterExplorerTree(root, "vault", "all", statuses);
+        expect(findExplorerNode(vaultTree, "/control/secret")).toBeDefined();
+        expect(findFirstMatchingPath(vaultTree, "vault", "all", statuses)).toBe("/control/secret");
+
+        // Live nodeStatuses match & Issues filter
+        expect(countTreeIssues(root, statuses)).toBe(1);
+        const issuesTree = filterExplorerTree(root, "", "issues", statuses);
+        expect(findExplorerNode(issuesTree, "/instances/box-bad")).toBeDefined();
+        expect(findExplorerNode(issuesTree, "/instances/box-ok")).toBeUndefined();
+        expect(findFirstMatchingPath(issuesTree, "degraded", "all", statuses)).toBe(
+            "/instances/box-bad",
+        );
     });
 });
