@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "2.0.0",
+  "apiVersion": "6.0.0",
+  "activation": "lazy",
+  "id": "harness",
+  "name": "portable-devshell Agent Harness",
+  "version": "0.1.0",
+  "entry": "dist/index.js",
+  "capabilities": ["processes"],
+  "extensions": {
+    "web.applications": [
+      {
+        "id": "harness",
+        "title": "Harness"
+      }
+    ],
+    "web.pages": [
+      {
+        "id": "harness",
+        "title": "Harness"
+      }
+    ]
+  }
+}

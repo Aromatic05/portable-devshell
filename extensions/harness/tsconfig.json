@@ -1,0 +1,24 @@
+{
+    "extends": "../../tsconfig.base.json",
+    "compilerOptions": {
+        "composite": true,
+        "declaration": true,
+        "declarationMap": true,
+        "outDir": "dist",
+        "rootDir": "src",
+        "tsBuildInfoFile": "dist/.tsbuildinfo",
+        "paths": {
+            "@portable-devshell/extension": ["../../packages/extension/dist/index.d.ts"],
+            "@portable-devshell/extension/process": [
+                "../../packages/extension/dist/domain/process.d.ts"
+            ],
+            "@portable-devshell/extension/web": ["../../packages/extension/dist/domain/web.d.ts"]
+        }
+    },
+    "include": ["src/**/*.ts"],
+    "references": [
+        {
+            "path": "../../packages/extension"
+        }
+    ]
+}
