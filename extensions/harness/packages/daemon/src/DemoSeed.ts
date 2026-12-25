@@ -253,7 +253,7 @@ export async function seedDemoWorkspace(
     );
     store.appendEvent({ type: "turn.completed", turn: mainTurn }, mainScope);
 
-    // Claude child thread with diff summary + pending approval
+    // Claude child thread with realistic work items, diff summary + pending approval
     const claudeScope = { projectId: projectA.id, sid, threadId: claudeThread.id };
     const claudeTurn: TurnRecord = {
         id: "turn-demo-claude-1",
@@ -261,9 +261,66 @@ export async function seedDemoWorkspace(
         state: "waiting_approval",
         inputText: "Implement WAL EventStore and ScopedMcpBridge, then run pnpm test.",
         mode: "followUp",
+        tokenUsage: { inputTokens: 14_200, outputTokens: 2_840, cachedTokens: 9_600 },
         startedAt: now,
     };
     store.appendEvent({ type: "turn.started", turn: claudeTurn }, claudeScope);
+    store.appendEvent(
+        {
+            type: "item.appended",
+            item: {
+                kind: "user_message",
+                id: "item-demo-claude-user",
+                threadId: claudeThread.id,
+                turnId: claudeTurn.id,
+                seq: 1,
+                text: claudeTurn.inputText,
+                createdAt: now,
+            },
+        },
+        claudeScope,
+    );
+    store.appendEvent(
+        {
+            type: "item.appended",
+            item: {
+                kind: "thinking",
+                id: "item-demo-claude-think",
+                threadId: claudeThread.id,
+                turnId: claudeTurn.id,
+                seq: 2,
+                text: "Setting up atomic SQLite WAL transactions in EventStore.ts and binding per-thread bearer tokens in ScopedMcpBridge.ts so cross-session access enforces zero-leak Unknown Agent errors.",
+                createdAt: now,
+            },
+        },
+        claudeScope,
+    );
+    store.appendEvent(
+        {
+            type: "item.appended",
+            item: {
+                kind: "tool_call",
+                id: "item-demo-claude-tool-1",
+                threadId: claudeThread.id,
+                turnId: claudeTurn.id,
+                seq: 3,
+                callId: "call-demo-claude-edit-1",
+                toolName: "ds_file_edit",
+                source: "bridge",
+                input: {
+                    files: [
+                        "extensions/harness/packages/daemon/src/EventStore.ts",
+                        "extensions/harness/packages/daemon/src/ScopedMcpBridge.ts",
+                    ],
+                },
+                status: "completed",
+                output: "Applied 2 file updates cleanly.",
+                durationMs: 184,
+                createdAt: now,
+            },
+        },
+        claudeScope,
+    );
     store.appendEvent(
         {
             type: "item.appended",
@@ -272,20 +329,45 @@ export async function seedDemoWorkspace(
                 id: "item-demo-claude-diff",
                 threadId: claudeThread.id,
                 turnId: claudeTurn.id,
-                seq: 1,
+                seq: 4,
                 checkpointRef: "refs/harness/checkpoints/thread-demo-claude/turn-demo-claude-1",
                 files: [
                     {
                         path: "extensions/harness/packages/daemon/src/EventStore.ts",
                         additions: 142,
                         deletions: 6,
-                        patch: '@@ -1,3 +1,8 @@\n+import { DatabaseSync } from "node:sqlite";\n+// SQLite WAL EventSink with FTS5 memory',
+                        patch: [
+                            "@@ -1,6 +1,11 @@",
+                            '-import type { JsonValue } from "@portable-devshell/harness-contracts";',
+                            '+import { DatabaseSync } from "node:sqlite";',
+                            '+import type { JsonValue, StoredEventEnvelope } from "@portable-devshell/harness-contracts";',
+                            " ",
+                            "+// SQLite WAL EventSink with FTS5 memory & monotonic replay cursors",
+                            " export class EventStore {",
+                            "+    readonly #db: DatabaseSync;",
+                            "+    readonly eventLogId: string;",
+                            "     constructor(dbPath: string) {",
+                            "+        this.#db = new DatabaseSync(dbPath);",
+                            '+        this.#db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");',
+                            "     }",
+                            " }",
+                        ].join("\n"),
                     },
                     {
                         path: "extensions/harness/packages/daemon/src/ScopedMcpBridge.ts",
                         additions: 98,
                         deletions: 0,
-                        patch: "@@ -0,0 +1,5 @@\n+// Per-thread scoped MCP Bridge with /<sid>/... ACL",
+                        patch: [
+                            "@@ -1,4 +1,9 @@",
+                            '+import { isPathWithinSession, resolveAgentReference } from "@portable-devshell/harness-contracts";',
+                            " ",
+                            "+// Per-thread scoped MCP Bridge with /<sid>/... zero-leak ACL",
+                            "+export function assertSessionVisible(targetPath: string, scope: BridgeScope): void {",
+                            "+    if (!isPathWithinSession(targetPath, scope.sid) && !scope.allowedSessions.includes(targetPath)) {",
+                            '+        throw new Error("Unknown Agent");',
+                            "+    }",
+                            "+}",
+                        ].join("\n"),
                     },
                 ],
                 createdAt: now,
@@ -293,6 +375,98 @@ export async function seedDemoWorkspace(
         },
         claudeScope,
     );
+    store.appendEvent(
+        {
+            type: "item.appended",
+            item: {
+                kind: "assistant_message",
+                id: "item-demo-claude-assistant",
+                threadId: claudeThread.id,
+                turnId: claudeTurn.id,
+                seq: 5,
+                text: "Implemented `EventStore` (SQLite WAL + FTS5) and `ScopedMcpBridge` (`/<sid>/...` ACL enforcement). Waiting for approval to execute the daemon integration test suite.",
+                createdAt: now,
+            },
+        },
+        claudeScope,
+    );
+
+    // Codex security review child thread with full audit report
+    const codexScope = { projectId: projectA.id, sid, threadId: codexThread.id };
+    const codexTurn: TurnRecord = {
+        id: "turn-demo-codex-1",
+        threadId: codexThread.id,
+        state: "completed",
+        inputText: "Audit ScopedMcpBridge cross-session ACL and checkpoint rollback honesty.",
+        mode: "followUp",
+        tokenUsage: { inputTokens: 8_400, outputTokens: 1_120, cachedTokens: 6_100 },
+        startedAt: now,
+        finishedAt: now,
+    };
+    store.appendEvent({ type: "turn.started", turn: codexTurn }, codexScope);
+    store.appendEvent(
+        {
+            type: "item.appended",
+            item: {
+                kind: "user_message",
+                id: "item-demo-codex-user",
+                threadId: codexThread.id,
+                turnId: codexTurn.id,
+                seq: 1,
+                text: codexTurn.inputText,
+                createdAt: now,
+            },
+        },
+        codexScope,
+    );
+    store.appendEvent(
+        {
+            type: "item.appended",
+            item: {
+                kind: "tool_call",
+                id: "item-demo-codex-tool-1",
+                threadId: codexThread.id,
+                turnId: codexTurn.id,
+                seq: 2,
+                callId: "call-demo-codex-grep",
+                toolName: "ds_file_grep",
+                source: "bridge",
+                input: {
+                    pattern: "Unknown Agent|rollbackConversation",
+                    path: "extensions/harness",
+                },
+                status: "completed",
+                output: "Matched 4 sites across ScopedMcpBridge.ts and Orchestrator.ts",
+                durationMs: 62,
+                createdAt: now,
+            },
+        },
+        codexScope,
+    );
+    store.appendEvent(
+        {
+            type: "item.appended",
+            item: {
+                kind: "assistant_message",
+                id: "item-demo-codex-assistant",
+                threadId: codexThread.id,
+                turnId: codexTurn.id,
+                seq: 3,
+                text: [
+                    "### Security & Invariant Audit Passed",
+                    "",
+                    "| Check | Result | Notes |",
+                    "| --- | --- | --- |",
+                    "| Cross-session ACL | PASS | Unauthorized `/<other_sid>/...` returns `Unknown Agent` with zero existence leak |",
+                    "| Checkpoint rollback honesty | PASS | Rejects rollback before touching Git when `rollbackConversation === false` |",
+                    "| Poll timeout cap | PASS | Clamped to `25_000ms` to avoid CLI MCP call timeouts |",
+                ].join("\n"),
+                createdAt: now,
+            },
+        },
+        codexScope,
+    );
+    store.appendEvent({ type: "turn.completed", turn: codexTurn }, codexScope);
 
     const pendingApproval: ApprovalRecord = {
         id: "approval-demo-1",
