@@ -1,0 +1,389 @@
+import type {
+    ApprovalDecision,
+    JsonObject,
+    JsonValue,
+    TokenUsage,
+} from "@portable-devshell/harness-contracts";
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function asString(value: unknown): string | undefined {
+    return typeof value === "string" ? value : undefined;
+}
+
+export function asNumber(value: unknown): number | undefined {
+    return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+export function asBoolean(value: unknown): boolean | undefined {
+    return typeof value === "boolean" ? value : undefined;
+}
+
+export function toJsonValue(value: unknown): JsonValue {
+    if (
+        value === null ||
+        typeof value === "string" ||
+        typeof value === "number" ||
+        typeof value === "boolean"
+    ) {
+        return value;
+    }
+    if (Array.isArray(value)) {
+        return value.map((item) => toJsonValue(item));
+    }
+    if (isRecord(value)) {
+        const result: JsonObject = {};
+        for (const [key, entry] of Object.entries(value)) {
+            if (entry !== undefined) {
+                result[key] = toJsonValue(entry);
+            }
+        }
+        return result;
+    }
+    return String(value);
+}
+
+export function extractTextContent(content: unknown): string {
+    if (typeof content === "string") {
+        return content;
+    }
+    if (Array.isArray(content)) {
+        const parts: string[] = [];
+        for (const item of content) {
+            if (typeof item === "string") {
+                parts.push(item);
+            } else if (isRecord(item)) {
+                const text = asString(item.text) ?? asString(item.content);
+                if (text !== undefined) {
+                    parts.push(text);
+                } else {
+                    parts.push(JSON.stringify(toJsonValue(item)));
+                }
+            }
+        }
+        return parts.join("\n");
+    }
+    if (content === undefined || content === null) {
+        return "";
+    }
+    return JSON.stringify(toJsonValue(content));
+}
+
+export interface ClaudeInitEvent {
+    kind: "init";
+    sessionId?: string;
+}
+
+export interface ClaudeStreamDeltaEvent {
+    kind: "stream_delta";
+    deltaType: "text" | "thinking";
+    index: number;
+    delta: string;
+}
+
+export interface ClaudeAssistantToolUse {
+    kind: "tool_use";
+    id: string;
+    name: string;
+    input: JsonValue;
+}
+
+export interface ClaudeAssistantText {
+    kind: "text";
+    text: string;
+}
+
+export interface ClaudeAssistantThinking {
+    kind: "thinking";
+    thinking: string;
+}
+
+export type ClaudeAssistantBlock =
+    ClaudeAssistantToolUse | ClaudeAssistantText | ClaudeAssistantThinking;
+
+export interface ClaudeAssistantEvent {
+    kind: "assistant";
+    blocks: readonly ClaudeAssistantBlock[];
+}
+
+export interface ClaudeToolResultBlock {
+    toolUseId: string;
+    content: string;
+    isError: boolean;
+}
+
+export interface ClaudeUserEvent {
+    kind: "user";
+    toolResults: readonly ClaudeToolResultBlock[];
+}
+
+export interface ClaudeResultEvent {
+    kind: "result";
+    sessionId?: string;
+    isError: boolean;
+    resultText?: string;
+    errorMessage?: string;
+    usage?: TokenUsage;
+}
+
+export interface ClaudeControlRequestEvent {
+    kind: "control_request";
+    requestId: string;
+    subtype: string;
+    toolName: string;
+    summary: string;
+    input: JsonValue;
+}
+
+export type ParsedClaudeEvent =
+    | ClaudeInitEvent
+    | ClaudeStreamDeltaEvent
+    | ClaudeAssistantEvent
+    | ClaudeUserEvent
+    | ClaudeResultEvent
+    | ClaudeControlRequestEvent;
+
+function parseUsage(raw: unknown): TokenUsage | undefined {
+    if (!isRecord(raw)) return undefined;
+    const inputTokens = asNumber(raw.input_tokens) ?? asNumber(raw.inputTokens);
+    const outputTokens = asNumber(raw.output_tokens) ?? asNumber(raw.outputTokens);
+    if (inputTokens === undefined && outputTokens === undefined) return undefined;
+
+    const cacheRead =
+        asNumber(raw.cache_read_input_tokens) ??
+        asNumber(raw.cached_tokens) ??
+        asNumber(raw.cachedTokens);
+    const cacheCreation = asNumber(raw.cache_creation_input_tokens);
+    const cachedTokens =
+        cacheRead !== undefined || cacheCreation !== undefined
+            ? (cacheRead ?? 0) + (cacheCreation ?? 0)
+            : undefined;
+
+    return {
+        inputTokens: inputTokens ?? 0,
+        outputTokens: outputTokens ?? 0,
+        ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+    };
+}
+
+function parseAssistantBlocks(rawContent: unknown): ClaudeAssistantBlock[] {
+    if (!Array.isArray(rawContent)) return [];
+    const blocks: ClaudeAssistantBlock[] = [];
+
+    for (const entry of rawContent) {
+        if (!isRecord(entry)) continue;
+        const blockType = asString(entry.type);
+        if (blockType === "tool_use") {
+            const id = asString(entry.id);
+            const name = asString(entry.name);
+            if (id && name) {
+                blocks.push({
+                    kind: "tool_use",
+                    id,
+                    name,
+                    input: entry.input !== undefined ? toJsonValue(entry.input) : {},
+                });
+            }
+        } else if (blockType === "text") {
+            const text = asString(entry.text);
+            if (text !== undefined) {
+                blocks.push({ kind: "text", text });
+            }
+        } else if (blockType === "thinking") {
+            const thinking = asString(entry.thinking);
+            if (thinking !== undefined) {
+                blocks.push({ kind: "thinking", thinking });
+            }
+        }
+    }
+
+    return blocks;
+}
+
+function parseToolResults(rawContent: unknown): ClaudeToolResultBlock[] {
+    if (!Array.isArray(rawContent)) return [];
+    const results: ClaudeToolResultBlock[] = [];
+
+    for (const entry of rawContent) {
+        if (!isRecord(entry)) continue;
+        if (asString(entry.type) !== "tool_result") continue;
+        const toolUseId = asString(entry.tool_use_id);
+        if (!toolUseId) continue;
+        results.push({
+            toolUseId,
+            content: extractTextContent(entry.content),
+            isError: asBoolean(entry.is_error) ?? false,
+        });
+    }
+
+    return results;
+}
+
+export function parseClaudeStreamLine(line: string): ParsedClaudeEvent | null {
+    const trimmed = line.trim();
+    if (!trimmed) return null;
+
+    let raw: unknown;
+    try {
+        raw = JSON.parse(trimmed);
+    } catch {
+        return null;
+    }
+
+    if (!isRecord(raw)) return null;
+    const type = asString(raw.type);
+
+    if (type === "system") {
+        if (asString(raw.subtype) === "init") {
+            return {
+                kind: "init",
+                sessionId: asString(raw.session_id),
+            };
+        }
+        return null;
+    }
+
+    if (type === "stream_event") {
+        const event = raw.event;
+        if (!isRecord(event)) return null;
+        if (asString(event.type) !== "content_block_delta") return null;
+
+        const delta = event.delta;
+        if (!isRecord(delta)) return null;
+        const index = asNumber(event.index) ?? 0;
+        const deltaType = asString(delta.type);
+
+        if (deltaType === "text_delta") {
+            const text = asString(delta.text);
+            if (text !== undefined) {
+                return {
+                    kind: "stream_delta",
+                    deltaType: "text",
+                    index,
+                    delta: text,
+                };
+            }
+        } else if (deltaType === "thinking_delta") {
+            const thinking = asString(delta.thinking);
+            if (thinking !== undefined) {
+                return {
+                    kind: "stream_delta",
+                    deltaType: "thinking",
+                    index,
+                    delta: thinking,
+                };
+            }
+        }
+        return null;
+    }
+
+    if (type === "assistant") {
+        const message = isRecord(raw.message) ? raw.message : raw;
+        const blocks = parseAssistantBlocks(message.content);
+        if (blocks.length === 0) return null;
+        return {
+            kind: "assistant",
+            blocks,
+        };
+    }
+
+    if (type === "user") {
+        const message = isRecord(raw.message) ? raw.message : raw;
+        const toolResults = parseToolResults(message.content);
+        if (toolResults.length === 0) return null;
+        return {
+            kind: "user",
+            toolResults,
+        };
+    }
+
+    if (type === "result") {
+        const subtype = asString(raw.subtype);
+        const isError =
+            asBoolean(raw.is_error) === true ||
+            (subtype !== undefined && subtype.startsWith("error"));
+        const resultText = asString(raw.result);
+        const errorsList = Array.isArray(raw.errors)
+            ? raw.errors.filter((item): item is string => typeof item === "string")
+            : [];
+        const errorMessage = isError
+            ? (resultText ??
+              (errorsList.length > 0 ? errorsList.join("; ") : undefined) ??
+              subtype ??
+              "Claude turn failed")
+            : undefined;
+
+        return {
+            kind: "result",
+            sessionId: asString(raw.session_id),
+            isError,
+            resultText,
+            errorMessage,
+            usage: parseUsage(raw.usage),
+        };
+    }
+
+    if (type === "control_request") {
+        const requestId = asString(raw.request_id) ?? asString(raw.requestId);
+        if (!requestId) return null;
+
+        const reqObj = isRecord(raw.request) ? raw.request : raw;
+        const subtype = asString(reqObj.subtype) ?? "can_use_tool";
+        const toolName = asString(reqObj.tool_name) ?? asString(reqObj.toolName) ?? subtype;
+        const input = reqObj.input !== undefined ? toJsonValue(reqObj.input) : {};
+        const summary =
+            asString(reqObj.description) ??
+            asString(reqObj.summary) ??
+            `Approve Claude tool "${toolName}"`;
+
+        return {
+            kind: "control_request",
+            requestId,
+            subtype,
+            toolName,
+            summary,
+            input,
+        };
+    }
+
+    return null;
+}
+
+export function formatClaudeUserMessage(text: string): string {
+    return `${JSON.stringify({
+        type: "user",
+        message: {
+            role: "user",
+            content: text,
+        },
+    })}\n`;
+}
+
+export function formatClaudeControlResponse(
+    requestId: string,
+    decision: ApprovalDecision,
+    input: JsonValue,
+): string {
+    const innerResponse: Record<string, unknown> =
+        decision === "deny"
+            ? {
+                  behavior: "deny",
+                  message: "Denied by user approval policy",
+              }
+            : {
+                  behavior: "allow",
+                  updatedInput: input,
+                  ...(decision === "approve_session" ? { scope: "session" } : {}),
+              };
+
+    return `${JSON.stringify({
+        type: "control_response",
+        response: {
+            subtype: "success",
+            request_id: requestId,
+            response: innerResponse,
+        },
+    })}\n`;
+}

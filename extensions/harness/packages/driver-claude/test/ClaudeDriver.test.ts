@@ -1,0 +1,530 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { access, readFile } from "node:fs/promises";
+import { PassThrough } from "node:stream";
+import test from "node:test";
+
+import type {
+    ApprovalDecision,
+    DriverInstanceConfig,
+    ThreadRecord,
+} from "@portable-devshell/harness-contracts";
+import type {
+    DriverApprovalRequest,
+    DriverMcpInjection,
+    DriverTurnContext,
+    DriverTurnEvent,
+} from "@portable-devshell/harness-driver-core";
+
+import {
+    CLAUDE_DRIVER_CAPABILITIES,
+    CLAUDE_STRICT_DISALLOWED_TOOLS,
+    ClaudeCodeDriver,
+    type ProcessSpawner,
+    type SpawnedProcess,
+} from "../src/index.js";
+
+class FakeProcess extends EventEmitter implements SpawnedProcess {
+    readonly stdin = new PassThrough();
+    readonly stdout = new PassThrough();
+    readonly stderr = new PassThrough();
+    readonly pid = 4242;
+    killed = false;
+    exitCode: number | null = null;
+    readonly signals: Array<NodeJS.Signals | number | undefined> = [];
+    readonly stdinLines: string[] = [];
+    private stdinBuf = "";
+    private readonly onStdinLine?: (line: string, proc: FakeProcess) => void;
+    private readonly onKill?: (
+        signal: NodeJS.Signals | number | undefined,
+        proc: FakeProcess,
+    ) => void;
+
+    constructor(options?: {
+        onStdinLine?: (line: string, proc: FakeProcess) => void;
+        onKill?: (signal: NodeJS.Signals | number | undefined, proc: FakeProcess) => void;
+    }) {
+        super();
+        this.onStdinLine = options?.onStdinLine;
+        this.onKill = options?.onKill;
+        this.stdin.on("data", (chunk: Buffer | string) => {
+            this.stdinBuf += chunk.toString();
+            let idx = this.stdinBuf.indexOf("\n");
+            while (idx !== -1) {
+                const line = this.stdinBuf.slice(0, idx);
+                this.stdinBuf = this.stdinBuf.slice(idx + 1);
+                this.stdinLines.push(line);
+                this.onStdinLine?.(line, this);
+                idx = this.stdinBuf.indexOf("\n");
+            }
+        });
+    }
+
+    kill(signal?: NodeJS.Signals | number): boolean {
+        this.killed = true;
+        this.signals.push(signal);
+        this.onKill?.(signal, this);
+        return true;
+    }
+
+    pushStdoutJson(payload: Record<string, unknown>): void {
+        this.stdout.write(`${JSON.stringify(payload)}\n`);
+    }
+
+    finish(code: number | null = 0, signal: NodeJS.Signals | null = null): void {
+        this.exitCode = code;
+        this.stdout.end();
+        this.stderr.end();
+        this.emit("exit", code, signal);
+        this.emit("close", code, signal);
+    }
+}
+
+function createThread(overrides: Partial<ThreadRecord> = {}): ThreadRecord {
+    const now = "2026-01-01T00:00:00.000Z";
+    return {
+        id: "thread-claude-1",
+        sid: "abc123",
+        projectId: "proj-1",
+        path: "/abc123/main",
+        origin: "user",
+        lifecycle: "alive",
+        runState: "running",
+        driverInstanceId: "claude-default",
+        driverKind: "claude",
+        executionMode: "local-hybrid",
+        target: { instance: "local", path: "/tmp/workspace" },
+        title: "Test thread",
+        pendingApprovalCount: 0,
+        createdAt: now,
+        updatedAt: now,
+        ...overrides,
+    };
+}
+
+function createInstance(overrides: Partial<DriverInstanceConfig> = {}): DriverInstanceConfig {
+    return {
+        id: "claude-default",
+        name: "Claude Default",
+        driver: "claude",
+        enabled: true,
+        model: "claude-sonnet-4-5",
+        models: ["claude-sonnet-4-5"],
+        ...overrides,
+    };
+}
+
+function createContext(overrides: Partial<DriverTurnContext> = {}): {
+    context: DriverTurnContext;
+    events: DriverTurnEvent[];
+    approvals: DriverApprovalRequest[];
+    controller: AbortController;
+} {
+    const events: DriverTurnEvent[] = [];
+    const approvals: DriverApprovalRequest[] = [];
+    const controller = new AbortController();
+    const context: DriverTurnContext = {
+        thread: createThread(),
+        turnId: "turn-1",
+        inputText: "Fix the bug",
+        mode: "followUp",
+        history: [],
+        requestApproval: async (req) => {
+            approvals.push(req);
+            return "approve";
+        },
+        emit: (event) => {
+            events.push(event);
+        },
+        signal: controller.signal,
+        ...overrides,
+    };
+    return { context, events, approvals, controller };
+}
+
+test("ClaudeCodeDriver declares honest capabilities", () => {
+    const driver = new ClaudeCodeDriver();
+    assert.equal(driver.kind, "claude");
+    assert.deepEqual(driver.capabilities, CLAUDE_DRIVER_CAPABILITIES);
+    assert.equal(driver.capabilities.streaming, true);
+    assert.equal(driver.capabilities.thinking, true);
+    assert.equal(driver.capabilities.resume, true);
+    assert.equal(driver.capabilities.steer, true);
+    assert.equal(driver.capabilities.fork, false);
+    assert.equal(driver.capabilities.rollbackConversation, false);
+    assert.equal(driver.capabilities.approvalInterception, true);
+    assert.equal(driver.capabilities.mcpInjection, true);
+    assert.equal(driver.capabilities.disableBuiltinTools, true);
+    assert.equal(driver.capabilities.modelSelection, true);
+});
+
+test("ClaudeCodeDriver passive probe checks --version and strips ambient credentials", async () => {
+    let capturedCommand = "";
+    let capturedArgs: readonly string[] = [];
+    let capturedEnv: Record<string, string | undefined> | undefined;
+
+    const spawner: ProcessSpawner = (command, args, options) => {
+        capturedCommand = command;
+        capturedArgs = args;
+        capturedEnv = options.env;
+        const proc = new FakeProcess();
+        queueMicrotask(() => {
+            proc.stdout.write("2.1.357 (Claude Code)\n");
+            proc.finish(0);
+        });
+        return proc;
+    };
+
+    const driver = new ClaudeCodeDriver({
+        spawner,
+        baseEnv: {
+            PATH: "/usr/bin",
+            ANTHROPIC_API_KEY: "ambient-secret",
+            OPENAI_API_KEY: "ambient-openai",
+        },
+    });
+
+    const health = await driver.probe(createInstance({ envKeys: [] }));
+    assert.equal(capturedCommand, "claude");
+    assert.deepEqual(capturedArgs, ["--version"]);
+    assert.equal(capturedEnv?.ANTHROPIC_API_KEY, undefined);
+    assert.equal(capturedEnv?.OPENAI_API_KEY, undefined);
+    assert.equal(health.available, true);
+    assert.equal(health.version, "2.1.357 (Claude Code)");
+    assert.deepEqual(health.models, ["claude-sonnet-4-5"]);
+});
+
+test("ClaudeCodeDriver builds local-hybrid vs devshell-strict args and cleans up temp --mcp-config", async () => {
+    const mcpBridge: DriverMcpInjection = {
+        endpointUrl: "http://127.0.0.1:4312/mcp",
+        bearerToken: "scoped-secret-token",
+        serverName: "devshell",
+        headers: { "X-Thread-Id": "thread-claude-1" },
+    };
+
+    let observedStrictArgs: readonly string[] = [];
+    let observedHybridArgs: readonly string[] = [];
+    let observedMcpConfigPath = "";
+    let observedMcpConfigContent = "";
+    let observedEnv: Record<string, string | undefined> | undefined;
+
+    const spawner: ProcessSpawner = (_command, args, options) => {
+        observedEnv = options.env;
+        const mcpIdx = args.indexOf("--mcp-config");
+        const mcpPath = mcpIdx !== -1 ? (args[mcpIdx + 1] ?? "") : "";
+        if (mcpPath) {
+            observedMcpConfigPath = mcpPath;
+        }
+        const proc = new FakeProcess({
+            onStdinLine: (_line, p) => {
+                void (async () => {
+                    if (mcpPath) {
+                        observedMcpConfigContent = await readFile(mcpPath, "utf8");
+                    }
+                    p.pushStdoutJson({ type: "system", subtype: "init", session_id: "sess-1" });
+                    p.pushStdoutJson({
+                        type: "result",
+                        subtype: "success",
+                        session_id: "sess-1",
+                        result: "ok",
+                    });
+                    p.finish(0);
+                })();
+            },
+        });
+        return proc;
+    };
+
+    const driver = new ClaudeCodeDriver({
+        spawner,
+        baseEnv: {
+            PATH: "/usr/bin",
+            ANTHROPIC_API_KEY: "kept-key",
+            OPENAI_API_KEY: "stripped-key",
+        },
+    });
+
+    // 1) devshell-strict mode with MCP config and resume
+    const strictCtx = createContext({
+        thread: createThread({
+            executionMode: "devshell-strict",
+            externalSessionId: "prev-sess-99",
+        }),
+        mcpBridge,
+    });
+    const strictSpawner: ProcessSpawner = (cmd, args, opts) => {
+        observedStrictArgs = args;
+        return spawner(cmd, args, opts);
+    };
+    const strictDriver = new ClaudeCodeDriver({
+        spawner: strictSpawner,
+        baseEnv: {
+            PATH: "/usr/bin",
+            ANTHROPIC_API_KEY: "kept-key",
+            OPENAI_API_KEY: "stripped-key",
+        },
+    });
+
+    const strictResult = await strictDriver.runTurn(
+        createInstance({ envKeys: ["ANTHROPIC_API_KEY"] }),
+        strictCtx.context,
+    );
+    assert.equal(strictResult.status, "completed");
+    assert.equal(observedEnv?.ANTHROPIC_API_KEY, "kept-key");
+    assert.equal(observedEnv?.OPENAI_API_KEY, undefined);
+
+    assert.ok(observedStrictArgs.includes("--print"));
+    assert.ok(observedStrictArgs.includes("--verbose"));
+    assert.ok(observedStrictArgs.includes("--include-partial-messages"));
+    assert.equal(observedStrictArgs[observedStrictArgs.indexOf("--resume") + 1], "prev-sess-99");
+    assert.equal(
+        observedStrictArgs[observedStrictArgs.indexOf("--model") + 1],
+        "claude-sonnet-4-5",
+    );
+    assert.equal(
+        observedStrictArgs[observedStrictArgs.indexOf("--disallowedTools") + 1],
+        CLAUDE_STRICT_DISALLOWED_TOOLS,
+    );
+
+    const parsedMcp = JSON.parse(observedMcpConfigContent) as {
+        mcpServers: Record<string, { type: string; url: string; headers: Record<string, string> }>;
+    };
+    assert.deepEqual(parsedMcp, {
+        mcpServers: {
+            devshell: {
+                type: "http",
+                url: "http://127.0.0.1:4312/mcp",
+                headers: {
+                    "X-Thread-Id": "thread-claude-1",
+                    Authorization: "Bearer scoped-secret-token",
+                },
+            },
+        },
+    });
+
+    // Temp MCP config file must be cleaned up after turn finishes
+    await assert.rejects(access(observedMcpConfigPath));
+
+    // 2) local-hybrid mode keeps native tools intact (no --disallowedTools)
+    const hybridCtx = createContext({
+        thread: createThread({ executionMode: "local-hybrid" }),
+    });
+    const hybridDriver = new ClaudeCodeDriver({
+        spawner: (cmd, args, opts) => {
+            observedHybridArgs = args;
+            return spawner(cmd, args, opts);
+        },
+        baseEnv: { PATH: "/usr/bin" },
+    });
+    const hybridResult = await hybridDriver.runTurn(createInstance(), hybridCtx.context);
+    assert.equal(hybridResult.status, "completed");
+    assert.equal(observedHybridArgs.includes("--disallowedTools"), false);
+    assert.equal(observedHybridArgs.includes("--mcp-config"), false);
+    void driver;
+});
+
+test("ClaudeCodeDriver parses stream-json events, handles approval roundtrip, steer, and usage", async () => {
+    const receivedStdin: Record<string, unknown>[] = [];
+    let activeProc: FakeProcess | undefined;
+
+    const spawner: ProcessSpawner = () => {
+        const proc = new FakeProcess({
+            onStdinLine: (line, p) => {
+                const parsed = JSON.parse(line) as Record<string, unknown>;
+                receivedStdin.push(parsed);
+
+                if (parsed.type === "user" && receivedStdin.length === 1) {
+                    p.pushStdoutJson({
+                        type: "system",
+                        subtype: "init",
+                        session_id: "claude-sess-42",
+                    });
+                    p.pushStdoutJson({
+                        type: "stream_event",
+                        event: {
+                            type: "content_block_delta",
+                            index: 0,
+                            delta: { type: "thinking_delta", thinking: "Let me check... " },
+                        },
+                    });
+                    p.pushStdoutJson({
+                        type: "stream_event",
+                        event: {
+                            type: "content_block_delta",
+                            index: 1,
+                            delta: { type: "text_delta", text: "Hello " },
+                        },
+                    });
+                    p.pushStdoutJson({
+                        type: "stream_event",
+                        event: {
+                            type: "content_block_delta",
+                            index: 1,
+                            delta: { type: "text_delta", text: "world!" },
+                        },
+                    });
+                    p.pushStdoutJson({
+                        type: "assistant",
+                        message: {
+                            content: [
+                                { type: "text", text: "Hello world!" },
+                                {
+                                    type: "tool_use",
+                                    id: "tool-1",
+                                    name: "mcp__devshell__ds_bash_run",
+                                    input: { command: "ls -la" },
+                                },
+                            ],
+                        },
+                    });
+                    p.pushStdoutJson({
+                        type: "control_request",
+                        request_id: "req-approve-1",
+                        request: {
+                            subtype: "can_use_tool",
+                            tool_name: "Bash",
+                            input: { command: "rm -rf tmp" },
+                            description: "Run rm -rf tmp",
+                        },
+                    });
+                } else if (parsed.type === "control_response") {
+                    p.pushStdoutJson({
+                        type: "user",
+                        message: {
+                            content: [
+                                {
+                                    type: "tool_result",
+                                    tool_use_id: "tool-1",
+                                    content: "file1.ts\nfile2.ts",
+                                    is_error: false,
+                                },
+                            ],
+                        },
+                    });
+                } else if (parsed.type === "user" && receivedStdin.length >= 3) {
+                    p.pushStdoutJson({
+                        type: "result",
+                        subtype: "success",
+                        session_id: "claude-sess-42",
+                        usage: {
+                            input_tokens: 120,
+                            output_tokens: 45,
+                            cache_read_input_tokens: 30,
+                        },
+                    });
+                    p.finish(0);
+                }
+            },
+        });
+        activeProc = proc;
+        return proc;
+    };
+
+    const driver = new ClaudeCodeDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+    const { context, events, approvals } = createContext({
+        mcpBridge: {
+            endpointUrl: "http://127.0.0.1:9000/mcp",
+            bearerToken: "tok",
+            serverName: "devshell",
+        },
+        requestApproval: async (req): Promise<ApprovalDecision> => {
+            approvals.push(req);
+            return "approve";
+        },
+    });
+
+    const turnPromise = driver.runTurn(createInstance(), context);
+
+    // Wait briefly for control_request roundtrip then send live steer message
+    await new Promise((r) => setTimeout(r, 20));
+    const steered = await driver.steer(context.thread.id, "Also check tests");
+    assert.equal(steered, true);
+
+    const result = await turnPromise;
+    assert.ok(activeProc);
+    assert.equal(result.status, "completed");
+    assert.equal(result.externalSessionId, "claude-sess-42");
+    assert.equal(result.assistantText, "Hello world!");
+    assert.deepEqual(result.tokenUsage, {
+        inputTokens: 120,
+        outputTokens: 45,
+        cachedTokens: 30,
+    });
+
+    assert.equal(approvals.length, 1);
+    assert.equal(approvals[0]?.toolName, "Bash");
+    assert.equal(approvals[0]?.summary, "Run rm -rf tmp");
+
+    const controlResp = receivedStdin.find((m) => m.type === "control_response") as
+        { response: { request_id: string; response: { behavior: string } } } | undefined;
+    assert.ok(controlResp);
+    assert.equal(controlResp.response.request_id, "req-approve-1");
+    assert.equal(controlResp.response.response.behavior, "allow");
+
+    // Verify events emitted without duplicate text fallback
+    assert.ok(
+        events.some(
+            (e) => e.type === "external_session" && e.externalSessionId === "claude-sess-42",
+        ),
+    );
+    assert.ok(events.some((e) => e.type === "thinking_delta" && e.delta === "Let me check... "));
+    const textDeltas = events
+        .filter(
+            (e): e is Extract<DriverTurnEvent, { type: "assistant_delta" }> =>
+                e.type === "assistant_delta",
+        )
+        .map((e) => e.delta)
+        .join("");
+    assert.equal(textDeltas, "Hello world!");
+    assert.ok(
+        events.some(
+            (e) => e.type === "tool_start" && e.callId === "tool-1" && e.source === "bridge",
+        ),
+    );
+    assert.ok(
+        events.some(
+            (e) =>
+                e.type === "tool_end" && e.callId === "tool-1" && e.output === "file1.ts\nfile2.ts",
+        ),
+    );
+    assert.ok(
+        events.some(
+            (e) =>
+                e.type === "token_usage" &&
+                e.inputTokens === 120 &&
+                e.outputTokens === 45 &&
+                e.cachedTokens === 30,
+        ),
+    );
+});
+
+test("ClaudeCodeDriver abort sends SIGINT then SIGTERM and returns aborted", async () => {
+    let procRef: FakeProcess | undefined;
+
+    const spawner: ProcessSpawner = () => {
+        const proc = new FakeProcess({
+            onKill: (signal, p) => {
+                if (signal === "SIGTERM") {
+                    p.finish(null, "SIGTERM");
+                }
+            },
+        });
+        procRef = proc;
+        return proc;
+    };
+
+    const driver = new ClaudeCodeDriver({
+        spawner,
+        baseEnv: { PATH: "/usr/bin" },
+        abortGraceMs: 25,
+    });
+    const { context } = createContext();
+
+    const turnPromise = driver.runTurn(createInstance(), context);
+    await new Promise((r) => setTimeout(r, 10));
+    await driver.abort(context.thread.id);
+
+    const result = await turnPromise;
+    assert.equal(result.status, "aborted");
+    assert.deepEqual(procRef?.signals, ["SIGINT", "SIGTERM"]);
+});
