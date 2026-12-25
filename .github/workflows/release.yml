@@ -95,10 +95,7 @@ jobs:
                   package-manager-cache: false
 
             - name: 安装 Rust 工具链
-              run: |
-                  rustup toolchain install stable --profile minimal
-                  rustup default stable
-                  rustup target add "${{ matrix.rust_target }}"
+              run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add "${{ matrix.rust_target }}"
 
             - name: 安装 Zig 工具链
               if: runner.os == 'Linux'
@@ -115,17 +112,23 @@ jobs:
               if: runner.os == 'Linux'
               run: cargo install --locked cargo-zigbuild --version 0.25.1
 
-            - name: 安装依赖并构建目标应用
-              run: |
-                  pnpm install --frozen-lockfile
-                  pnpm build
+            - name: 安装依赖
+              run: pnpm install --frozen-lockfile
 
-            - name: 构建目标发布资产
-              run: |
-                  pnpm build:worker "${{ matrix.target }}" --output-dir ./release-assets
-                  pnpm package:app -- --target "${{ matrix.target }}" --output-dir ./release-assets
-                  pnpm package:computer-runtime -- --target "${{ matrix.target }}" --output-dir ./release-assets
-                  pnpm package:web-runtime -- --target "${{ matrix.target }}" --output-dir ./release-assets
+            - name: 构建目标应用
+              run: pnpm build
+
+            - name: 构建目标 Worker 资产
+              run: pnpm build:worker "${{ matrix.target }}" --output-dir ./release-assets
+
+            - name: 打包目标应用资产
+              run: pnpm package:app -- --target "${{ matrix.target }}" --output-dir ./release-assets
+
+            - name: 打包 Computer Runtime 资产
+              run: pnpm package:computer-runtime -- --target "${{ matrix.target }}" --output-dir ./release-assets
+
+            - name: 打包 Web Runtime 资产
+              run: pnpm package:web-runtime -- --target "${{ matrix.target }}" --output-dir ./release-assets
 
             - name: 构建官方 Extension 发布资产
               if: matrix.target == 'linux-x64'
@@ -195,10 +198,7 @@ jobs:
                   package-manager-cache: false
 
             - name: 安装 Rust 工具链
-              run: |
-                  rustup toolchain install stable --profile minimal
-                  rustup default stable
-                  rustup target add "${{ matrix.rust_target }}"
+              run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add "${{ matrix.rust_target }}"
 
             - uses: Swatinem/rust-cache@v2
               with:
@@ -372,8 +372,20 @@ jobs:
                     echo "release commit is not an ancestor of $TARGET_BRANCH" >&2
                     exit 1
                   fi
+                  VERSION_FILES=(
+                    package.json
+                    crates/devshell-worker/Cargo.toml
+                    crates/devshell-worker-core/Cargo.toml
+                    crates/devshell-webrtc/Cargo.toml
+                    crates/devshell-transport/Cargo.toml
+                    crates/devshell-tools/Cargo.toml
+                    crates/devshell-android-container/Cargo.toml
+                    Cargo.lock
+                    extensions/computer/runtime/Cargo.lock
+                    scripts/install-local.test.mjs
+                  )
                   node ./scripts/version-state.mjs advance-after-release "$RELEASE_TAG" "${ADVANCE_ARGS[@]}"
-                  if git diff --quiet -- package.json crates/devshell-worker/Cargo.toml crates/devshell-android-container/Cargo.toml Cargo.lock scripts/install-local.test.mjs; then
+                  if git diff --quiet -- "${VERSION_FILES[@]}"; then
                     echo "$TARGET_BRANCH has already advanced beyond $RELEASE_TAG"
                     exit 0
                   fi
@@ -382,6 +394,6 @@ jobs:
                   next_version=$(node -p 'require("./package.json").version')
                   git config user.name "github-actions[bot]"
                   git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-                  git add package.json crates/devshell-worker/Cargo.toml crates/devshell-android-container/Cargo.toml Cargo.lock scripts/install-local.test.mjs
+                  git add "${VERSION_FILES[@]}"
                   git commit -m "chore(release): bump version to $next_version"
                   git push origin "HEAD:$TARGET_BRANCH"
