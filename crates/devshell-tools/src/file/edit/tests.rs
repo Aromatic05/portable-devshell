@@ -213,3 +213,56 @@ fn literal_body_with_few_plus_prefixed_lines_is_allowed() {
         "plain line\nanother plain line\n+ a markdown bullet\nplain end\n"
     );
 }
+
+#[test]
+fn execute_write_rejects_nul_bytes_before_creating_file_on_disk() {
+    use super::execute::EditExecutor;
+    use super::plan::PreparedOperation;
+    use crate::file::FileToolState;
+    use crate::file::model::{FileChangeResultDetail, FileChangeStatus};
+    use crate::{ToolCall, ToolCancellation, ToolProgressEmitter};
+    use devshell_worker_core::instance::sandbox::{SecurityMode, build_security_policy};
+    use tempfile::tempdir;
+
+    let dir = tempdir().unwrap();
+    let target = dir.path().join("nested").join("nul.txt");
+    let state = FileToolState::new();
+    let call = ToolCall {
+        workspace: dir.path().to_path_buf(),
+        stateless: false,
+        params: serde_json::Value::Null,
+        ctx_id: "nul-write-test".into(),
+        operation_id: "nul-write-op".into(),
+        wait_handoff: false,
+        grep_page_bytes: None,
+        task_creation_id: None,
+        source: None,
+        policy: build_security_policy(SecurityMode::Workspace),
+        cancellation: ToolCancellation::default(),
+        progress: ToolProgressEmitter::new(|_| {}),
+    };
+    let output = EditExecutor::new(&state, &call, FileChangeResultDetail::Summary).execute(vec![
+        PreparedOperation::Write {
+            display: "./nested/nul.txt".into(),
+            path: target.clone(),
+            content: "hello\0world\n".into(),
+        },
+    ]);
+    assert_eq!(output.operations.len(), 1);
+    assert!(matches!(
+        output.operations[0].status,
+        FileChangeStatus::Failed
+    ));
+    assert_eq!(
+        output.operations[0].error.as_ref().map(|e| e.code.as_str()),
+        Some("file.notText")
+    );
+    assert!(
+        !target.exists(),
+        "NUL write must be rejected before writing target file to disk"
+    );
+    assert!(
+        !dir.path().join("nested").exists(),
+        "NUL write must be rejected before creating parent directories"
+    );
+}
