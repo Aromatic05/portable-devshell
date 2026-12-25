@@ -8,6 +8,9 @@
     },
     "scripts": {
         "dev": "node ./scripts/dev.mjs",
+        "harness": "node ./extensions/harness/packages/daemon/dist/Cli.js",
+        "harness:demo": "node ./extensions/harness/packages/daemon/dist/Cli.js up --demo",
+        "harness:tui": "node ./extensions/harness/packages/tui/dist/Cli.js",
         "build": "pnpm -r --filter \"./packages/*\" --filter \"./extensions/*\" build",
         "build:worker": "node ./scripts/build-worker.mjs",
         "build:android-container": "node ./scripts/build-android-container.mjs",
