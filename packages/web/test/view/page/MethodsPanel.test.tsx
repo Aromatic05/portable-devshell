@@ -121,4 +121,46 @@ describe("MethodsPanel", () => {
         expect(screen.getByRole("alert")).toHaveTextContent(/Fix invalid JSON/i);
         expect(textarea.value).toBe("{bad json");
     });
+
+    it("renders string[] properties as flat form fields instead of falling back to raw JSON", async () => {
+        const onInvoke = vi.fn(async () => ({ ok: true }));
+        render(
+            <MethodsPanel
+                allowWorkspace={false}
+                methods={[
+                    {
+                        allowed: true,
+                        inputSchema: {
+                            properties: {
+                                name: { type: "string" },
+                                tags: { items: { type: "string" }, type: "array" },
+                            },
+                            type: "object",
+                        },
+                        mutating: false,
+                        name: "tagItems",
+                        visibility: "owner",
+                    },
+                ]}
+                mode="methods"
+                onInvoke={onInvoke}
+                path="/instances/demo"
+            />,
+        );
+
+        fireEvent.click(screen.getByRole("button", { name: /tagItems/i }));
+        expect(screen.getByRole("button", { name: "Raw JSON" })).toBeInTheDocument();
+        fireEvent.change(screen.getByLabelText("Name"), { target: { value: "release" } });
+        fireEvent.change(screen.getByLabelText("Tags"), {
+            target: { value: "alpha, beta\ngamma" },
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Run tagItems" }));
+        await waitFor(() =>
+            expect(onInvoke).toHaveBeenCalledWith(
+                "tagItems",
+                { name: "release", tags: ["alpha", "beta", "gamma"] },
+                undefined,
+            ),
+        );
+    });
 });

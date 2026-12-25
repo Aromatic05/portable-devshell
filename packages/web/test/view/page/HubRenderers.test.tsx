@@ -384,6 +384,7 @@ describe("Hub & operational Explorer renderers", () => {
                     {
                         id: "apr-ctx",
                         inputSummary: "rm -rf /tmp/cache",
+                        originalInput: '{"command":"rm -rf /tmp/cache --verbose"}',
                         reason: "destructive shell command",
                         riskLevel: "high",
                         source: "mcp",
@@ -445,6 +446,26 @@ describe("Hub & operational Explorer renderers", () => {
         expect(screen.getByText(/destructive shell command/i)).toBeInTheDocument();
         expect(screen.getByText(/risk: high/i)).toBeInTheDocument();
         expect(screen.getByText(/source: mcp/i)).toBeInTheDocument();
+        expect(screen.queryByLabelText("Original approval input")).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "Show full input" }));
+        expect(screen.getByLabelText("Original approval input")).toHaveTextContent(
+            '{"command":"rm -rf /tmp/cache --verbose"}',
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Hide full input" }));
+        expect(screen.queryByLabelText("Original approval input")).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+        expect(invoke).not.toHaveBeenCalledWith("/instances/demo/approvals", "decide", {
+            approvalId: "apr-ctx",
+            decision: "approve",
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Confirm Approve" }));
+        await waitFor(() =>
+            expect(invoke).toHaveBeenCalledWith("/instances/demo/approvals", "decide", {
+                approvalId: "apr-ctx",
+                decision: "approve",
+            }),
+        );
         aprView.unmount();
 
         renderExplorerOverview(domains, headers, "/instances/demo/tasks", invoke);

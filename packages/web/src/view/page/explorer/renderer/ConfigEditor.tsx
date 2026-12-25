@@ -354,6 +354,41 @@ const countDiffKeys = (patch: Readonly<Record<string, JsonValue>>): number =>
         0,
     );
 
+interface ConfigDiffEntry {
+    readonly after: JsonValue;
+    readonly before: JsonValue | undefined;
+    readonly path: string;
+}
+
+function collectDiffEntries(
+    base: Readonly<Record<string, JsonValue>>,
+    patch: Readonly<Record<string, JsonValue>>,
+    prefix: readonly string[] = [],
+): ConfigDiffEntry[] {
+    const out: ConfigDiffEntry[] = [];
+    for (const [k, nextVal] of Object.entries(patch)) {
+        const path = [...prefix, k];
+        const prevVal = base[k];
+        if (JSON.stringify(prevVal) === JSON.stringify(nextVal)) continue;
+        if (Input.isRecord(prevVal) && Input.isRecord(nextVal)) {
+            const subPatch = computePatch(prevVal, nextVal, undefined, undefined, true);
+            const sub = collectDiffEntries(prevVal, subPatch, path);
+            if (sub.length > 0) {
+                out.push(...sub);
+                continue;
+            }
+        }
+        out.push({ after: nextVal, before: prevVal, path: path.join(".") });
+    }
+    return out;
+}
+
+function formatDiffValue(val: JsonValue | undefined): string {
+    if (val === undefined) return "unset";
+    const raw = JSON.stringify(val);
+    return raw.length > 64 ? `${raw.slice(0, 61)}…` : raw;
+}
+
 const cloneRecord = (v: JsonValue | undefined): Record<string, JsonValue> =>
     Input.isRecord(v) ? (JSON.parse(JSON.stringify(v)) as Record<string, JsonValue>) : {};
 
@@ -529,6 +564,9 @@ export function ConfigEditorView({
             : undefined
         : ctx.stateSnapshot;
     const effectiveStateError = embedded ? embeddedQuery.error : ctx.stateError;
+    const [base, setBase] = useState<Record<string, JsonValue>>(() =>
+        cloneRecord(effectiveSnapshot),
+    );
     const [draft, setDraft] = useState<Record<string, JsonValue>>(() =>
         cloneRecord(effectiveSnapshot),
     );
@@ -541,7 +579,7 @@ export function ConfigEditorView({
         Readonly<Record<string, boolean>>
     >({});
     const syncedPathRef = useRef(configPath);
-    const baseRef = useRef(cloneRecord(effectiveSnapshot));
+    const baseRef = useRef(base);
     const draftRef = useRef(draft);
     draftRef.current = draft;
     const provider = isInstanceConfig ? P.optStr(draft.provider) : undefined;
@@ -551,6 +589,7 @@ export function ConfigEditorView({
         if (syncedPathRef.current !== configPath) {
             syncedPathRef.current = configPath;
             baseRef.current = nextBase;
+            setBase(nextBase);
             setDraft(nextBase);
             setJsonErrors({});
             action.setError(undefined);
@@ -562,15 +601,19 @@ export function ConfigEditorView({
         }
         const merged = mergeExternalBase(baseRef.current, nextBase, draftRef.current);
         baseRef.current = nextBase;
+        setBase(nextBase);
         setDraft(merged);
     }, [configPath, effectiveSnapshot]);
 
-    const base = useMemo(() => cloneRecord(effectiveSnapshot), [effectiveSnapshot]);
     const patch = useMemo(
         () => computePatch(base, draft, configPath, schemaProps, isExtensionConfig),
         [base, configPath, draft, isExtensionConfig, schemaProps],
     );
     const dirtyCount = useMemo(() => countDiffKeys(patch), [patch]);
+    const diffEntries = useMemo(
+        () => (dirtyCount > 0 ? collectDiffEntries(base, patch) : []),
+        [base, dirtyCount, patch],
+    );
     const hasJsonErrors = Object.keys(jsonErrors).length > 0;
     const effectiveRestartRequired =
         restartRequired ||
@@ -594,6 +637,7 @@ export function ConfigEditorView({
                     isExtensionConfig ? submittedDraft : patch,
                 );
                 baseRef.current = submittedDraft;
+                setBase(submittedDraft);
                 const restartNeeded =
                     Input.isRecord(result) && result.restartControlRequired === true;
                 const reloadNeeded = Input.isRecord(result) && result.reloadRequired === true;
@@ -885,7 +929,7 @@ export function ConfigEditorView({
                                 disabled={saving}
                                 label="Reset"
                                 onClick={() => {
-                                    setDraft(cloneRecord(effectiveSnapshot));
+                                    setDraft(cloneRecord(base));
                                     setJsonErrors({});
                                     action.setError(undefined);
                                     action.setNotice(undefined);
@@ -908,6 +952,28 @@ export function ConfigEditorView({
                     </div>
                 )}
             </div>
+            {diffEntries.length > 0 && (
+                <details className="explorer-config-diff" open>
+                    <summary className="explorer-config-diff-summary">
+                        <span>Pending changes ({diffEntries.length})</span>
+                        <Muted>{diffEntries.map((d) => d.path).join(", ")}</Muted>
+                    </summary>
+                    <div className="explorer-config-diff-list">
+                        {diffEntries.map((entry) => (
+                            <div className="explorer-config-diff-row" key={entry.path}>
+                                <code className="explorer-mono">{entry.path}</code>
+                                <span className="explorer-diff-before explorer-mono">
+                                    {formatDiffValue(entry.before)}
+                                </span>
+                                <span className="explorer-muted">→</span>
+                                <span className="explorer-diff-after explorer-mono">
+                                    {formatDiffValue(entry.after)}
+                                </span>
+                            </div>
+                        ))}
+                    </div>
+                </details>
+            )}
             <P.ActionBanners error={action.error} notice={action.notice} />
             {effectiveRestartRequired &&
                 renderRestartBanner(

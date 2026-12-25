@@ -359,4 +359,43 @@ describe("ConfigEditorView & ConfigRootView", () => {
             expect(startSpy).toHaveBeenCalledTimes(1);
         });
     });
+
+    it("renders pre-save diff summary and clears dirty count immediately on save without flicker", async () => {
+        const domains = new WebTestDomains();
+        const invoke = createInvokeMock({
+            schema: {
+                properties: {
+                    defaultInstance: { type: "string" },
+                    logLevel: { type: "string" },
+                },
+                type: "object",
+            },
+            update: { ok: true },
+        });
+        const ctx = makeExplorerContext(
+            domains,
+            [objHeader("/config/control", "control.config.control")],
+            "/config/control",
+            invoke,
+            {
+                methods: ["get", "schema", "update"],
+                stateSnapshot: { defaultInstance: "alpha", logLevel: "info" },
+            },
+        );
+        renderWithDomains(domains, <ConfigEditorView ctx={ctx} />);
+
+        fireEvent.change(await screen.findByDisplayValue("info"), { target: { value: "debug" } });
+        expect(screen.getByText("Pending changes (1)")).toBeInTheDocument();
+        expect(screen.getAllByText("logLevel").length).toBeGreaterThanOrEqual(1);
+        expect(screen.getByText('"info"')).toBeInTheDocument();
+        expect(screen.getByText('"debug"')).toBeInTheDocument();
+
+        // ctx.refresh() does not update ctx.stateSnapshot here, simulating stale snapshot before async reload.
+        fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+        await waitFor(() =>
+            expect(invoke).toHaveBeenCalledWith("/config/control", "update", { logLevel: "debug" }),
+        );
+        expect(screen.queryByText("Pending changes (1)")).not.toBeInTheDocument();
+        expect(screen.getByText(/All fields synced/i)).toBeInTheDocument();
+    });
 });

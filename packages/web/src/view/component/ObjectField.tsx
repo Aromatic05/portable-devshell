@@ -1,8 +1,9 @@
+import { useEffect, useRef, useState } from "react";
 import type { JsonValue } from "@portable-devshell/shared";
 
 export interface FieldSpec {
     label: string;
-    type?: "boolean" | "number" | "string";
+    type?: "boolean" | "number" | "string" | "string[]";
     options?: readonly string[];
     initial?: string | boolean;
     maxLength?: number;
@@ -11,6 +12,60 @@ export interface FieldSpec {
     wide?: boolean;
     required?: boolean;
     readOnly?: boolean;
+}
+
+function StringArrayField({
+    spec,
+    value,
+    locked,
+    change,
+}: {
+    spec: FieldSpec;
+    value?: JsonValue;
+    locked?: boolean;
+    change(value: JsonValue | undefined): void;
+}) {
+    const serialized = Array.isArray(value)
+        ? value.filter((v): v is string => typeof v === "string").join(", ")
+        : "";
+    const [text, setText] = useState(serialized);
+    const focusedRef = useRef(false);
+    const lastEmittedRef = useRef(serialized);
+
+    useEffect(() => {
+        if (serialized === lastEmittedRef.current) return;
+        lastEmittedRef.current = serialized;
+        if (!focusedRef.current) setText(serialized);
+    }, [serialized]);
+
+    return (
+        <label className={spec.wide ? "form-field wide" : "form-field"}>
+            <span>{spec.label}</span>
+            <textarea
+                disabled={locked}
+                onBlur={() => {
+                    focusedRef.current = false;
+                    if (text !== serialized) setText(serialized);
+                }}
+                onChange={({ target }) => {
+                    const next = target.value;
+                    setText(next);
+                    const items = next
+                        .split(/[\n,]+/u)
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                    lastEmittedRef.current = items.join(", ");
+                    change(items.length === 0 && !spec.required ? undefined : items);
+                }}
+                onFocus={() => {
+                    focusedRef.current = true;
+                }}
+                placeholder={spec.placeholder ?? "Comma or newline separated"}
+                rows={2}
+                value={text}
+            />
+        </label>
+    );
 }
 
 export function ObjectField({
@@ -26,6 +81,8 @@ export function ObjectField({
 }) {
     const { label, type, options, initial, wide } = spec;
     const locked = disabled || spec.readOnly;
+    if (type === "string[]")
+        return <StringArrayField change={change} locked={locked} spec={spec} value={value} />;
     if (type === "boolean")
         return (
             <label className="check-field">

@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
+import { InstanceLogsView } from "../../../src/view/page/explorer/renderer/PartitionRenderers.js";
 import { WebStore } from "../../../src/state/Store.js";
 import { overviewAlertRoute } from "../../../src/view/ReadModel.js";
 import { ExplorerPage } from "../../../src/view/page/explorer/Page.js";
@@ -415,5 +416,128 @@ describe("Explorer renderer & stream fixes", () => {
 
         fireEvent.click(await screen.findByLabelText("/instances/workspace-envs"));
         expect(await screen.findByRole("heading", { name: "Workspace Envs" })).toBeInTheDocument();
+    });
+
+    it("does not duplicate streamError into detailError and reconnects root subscription with bounded backoff", async ({
+        onTestFinished,
+    }) => {
+        vi.useFakeTimers();
+        onTestFinished(() => {
+            vi.useRealTimers();
+        });
+        let rootSubscribes = 0;
+        const client = createMockObjectClient([objHeader("/debug/events", "stream", "stream")], {
+            subscribe: vi.fn(async (path: string) => {
+                if (path === "/") {
+                    rootSubscribes += 1;
+                    return {
+                        close: vi.fn(async () => undefined),
+                        readMessage: async () => ({ type: "close" as const }),
+                    } as never;
+                }
+                throw new Error("stream permission denied");
+            }),
+        });
+
+        const vm = new ExplorerViewModel(client);
+        await vm.syncRoute(undefined, "/debug/events");
+        await vi.advanceTimersByTimeAsync(0);
+        expect(vm.state.streamError).toBe("stream permission denied");
+        expect(vm.state.detailError).toBeUndefined();
+
+        // Bounded backoff: initial + 5 retries = 6 total root subscribe calls max.
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(rootSubscribes).toBe(6);
+        vm.close();
+    });
+
+    it("supports Enter to jump to first search match, live degraded Issues count, and Expand/Collapse all", async () => {
+        const domains = new WebTestDomains();
+        domains.setInstances([
+            {
+                mcpEnabled: true,
+                name: "sick-box",
+                snapshot: {
+                    connectionState: "disconnected",
+                    instance: "sick-box",
+                    status: "degraded",
+                } as never,
+            },
+        ]);
+        domains.domains.objects = createMockObjectClient(
+            [
+                objHeader("/control/secret", "control.secret", "capability"),
+                objHeader("/instances/sick-box", "instance-bundle", "state"),
+                objHeader("/instances/sick-box/approvals", "instance.approvals", "capability"),
+            ],
+            {
+                invoke: vi.fn(async () => ({})),
+                subscribe: vi.fn(async () => ({
+                    close: vi.fn(async () => undefined),
+                    readMessage: () => new Promise(() => undefined),
+                })) as never,
+            },
+        );
+        const store = new WebStore(domains.domains);
+        const navigate = vi.fn();
+        renderWithDomains(domains, <ExplorerPage navigate={navigate} store={store} />);
+
+        await screen.findByLabelText("/instances/sick-box");
+        expect(screen.getByRole("button", { name: /Issues\s*1/i })).toBeInTheDocument();
+
+        // Expand/Collapse all toggle
+        fireEvent.click(screen.getByRole("button", { name: "Expand all" }));
+        expect(await screen.findByLabelText("/instances/sick-box/approvals")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "Collapse all" }));
+        expect(screen.queryByLabelText("/instances/sick-box/approvals")).not.toBeInTheDocument();
+
+        // Pressing Enter in search jumps to first matching node (matching partition metadata "vault")
+        const search = screen.getByLabelText("Filter objects");
+        fireEvent.change(search, { target: { value: "vault" } });
+        fireEvent.keyDown(search, { key: "Enter" });
+        expect(navigate).toHaveBeenCalledWith(
+            expect.objectContaining({ page: "explorer", path: "/control/secret" }),
+        );
+    });
+
+    it("InstanceLogsView offers Copy logs and Download actions", async () => {
+        const writeText = vi.fn(async () => undefined);
+        Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: { writeText },
+        });
+        const createObjectURL = vi.fn(() => "blob:test-logs");
+        const revokeObjectURL = vi.fn();
+        Object.defineProperty(URL, "createObjectURL", {
+            configurable: true,
+            value: createObjectURL,
+        });
+        Object.defineProperty(URL, "revokeObjectURL", {
+            configurable: true,
+            value: revokeObjectURL,
+        });
+        const invoke = vi.fn(async () => [
+            { at: "2026-12-25T10:00:00Z", message: "hello world", seq: 1, stream: "stdout" },
+        ]);
+        const domains = new WebTestDomains();
+        const { ctx } = renderExplorerOverview(
+            domains,
+            [objHeader("/instances/demo/logs", "instance.logs", "capability")],
+            "/instances/demo/logs",
+            invoke,
+        );
+        renderWithDomains(domains, <InstanceLogsView ctx={ctx} />);
+
+        const copyBtn = (await screen.findAllByRole("button", { name: "Copy logs" }))[0]!;
+        await waitFor(() => expect(copyBtn).toBeEnabled());
+        fireEvent.click(copyBtn);
+        await waitFor(() =>
+            expect(writeText).toHaveBeenCalledWith(expect.stringContaining("hello world")),
+        );
+
+        const dlBtn = screen.getAllByRole("button", { name: "Download" })[0]!;
+        fireEvent.click(dlBtn);
+        expect(createObjectURL).toHaveBeenCalled();
+        expect(revokeObjectURL).toHaveBeenCalledWith("blob:test-logs");
     });
 });
