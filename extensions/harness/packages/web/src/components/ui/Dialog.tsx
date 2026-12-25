@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Button } from "./Button.js";
 import { XIcon } from "./Icons.js";
 
@@ -23,22 +23,48 @@ export function Dialog({
     className,
     children,
 }: DialogProps) {
+    const previousFocusRef = useRef<HTMLElement | null>(null);
+    const backdropMouseDownRef = useRef(false);
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
+
+    useEffect(() => {
+        if (!open) {
+            return undefined;
+        }
+        const active = document.activeElement;
+        previousFocusRef.current =
+            active instanceof HTMLElement && active !== document.body ? active : null;
+
+        return () => {
+            const toRestore = previousFocusRef.current;
+            previousFocusRef.current = null;
+            if (toRestore !== null) {
+                queueMicrotask(() => {
+                    if (toRestore.isConnected) {
+                        toRestore.focus({ preventScroll: true });
+                    }
+                });
+            }
+        };
+    }, [open]);
+
     useEffect(() => {
         if (!open) {
             return undefined;
         }
         const handleKeyDown = (event: KeyboardEvent): void => {
-            if (event.isComposing || event.keyCode === 229) {
+            if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
                 return;
             }
             if (event.key === "Escape") {
                 event.stopPropagation();
-                onClose();
+                onCloseRef.current();
             }
         };
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [open, onClose]);
+    }, [open]);
 
     if (!open) {
         return null;
@@ -53,7 +79,12 @@ export function Dialog({
             className="ui-dialog-backdrop"
             role="presentation"
             onMouseDown={(event) => {
-                if (event.target === event.currentTarget) {
+                backdropMouseDownRef.current = event.target === event.currentTarget;
+            }}
+            onClick={(event) => {
+                const startedOnBackdrop = backdropMouseDownRef.current;
+                backdropMouseDownRef.current = false;
+                if (startedOnBackdrop && event.target === event.currentTarget) {
                     onClose();
                 }
             }}

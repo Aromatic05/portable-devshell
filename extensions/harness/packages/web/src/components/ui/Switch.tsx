@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 
 export interface SwitchProps {
     checked: boolean;
@@ -19,13 +19,21 @@ export function Switch({
     description,
     ariaLabel,
 }: SwitchProps) {
+    const generatedLabelId = useId();
+    const generatedDescId = useId();
+    const hasExplicitAriaLabel = ariaLabel !== undefined && ariaLabel.trim().length > 0;
+    const labelId = label !== undefined && !hasExplicitAriaLabel ? generatedLabelId : undefined;
+    const descId = description !== undefined ? generatedDescId : undefined;
+
     const button = (
         <button
             id={id}
             type="button"
             role="switch"
             aria-checked={checked}
-            aria-label={ariaLabel}
+            aria-label={hasExplicitAriaLabel ? ariaLabel : undefined}
+            aria-labelledby={labelId}
+            aria-describedby={descId}
             disabled={disabled}
             className={`ui-switch${checked ? " ui-switch--checked" : ""}`}
             onClick={() => {
@@ -52,9 +60,15 @@ export function Switch({
             }}
         >
             <div className="ui-switch-copy">
-                {label !== undefined ? <span className="ui-switch-label">{label}</span> : null}
+                {label !== undefined ? (
+                    <span id={labelId} className="ui-switch-label">
+                        {label}
+                    </span>
+                ) : null}
                 {description !== undefined ? (
-                    <span className="ui-switch-desc">{description}</span>
+                    <span id={descId} className="ui-switch-desc">
+                        {description}
+                    </span>
                 ) : null}
             </div>
             <div

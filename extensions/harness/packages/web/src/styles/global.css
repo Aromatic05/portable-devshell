@@ -117,6 +117,15 @@ a:hover {
     }
 }
 
+@keyframes details-fade-in {
+    from {
+        opacity: 0;
+    }
+    to {
+        opacity: 1;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
@@ -379,7 +388,6 @@ a:hover {
 }
 
 .ui-input,
-.ui-select,
 .ui-textarea {
     width: 100%;
     background: var(--bg-input);
@@ -393,7 +401,6 @@ a:hover {
 }
 
 .ui-input:focus,
-.ui-select:focus,
 .ui-textarea:focus {
     outline: none;
     border-color: var(--border-focus);
@@ -405,15 +412,13 @@ a:hover {
     color: var(--text-muted);
 }
 
-.ui-input--sm,
-.ui-select--sm {
+.ui-input--sm {
     height: 30px;
     padding: 0 9px;
     font-size: 12px;
 }
 
-.ui-input--md,
-.ui-select--md {
+.ui-input--md {
     height: 34px;
     padding: 0 10px;
     font-size: 13px;
@@ -1902,6 +1907,8 @@ a:hover {
     z-index: 20;
     width: 276px;
     height: auto;
+    max-height: calc(100% - 24px);
+    overflow-y: auto;
     border-radius: var(--radius-lg);
     background: var(--bg-card);
     border: 1px solid var(--border-subtle);
@@ -1909,7 +1916,7 @@ a:hover {
     padding: 6px 0;
     display: flex;
     flex-direction: column;
-    animation: popover-in 120ms ease-out;
+    animation: details-fade-in 120ms ease-out;
 }
 
 .details-block {
@@ -2508,7 +2515,7 @@ a:hover {
     border-radius: var(--radius-md);
     border: 1px solid var(--border-subtle);
     background: var(--bg-code);
-    overflow: hidden;
+    overflow: clip;
 }
 
 .md-code-header {
@@ -5181,19 +5188,45 @@ a:hover {
 
     .model-picker-body {
         grid-template-columns: 44px minmax(0, 1fr);
+        height: auto;
+    }
+
+    .model-picker-models {
+        max-height: 220px;
+        border-right: none;
     }
 
     .model-picker-thinking {
-        display: none;
+        grid-column: 1 / -1;
+        border-top: 1px solid var(--border-hairline);
+        padding: 8px 10px;
+        gap: 6px;
     }
 
-    .settings-layout {
-        grid-template-columns: 1fr;
+    .model-thinking-head {
+        flex-direction: row;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 0;
     }
 
-    .settings-nav {
-        border-right: none;
-        border-bottom: 1px solid var(--border-hairline);
+    .model-thinking-options {
+        flex-direction: row;
+        flex-wrap: wrap;
+        gap: 4px;
+    }
+
+    .thinking-opt-btn {
+        width: auto;
+        padding: 4px 8px;
+        font-size: 11.5px;
+        gap: 4px;
+        border: 1px solid var(--border-hairline);
+    }
+
+    .thinking-opt-btn--active {
+        border-color: var(--accent-blue-border);
     }
 
     .providers-master-detail {

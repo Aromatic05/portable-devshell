@@ -3,7 +3,7 @@ import type {
     ExecutionMode,
     ThreadRecord,
 } from "@portable-devshell/harness-contracts";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { formatDriverLabel } from "../../lib/format.js";
 import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
@@ -12,6 +12,18 @@ import { ProviderGlyph } from "../ui/Icons.js";
 import { Input, Textarea } from "../ui/Input.js";
 import { PopoverMenu, type PopoverMenuOption } from "../ui/PopoverMenu.js";
 import { Switch } from "../ui/Switch.js";
+import { pickPreferredDriverId } from "./NewProjectModal.js";
+
+function resolveSpawnDriverId(
+    parentThread: ThreadRecord,
+    drivers: readonly DriverStatusEntry[],
+): string {
+    const parentEntry = drivers.find((entry) => entry.config.id === parentThread.driverInstanceId);
+    if (parentEntry !== undefined && parentEntry.config.enabled) {
+        return parentEntry.config.id;
+    }
+    return pickPreferredDriverId(drivers);
+}
 
 export interface SpawnChildModalProps {
     open: boolean;
@@ -42,25 +54,65 @@ function SpawnChildForm({
     onSubmit: SpawnChildModalProps["onSubmit"];
 }) {
     const [name, setName] = useState("");
-    const [driverInstanceId, setDriverInstanceId] = useState(drivers[0]?.config.id ?? "");
+    const [driverInstanceId, setDriverInstanceId] = useState(() =>
+        resolveSpawnDriverId(parentThread, drivers),
+    );
     const [task, setTask] = useState("");
     const [worktree, setWorktree] = useState(false);
     const [executionMode, setExecutionMode] = useState<ExecutionMode>(parentThread.executionMode);
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | undefined>(undefined);
 
-    const driverOptions: PopoverMenuOption[] = drivers.map((entry) => ({
-        value: entry.config.id,
-        label: entry.config.name,
-        description: formatDriverLabel(entry.config.driver),
-        icon: (
-            <ProviderGlyph
-                driver={entry.config.driver}
-                hint={`${entry.config.name} ${entry.config.command ?? ""}`}
-                size={13}
-            />
-        ),
-    }));
+    const userTouchedDriverRef = useRef(false);
+
+    useEffect(() => {
+        if (userTouchedDriverRef.current || drivers.length === 0) {
+            return;
+        }
+        const current = drivers.find((entry) => entry.config.id === driverInstanceId);
+        if (driverInstanceId.length === 0 || current === undefined || !current.config.enabled) {
+            const preferred = resolveSpawnDriverId(parentThread, drivers);
+            if (preferred !== driverInstanceId) {
+                setDriverInstanceId(preferred);
+            }
+        }
+    }, [drivers, driverInstanceId, parentThread]);
+
+    const driverOptions: PopoverMenuOption[] = [
+        {
+            value: "",
+            label: "Auto",
+            description: "Best available enabled driver",
+        },
+        ...drivers.map((entry) => {
+            const statusLabel = !entry.config.enabled
+                ? "Disabled"
+                : entry.available
+                  ? "Ready"
+                  : "Unavailable";
+            const dotClass = !entry.config.enabled
+                ? "status-dot--idle"
+                : entry.available
+                  ? "status-dot--completed"
+                  : "status-dot--failed";
+            return {
+                value: entry.config.id,
+                label: entry.config.name,
+                description: `${formatDriverLabel(entry.config.driver)} · ${statusLabel}`,
+                disabled: !entry.config.enabled,
+                icon: (
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                        <span className={`status-dot ${dotClass}`} />
+                        <ProviderGlyph
+                            driver={entry.config.driver}
+                            hint={`${entry.config.name} ${entry.config.command ?? ""}`}
+                            size={13}
+                        />
+                    </span>
+                ),
+            };
+        }),
+    ];
 
     const execModeOptions: PopoverMenuOption[] = [
         { value: "local-hybrid", label: "local-hybrid" },
@@ -147,7 +199,10 @@ function SpawnChildForm({
                         size="md"
                         value={driverInstanceId}
                         options={driverOptions}
-                        onChange={setDriverInstanceId}
+                        onChange={(val) => {
+                            userTouchedDriverRef.current = true;
+                            setDriverInstanceId(val);
+                        }}
                     />
                 </div>
 

@@ -4,6 +4,7 @@ export interface HarnessEndpoints {
     baseUrl: string;
     wsUrl: string;
     rpcUrl: string;
+    terminalUrl: string;
     token?: string;
 }
 
@@ -115,6 +116,16 @@ function resolveBrowserBaseHref(fallbackHref: string): string {
     return fallbackHref;
 }
 
+export function deriveTerminalUrl(baseUrl: string): string {
+    const parsed = new URL(baseUrl);
+    parsed.protocol = parsed.protocol === "https:" ? "wss:" : "ws:";
+    const normalizedPath = stripIndexHtmlAndTrailingSlash(parsed.pathname);
+    parsed.pathname = `${normalizedPath}/terminal`;
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.toString();
+}
+
 export function resolveHarnessEndpoints(href?: string): HarnessEndpoints {
     const effectiveHref =
         href ??
@@ -129,10 +140,12 @@ export function resolveHarnessEndpoints(href?: string): HarnessEndpoints {
     const token = readRuntimeToken(effectiveHref, shouldStripLocation);
     const wsUrl = deriveWebSocketUrl(baseUrl);
     const rpcUrl = deriveRpcUrl(baseUrl);
+    const terminalUrl = deriveTerminalUrl(baseUrl);
     return {
         baseUrl,
         wsUrl,
         rpcUrl,
+        terminalUrl,
         ...(token !== undefined ? { token } : {}),
     };
 }

@@ -1,18 +1,25 @@
-import type { StepItem, TurnRecord } from "@portable-devshell/harness-contracts";
-import { useState } from "react";
+import type { StepItem, ToolCallStatus, TurnRecord } from "@portable-devshell/harness-contracts";
+import { useEffect, useRef, useState } from "react";
 import {
+    computeWorkGroupElapsedMs,
     extractToolArgPreview,
     formatDurationMs,
+    formatElapsedDuration,
     formatJsonPayload,
     formatTimeShort,
     getToolCategory,
+    isTurnActivelyRunning,
     summarizeWorkGroup,
+    summarizeWorkGroupSemantic,
 } from "../../lib/format.js";
+import "../../styles/transcript.css";
 import { Badge, type BadgeVariant } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import {
     ArrowUpRightIcon,
+    CheckIcon,
     ChevronRightIcon,
+    CopyIcon,
     FileDiffIcon,
     FileIcon,
     RotateCcwIcon,
@@ -33,6 +40,8 @@ export interface StepItemViewProps {
     onJumpToPath: (path: string) => void;
     onOpenDiffTab: () => void;
     onRollbackTurn?: (turnId: string) => void;
+    onOpenFile?: (path: string, line?: number) => void;
+    onRunCommand?: (command: string) => void;
 }
 
 function getToolStatusVariant(status: string): BadgeVariant {
@@ -68,10 +77,57 @@ export function StepItemView({
     onJumpToPath,
     onOpenDiffTab,
     onRollbackTurn,
+    onOpenFile,
+    onRunCommand,
 }: StepItemViewProps) {
+    const isThinkingStreaming = item.kind === "thinking" && item.streaming === true;
+    const toolStatus: ToolCallStatus | undefined =
+        item.kind === "tool_call" ? item.status : undefined;
+
     const [expanded, setExpanded] = useState(
-        item.kind === "tool_call" ? item.status === "failed" : false,
+        item.kind === "tool_call"
+            ? item.status === "failed"
+            : item.kind === "thinking"
+              ? item.streaming === true
+              : false,
     );
+    const [copiedMarkdown, setCopiedMarkdown] = useState(false);
+
+    const prevToolStatusRef = useRef<ToolCallStatus | undefined>(toolStatus);
+    const prevThinkingStreamingRef = useRef<boolean>(isThinkingStreaming);
+    const copyTimerRef = useRef<number | null>(null);
+
+    useEffect(() => {
+        if (toolStatus === undefined) {
+            return;
+        }
+        const prev = prevToolStatusRef.current;
+        prevToolStatusRef.current = toolStatus;
+        if (toolStatus === "failed" && prev !== "failed") {
+            setExpanded(true);
+        }
+    }, [toolStatus]);
+
+    useEffect(() => {
+        if (item.kind !== "thinking") {
+            return;
+        }
+        const prev = prevThinkingStreamingRef.current;
+        prevThinkingStreamingRef.current = isThinkingStreaming;
+        if (isThinkingStreaming && !prev) {
+            setExpanded(true);
+        } else if (!isThinkingStreaming && prev) {
+            setExpanded(false);
+        }
+    }, [item.kind, isThinkingStreaming]);
+
+    useEffect(() => {
+        return () => {
+            if (copyTimerRef.current !== null) {
+                window.clearTimeout(copyTimerRef.current);
+            }
+        };
+    }, []);
 
     const highlightClass = highlighted ? " step-item--highlighted" : "";
 
@@ -95,40 +151,101 @@ export function StepItemView({
                 </div>
             );
 
-        case "assistant_message":
+        case "assistant_message": {
+            const isStreaming = item.streaming === true;
+            const timeLabel = formatTimeShort(item.createdAt);
+            const showRestoreButton =
+                showTurnFooter &&
+                turn !== undefined &&
+                turn.checkpointRef !== undefined &&
+                onRollbackTurn !== undefined;
+
+            const handleCopyMarkdown = (): void => {
+                if (typeof navigator !== "undefined" && navigator.clipboard !== undefined) {
+                    void navigator.clipboard.writeText(item.text).then(
+                        () => {
+                            setCopiedMarkdown(true);
+                            if (copyTimerRef.current !== null) {
+                                window.clearTimeout(copyTimerRef.current);
+                            }
+                            copyTimerRef.current = window.setTimeout(() => {
+                                setCopiedMarkdown(false);
+                                copyTimerRef.current = null;
+                            }, 1600);
+                        },
+                        () => undefined,
+                    );
+                }
+            };
+
             return (
                 <div className={`step-assistant${highlightClass}`} data-item-id={item.id}>
-                    <MarkdownView text={item.text} />
-                    {item.streaming === true ? (
+                    <MarkdownView
+                        text={item.text}
+                        streaming={isStreaming}
+                        onOpenFile={onOpenFile}
+                        onRunCommand={onRunCommand}
+                    />
+                    {isStreaming ? (
                         <span className="streaming-cursor" aria-label="Streaming" />
                     ) : null}
-                    {showTurnFooter &&
-                    turn !== undefined &&
-                    turn.checkpointRef !== undefined &&
-                    onRollbackTurn !== undefined ? (
-                        <div className="turn-footer">
-                            <button
-                                type="button"
-                                className="turn-restore-btn"
-                                disabled={!canRollback}
-                                title={
-                                    canRollback
-                                        ? `Restore checkpoint ${turn.checkpointRef}`
-                                        : "Current driver does not support conversation rollback"
-                                }
-                                onClick={() => onRollbackTurn(turn.id)}
+                    {!isStreaming || showRestoreButton ? (
+                        <div className="step-assistant-footer">
+                            <div
+                                className={`step-assistant-actions${copiedMarkdown || showRestoreButton ? " step-assistant-actions--visible" : ""}`}
                             >
-                                <RotateCcwIcon size={12} />
-                                <span>Restore checkpoint</span>
-                            </button>
+                                {!isStreaming && item.text.length > 0 ? (
+                                    <button
+                                        type="button"
+                                        className={`step-assistant-action-btn${copiedMarkdown ? " step-assistant-action-btn--copied" : ""}`}
+                                        aria-label={
+                                            copiedMarkdown ? "Copied markdown" : "Copy markdown"
+                                        }
+                                        title={copiedMarkdown ? "Copied markdown" : "Copy markdown"}
+                                        onClick={handleCopyMarkdown}
+                                    >
+                                        {copiedMarkdown ? (
+                                            <CheckIcon size={12} />
+                                        ) : (
+                                            <CopyIcon size={12} />
+                                        )}
+                                        <span>{copiedMarkdown ? "Copied" : "Copy"}</span>
+                                    </button>
+                                ) : null}
+                                {showRestoreButton ? (
+                                    <button
+                                        type="button"
+                                        className="turn-restore-btn"
+                                        disabled={!canRollback}
+                                        title={
+                                            canRollback
+                                                ? `Restore checkpoint ${turn.checkpointRef}`
+                                                : "Current driver does not support conversation rollback"
+                                        }
+                                        onClick={() => onRollbackTurn(turn.id)}
+                                    >
+                                        <RotateCcwIcon size={12} />
+                                        <span>Restore checkpoint</span>
+                                    </button>
+                                ) : null}
+                            </div>
+                            {!isStreaming && timeLabel.length > 0 ? (
+                                <span className="step-assistant-time tabular-nums">
+                                    {timeLabel}
+                                </span>
+                            ) : null}
                         </div>
                     ) : null}
                 </div>
             );
+        }
 
         case "thinking":
             return (
-                <div className={`step-work-row${highlightClass}`} data-item-id={item.id}>
+                <div
+                    className={`step-work-row${isThinkingStreaming ? " step-thinking--streaming" : ""}${highlightClass}`}
+                    data-item-id={item.id}
+                >
                     <button
                         type="button"
                         className="step-work-row-header"
@@ -141,7 +258,10 @@ export function StepItemView({
                                 className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
                             />
                             <SparklesIcon size={12} />
-                            <span>{item.streaming === true ? "Thinking..." : "Reasoning"}</span>
+                            {isThinkingStreaming ? (
+                                <span className="thinking-pulse-dot" aria-hidden="true" />
+                            ) : null}
+                            <span>{isThinkingStreaming ? "Thinking..." : "Reasoning"}</span>
                         </span>
                         <span className="step-work-row-right mono tabular-nums">
                             {item.text.length} chars
@@ -150,10 +270,28 @@ export function StepItemView({
                     <div className={`accordion-panel${expanded ? " accordion-panel--open" : ""}`}>
                         <div className="accordion-panel-inner">
                             {expanded ? (
-                                <div className="step-work-row-body">
-                                    <pre className="step-thinking-text" dir="auto">
-                                        {item.text}
-                                    </pre>
+                                <div
+                                    className={
+                                        isThinkingStreaming
+                                            ? "step-thinking-live-preview"
+                                            : "step-work-row-body"
+                                    }
+                                >
+                                    <div className="step-thinking-md">
+                                        <MarkdownView
+                                            text={item.text}
+                                            streaming={isThinkingStreaming}
+                                            compact
+                                            onOpenFile={onOpenFile}
+                                            onRunCommand={onRunCommand}
+                                        />
+                                        {isThinkingStreaming ? (
+                                            <span
+                                                className="streaming-cursor"
+                                                aria-label="Streaming reasoning"
+                                            />
+                                        ) : null}
+                                    </div>
                                 </div>
                             ) : null}
                         </div>
@@ -165,8 +303,12 @@ export function StepItemView({
             const inputText = formatJsonPayload(item.input);
             const argPreview = extractToolArgPreview(item.toolName, item.input);
             const durationText = formatDurationMs(item.durationMs);
+            const failedClass = item.status === "failed" ? " step-work-row--failed" : "";
             return (
-                <div className={`step-work-row${highlightClass}`} data-item-id={item.id}>
+                <div
+                    className={`step-work-row${failedClass}${highlightClass}`}
+                    data-item-id={item.id}
+                >
                     <button
                         type="button"
                         className="step-work-row-header"
@@ -356,39 +498,98 @@ export interface TurnWorkGroupProps {
     groupId: string;
     items: readonly StepItem[];
     isLive: boolean;
+    turn?: TurnRecord;
     forceExpanded?: boolean;
     highlightedItemId?: string;
     onJumpToPath: (path: string) => void;
     onOpenDiffTab: () => void;
+    onOpenFile?: (path: string, line?: number) => void;
+    onRunCommand?: (command: string) => void;
 }
+
+export type TurnFoldProps = TurnWorkGroupProps;
 
 export function TurnWorkGroup({
     groupId,
     items,
     isLive,
+    turn,
     forceExpanded = false,
     highlightedItemId,
     onJumpToPath,
     onOpenDiffTab,
+    onOpenFile,
+    onRunCommand,
 }: TurnWorkGroupProps) {
-    const [manualExpanded, setManualExpanded] = useState(false);
+    const hasFailedTool = items.some((i) => i.kind === "tool_call" && i.status === "failed");
+    const [manualExpanded, setManualExpanded] = useState(hasFailedTool);
+    const prevHasFailedToolRef = useRef<boolean>(hasFailedTool);
+    const isActive = isLive || isTurnActivelyRunning(turn);
+    const summaryRef = useRef<HTMLSpanElement | null>(null);
+    const itemsRef = useRef(items);
+    itemsRef.current = items;
+    const turnRef = useRef(turn);
+    turnRef.current = turn;
+
+    useEffect(() => {
+        const prev = prevHasFailedToolRef.current;
+        prevHasFailedToolRef.current = hasFailedTool;
+        if (hasFailedTool && !prev) {
+            setManualExpanded(true);
+        }
+    }, [hasFailedTool]);
+
+    // Update live elapsed summary directly via DOM ref so the expanded tool subtree does not re-render every second.
+    useEffect(() => {
+        if (!isActive) {
+            return undefined;
+        }
+        const updateSummaryDom = (): void => {
+            const el = summaryRef.current;
+            if (el === null) {
+                return;
+            }
+            const liveMs = computeWorkGroupElapsedMs(itemsRef.current, turnRef.current, Date.now());
+            const liveElapsedText =
+                liveMs !== undefined ? formatElapsedDuration(liveMs, { live: true }) : undefined;
+            el.textContent = summarizeWorkGroup(itemsRef.current, true, liveElapsedText);
+        };
+        updateSummaryDom();
+        const intervalId = window.setInterval(updateSummaryDom, 1000);
+        return () => {
+            window.clearInterval(intervalId);
+        };
+    }, [isActive]);
+
     const expanded = manualExpanded || forceExpanded;
-    const summary = summarizeWorkGroup(items, isLive);
+    const elapsedMs = computeWorkGroupElapsedMs(items, turn, isActive ? Date.now() : undefined);
+    const elapsedText =
+        elapsedMs !== undefined ? formatElapsedDuration(elapsedMs, { live: isActive }) : undefined;
+    const summary = summarizeWorkGroup(items, isActive, elapsedText);
+    const semanticSummary = summarizeWorkGroupSemantic(items);
 
     return (
         <div className="work-group" data-testid="turn-work-group" data-group-id={groupId}>
             <button
                 type="button"
-                className="work-group-toggle"
+                className={`work-group-toggle${isActive ? " work-group-toggle--live" : ""}`}
                 aria-expanded={expanded}
+                title={semanticSummary.length > 0 ? semanticSummary : summary}
                 onClick={() => setManualExpanded((prev) => !prev)}
             >
-                {isLive ? <span className="status-dot status-dot--running" /> : null}
-                <span>{summary}</span>
-                <ChevronRightIcon
-                    size={13}
-                    className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
-                />
+                <span className="work-group-primary">
+                    {isActive ? <span className="status-dot status-dot--running" /> : null}
+                    <span ref={summaryRef} className="work-group-summary">
+                        {summary}
+                    </span>
+                    <ChevronRightIcon
+                        size={13}
+                        className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
+                    />
+                </span>
+                {semanticSummary.length > 0 ? (
+                    <span className="work-group-semantic">{semanticSummary}</span>
+                ) : null}
             </button>
 
             <div className={`accordion-panel${expanded ? " accordion-panel--open" : ""}`}>
@@ -402,6 +603,8 @@ export function TurnWorkGroup({
                                     highlighted={highlightedItemId === item.id}
                                     onJumpToPath={onJumpToPath}
                                     onOpenDiffTab={onOpenDiffTab}
+                                    onOpenFile={onOpenFile}
+                                    onRunCommand={onRunCommand}
                                 />
                             ))}
                         </div>
@@ -411,3 +614,5 @@ export function TurnWorkGroup({
         </div>
     );
 }
+
+export const TurnFold = TurnWorkGroup;

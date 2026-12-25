@@ -2,6 +2,8 @@ import type { HarnessClient } from "@portable-devshell/harness-client-runtime";
 import type {
     ApprovalProfile,
     AttachmentRecord,
+    DiffFileRecord,
+    DirectoryBrowseResponse,
     DriverInstanceConfig,
     ExecutionMode,
     InteractMode,
@@ -10,8 +12,9 @@ import type {
     ProjectScriptRecord,
     ReasoningEffort,
     ThreadRecord,
+    VcsStatusResponse,
 } from "@portable-devshell/harness-contracts";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChatView } from "./components/chat/ChatView.js";
 import type { ResolveApprovalPayload } from "./components/chat/ComposerBanner.js";
 import {
@@ -19,8 +22,11 @@ import {
     type WorkspacePanelKind,
     type WorkspaceTab,
 } from "./components/inspector/WorkspaceSheet.js";
-import { CommandPalette } from "./components/modals/CommandPalette.js";
-import { NewProjectModal } from "./components/modals/NewProjectModal.js";
+import {
+    CommandPalette,
+    type CommandPaletteInitialView,
+} from "./components/modals/CommandPalette.js";
+import { NewProjectModal, pickPreferredInstanceName } from "./components/modals/NewProjectModal.js";
 import { NewThreadModal } from "./components/modals/NewThreadModal.js";
 import type {
     ProjectSettingsSubTab,
@@ -37,7 +43,7 @@ import { RenderErrorBoundary } from "./components/ui/RenderErrorBoundary.js";
 import { useHarnessClient } from "./hooks/useHarnessClient.js";
 import { useStableCallback } from "./hooks/useStableCallback.js";
 import { loadPinnedThreadIds, savePinnedThreadIds } from "./lib/drafts.js";
-import { setStoredToken } from "./lib/endpoint.js";
+import { getStoredToken, resolveHarnessEndpoints, setStoredToken } from "./lib/endpoint.js";
 import { extractDiffFilesFromItems } from "./lib/format.js";
 import { applyTheme, getStoredTheme, type ThemeMode } from "./lib/theme.js";
 
@@ -62,6 +68,50 @@ function extractCreatedThreadId(result: JsonValue): string | undefined {
         }
     }
     return undefined;
+}
+
+function extractCreatedProjectId(result: JsonValue): string | undefined {
+    if (typeof result !== "object" || result === null || Array.isArray(result)) {
+        return undefined;
+    }
+    if (typeof result.projectId === "string" && result.projectId.length > 0) {
+        return result.projectId;
+    }
+    if (typeof result.id === "string" && result.id.length > 0) {
+        return result.id;
+    }
+    const nested = result.project;
+    if (typeof nested === "object" && nested !== null && !Array.isArray(nested)) {
+        if (typeof nested.id === "string" && nested.id.length > 0) {
+            return nested.id;
+        }
+    }
+    return undefined;
+}
+
+function isValidVcsStatusResponse(value: unknown): value is VcsStatusResponse {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        return false;
+    }
+    const record = value as Record<string, unknown>;
+    return typeof record.isGitRepo === "boolean" && Array.isArray(record.branches);
+}
+
+function parseThreadIdFromHash(hash: string): string | undefined {
+    const cleaned = hash.startsWith("#") ? hash.slice(1) : hash;
+    if (!cleaned.startsWith("thread=")) {
+        return undefined;
+    }
+    const raw = cleaned.slice("thread=".length);
+    if (raw.length === 0) {
+        return undefined;
+    }
+    try {
+        const decoded = decodeURIComponent(raw);
+        return decoded.length > 0 ? decoded : undefined;
+    } catch {
+        return raw;
+    }
 }
 
 function copyTextToClipboard(text: string): void {
@@ -97,6 +147,10 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         createWorkspaceTab("launcher"),
     ]);
     const [activeSheetTabId, setActiveSheetTabId] = useState<string>(() => sheetTabs[0].id);
+    const [requestedFilePath, setRequestedFilePath] = useState<string | undefined>(undefined);
+    const [pendingHashThreadId, setPendingHashThreadId] = useState<string | undefined>(() =>
+        typeof window !== "undefined" ? parseThreadIdFromHash(window.location.hash) : undefined,
+    );
 
     const [pinnedIds, setPinnedIds] = useState<string[]>(() => loadPinnedThreadIds());
     const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
@@ -107,7 +161,19 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         { projectId: string; subTab: ProjectSettingsSubTab } | undefined
     >(undefined);
     const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+    const [commandPaletteInitialView, setCommandPaletteInitialView] =
+        useState<CommandPaletteInitialView>("root");
     const [findOpen, setFindOpen] = useState(false);
+
+    const [vcsStatus, setVcsStatus] = useState<VcsStatusResponse | undefined>(undefined);
+    const [vcsLoading, setVcsLoading] = useState(false);
+    const vcsReqIdRef = useRef(0);
+
+    const [compareBaseRef, setCompareBaseRef] = useState<string | undefined>(undefined);
+    const [comparedDiffFiles, setComparedDiffFiles] = useState<DiffFileRecord[] | undefined>(
+        undefined,
+    );
+    const diffCompareReqIdRef = useRef(0);
 
     const [newProjectOpen, setNewProjectOpen] = useState(false);
     const [newThreadOpen, setNewThreadOpen] = useState(false);
@@ -139,9 +205,133 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             ? state.projects[projectSettingsTarget.projectId]
             : undefined;
 
+    const activeThreadId = activeThread?.id;
+
+    const fetchVcsStatus = useStableCallback((threadId: string | undefined): void => {
+        const reqId = ++vcsReqIdRef.current;
+        if (threadId === undefined) {
+            setVcsStatus(undefined);
+            setVcsLoading(false);
+            return;
+        }
+        setVcsLoading(true);
+        void client
+            .getVcsStatus(threadId)
+            .then((res) => {
+                if (reqId !== vcsReqIdRef.current) {
+                    return;
+                }
+                if (isValidVcsStatusResponse(res)) {
+                    setVcsStatus(res);
+                } else {
+                    setVcsStatus(undefined);
+                }
+            })
+            .catch(() => {
+                if (reqId === vcsReqIdRef.current) {
+                    setVcsStatus(undefined);
+                }
+            })
+            .finally(() => {
+                if (reqId === vcsReqIdRef.current) {
+                    setVcsLoading(false);
+                }
+            });
+    });
+
+    // Fetch VCS status whenever active thread changes
+    useEffect(() => {
+        setVcsStatus(undefined);
+        if (activeThreadId === undefined || state.connectionState !== "connected") {
+            setVcsLoading(false);
+            return;
+        }
+        fetchVcsStatus(activeThreadId);
+    }, [activeThreadId, state.connectionState, fetchVcsStatus]);
+
+    // Reset Diff branch compare selection when switching threads
+    useEffect(() => {
+        setCompareBaseRef(undefined);
+        setComparedDiffFiles(undefined);
+    }, [activeThreadId]);
+
+    const fetchComparedDiff = useStableCallback(
+        (threadId: string | undefined, baseRef: string | undefined): void => {
+            const reqId = ++diffCompareReqIdRef.current;
+            if (threadId === undefined || baseRef === undefined || baseRef.length === 0) {
+                setComparedDiffFiles(undefined);
+                return;
+            }
+            void client
+                .getThreadDiff(threadId, baseRef)
+                .then((res) => {
+                    if (reqId === diffCompareReqIdRef.current) {
+                        setComparedDiffFiles(res.files);
+                    }
+                })
+                .catch(() => {
+                    if (reqId === diffCompareReqIdRef.current) {
+                        setComparedDiffFiles(undefined);
+                    }
+                });
+        },
+    );
+
+    useEffect(() => {
+        fetchComparedDiff(activeThreadId, compareBaseRef);
+    }, [activeThreadId, compareBaseRef, fetchComparedDiff]);
+
+    // Real PTY WebSocket URL for live browser runtime; omitted under injected mock clients in tests
+    const terminalConnection = useMemo(() => {
+        if (injectedClient !== undefined) {
+            return { wsUrl: undefined, token: undefined };
+        }
+        try {
+            const endpoints = resolveHarnessEndpoints();
+            return {
+                wsUrl: endpoints.terminalUrl,
+                token: getStoredToken() ?? endpoints.token,
+            };
+        } catch {
+            return { wsUrl: undefined, token: undefined };
+        }
+    }, [injectedClient, state.connectionState]);
+
+    // Listen for #thread=<id> hash navigation (copied thread links)
+    useEffect(() => {
+        if (typeof window === "undefined") {
+            return undefined;
+        }
+        const handleHashChange = (): void => {
+            const targetId = parseThreadIdFromHash(window.location.hash);
+            if (targetId !== undefined) {
+                setPendingHashThreadId(targetId);
+            }
+        };
+        window.addEventListener("hashchange", handleHashChange);
+        return () => window.removeEventListener("hashchange", handleHashChange);
+    }, []);
+
+    useEffect(() => {
+        if (pendingHashThreadId === undefined) {
+            return;
+        }
+        if (state.threads[pendingHashThreadId] !== undefined) {
+            setShowLaunchpad(false);
+            setFindOpen(false);
+            client.selectThread(pendingHashThreadId);
+            setPendingHashThreadId(undefined);
+        }
+    }, [pendingHashThreadId, state.threads, client]);
+
     // Auto-select first available alive thread once shell snapshot arrives unless user opened Launchpad
     useEffect(() => {
-        if (showLaunchpad || state.activeThreadId !== undefined || threads.length === 0) {
+        if (
+            showLaunchpad ||
+            pendingHashThreadId !== undefined ||
+            state.activeThreadId !== undefined ||
+            threads.length === 0
+        ) {
             return;
         }
         const preferred =
@@ -153,9 +343,69 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         if (preferred !== undefined) {
             client.selectThread(preferred.id);
         }
-    }, [client, showLaunchpad, state.activeThreadId, threads]);
+    }, [client, showLaunchpad, pendingHashThreadId, state.activeThreadId, threads]);
 
-    // Global keyboard shortcuts: Cmd/Ctrl+K, Cmd/Ctrl+,, Cmd/Ctrl+F
+    const handleOpenCommandPalette = useStableCallback(
+        (view: CommandPaletteInitialView = "root"): void => {
+            setCommandPaletteInitialView(view);
+            setCommandPaletteOpen(true);
+        },
+    );
+
+    const handleCloseCommandPalette = useStableCallback((): void => {
+        setCommandPaletteOpen(false);
+        setCommandPaletteInitialView("root");
+    });
+
+    const handleOpenSettings = useStableCallback((tab: SettingsTabId): void => {
+        setProjectSettingsTarget(undefined);
+        setSettingsTab(tab);
+        setSettingsOpen(true);
+    });
+
+    const handleOpenProjectSettings = useStableCallback(
+        (projectId: string, subTab: ProjectSettingsSubTab = "general"): void => {
+            setSettingsOpen(false);
+            setProjectSettingsTarget({ projectId, subTab });
+        },
+    );
+
+    const reportCommandError = useStableCallback((err: unknown): void => {
+        const message = err instanceof Error ? err.message : String(err);
+        setErrorToast(message);
+    });
+
+    const handleOpenScratchSession = useStableCallback(async (instance?: string): Promise<void> => {
+        try {
+            const targetInstance =
+                instance ??
+                (state.instances.length > 0
+                    ? pickPreferredInstanceName(state.instances)
+                    : undefined);
+            const scratchResult = await client.openScratchProject(targetInstance);
+            const scratchProjectId =
+                extractCreatedProjectId(scratchResult) ??
+                projects.find((p) => p.isScratch === true)?.id;
+            if (scratchProjectId !== undefined) {
+                const created = await client.createThread({
+                    projectId: scratchProjectId,
+                    title: "Scratch Session",
+                    executionMode: "local-hybrid",
+                    worktree: false,
+                    origin: "user",
+                });
+                const createdId = extractCreatedThreadId(created);
+                if (createdId !== undefined) {
+                    setShowLaunchpad(false);
+                    client.selectThread(createdId);
+                }
+            }
+        } catch (err: unknown) {
+            reportCommandError(err);
+        }
+    });
+
+    // Global keyboard shortcuts: Cmd/Ctrl+K, Cmd/Ctrl+,, Ctrl+Alt+N, Cmd/Ctrl+F
     useEffect(() => {
         const handleKeyDown = (event: KeyboardEvent): void => {
             if (event.isComposing || event.keyCode === 229) {
@@ -166,15 +416,23 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 return;
             }
             const key = event.key.toLowerCase();
+            if (event.altKey && (key === "n" || event.code === "KeyN")) {
+                event.preventDefault();
+                void handleOpenScratchSession();
+                return;
+            }
             if (key === "k") {
                 event.preventDefault();
-                setCommandPaletteOpen((prev) => !prev);
+                if (commandPaletteOpen) {
+                    handleCloseCommandPalette();
+                } else {
+                    handleOpenCommandPalette("root");
+                }
                 return;
             }
             if (key === ",") {
                 event.preventDefault();
-                setSettingsTab("general");
-                setSettingsOpen(true);
+                handleOpenSettings("general");
                 return;
             }
             if (
@@ -190,12 +448,16 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         };
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [activeThread, settingsOpen, commandPaletteOpen, projectSettingsTarget]);
-
-    const reportCommandError = useStableCallback((err: unknown): void => {
-        const message = err instanceof Error ? err.message : String(err);
-        setErrorToast(message);
-    });
+    }, [
+        activeThread,
+        settingsOpen,
+        commandPaletteOpen,
+        projectSettingsTarget,
+        handleOpenCommandPalette,
+        handleCloseCommandPalette,
+        handleOpenSettings,
+        handleOpenScratchSession,
+    ]);
 
     const handleChangeTheme = useStableCallback((next: ThemeMode): void => {
         setTheme(next);
@@ -299,9 +561,21 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         void client.updateThread({ threadId, title }).catch(reportCommandError);
     });
 
-    const handleArchiveThread = useStableCallback((threadId: string): void => {
-        void client.updateThread({ threadId, archived: true }).catch(reportCommandError);
+    const handleArchiveThread = useStableCallback(
+        (threadId: string, archived: boolean = true): void => {
+            void client.updateThread({ threadId, archived }).catch(reportCommandError);
+        },
+    );
+
+    const handleToggleUnread = useStableCallback((threadId: string, unread: boolean): void => {
+        void client.updateThread({ threadId, unread }).catch(reportCommandError);
     });
+
+    const handleMoveThreadProject = useStableCallback(
+        (threadId: string, projectId: string): void => {
+            void client.moveThreadProject(threadId, projectId).catch(reportCommandError);
+        },
+    );
 
     const handleDeleteThread = useStableCallback((threadId: string): void => {
         void client.deleteThread(threadId).catch(reportCommandError);
@@ -311,20 +585,33 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         copyTextToClipboard(path);
     });
 
-    const handleOpenSettings = useStableCallback((tab: SettingsTabId): void => {
-        setSettingsTab(tab);
-        setSettingsOpen(true);
+    const handleCopyThreadLink = useStableCallback((thread: ThreadRecord): void => {
+        if (typeof window !== "undefined") {
+            const url = new URL(window.location.href);
+            url.hash = `thread=${encodeURIComponent(thread.id)}`;
+            copyTextToClipboard(url.toString());
+            return;
+        }
+        copyTextToClipboard(thread.path);
     });
-
-    const handleOpenProjectSettings = useStableCallback(
-        (projectId: string, subTab: ProjectSettingsSubTab = "general"): void => {
-            setProjectSettingsTarget({ projectId, subTab });
-        },
-    );
 
     const handleRunScript = useStableCallback((script: ProjectScriptRecord): void => {
         setTerminalOpen(true);
         setPendingScriptCommand(script.command);
+    });
+
+    const handleRunCommand = useStableCallback((command: string): void => {
+        const trimmed = command.trim();
+        if (trimmed.length === 0) {
+            return;
+        }
+        setTerminalOpen(true);
+        setPendingScriptCommand(trimmed);
+    });
+
+    const handleOpenFile = useStableCallback((path: string, _line?: number): void => {
+        setRequestedFilePath(path);
+        handleOpenSheetToKind("files");
     });
 
     const handleSendMessage = useStableCallback(
@@ -349,7 +636,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
 
     const handleLaunchpadSend = useStableCallback(
         (input: {
-            projectId: string;
+            projectId?: string;
             driverInstanceId?: string;
             model?: string;
             reasoningEffort?: ReasoningEffort;
@@ -358,27 +645,52 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             message: string;
             attachments?: readonly AttachmentRecord[];
         }): void => {
-            const project = state.projects[input.projectId];
             const firstLine = input.message.split("\n")[0]?.trim() ?? "";
             const title = firstLine.length > 48 ? `${firstLine.slice(0, 48)}…` : firstLine;
-            void client
-                .createThread({
-                    projectId: input.projectId,
-                    title: title.length > 0 ? title : undefined,
-                    driverInstanceId: input.driverInstanceId,
-                    model: input.model,
-                    reasoningEffort: input.reasoningEffort,
-                    approvalProfile: input.approvalProfile,
-                    executionMode: input.executionMode,
-                    worktree: project?.gitWorktreeDefault ?? false,
-                    origin: "user",
-                })
-                .then((result) => {
+
+            const resolveTargetProjectId = async (): Promise<{
+                projectId?: string;
+                worktree: boolean;
+            }> => {
+                if (input.projectId !== undefined && input.projectId.length > 0) {
+                    const project = state.projects[input.projectId];
+                    return {
+                        projectId: input.projectId,
+                        worktree: project?.gitWorktreeDefault ?? false,
+                    };
+                }
+                const targetInstance =
+                    state.instances.length > 0
+                        ? pickPreferredInstanceName(state.instances)
+                        : undefined;
+                const scratchRes = await client.openScratchProject(targetInstance);
+                const scratchId =
+                    extractCreatedProjectId(scratchRes) ??
+                    projects.find((p) => p.isScratch === true)?.id;
+                return { projectId: scratchId, worktree: false };
+            };
+
+            void resolveTargetProjectId()
+                .then(async ({ projectId, worktree }) => {
+                    if (projectId === undefined) {
+                        return;
+                    }
+                    const result = await client.createThread({
+                        projectId,
+                        title: title.length > 0 ? title : undefined,
+                        driverInstanceId: input.driverInstanceId,
+                        model: input.model,
+                        reasoningEffort: input.reasoningEffort,
+                        approvalProfile: input.approvalProfile,
+                        executionMode: input.executionMode,
+                        worktree,
+                        origin: "user",
+                    });
                     const createdId = extractCreatedThreadId(result);
                     if (createdId !== undefined) {
                         setShowLaunchpad(false);
                         client.selectThread(createdId);
-                        return client.sendMessage({
+                        await client.sendMessage({
                             threadId: createdId,
                             message: input.message,
                             mode: "followUp",
@@ -388,7 +700,6 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                                 : {}),
                         });
                     }
-                    return undefined;
                 })
                 .catch(reportCommandError);
         },
@@ -404,6 +715,101 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
 
     const handleCompactThread = useStableCallback((threadId: string): void => {
         void client.compactThread(threadId).catch(reportCommandError);
+    });
+
+    const handleClearThread = useStableCallback((threadId: string): void => {
+        void client.clearThread(threadId).catch(reportCommandError);
+    });
+
+    const handleForkThread = useStableCallback((threadId: string): void => {
+        void client
+            .forkThread(threadId)
+            .then((result) => {
+                const forkedId = extractCreatedThreadId(result);
+                if (forkedId !== undefined) {
+                    setShowLaunchpad(false);
+                    client.selectThread(forkedId);
+                }
+            })
+            .catch(reportCommandError);
+    });
+
+    const handleSwitchBranch = useStableCallback(
+        async (branch: string, options?: { create?: boolean }): Promise<void> => {
+            if (activeThread === undefined) {
+                return;
+            }
+            await client.switchBranch(activeThread.id, branch, {
+                ...(options?.create !== undefined ? { create: options.create } : {}),
+            });
+            fetchVcsStatus(activeThread.id);
+            void client.refreshDiff(activeThread.id).catch(() => undefined);
+            if (compareBaseRef !== undefined) {
+                fetchComparedDiff(activeThread.id, compareBaseRef);
+            }
+        },
+    );
+
+    const handleRefreshVcs = useStableCallback((): void => {
+        fetchVcsStatus(activeThread?.id);
+    });
+
+    const handleSwitchInstance = useStableCallback((instanceName: string): void => {
+        if (activeThread === undefined || activeThread.target.instance === instanceName) {
+            return;
+        }
+        void client
+            .createThread({
+                projectId: activeThread.projectId,
+                driverInstanceId: activeThread.driverInstanceId,
+                model: activeThread.model,
+                reasoningEffort: activeThread.reasoningEffort,
+                approvalProfile: activeThread.approvalProfile,
+                executionMode: activeThread.executionMode,
+                worktree: activeThread.target.worktree !== undefined,
+                target: {
+                    instance: instanceName,
+                    path: activeThread.target.path,
+                },
+                origin: "user",
+            })
+            .then((result) => {
+                const createdId = extractCreatedThreadId(result);
+                if (createdId !== undefined) {
+                    setShowLaunchpad(false);
+                    client.selectThread(createdId);
+                }
+            })
+            .catch(reportCommandError);
+    });
+
+    const handleToggleWorktree = useStableCallback((useWorktree: boolean): void => {
+        if (activeThread === undefined) {
+            return;
+        }
+        const currentlyWorktree = activeThread.target.worktree !== undefined;
+        if (currentlyWorktree === useWorktree) {
+            return;
+        }
+        void client
+            .createThread({
+                projectId: activeThread.projectId,
+                driverInstanceId: activeThread.driverInstanceId,
+                model: activeThread.model,
+                reasoningEffort: activeThread.reasoningEffort,
+                approvalProfile: activeThread.approvalProfile,
+                executionMode: activeThread.executionMode,
+                worktree: useWorktree,
+                origin: "user",
+            })
+            .then((result) => {
+                const createdId = extractCreatedThreadId(result);
+                if (createdId !== undefined) {
+                    setShowLaunchpad(false);
+                    client.selectThread(createdId);
+                }
+            })
+            .catch(reportCommandError);
     });
 
     const handleTerminateThread = useStableCallback((threadId: string): void => {
@@ -437,6 +843,23 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     const handleChangeExecutionMode = useStableCallback(
         (threadId: string, executionMode: ExecutionMode): void => {
             void client.updateThread({ threadId, executionMode }).catch(reportCommandError);
+        },
+    );
+
+    const handleSteerQueuedTurn = useStableCallback(
+        (threadId: string, turnId: string, message: string): void => {
+            const thread = state.threads[threadId];
+            void client
+                .cancelQueuedTurn(threadId, turnId)
+                .then(() =>
+                    client.sendMessage({
+                        threadId,
+                        message,
+                        mode: "steer",
+                        executionMode: thread?.executionMode ?? "local-hybrid",
+                    }),
+                )
+                .catch(reportCommandError);
         },
     );
 
@@ -513,8 +936,23 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         },
     );
 
+    const handleEditDiffComment = useStableCallback(
+        (threadId: string, commentId: string, body: string): void => {
+            void client.editDiffComment(threadId, commentId, body).catch(reportCommandError);
+        },
+    );
+
+    const handleDeleteDiffComment = useStableCallback(
+        (threadId: string, commentId: string): void => {
+            void client.deleteDiffComment(threadId, commentId).catch(reportCommandError);
+        },
+    );
+
     const handleRefreshDiff = useStableCallback((threadId: string): void => {
         void client.refreshDiff(threadId).catch(reportCommandError);
+        if (compareBaseRef !== undefined && threadId === activeThread?.id) {
+            fetchComparedDiff(threadId, compareBaseRef);
+        }
     });
 
     const handleUpsertDriver = useStableCallback(
@@ -537,6 +975,26 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         async (driverInstanceId?: string): Promise<void> => {
             try {
                 await client.probeDrivers(driverInstanceId);
+            } catch (err: unknown) {
+                reportCommandError(err);
+            }
+        },
+    );
+
+    const handleRefreshDriverModels = useStableCallback(
+        async (driverInstanceId: string): Promise<void> => {
+            try {
+                await client.refreshDriverModels(driverInstanceId);
+            } catch (err: unknown) {
+                reportCommandError(err);
+            }
+        },
+    );
+
+    const handleRefreshDriverUsage = useStableCallback(
+        async (driverInstanceId: string): Promise<void> => {
+            try {
+                await client.refreshDriverUsage(driverInstanceId);
             } catch (err: unknown) {
                 reportCommandError(err);
             }
@@ -602,6 +1060,53 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         }
     });
 
+    const handleBrowseDirectory = useStableCallback(
+        (input: {
+            instance?: string;
+            path?: string;
+            includeHidden?: boolean;
+        }): Promise<DirectoryBrowseResponse> => client.browseDirectory(input),
+    );
+
+    const handleInitGitProject = useStableCallback(
+        async (input: { name: string; instance?: string; parentDir?: string }): Promise<void> => {
+            await client.initGitProject(input);
+        },
+    );
+
+    const handleCloneGitProject = useStableCallback(
+        async (input: {
+            url: string;
+            instance?: string;
+            parentDir?: string;
+            name?: string;
+        }): Promise<void> => {
+            await client.cloneGitProject(input);
+        },
+    );
+
+    const handleSearchMessages = useStableCallback((query: string): Promise<ThreadRecord[]> =>
+        client.searchThreads({ query, limit: 20 }),
+    );
+
+    const handleCreateProjectFromPalette = useStableCallback(
+        async (input: {
+            name: string;
+            instance: string;
+            path: string;
+            gitWorktreeDefault?: boolean;
+        }): Promise<void> => {
+            await client.createProject({
+                name: input.name,
+                target: {
+                    instance: input.instance,
+                    path: input.path,
+                },
+                gitWorktreeDefault: input.gitWorktreeDefault ?? false,
+            });
+        },
+    );
+
     const handleCreateProject = useStableCallback(
         async (input: {
             name: string;
@@ -629,6 +1134,8 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             projectId: string;
             title?: string;
             driverInstanceId?: string;
+            model?: string;
+            approvalProfile?: ApprovalProfile;
             executionMode: ExecutionMode;
             worktree: boolean;
         }): Promise<void> => {
@@ -636,6 +1143,8 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 projectId: input.projectId,
                 title: input.title,
                 driverInstanceId: input.driverInstanceId,
+                model: input.model,
+                approvalProfile: input.approvalProfile,
                 executionMode: input.executionMode,
                 worktree: input.worktree,
                 origin: "user",
@@ -644,6 +1153,46 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             if (createdId !== undefined) {
                 setShowLaunchpad(false);
                 client.selectThread(createdId);
+            }
+        },
+    );
+
+    const handleSendSideChat = useStableCallback(
+        async (message: string, sideThreadId?: string): Promise<void> => {
+            if (sideThreadId !== undefined) {
+                const target = state.threads[sideThreadId];
+                await client.sendMessage({
+                    threadId: sideThreadId,
+                    message,
+                    mode: "followUp",
+                    executionMode:
+                        target?.executionMode ?? activeThread?.executionMode ?? "local-hybrid",
+                });
+                return;
+            }
+            if (activeThread === undefined) {
+                throw new Error("Select a session to start a side chat.");
+            }
+            const result = await client.createThread({
+                projectId: activeThread.projectId,
+                sid: activeThread.sid,
+                parentThreadId: activeThread.id,
+                name: "side-chat",
+                title: "Side Chat",
+                origin: "user",
+                driverInstanceId: activeThread.driverInstanceId,
+                model: activeThread.model,
+                executionMode: activeThread.executionMode,
+                worktree: false,
+            });
+            const createdId = extractCreatedThreadId(result);
+            if (createdId !== undefined) {
+                await client.sendMessage({
+                    threadId: createdId,
+                    message,
+                    mode: "followUp",
+                    executionMode: activeThread.executionMode,
+                });
             }
         },
     );
@@ -705,6 +1254,9 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     );
 
     const effectiveDiffFiles = useMemo(() => {
+        if (compareBaseRef !== undefined && comparedDiffFiles !== undefined) {
+            return comparedDiffFiles;
+        }
         if (activeDetail === undefined) {
             return [];
         }
@@ -712,7 +1264,18 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             return activeDetail.diff;
         }
         return extractDiffFilesFromItems(activeDetail.items);
-    }, [activeDetail]);
+    }, [compareBaseRef, comparedDiffFiles, activeDetail]);
+
+    const sideThreads = useMemo(
+        () =>
+            activeThread !== undefined
+                ? threads.filter(
+                      (thread) =>
+                          thread.parentThreadId === activeThread.id && thread.lifecycle === "alive",
+                  )
+                : [],
+        [activeThread, threads],
+    );
 
     const diffComments = activeDetail?.diffComments ?? [];
 
@@ -748,7 +1311,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                     setNewThreadProjectId(projectId);
                     setNewThreadOpen(true);
                 }}
-                onOpenNewProject={() => setNewProjectOpen(true)}
+                onOpenNewProject={() => handleOpenCommandPalette("add-project")}
                 onOpenProjectSettings={(projectId) =>
                     handleOpenProjectSettings(projectId, "general")
                 }
@@ -758,6 +1321,10 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 onRenameThread={handleRenameThread}
                 onSpawnSubagent={(thread) => setSpawnParentThread(thread)}
                 onArchiveThread={handleArchiveThread}
+                onUnarchiveThread={(threadId) => handleArchiveThread(threadId, false)}
+                onToggleUnread={handleToggleUnread}
+                onMoveThreadProject={handleMoveThreadProject}
+                onCopyThreadLink={handleCopyThreadLink}
                 onDeleteThread={handleDeleteThread}
                 onCopyPath={handleCopyPath}
                 onCloseMobile={() => setMobileSidebarOpen(false)}
@@ -772,10 +1339,15 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 threadDetail={activeDetail}
                 allThreads={threads}
                 drivers={state.drivers}
+                instances={state.instances}
                 favoriteModels={state.favoriteModels}
                 skills={state.skills}
                 pendingApprovals={pendingApprovals}
                 diffFiles={effectiveDiffFiles}
+                vcsStatus={vcsStatus}
+                vcsLoading={vcsLoading}
+                terminalWsUrl={terminalConnection.wsUrl}
+                terminalToken={terminalConnection.token}
                 sidebarCollapsed={sidebarCollapsed}
                 detailsOpen={detailsOpen}
                 terminalOpen={terminalOpen}
@@ -786,14 +1358,20 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 onSelectThread={handleSelectThread}
                 onSendMessage={handleSendMessage}
                 onLaunchpadSend={handleLaunchpadSend}
+                onOpenScratchSession={handleOpenScratchSession}
                 onAbortThread={handleAbortThread}
                 onRollbackTurn={handleRollbackTurn}
                 onCompactThread={handleCompactThread}
+                onClearThread={handleClearThread}
+                onForkThread={handleForkThread}
                 onSelectModel={handleSelectModel}
                 onToggleFavoriteModel={handleToggleFavoriteModel}
+                onRefreshDriverModels={handleRefreshDriverModels}
+                onRefreshDriverUsage={handleRefreshDriverUsage}
                 onChangeReasoningEffort={handleChangeReasoningEffort}
                 onChangeApprovalProfile={handleChangeApprovalProfile}
                 onChangeExecutionMode={handleChangeExecutionMode}
+                onSteerQueuedTurn={handleSteerQueuedTurn}
                 onEditQueuedTurn={handleEditQueuedTurn}
                 onCancelQueuedTurn={handleCancelQueuedTurn}
                 onResolveApproval={handleResolveApproval}
@@ -802,6 +1380,12 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 onRunTerminalCommand={handleRunTerminalCommand}
                 onRunScript={handleRunScript}
                 onConsumePendingScript={() => setPendingScriptCommand(undefined)}
+                onSwitchBranch={handleSwitchBranch}
+                onRefreshVcs={handleRefreshVcs}
+                onSwitchInstance={handleSwitchInstance}
+                onToggleWorktree={handleToggleWorktree}
+                onOpenFile={handleOpenFile}
+                onRunCommand={handleRunCommand}
                 onResync={handleResync}
                 onApplyToken={handleApplyToken}
                 onClearToken={handleClearToken}
@@ -809,7 +1393,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 onOpenNewProject={() => setNewProjectOpen(true)}
                 onOpenProjectSettings={handleOpenProjectSettings}
                 onOpenSettings={handleOpenSettings}
-                onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+                onOpenCommandPalette={() => handleOpenCommandPalette("root")}
                 onToggleSidebarCollapse={() => setSidebarCollapsed((prev) => !prev)}
                 onToggleDetails={() => setDetailsOpen((prev) => !prev)}
                 onToggleTerminal={() => setTerminalOpen((prev) => !prev)}
@@ -833,6 +1417,13 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 controlConnected={state.controlConnected}
                 diffFiles={effectiveDiffFiles}
                 diffComments={diffComments}
+                terminalWsUrl={terminalConnection.wsUrl}
+                terminalToken={terminalConnection.token}
+                vcsBranches={vcsStatus?.branches}
+                compareBaseRef={compareBaseRef}
+                onChangeCompareBaseRef={setCompareBaseRef}
+                sideThreads={sideThreads}
+                onSendSideChat={handleSendSideChat}
                 onSelectTab={setActiveSheetTabId}
                 onAddLauncherTab={handleAddLauncherTab}
                 onOpenPanelInActiveTab={handleOpenPanelInActiveTab}
@@ -849,21 +1440,32 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 onTerminateThread={handleTerminateThread}
                 onAddDiffComment={handleAddDiffComment}
                 onResolveDiffComment={handleResolveDiffComment}
+                onEditDiffComment={handleEditDiffComment}
+                onDeleteDiffComment={handleDeleteDiffComment}
                 onRefreshDiff={handleRefreshDiff}
                 onListWorkspaceFiles={handleListWorkspaceFiles}
                 onReadWorkspaceFile={handleReadWorkspaceFile}
+                requestedFilePath={requestedFilePath}
+                onConsumeRequestedFile={() => setRequestedFilePath(undefined)}
                 onRunTerminalCommand={handleRunTerminalCommand}
             />
 
             <ProjectSettingsModal
                 open={projectSettingsProject !== undefined}
                 project={projectSettingsProject}
+                projects={projects}
                 initialSubTab={projectSettingsTarget?.subTab}
                 drivers={state.drivers}
                 instances={state.instances}
                 memories={memories}
                 schedules={schedules}
                 onClose={() => setProjectSettingsTarget(undefined)}
+                onSelectProject={(projectId) =>
+                    setProjectSettingsTarget((prev) => ({
+                        projectId,
+                        subTab: prev?.subTab ?? "general",
+                    }))
+                }
                 onUpdateProject={handleUpdateProject}
                 onDeleteProject={handleDeleteProject}
                 onUpsertMemory={handleUpsertMemory}
@@ -895,6 +1497,8 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 onUpsertDriver={handleUpsertDriver}
                 onDeleteDriver={handleDeleteDriver}
                 onProbeDrivers={handleProbeDrivers}
+                onRefreshDriverModels={handleRefreshDriverModels}
+                onRefreshDriverUsage={handleRefreshDriverUsage}
                 onUpdateProject={handleUpdateProject}
                 onDeleteProject={handleDeleteProject}
                 onUpsertMemory={handleUpsertMemory}
@@ -912,7 +1516,11 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 projects={projects}
                 threads={threads}
                 hasActiveThread={activeThread !== undefined}
-                onClose={() => setCommandPaletteOpen(false)}
+                initialView={commandPaletteInitialView}
+                instances={state.instances}
+                activeThread={activeThread}
+                pinnedThreadIds={pinnedSet}
+                onClose={handleCloseCommandPalette}
                 onSelectThread={handleSelectThread}
                 onOpenNewThread={(projectId) => {
                     setNewThreadProjectId(projectId);
@@ -934,12 +1542,37 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                     }
                 }}
                 onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
+                onOpenScratchSession={handleOpenScratchSession}
+                onOpenFindInThread={() => {
+                    if (activeThread !== undefined) {
+                        setFindOpen(true);
+                    }
+                }}
+                onBrowseDirectory={handleBrowseDirectory}
+                onCreateProject={handleCreateProjectFromPalette}
+                onInitGitProject={handleInitGitProject}
+                onCloneGitProject={handleCloneGitProject}
+                onSearchMessages={handleSearchMessages}
+                onSearchWorkspaceFiles={
+                    activeThread !== undefined
+                        ? (query) => handleListWorkspaceFiles(activeThread.id, query)
+                        : undefined
+                }
+                onOpenWorkspaceFile={handleOpenFile}
+                onTogglePinThread={handleTogglePinThread}
+                onRenameThread={handleRenameThread}
+                onForkThread={handleForkThread}
+                onClearThread={handleClearThread}
+                onArchiveThread={handleArchiveThread}
+                onCopyPath={handleCopyPath}
+                onCopyThreadLink={handleCopyThreadLink}
             />
 
             <NewProjectModal
                 open={newProjectOpen}
                 drivers={state.drivers}
                 instances={state.instances}
+                onBrowseDirectory={handleBrowseDirectory}
                 onClose={() => setNewProjectOpen(false)}
                 onSubmit={handleCreateProject}
             />
@@ -949,6 +1582,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 projects={projects}
                 drivers={state.drivers}
                 initialProjectId={newThreadProjectId}
+                onOpenScratchSession={handleOpenScratchSession}
                 onClose={() => setNewThreadOpen(false)}
                 onSubmit={handleCreateThread}
             />

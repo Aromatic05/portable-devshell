@@ -9,23 +9,40 @@ import type {
     InstanceStatusEntry,
     ProjectRecord,
     ThreadRecord,
+    VcsBranchInfo,
 } from "@portable-devshell/harness-contracts";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+    useCallback,
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+    type KeyboardEvent,
+    type ReactNode,
+} from "react";
 import {
     buildThreadTree,
     flattenThreadTree,
     formatDriverLabel,
+    formatRelativeTime,
+    formatTimeShort,
     getRunStateDotClass,
     isThreadActiveRunState,
 } from "../../lib/format.js";
 import { inferLanguageFromPath } from "../../lib/syntax.js";
+import "../../styles/panels.css";
 import { HighlightedCode } from "../chat/MarkdownView.js";
 import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import {
+    ArrowUpRightIcon,
     BotIcon,
+    ChevronDownIcon,
+    ChevronRightIcon,
+    ClockIcon,
     FileDiffIcon,
     FileIcon,
+    FolderIcon,
     GlobeIcon,
     MaximizeIcon,
     MessageSquareIcon,
@@ -33,12 +50,15 @@ import {
     ProviderGlyph,
     RefreshIcon,
     SearchIcon,
+    SendIcon,
+    ShieldAlertIcon,
     SmartphoneIcon,
     StopIcon,
     TerminalIcon,
     TrashIcon,
     XIcon,
 } from "../ui/Icons.js";
+import { Textarea } from "../ui/Input.js";
 import { DiffPanel } from "./DiffPanel.js";
 import { TerminalDrawer } from "./TerminalDrawer.js";
 
@@ -48,6 +68,13 @@ export type WorkspacePanelKind =
 export interface WorkspaceTab {
     id: string;
     kind: WorkspacePanelKind;
+}
+
+export interface SideChatMessage {
+    readonly id: string;
+    readonly role: "user" | "assistant" | "system";
+    readonly text: string;
+    readonly createdAt?: string;
 }
 
 export interface WorkspaceSheetProps {
@@ -86,6 +113,19 @@ export interface WorkspaceSheetProps {
     onListWorkspaceFiles: (threadId: string, query?: string) => Promise<string[]>;
     onReadWorkspaceFile: (threadId: string, path: string) => Promise<WorkspaceFileContentResponse>;
     onRunTerminalCommand: (threadId: string, command: string) => Promise<TerminalExecResponse>;
+    // Optional Wave 4B enhancements
+    terminalWsUrl?: string;
+    terminalToken?: string;
+    vcsBranches?: readonly VcsBranchInfo[];
+    compareBaseRef?: string;
+    onChangeCompareBaseRef?: (baseRef: string | undefined) => void;
+    onEditDiffComment?: (threadId: string, commentId: string, body: string) => void;
+    onDeleteDiffComment?: (threadId: string, commentId: string) => void;
+    sideThreads?: readonly ThreadRecord[];
+    sideChatMessages?: readonly SideChatMessage[];
+    onSendSideChat?: (message: string, sideThreadId?: string) => Promise<void>;
+    requestedFilePath?: string;
+    onConsumeRequestedFile?: () => void;
 }
 
 interface LauncherEntry {
@@ -94,6 +134,140 @@ interface LauncherEntry {
     shortcut: string;
     icon: ReactNode;
     muted?: boolean;
+}
+
+interface FileTreeDirNode {
+    kind: "dir";
+    name: string;
+    fullPath: string;
+    depth: number;
+    fileCount: number;
+    children: FileTreeNode[];
+}
+
+interface FileTreeFileNode {
+    kind: "file";
+    name: string;
+    fullPath: string;
+    depth: number;
+}
+
+type FileTreeNode = FileTreeDirNode | FileTreeFileNode;
+
+function buildFileTree(paths: readonly string[]): {
+    nodes: FileTreeNode[];
+    allDirPaths: string[];
+    deepDirPaths: string[];
+} {
+    interface MutableDir {
+        name: string;
+        fullPath: string;
+        depth: number;
+        dirs: Map<string, MutableDir>;
+        files: { name: string; fullPath: string; depth: number }[];
+    }
+
+    const root: MutableDir = {
+        name: "",
+        fullPath: "",
+        depth: -1,
+        dirs: new Map(),
+        files: [],
+    };
+
+    for (const rawPath of paths) {
+        const cleanPath = rawPath.replace(/^\/+/u, "");
+        const parts = cleanPath.split("/").filter((part) => part.length > 0);
+        if (parts.length === 0) {
+            continue;
+        }
+        let cursor = root;
+        for (let i = 0; i < parts.length - 1; i += 1) {
+            const segment = parts[i] ?? "";
+            const dirPath = parts.slice(0, i + 1).join("/");
+            let child = cursor.dirs.get(segment);
+            if (child === undefined) {
+                child = {
+                    name: segment,
+                    fullPath: dirPath,
+                    depth: i,
+                    dirs: new Map(),
+                    files: [],
+                };
+                cursor.dirs.set(segment, child);
+            }
+            cursor = child;
+        }
+        const leafName = parts[parts.length - 1] ?? cleanPath;
+        cursor.files.push({
+            name: leafName,
+            fullPath: rawPath,
+            depth: parts.length - 1,
+        });
+    }
+
+    const allDirPaths: string[] = [];
+    const deepDirPaths: string[] = [];
+
+    const finalize = (dir: MutableDir): { nodes: FileTreeNode[]; count: number } => {
+        const sortedDirs = [...dir.dirs.values()].sort((a, b) => a.name.localeCompare(b.name));
+        const sortedFiles = [...dir.files].sort((a, b) => a.name.localeCompare(b.name));
+        const out: FileTreeNode[] = [];
+        let count = sortedFiles.length;
+
+        for (const sub of sortedDirs) {
+            const subResult = finalize(sub);
+            allDirPaths.push(sub.fullPath);
+            if (sub.depth >= 2) {
+                deepDirPaths.push(sub.fullPath);
+            }
+            count += subResult.count;
+            out.push({
+                kind: "dir",
+                name: sub.name,
+                fullPath: sub.fullPath,
+                depth: sub.depth,
+                fileCount: subResult.count,
+                children: subResult.nodes,
+            });
+        }
+
+        for (const file of sortedFiles) {
+            out.push({
+                kind: "file",
+                name: file.name,
+                fullPath: file.fullPath,
+                depth: file.depth,
+            });
+        }
+
+        return { nodes: out, count };
+    };
+
+    const { nodes } = finalize(root);
+    return { nodes, allDirPaths, deepDirPaths };
+}
+
+function formatElapsedSince(iso: string | undefined, nowMs: number): string {
+    if (iso === undefined || iso.length === 0) {
+        return "0s";
+    }
+    const parsed = Date.parse(iso);
+    if (Number.isNaN(parsed)) {
+        return "0s";
+    }
+    const sec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
+    if (sec < 60) {
+        return `${sec}s`;
+    }
+    const mins = Math.floor(sec / 60);
+    const remSec = sec % 60;
+    if (mins < 60) {
+        return `${mins}m ${String(remSec).padStart(2, "0")}s`;
+    }
+    const hrs = Math.floor(mins / 60);
+    const remMin = mins % 60;
+    return `${hrs}h ${String(remMin).padStart(2, "0")}m`;
 }
 
 function getTabMeta(kind: WorkspacePanelKind): { label: string; icon: ReactNode } {
@@ -119,10 +293,14 @@ function getTabMeta(kind: WorkspacePanelKind): { label: string; icon: ReactNode 
 
 function FilesTabContent({
     threadId,
+    requestedFilePath,
+    onConsumeRequestedFile,
     onListWorkspaceFiles,
     onReadWorkspaceFile,
 }: {
     threadId?: string;
+    requestedFilePath?: string;
+    onConsumeRequestedFile?: () => void;
     onListWorkspaceFiles: (threadId: string, query?: string) => Promise<string[]>;
     onReadWorkspaceFile: (threadId: string, path: string) => Promise<WorkspaceFileContentResponse>;
 }) {
@@ -135,6 +313,24 @@ function FilesTabContent({
     );
     const [loadingFile, setLoadingFile] = useState(false);
     const [fileError, setFileError] = useState<string | undefined>(undefined);
+    const [collapsedDirs, setCollapsedDirs] = useState<ReadonlySet<string>>(() => new Set());
+    const fileReadReqRef = useRef(0);
+
+    useEffect(() => {
+        return () => {
+            fileReadReqRef.current += 1;
+        };
+    }, []);
+
+    useEffect(() => {
+        fileReadReqRef.current += 1;
+        setQuery("");
+        setSelectedFile(undefined);
+        setFileContent(undefined);
+        setFileError(undefined);
+        setLoadingFile(false);
+        setCollapsedDirs(new Set());
+    }, [threadId]);
 
     useEffect(() => {
         if (threadId === undefined) {
@@ -167,24 +363,71 @@ function FilesTabContent({
         };
     }, [threadId, query, onListWorkspaceFiles]);
 
-    const handleOpenFile = (path: string): void => {
-        if (threadId === undefined) {
+    const fileTree = useMemo(() => buildFileTree(files), [files]);
+
+    // Auto-collapse only deep directories (>= depth 2) when the file list is large;
+    // keep shallow directories (depth 0 & 1) auto-expanded so top-level & src/* files are immediately accessible.
+    useEffect(() => {
+        if (files.length > 30 && fileTree.deepDirPaths.length > 0) {
+            setCollapsedDirs(new Set(fileTree.deepDirPaths));
+        } else {
+            setCollapsedDirs(new Set());
+        }
+    }, [files.length, fileTree.deepDirPaths]);
+
+    const handleOpenFile = useCallback(
+        (path: string): void => {
+            if (threadId === undefined) {
+                return;
+            }
+            fileReadReqRef.current += 1;
+            const reqId = fileReadReqRef.current;
+            setSelectedFile(path);
+            setLoadingFile(true);
+            setFileError(undefined);
+            void onReadWorkspaceFile(threadId, path)
+                .then((res) => {
+                    if (fileReadReqRef.current === reqId) {
+                        setFileContent(res);
+                    }
+                })
+                .catch((err: unknown) => {
+                    if (fileReadReqRef.current === reqId) {
+                        setFileContent(undefined);
+                        setFileError(err instanceof Error ? err.message : String(err));
+                    }
+                })
+                .finally(() => {
+                    if (fileReadReqRef.current === reqId) {
+                        setLoadingFile(false);
+                    }
+                });
+        },
+        [threadId, onReadWorkspaceFile],
+    );
+
+    useEffect(() => {
+        if (
+            requestedFilePath === undefined ||
+            requestedFilePath.length === 0 ||
+            threadId === undefined
+        ) {
             return;
         }
-        setSelectedFile(path);
-        setLoadingFile(true);
-        setFileError(undefined);
-        void onReadWorkspaceFile(threadId, path)
-            .then((res) => {
-                setFileContent(res);
-            })
-            .catch((err: unknown) => {
-                setFileContent(undefined);
-                setFileError(err instanceof Error ? err.message : String(err));
-            })
-            .finally(() => {
-                setLoadingFile(false);
-            });
+        handleOpenFile(requestedFilePath);
+        onConsumeRequestedFile?.();
+    }, [requestedFilePath, threadId, handleOpenFile, onConsumeRequestedFile]);
+
+    const toggleDir = (dirPath: string): void => {
+        setCollapsedDirs((prev) => {
+            const next = new Set(prev);
+            if (next.has(dirPath)) {
+                next.delete(dirPath);
+            } else {
+                next.add(dirPath);
+            }
+            return next;
+        });
     };
 
     if (threadId === undefined) {
@@ -195,6 +438,60 @@ function FilesTabContent({
             </div>
         );
     }
+
+    const isSearching = query.trim().length > 0;
+    const allDirsCollapsed =
+        fileTree.allDirPaths.length > 0 && collapsedDirs.size >= fileTree.allDirPaths.length;
+
+    const renderTreeNodes = (nodes: readonly FileTreeNode[]): ReactNode =>
+        nodes.map((node) => {
+            if (node.kind === "dir") {
+                const isCollapsed = collapsedDirs.has(node.fullPath);
+                return (
+                    <div key={`dir:${node.fullPath}`}>
+                        <button
+                            type="button"
+                            className="sheet-dir-row"
+                            style={{ paddingLeft: 6 + node.depth * 12 }}
+                            aria-expanded={!isCollapsed}
+                            onClick={() => toggleDir(node.fullPath)}
+                        >
+                            {isCollapsed ? (
+                                <ChevronRightIcon size={11} className="sheet-dir-chevron" />
+                            ) : (
+                                <ChevronDownIcon size={11} className="sheet-dir-chevron" />
+                            )}
+                            <FolderIcon size={12} className="sheet-dir-chevron" />
+                            <span className="sheet-dir-name mono" dir="ltr">
+                                {node.name}
+                            </span>
+                            <span className="sheet-dir-count tabular-nums">{node.fileCount}</span>
+                        </button>
+                        {!isCollapsed ? renderTreeNodes(node.children) : null}
+                    </div>
+                );
+            }
+
+            const isSelected = selectedFile === node.fullPath;
+            return (
+                <button
+                    key={node.fullPath}
+                    type="button"
+                    role="option"
+                    aria-label={node.fullPath}
+                    title={node.fullPath}
+                    aria-selected={isSelected}
+                    className={`sheet-file-row${isSelected ? " sheet-file-row--active" : ""}`}
+                    style={{ paddingLeft: 10 + node.depth * 12 }}
+                    onClick={() => handleOpenFile(node.fullPath)}
+                >
+                    <FileIcon size={12} />
+                    <span className="sheet-file-path mono" dir="ltr">
+                        {node.name}
+                    </span>
+                </button>
+            );
+        });
 
     return (
         <div className="sheet-files-panel" data-testid="sheet-files-panel">
@@ -210,12 +507,31 @@ function FilesTabContent({
                 />
             </div>
 
+            {!isSearching && fileTree.allDirPaths.length > 0 ? (
+                <div className="sheet-files-toolbar">
+                    <span className="tabular-nums">
+                        {files.length} {files.length === 1 ? "file" : "files"}
+                    </span>
+                    <button
+                        type="button"
+                        className="sheet-files-tree-toggle"
+                        onClick={() =>
+                            setCollapsedDirs(
+                                allDirsCollapsed ? new Set() : new Set(fileTree.allDirPaths),
+                            )
+                        }
+                    >
+                        {allDirsCollapsed ? "Expand all" : "Collapse all"}
+                    </button>
+                </div>
+            ) : null}
+
             <div className="sheet-files-list" role="listbox" aria-label="Workspace files">
                 {loadingList && files.length === 0 ? (
                     <div className="sheet-muted-note">Loading workspace files...</div>
                 ) : files.length === 0 ? (
                     <div className="sheet-muted-note">No matching files found.</div>
-                ) : (
+                ) : isSearching ? (
                     files.map((filePath) => (
                         <button
                             key={filePath}
@@ -226,11 +542,13 @@ function FilesTabContent({
                             onClick={() => handleOpenFile(filePath)}
                         >
                             <FileIcon size={12} />
-                            <span className="mono" dir="ltr">
+                            <span className="sheet-file-path mono" dir="ltr">
                                 {filePath}
                             </span>
                         </button>
                     ))
+                ) : (
+                    renderTreeNodes(fileTree.nodes)
                 )}
             </div>
 
@@ -266,6 +584,231 @@ function FilesTabContent({
     );
 }
 
+function SideChatTabContent({
+    activeThread,
+    activeProject,
+    sideThreads,
+    sideChatMessages,
+    onSendSideChat,
+    onSelectThread,
+    onOpenNewThread,
+}: {
+    activeThread?: ThreadRecord;
+    activeProject?: ProjectRecord;
+    sideThreads: readonly ThreadRecord[];
+    sideChatMessages?: readonly SideChatMessage[];
+    onSendSideChat?: (message: string, sideThreadId?: string) => Promise<void>;
+    onSelectThread: (threadId: string) => void;
+    onOpenNewThread: (projectId?: string) => void;
+}) {
+    const [selectedSideId, setSelectedSideId] = useState<string | undefined>(sideThreads[0]?.id);
+    const [draft, setDraft] = useState("");
+    const [sending, setSending] = useState(false);
+    const [sendError, setSendError] = useState<string | undefined>(undefined);
+    const [localMessages, setLocalMessages] = useState<SideChatMessage[]>([]);
+
+    useEffect(() => {
+        if (sideThreads.length === 0) {
+            setSelectedSideId(undefined);
+            return;
+        }
+        if (selectedSideId === undefined || !sideThreads.some((t) => t.id === selectedSideId)) {
+            setSelectedSideId(sideThreads[0]?.id);
+        }
+    }, [sideThreads, selectedSideId]);
+
+    useEffect(() => {
+        setDraft("");
+        setSendError(undefined);
+        setLocalMessages([]);
+    }, [activeThread?.id, selectedSideId]);
+
+    const activeSideThread = sideThreads.find((t) => t.id === selectedSideId);
+    const combinedMessages = useMemo(
+        () => [...(sideChatMessages ?? []), ...localMessages],
+        [sideChatMessages, localMessages],
+    );
+
+    const handleSubmit = async (): Promise<void> => {
+        const trimmed = draft.trim();
+        if (trimmed.length === 0 || sending) {
+            return;
+        }
+        setDraft("");
+        setSendError(undefined);
+        const createdAt = new Date().toISOString();
+
+        if (onSendSideChat !== undefined) {
+            setSending(true);
+            if (sideChatMessages === undefined) {
+                setLocalMessages((prev) => [
+                    ...prev,
+                    {
+                        id: `side-u-${Date.now()}`,
+                        role: "user",
+                        text: trimmed,
+                        createdAt,
+                    },
+                ]);
+            }
+            try {
+                await onSendSideChat(trimmed, activeSideThread?.id);
+            } catch (err: unknown) {
+                setSendError(err instanceof Error ? err.message : String(err));
+            } finally {
+                setSending(false);
+            }
+            return;
+        }
+
+        // Graceful offline/unwired mode: keep quick prompt history and point user to New Session
+        setLocalMessages((prev) => [
+            ...prev,
+            {
+                id: `side-u-${Date.now()}`,
+                role: "user",
+                text: trimmed,
+                createdAt,
+            },
+            {
+                id: `side-s-${Date.now() + 1}`,
+                role: "system",
+                text: "No live side-chat runner attached. Click New Session to start a dedicated side thread.",
+            },
+        ]);
+    };
+
+    const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) {
+            return;
+        }
+        if (event.key === "Enter" && !event.shiftKey) {
+            event.preventDefault();
+            void handleSubmit();
+        }
+    };
+
+    return (
+        <div className="sidechat-panel" data-testid="sheet-sidechat-panel">
+            <div className="sheet-pane-head">
+                <span className="settings-subhead">Side Chat</span>
+                <Button
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => onOpenNewThread(activeProject?.id)}
+                >
+                    <PlusIcon size={12} />
+                    <span>New Session</span>
+                </Button>
+            </div>
+
+            {sideThreads.length > 0 ? (
+                <div className="sidechat-threads-bar" role="tablist" aria-label="Side threads">
+                    {sideThreads.map((thread) => {
+                        const isSelected = thread.id === activeSideThread?.id;
+                        return (
+                            <button
+                                key={thread.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={isSelected}
+                                className={`sidechat-thread-chip${isSelected ? " sidechat-thread-chip--active" : ""}`}
+                                onClick={() => setSelectedSideId(thread.id)}
+                            >
+                                <span className={getRunStateDotClass(thread.runState)} />
+                                <span className="sidechat-thread-chip-title" dir="auto">
+                                    {thread.title}
+                                </span>
+                            </button>
+                        );
+                    })}
+                </div>
+            ) : null}
+
+            <div className="sidechat-status-bar">
+                <span className="sidechat-status-title" dir="auto">
+                    {activeSideThread !== undefined
+                        ? `Linked: ${activeSideThread.title}`
+                        : activeThread !== undefined
+                          ? "No side thread yet — send a prompt to start one."
+                          : "Select a project session to start a side chat."}
+                </span>
+                {activeSideThread !== undefined ? (
+                    <Button
+                        variant="ghost"
+                        size="xs"
+                        title="Open in main view"
+                        onClick={() => onSelectThread(activeSideThread.id)}
+                    >
+                        <span>Open</span>
+                        <ArrowUpRightIcon size={11} />
+                    </Button>
+                ) : null}
+            </div>
+
+            <div className="sidechat-messages" aria-label="Side chat transcript">
+                {combinedMessages.length === 0 ? (
+                    <div className="sidechat-empty">
+                        <MessageSquareIcon size={16} />
+                        <span>
+                            Ask a quick side question, test an idea, or inspect code without
+                            interrupting your main thread.
+                        </span>
+                    </div>
+                ) : (
+                    combinedMessages.map((msg) => (
+                        <div key={msg.id} className={`sidechat-msg sidechat-msg--${msg.role}`}>
+                            {msg.role !== "system" ? (
+                                <div className="sidechat-msg-meta">
+                                    <span>{msg.role === "user" ? "You" : "Assistant"}</span>
+                                    {msg.createdAt !== undefined ? (
+                                        <span>{formatTimeShort(msg.createdAt)}</span>
+                                    ) : null}
+                                </div>
+                            ) : null}
+                            <div dir="auto">{msg.text}</div>
+                        </div>
+                    ))
+                )}
+            </div>
+
+            {sendError !== undefined ? (
+                <div className="sidechat-error" role="alert">
+                    {sendError}
+                </div>
+            ) : null}
+
+            <div className="sidechat-composer">
+                <Textarea
+                    rows={3}
+                    aria-label="Side chat message"
+                    placeholder={
+                        activeSideThread !== undefined
+                            ? `Message ${activeSideThread.title}... (Enter to send)`
+                            : "Ask a side question... (Enter to start side chat)"
+                    }
+                    disabled={sending}
+                    value={draft}
+                    onChange={(event) => setDraft(event.target.value)}
+                    onKeyDown={handleKeyDown}
+                />
+                <div className="sidechat-composer-actions">
+                    <span className="sidechat-hint">Shift+Enter for newline</span>
+                    <Button
+                        variant="primary"
+                        size="xs"
+                        disabled={sending || draft.trim().length === 0}
+                        onClick={() => void handleSubmit()}
+                    >
+                        <SendIcon size={11} />
+                        <span>{sending ? "Sending..." : "Send"}</span>
+                    </Button>
+                </div>
+            </div>
+        </div>
+    );
+}
+
 export function WorkspaceSheet({
     open,
     tabs,
@@ -296,8 +839,20 @@ export function WorkspaceSheet({
     onListWorkspaceFiles,
     onReadWorkspaceFile,
     onRunTerminalCommand,
+    terminalWsUrl,
+    terminalToken,
+    vcsBranches,
+    compareBaseRef,
+    onChangeCompareBaseRef,
+    onEditDiffComment,
+    onDeleteDiffComment,
+    sideThreads,
+    sideChatMessages,
+    onSendSideChat,
+    requestedFilePath,
+    onConsumeRequestedFile,
 }: WorkspaceSheetProps) {
-    const [sideNotes, setSideNotes] = useState("");
+    const [nowMs, setNowMs] = useState(() => Date.now());
     const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
 
     const sessionNodes = useMemo(() => {
@@ -309,13 +864,42 @@ export function WorkspaceSheet({
     }, [activeThread, allThreads]);
 
     const hasSubagents = sessionNodes.some((n) => n.thread.parentThreadId !== undefined);
+    const hasRunningSubagent = sessionNodes.some((n) => isThreadActiveRunState(n.thread.runState));
+
+    const effectiveSideThreads = useMemo(() => {
+        if (sideThreads !== undefined) {
+            return sideThreads;
+        }
+        if (activeThread === undefined) {
+            return [];
+        }
+        return allThreads.filter(
+            (t) =>
+                t.projectId === activeThread.projectId &&
+                t.id !== activeThread.id &&
+                t.parentThreadId === undefined &&
+                t.lifecycle === "alive",
+        );
+    }, [sideThreads, activeThread, allThreads]);
+
+    // Live elapsed timer ONLY when Subagents tab is open and at least one thread is actively running
+    useEffect(() => {
+        if (!open || activeTab?.kind !== "subagents" || !hasRunningSubagent) {
+            return undefined;
+        }
+        setNowMs(Date.now());
+        const timer = setInterval(() => {
+            setNowMs(Date.now());
+        }, 1_000);
+        return () => clearInterval(timer);
+    }, [open, activeTab?.kind, hasRunningSubagent]);
 
     // Single-key shortcuts (B/T/F/D/M/A/S) when Open Panel launcher is active
     useEffect(() => {
         if (!open || activeTab?.kind !== "launcher") {
             return undefined;
         }
-        const handleKeyDown = (event: KeyboardEvent): void => {
+        const handleKeyDown = (event: globalThis.KeyboardEvent): void => {
             if (
                 event.metaKey ||
                 event.ctrlKey ||
@@ -492,6 +1076,11 @@ export function WorkspaceSheet({
                                 onAddComment={onAddDiffComment}
                                 onResolveComment={onResolveDiffComment}
                                 onRefreshDiff={onRefreshDiff}
+                                vcsBranches={vcsBranches}
+                                compareBaseRef={compareBaseRef}
+                                onChangeCompareBaseRef={onChangeCompareBaseRef}
+                                onEditComment={onEditDiffComment}
+                                onDeleteComment={onDeleteDiffComment}
                             />
                         </div>
                     ) : null}
@@ -499,6 +1088,8 @@ export function WorkspaceSheet({
                     {activeTab.kind === "files" ? (
                         <FilesTabContent
                             threadId={activeThread?.id}
+                            requestedFilePath={requestedFilePath}
+                            onConsumeRequestedFile={onConsumeRequestedFile}
                             onListWorkspaceFiles={onListWorkspaceFiles}
                             onReadWorkspaceFile={onReadWorkspaceFile}
                         />
@@ -512,6 +1103,8 @@ export function WorkspaceSheet({
                             scripts={activeProject?.scripts}
                             onRunCommand={onRunTerminalCommand}
                             onClose={onCloseSheet}
+                            terminalWsUrl={terminalWsUrl}
+                            terminalToken={terminalToken}
                         />
                     ) : null}
 
@@ -547,34 +1140,83 @@ export function WorkspaceSheet({
                                             drv !== undefined
                                                 ? `${drv.config.name} ${drv.config.command ?? ""}`
                                                 : "";
+                                        const modelLabel = thread.model ?? drv?.config.model;
+                                        const activityIso = thread.lastActivity ?? thread.updatedAt;
+                                        const relActivity = formatRelativeTime(activityIso, nowMs);
+                                        const elapsedText = running
+                                            ? formatElapsedSince(
+                                                  thread.updatedAt || thread.createdAt,
+                                                  nowMs,
+                                              )
+                                            : undefined;
+
                                         return (
                                             <div
                                                 key={thread.id}
-                                                className={`context-subagent-row${isCurrent ? " context-subagent-row--active" : ""}`}
+                                                className={`context-subagent-row context-subagent-row--rich${isCurrent ? " context-subagent-row--active" : ""}`}
                                                 style={{ paddingLeft: 8 + depth * 14 }}
                                             >
                                                 <button
                                                     type="button"
-                                                    className="context-subagent-btn"
+                                                    className="context-subagent-btn context-subagent-btn--rich"
                                                     dir="ltr"
                                                     onClick={() => onSelectThread(thread.id)}
                                                 >
-                                                    <span
-                                                        className={getRunStateDotClass(
-                                                            thread.runState,
-                                                        )}
-                                                    />
-                                                    <ProviderGlyph
-                                                        driver={thread.driverKind}
-                                                        hint={hint}
-                                                        size={13}
-                                                    />
-                                                    <span className="context-subagent-path mono">
-                                                        {thread.path}
-                                                    </span>
-                                                    <span className="context-subagent-driver">
-                                                        {formatDriverLabel(thread.driverKind)}
-                                                    </span>
+                                                    <div className="context-subagent-top">
+                                                        <span
+                                                            className={getRunStateDotClass(
+                                                                thread.runState,
+                                                            )}
+                                                        />
+                                                        <ProviderGlyph
+                                                            driver={thread.driverKind}
+                                                            hint={hint}
+                                                            size={13}
+                                                        />
+                                                        <span className="context-subagent-path mono">
+                                                            {thread.path}
+                                                        </span>
+                                                        {relActivity.length > 0 ? (
+                                                            <span
+                                                                className="context-subagent-time tabular-nums"
+                                                                title={formatTimeShort(activityIso)}
+                                                            >
+                                                                {relActivity}
+                                                            </span>
+                                                        ) : null}
+                                                    </div>
+
+                                                    <div className="context-subagent-meta">
+                                                        <Badge variant="neutral" size="xs" mono>
+                                                            {formatDriverLabel(thread.driverKind)}
+                                                            {modelLabel !== undefined &&
+                                                            modelLabel.length > 0
+                                                                ? ` · ${modelLabel}`
+                                                                : ""}
+                                                        </Badge>
+                                                        {elapsedText !== undefined ? (
+                                                            <Badge variant="blue" size="xs" mono>
+                                                                <span className="context-subagent-elapsed tabular-nums">
+                                                                    <ClockIcon size={10} />
+                                                                    {elapsedText}
+                                                                </span>
+                                                            </Badge>
+                                                        ) : null}
+                                                        {thread.pendingApprovalCount > 0 ? (
+                                                            <Badge variant="amber" size="xs" mono>
+                                                                <span className="context-subagent-approval tabular-nums">
+                                                                    <ShieldAlertIcon size={10} />
+                                                                    {
+                                                                        thread.pendingApprovalCount
+                                                                    }{" "}
+                                                                    {thread.pendingApprovalCount ===
+                                                                    1
+                                                                        ? "approval"
+                                                                        : "approvals"}
+                                                                </span>
+                                                            </Badge>
+                                                        ) : null}
+                                                    </div>
                                                 </button>
 
                                                 <div className="context-subagent-actions">
@@ -698,29 +1340,15 @@ export function WorkspaceSheet({
                     ) : null}
 
                     {activeTab.kind === "side-chat" ? (
-                        <div className="sheet-pane-scroll" data-testid="sheet-sidechat-panel">
-                            <div className="sheet-pane-head">
-                                <span className="settings-subhead">
-                                    Scratchpad &amp; Side Thread
-                                </span>
-                                <Button
-                                    variant="secondary"
-                                    size="xs"
-                                    onClick={() => onOpenNewThread(activeProject?.id)}
-                                >
-                                    <PlusIcon size={12} />
-                                    <span>New Session</span>
-                                </Button>
-                            </div>
-                            <textarea
-                                className="ui-textarea sheet-scratchpad"
-                                rows={12}
-                                aria-label="Side chat scratchpad"
-                                placeholder="Jot down quick prompts, test cases, or side-thread ideas..."
-                                value={sideNotes}
-                                onChange={(event) => setSideNotes(event.target.value)}
-                            />
-                        </div>
+                        <SideChatTabContent
+                            activeThread={activeThread}
+                            activeProject={activeProject}
+                            sideThreads={effectiveSideThreads}
+                            sideChatMessages={sideChatMessages}
+                            onSendSideChat={onSendSideChat}
+                            onSelectThread={onSelectThread}
+                            onOpenNewThread={onOpenNewThread}
+                        />
                     ) : null}
                 </div>
             </aside>

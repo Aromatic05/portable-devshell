@@ -104,27 +104,27 @@
 [data-theme="light"] {
     color-scheme: light;
 
-    /* Studio Paper — warm subtle sidebar, soft alabaster canvas, crisp floating white cards */
-    --bg-canvas: #fbfbfa;
-    --bg-sidebar: #f4f4f2;
+    /* Studio Paper — distinct elevation steps: warm sidebar, soft canvas, crisp white panels & cards */
+    --bg-canvas: #f7f7f5;
+    --bg-sidebar: #f2f2ef;
     --bg-panel: #ffffff;
-    --bg-card: #ffffff;
-    --bg-elevated: #f1f2f0;
-    --bg-elevated-2: #e7e8e5;
-    --bg-hover: rgba(15, 23, 42, 0.045);
-    --bg-active: rgba(15, 23, 42, 0.075);
+    --bg-card: #f8f9fb;
+    --bg-elevated: #ffffff;
+    --bg-elevated-2: #e9eae7;
+    --bg-hover: #efefec;
+    --bg-active: #e5e7e4;
     --bg-input: #ffffff;
-    --bg-code: #f5f6f8;
-    --bg-code-header: #eceef2;
-    --bg-user-pill: #eff1f5;
-    --bg-backdrop: rgba(15, 23, 42, 0.34);
+    --bg-code: #f4f5f7;
+    --bg-code-header: #eaedf2;
+    --bg-user-pill: #eef0f4;
+    --bg-backdrop: rgba(15, 23, 42, 0.36);
 
-    /* Subtle Hairline Borders */
-    --border-hairline: rgba(15, 23, 42, 0.075);
-    --border-subtle: rgba(15, 23, 42, 0.12);
-    --border-strong: rgba(15, 23, 42, 0.2);
+    /* Crisp Hairline Borders & Specular Top Highlight */
+    --border-hairline: rgba(15, 23, 42, 0.085);
+    --border-subtle: rgba(15, 23, 42, 0.14);
+    --border-strong: rgba(15, 23, 42, 0.24);
     --border-focus: #2563eb;
-    --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.85);
 
     /* Text (WCAG AA >= 5.5:1) */
     --text-primary: #111827;
@@ -136,27 +136,27 @@
     --accent-blue: #2563eb;
     --accent-blue-soft: rgba(37, 99, 235, 0.1);
     --accent-blue-text: #1d4ed8;
-    --accent-blue-border: rgba(37, 99, 235, 0.28);
+    --accent-blue-border: rgba(37, 99, 235, 0.3);
 
     --accent-emerald: #059669;
     --accent-emerald-soft: rgba(5, 150, 105, 0.11);
     --accent-emerald-text: #047857;
-    --accent-emerald-border: rgba(5, 150, 105, 0.28);
+    --accent-emerald-border: rgba(5, 150, 105, 0.3);
 
     --accent-amber: #d97706;
     --accent-amber-soft: rgba(217, 119, 6, 0.12);
     --accent-amber-text: #92400e;
-    --accent-amber-border: rgba(217, 119, 6, 0.32);
+    --accent-amber-border: rgba(217, 119, 6, 0.34);
 
     --accent-rose: #e11d48;
     --accent-rose-soft: rgba(225, 29, 72, 0.1);
     --accent-rose-text: #be123c;
-    --accent-rose-border: rgba(225, 29, 72, 0.28);
+    --accent-rose-border: rgba(225, 29, 72, 0.3);
 
     --accent-violet: #7c3aed;
     --accent-violet-soft: rgba(124, 58, 237, 0.1);
     --accent-violet-text: #6d28d9;
-    --accent-violet-border: rgba(124, 58, 237, 0.28);
+    --accent-violet-border: rgba(124, 58, 237, 0.3);
 
     /* Syntax Highlighting (Light) */
     --tok-kw: #7c3aed;
@@ -175,12 +175,12 @@
     --diff-hunk-text: #1d4ed8;
 
     /* Crisp Multi-Layer Ring Shadows */
-    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
     --shadow-card:
-        0 0 0 1px rgba(15, 23, 42, 0.07), 0 2px 6px rgba(15, 23, 42, 0.04),
-        0 12px 28px -8px rgba(15, 23, 42, 0.08);
+        0 0 0 1px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05),
+        0 8px 20px -8px rgba(15, 23, 42, 0.09);
     --shadow-float:
-        0 0 0 1px rgba(15, 23, 42, 0.08), 0 6px 18px rgba(15, 23, 42, 0.07),
-        0 18px 36px -10px rgba(15, 23, 42, 0.12);
-    --shadow-lg: 0 22px 58px rgba(15, 23, 42, 0.18);
+        0 0 0 1px rgba(15, 23, 42, 0.1), 0 6px 18px rgba(15, 23, 42, 0.09),
+        0 18px 36px -10px rgba(15, 23, 42, 0.14);
+    --shadow-lg: 0 0 0 1px rgba(15, 23, 42, 0.08), 0 22px 58px rgba(15, 23, 42, 0.2);
 }

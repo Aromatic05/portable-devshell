@@ -1,4 +1,4 @@
-import type { InputHTMLAttributes, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
+import type { InputHTMLAttributes, TextareaHTMLAttributes } from "react";
 
 export type InputSize = "sm" | "md";
 
@@ -11,17 +11,6 @@ export function Input({ size = "sm", className, ...rest }: InputProps) {
         .filter((part): part is string => Boolean(part))
         .join(" ");
     return <input className={classes} {...rest} />;
-}
-
-export interface SelectProps extends Omit<SelectHTMLAttributes<HTMLSelectElement>, "size"> {
-    size?: InputSize;
-}
-
-export function Select({ size = "sm", className, ...rest }: SelectProps) {
-    const classes = ["ui-select", `ui-select--${size}`, className]
-        .filter((part): part is string => Boolean(part))
-        .join(" ");
-    return <select className={classes} {...rest} />;
 }
 
 export interface TextareaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {}

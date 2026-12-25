@@ -11,12 +11,14 @@ import type {
     DriverStatusEntry,
     ExecutionMode,
     FavoriteModelRef,
+    InstanceStatusEntry,
     InteractMode,
     ProjectRecord,
     ProjectScriptRecord,
     ReasoningEffort,
     SlashCommandDescriptor,
     ThreadRecord,
+    VcsStatusResponse,
 } from "@portable-devshell/harness-contracts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback.js";
@@ -29,6 +31,7 @@ import {
 } from "../../lib/format.js";
 import { TerminalDrawer } from "../inspector/TerminalDrawer.js";
 import { ThreadDetailsCard } from "../inspector/ThreadDetailsCard.js";
+import { pickPreferredDriverId } from "../modals/NewProjectModal.js";
 import { Button } from "../ui/Button.js";
 import {
     ArrowDownIcon,
@@ -40,8 +43,10 @@ import {
     PanelBottomIcon,
     PanelLeftIcon,
     PanelRightIcon,
+    SparklesIcon,
     StopIcon,
 } from "../ui/Icons.js";
+import { BranchToolbar } from "./BranchToolbar.js";
 import { ChatComposer } from "./ChatComposer.js";
 import { ComposerBanner, type ResolveApprovalPayload } from "./ComposerBanner.js";
 import type { TriggerSuggestion } from "./ComposerTriggerPopover.js";
@@ -57,10 +62,15 @@ export interface ChatViewProps {
     threadDetail?: ThreadDetailState;
     allThreads: readonly ThreadRecord[];
     drivers: readonly DriverStatusEntry[];
+    instances: readonly InstanceStatusEntry[];
     favoriteModels: readonly FavoriteModelRef[];
     skills: readonly SlashCommandDescriptor[];
     pendingApprovals: readonly ApprovalRecord[];
     diffFiles: readonly DiffFileRecord[];
+    vcsStatus?: VcsStatusResponse;
+    vcsLoading?: boolean;
+    terminalWsUrl?: string;
+    terminalToken?: string;
     sidebarCollapsed: boolean;
     detailsOpen: boolean;
     terminalOpen: boolean;
@@ -77,7 +87,7 @@ export interface ChatViewProps {
         attachments?: readonly AttachmentRecord[],
     ) => void;
     onLaunchpadSend: (input: {
-        projectId: string;
+        projectId?: string;
         driverInstanceId?: string;
         model?: string;
         reasoningEffort?: ReasoningEffort;
@@ -86,14 +96,20 @@ export interface ChatViewProps {
         message: string;
         attachments?: readonly AttachmentRecord[];
     }) => void;
+    onOpenScratchSession: (instance?: string) => void | Promise<void>;
     onAbortThread: (threadId: string) => void;
     onRollbackTurn: (threadId: string, turnId: string) => void;
     onCompactThread: (threadId: string) => void;
+    onClearThread: (threadId: string) => void;
+    onForkThread: (threadId: string) => void;
     onSelectModel: (threadId: string, driverInstanceId: string, model?: string) => void;
     onToggleFavoriteModel: (driverInstanceId: string, model: string) => void;
+    onRefreshDriverModels: (driverInstanceId: string) => void | Promise<void>;
+    onRefreshDriverUsage: (driverInstanceId: string) => Promise<void>;
     onChangeReasoningEffort: (threadId: string, effort: ReasoningEffort) => void;
     onChangeApprovalProfile: (threadId: string, profile: ApprovalProfile) => void;
     onChangeExecutionMode: (threadId: string, mode: ExecutionMode) => void;
+    onSteerQueuedTurn: (threadId: string, turnId: string, message: string) => void;
     onEditQueuedTurn: (threadId: string, turnId: string, message: string) => void;
     onCancelQueuedTurn: (threadId: string, turnId: string) => void;
     onResolveApproval: (payload: ResolveApprovalPayload) => Promise<void>;
@@ -106,6 +122,12 @@ export interface ChatViewProps {
     onRunTerminalCommand: (threadId: string, command: string) => Promise<TerminalExecResponse>;
     onRunScript: (script: ProjectScriptRecord) => void;
     onConsumePendingScript: () => void;
+    onSwitchBranch: (branch: string, options?: { create?: boolean }) => Promise<void>;
+    onRefreshVcs: () => void;
+    onSwitchInstance: (instanceName: string) => void;
+    onToggleWorktree: (useWorktree: boolean) => void;
+    onOpenFile: (path: string, line?: number) => void;
+    onRunCommand: (command: string) => void;
     onResync: () => void;
     onApplyToken: (token: string) => void;
     onClearToken: () => void;
@@ -133,10 +155,15 @@ export function ChatView({
     threadDetail,
     allThreads,
     drivers,
+    instances,
     favoriteModels,
     skills,
     pendingApprovals,
     diffFiles,
+    vcsStatus,
+    vcsLoading = false,
+    terminalWsUrl,
+    terminalToken,
     sidebarCollapsed,
     detailsOpen,
     terminalOpen,
@@ -147,14 +174,20 @@ export function ChatView({
     onSelectThread,
     onSendMessage,
     onLaunchpadSend,
+    onOpenScratchSession,
     onAbortThread,
     onRollbackTurn,
     onCompactThread,
+    onClearThread,
+    onForkThread,
     onSelectModel,
     onToggleFavoriteModel,
+    onRefreshDriverModels,
+    onRefreshDriverUsage,
     onChangeReasoningEffort,
     onChangeApprovalProfile,
     onChangeExecutionMode,
+    onSteerQueuedTurn,
     onEditQueuedTurn,
     onCancelQueuedTurn,
     onResolveApproval,
@@ -163,6 +196,12 @@ export function ChatView({
     onRunTerminalCommand,
     onRunScript,
     onConsumePendingScript,
+    onSwitchBranch,
+    onRefreshVcs,
+    onSwitchInstance,
+    onToggleWorktree,
+    onOpenFile,
+    onRunCommand,
     onResync,
     onApplyToken,
     onClearToken,
@@ -181,14 +220,54 @@ export function ChatView({
     onCopyPath,
 }: ChatViewProps) {
     const [copiedPath, setCopiedPath] = useState(false);
+    const copiedPathTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-    // Launchpad state
-    const [launchProjectId, setLaunchProjectId] = useState<string>(projects[0]?.id ?? "");
-    const [launchDriverId, setLaunchDriverId] = useState<string>(drivers[0]?.config.id ?? "");
-    const [launchModel, setLaunchModel] = useState<string | undefined>(drivers[0]?.config.model);
-    const [launchEffort, setLaunchEffort] = useState<ReasoningEffort | undefined>(undefined);
-    const [launchProfile, setLaunchProfile] = useState<ApprovalProfile>("supervised");
-    const [launchMode, setLaunchMode] = useState<ExecutionMode>("local-hybrid");
+    useEffect(() => {
+        return () => {
+            if (copiedPathTimerRef.current !== undefined) {
+                clearTimeout(copiedPathTimerRef.current);
+                copiedPathTimerRef.current = undefined;
+            }
+        };
+    }, []);
+
+    // Launchpad state (synced from selected project defaults)
+    const initialLaunchProject = projects[0];
+    const initialLaunchDriverId =
+        initialLaunchProject?.defaultDriverInstanceId ??
+        (pickPreferredDriverId(drivers) || (drivers[0]?.config.id ?? ""));
+    const initialLaunchDriver = drivers.find((d) => d.config.id === initialLaunchDriverId);
+
+    const [launchProjectId, setLaunchProjectId] = useState<string>(initialLaunchProject?.id ?? "");
+    const [launchDriverId, setLaunchDriverId] = useState<string>(initialLaunchDriverId);
+    const [launchModel, setLaunchModel] = useState<string | undefined>(
+        initialLaunchProject?.defaultModel ?? initialLaunchDriver?.config.model,
+    );
+    const [launchEffort, setLaunchEffort] = useState<ReasoningEffort | undefined>(
+        initialLaunchProject?.defaultReasoningEffort ??
+            initialLaunchDriver?.config.defaultReasoningEffort,
+    );
+    const [launchProfile, setLaunchProfile] = useState<ApprovalProfile>(
+        initialLaunchProject?.defaultApprovalProfile ?? "supervised",
+    );
+    const [launchMode, setLaunchMode] = useState<ExecutionMode>(
+        initialLaunchProject?.defaultExecutionMode ?? "local-hybrid",
+    );
+
+    const applyLaunchProjectDefaults = useStableCallback((project: ProjectRecord): void => {
+        setLaunchProjectId(project.id);
+        const preferredDriverId =
+            project.defaultDriverInstanceId ??
+            (pickPreferredDriverId(drivers) || (drivers[0]?.config.id ?? ""));
+        const matchedDriver = drivers.find((d) => d.config.id === preferredDriverId);
+        setLaunchDriverId(preferredDriverId);
+        setLaunchModel(project.defaultModel ?? matchedDriver?.config.model);
+        setLaunchEffort(
+            project.defaultReasoningEffort ?? matchedDriver?.config.defaultReasoningEffort,
+        );
+        setLaunchProfile(project.defaultApprovalProfile ?? "supervised");
+        setLaunchMode(project.defaultExecutionMode ?? "local-hybrid");
+    });
 
     // In-thread find state
     const [findQuery, setFindQuery] = useState("");
@@ -204,14 +283,16 @@ export function ChatView({
 
     useEffect(() => {
         if (launchProjectId.length === 0 && projects[0] !== undefined) {
-            setLaunchProjectId(projects[0].id);
+            applyLaunchProjectDefaults(projects[0]);
         }
-    }, [launchProjectId, projects]);
+    }, [launchProjectId, projects, applyLaunchProjectDefaults]);
 
     useEffect(() => {
         if (launchDriverId.length === 0 && drivers[0] !== undefined) {
-            setLaunchDriverId(drivers[0].config.id);
-            setLaunchModel(drivers[0].config.model);
+            const preferredId = pickPreferredDriverId(drivers) || drivers[0].config.id;
+            const preferred = drivers.find((d) => d.config.id === preferredId) ?? drivers[0];
+            setLaunchDriverId(preferred.config.id);
+            setLaunchModel((prev) => prev ?? preferred.config.model);
         }
     }, [launchDriverId, drivers]);
 
@@ -374,7 +455,13 @@ export function ChatView({
         }
         onCopyPath(activeThread.path);
         setCopiedPath(true);
-        setTimeout(() => setCopiedPath(false), 1400);
+        if (copiedPathTimerRef.current !== undefined) {
+            clearTimeout(copiedPathTimerRef.current);
+        }
+        copiedPathTimerRef.current = setTimeout(() => {
+            setCopiedPath(false);
+            copiedPathTimerRef.current = undefined;
+        }, 1400);
     });
 
     const handleRollback = useStableCallback((turnId: string): void => {
@@ -399,6 +486,19 @@ export function ChatView({
                     break;
                 case "memory":
                     onOpenSettings("memory");
+                    break;
+                case "clear":
+                    if (activeThread !== undefined) {
+                        onClearThread(activeThread.id);
+                    }
+                    break;
+                case "fork":
+                    if (activeThread !== undefined) {
+                        onForkThread(activeThread.id);
+                    }
+                    break;
+                case "usage":
+                    onOpenSettings("providers");
                     break;
                 case "settings":
                     onOpenSettings("general");
@@ -502,7 +602,7 @@ export function ChatView({
                                             key={proj.id}
                                             type="button"
                                             className={`launchpad-project-pill${selected ? " launchpad-project-pill--active" : ""}`}
-                                            onClick={() => setLaunchProjectId(proj.id)}
+                                            onClick={() => applyLaunchProjectDefaults(proj)}
                                         >
                                             <span
                                                 className={`project-monogram project-monogram--${tone}`}
@@ -519,6 +619,11 @@ export function ChatView({
 
                         <ChatComposer
                             draftKey="launchpad"
+                            historyScopeKey={
+                                selectedLaunchProject !== undefined
+                                    ? `project:${selectedLaunchProject.id}`
+                                    : "launchpad"
+                            }
                             disabled={false}
                             isRunning={false}
                             canSteer={false}
@@ -538,6 +643,8 @@ export function ChatView({
                                 setLaunchModel(model);
                             }}
                             onToggleFavoriteModel={onToggleFavoriteModel}
+                            onRefreshModels={onRefreshDriverModels}
+                            onOpenUsage={() => onOpenSettings("providers")}
                             onChangeReasoningEffort={setLaunchEffort}
                             onChangeApprovalProfile={setLaunchProfile}
                             onChangeExecutionMode={setLaunchMode}
@@ -545,12 +652,8 @@ export function ChatView({
                             onSlashAction={handleSlashAction}
                             onUploadAttachment={onUploadAttachment}
                             onSend={(message, _mode, attachments) => {
-                                if (selectedLaunchProject === undefined) {
-                                    onOpenNewProject();
-                                    return;
-                                }
                                 onLaunchpadSend({
-                                    projectId: selectedLaunchProject.id,
+                                    projectId: selectedLaunchProject?.id,
                                     driverInstanceId:
                                         launchDriverId.length > 0 ? launchDriverId : undefined,
                                     model: launchModel,
@@ -563,6 +666,18 @@ export function ChatView({
                             }}
                             onAbort={() => undefined}
                         />
+
+                        <div style={{ display: "flex", justifyContent: "center" }}>
+                            <Button
+                                variant="ghost"
+                                size="xs"
+                                data-testid="launchpad-scratch-cta"
+                                onClick={() => void onOpenScratchSession()}
+                            >
+                                <SparklesIcon size={12} />
+                                <span>Or start without a project</span>
+                            </Button>
+                        </div>
                     </div>
                 </div>
             </main>
@@ -755,11 +870,20 @@ export function ChatView({
                     drivers={drivers}
                     turns={turns}
                     diffFiles={diffFiles}
+                    vcsStatus={vcsStatus}
+                    vcsLoading={vcsLoading}
+                    instances={instances}
                     onOpenProjectSettings={onOpenProjectSettings}
                     onOpenDiffSheet={onOpenDiffSheet}
                     onOpenSubagentsSheet={onOpenSubagentsSheet}
                     onRunScript={onRunScript}
                     onCompactContext={() => onCompactThread(activeThread.id)}
+                    onSwitchBranch={onSwitchBranch}
+                    onRefreshVcs={onRefreshVcs}
+                    onSwitchInstance={onSwitchInstance}
+                    onToggleWorktree={onToggleWorktree}
+                    onCopyPath={onCopyPath}
+                    onRefreshDriverUsage={onRefreshDriverUsage}
                 />
 
                 <section
@@ -791,10 +915,13 @@ export function ChatView({
                                             groupId={block.id}
                                             items={block.items}
                                             isLive={block.isLive}
+                                            turn={block.turn}
                                             forceExpanded={containsMatch}
                                             highlightedItemId={activeMatchItemId}
                                             onJumpToPath={handleJumpToPath}
                                             onOpenDiffTab={onOpenDiffSheet}
+                                            onOpenFile={onOpenFile}
+                                            onRunCommand={onRunCommand}
                                         />
                                     );
                                 }
@@ -809,6 +936,8 @@ export function ChatView({
                                         onJumpToPath={handleJumpToPath}
                                         onOpenDiffTab={onOpenDiffSheet}
                                         onRollbackTurn={handleRollback}
+                                        onOpenFile={onOpenFile}
+                                        onRunCommand={onRunCommand}
                                     />
                                 );
                             })
@@ -854,6 +983,9 @@ export function ChatView({
                         pendingApprovals={threadPendingApprovals}
                         queuedTurns={queuedTurns}
                         onResolveApproval={onResolveApproval}
+                        onSteerQueuedTurn={(turnId, message) =>
+                            onSteerQueuedTurn(activeThread.id, turnId, message)
+                        }
                         onEditQueuedTurn={(turnId, message) =>
                             onEditQueuedTurn(activeThread.id, turnId, message)
                         }
@@ -865,9 +997,15 @@ export function ChatView({
 
                     <ChatComposer
                         draftKey={activeThread.id}
+                        historyScopeKey={
+                            activeProject !== undefined
+                                ? `project:${activeProject.id}`
+                                : `thread:${activeThread.id}`
+                        }
                         disabled={activeThread.lifecycle === "terminated"}
                         isRunning={isRunning}
                         canSteer={canSteer}
+                        canRollback={canRollback}
                         drivers={drivers}
                         favoriteModels={favoriteModels}
                         selectedDriverId={activeThread.driverInstanceId}
@@ -880,11 +1018,33 @@ export function ChatView({
                         leftActionLabel="Spawn subagent"
                         availableCommands={availableCommands}
                         skills={skills}
+                        branchSlot={
+                            <BranchToolbar
+                                instanceName={activeThread.target.instance}
+                                workspacePath={activeThread.target.path}
+                                isWorktree={activeThread.target.worktree !== undefined}
+                                worktreeBranch={activeThread.target.worktree?.branch}
+                                vcsStatus={vcsStatus}
+                                vcsLoading={vcsLoading}
+                                instances={instances}
+                                disabled={activeThread.lifecycle === "terminated"}
+                                popoverPlacement="top"
+                                onSwitchBranch={onSwitchBranch}
+                                onRefreshVcs={onRefreshVcs}
+                                onChangeInstance={onSwitchInstance}
+                                onToggleWorktree={onToggleWorktree}
+                                onCopyPath={onCopyPath}
+                            />
+                        }
                         onLeftAction={onOpenSpawnModal}
                         onSelectModel={(driverId, model) =>
                             onSelectModel(activeThread.id, driverId, model)
                         }
                         onToggleFavoriteModel={onToggleFavoriteModel}
+                        onRefreshModels={onRefreshDriverModels}
+                        onOpenUsage={() => onOpenSettings("providers")}
+                        onClearThread={() => onClearThread(activeThread.id)}
+                        onForkThread={() => onForkThread(activeThread.id)}
                         onChangeReasoningEffort={(effort) =>
                             onChangeReasoningEffort(activeThread.id, effort)
                         }
@@ -914,6 +1074,8 @@ export function ChatView({
                 onConsumePendingScript={onConsumePendingScript}
                 onRunCommand={onRunTerminalCommand}
                 onClose={onToggleTerminal}
+                terminalWsUrl={terminalWsUrl}
+                terminalToken={terminalToken}
             />
         </main>
     );

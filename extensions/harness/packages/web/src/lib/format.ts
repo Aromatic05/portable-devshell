@@ -40,7 +40,14 @@ export interface SplitDiffRow {
 
 export type TranscriptBlock =
     | { kind: "item"; item: StepItem; turn?: TurnRecord; showTurnFooter?: boolean }
-    | { kind: "work_group"; id: string; turnId?: string; items: StepItem[]; isLive: boolean };
+    | {
+          kind: "work_group";
+          id: string;
+          turnId?: string;
+          turn?: TurnRecord;
+          items: StepItem[];
+          isLive: boolean;
+      };
 
 export interface TokenUsageSummary {
     inputTokens: number;
@@ -88,6 +95,8 @@ export function formatReasoningEffortLabel(effort?: ReasoningEffort): string {
             return "High";
         case "xhigh":
             return "Extra";
+        case "max":
+            return "Max";
         default:
             return "Default";
     }
@@ -173,6 +182,103 @@ export function formatDurationMs(durationMs?: number): string {
         return `${Math.round(durationMs)}ms`;
     }
     return `${(durationMs / 1000).toFixed(1)}s`;
+}
+
+export function formatElapsedDuration(elapsedMs: number, options?: { live?: boolean }): string {
+    if (!Number.isFinite(elapsedMs) || elapsedMs < 0) {
+        return "";
+    }
+    const totalSeconds = Math.floor(elapsedMs / 1000);
+    if (totalSeconds >= 3600) {
+        const hours = Math.floor(totalSeconds / 3600);
+        const minutes = Math.floor((totalSeconds % 3600) / 60);
+        const seconds = totalSeconds % 60;
+        if (minutes > 0) {
+            return `${hours}h ${minutes}m`;
+        }
+        return seconds > 0 ? `${hours}h ${seconds}s` : `${hours}h`;
+    }
+    if (totalSeconds >= 60) {
+        const minutes = Math.floor(totalSeconds / 60);
+        const seconds = totalSeconds % 60;
+        return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+    }
+    if (totalSeconds >= 1) {
+        return `${totalSeconds}s`;
+    }
+    if (options?.live === true) {
+        return "0s";
+    }
+    return elapsedMs > 0 ? "<1s" : "0s";
+}
+
+export function isTurnActivelyRunning(turn?: TurnRecord): boolean {
+    if (turn === undefined || turn.finishedAt !== undefined) {
+        return false;
+    }
+    return (
+        turn.state === "running" ||
+        turn.state === "waiting_approval" ||
+        turn.state === "starting" ||
+        turn.state === "queued" ||
+        turn.state === "settling"
+    );
+}
+
+export function computeWorkGroupElapsedMs(
+    items: readonly StepItem[],
+    turn?: TurnRecord,
+    nowMs?: number,
+): number | undefined {
+    if (turn !== undefined) {
+        const turnStartMs = Date.parse(turn.startedAt);
+        if (!Number.isNaN(turnStartMs)) {
+            if (turn.finishedAt !== undefined) {
+                const turnEndMs = Date.parse(turn.finishedAt);
+                if (!Number.isNaN(turnEndMs)) {
+                    return Math.max(0, turnEndMs - turnStartMs);
+                }
+            }
+            if (nowMs !== undefined) {
+                return Math.max(0, nowMs - turnStartMs);
+            }
+        }
+    }
+
+    let earliestMs = Number.POSITIVE_INFINITY;
+    let latestMs = Number.NEGATIVE_INFINITY;
+    let latestExtraDurationMs = 0;
+    let totalToolDurationMs = 0;
+
+    for (const item of items) {
+        const parsed = Date.parse(item.createdAt);
+        if (!Number.isNaN(parsed)) {
+            if (parsed < earliestMs) {
+                earliestMs = parsed;
+            }
+            if (parsed >= latestMs) {
+                latestMs = parsed;
+                latestExtraDurationMs =
+                    item.kind === "tool_call" && item.durationMs !== undefined
+                        ? item.durationMs
+                        : 0;
+            }
+        }
+        if (item.kind === "tool_call" && item.durationMs !== undefined && item.durationMs > 0) {
+            totalToolDurationMs += item.durationMs;
+        }
+    }
+
+    if (nowMs !== undefined && Number.isFinite(earliestMs)) {
+        return Math.max(0, nowMs - earliestMs);
+    }
+    if (Number.isFinite(earliestMs) && Number.isFinite(latestMs) && latestMs > earliestMs) {
+        return Math.max(totalToolDurationMs, latestMs - earliestMs + latestExtraDurationMs);
+    }
+    if (totalToolDurationMs > 0) {
+        return totalToolDurationMs;
+    }
+    return undefined;
 }
 
 export function formatTimeShort(iso?: string): string {
@@ -608,7 +714,7 @@ function isInternalWorkItem(item: StepItem): boolean {
     );
 }
 
-export function summarizeWorkGroup(items: readonly StepItem[], isLive: boolean): string {
+export function summarizeWorkGroupCounts(items: readonly StepItem[]): string {
     let thinkingCount = 0;
     let toolCount = 0;
     let agentCount = 0;
@@ -652,16 +758,204 @@ export function summarizeWorkGroup(items: readonly StepItem[], isLive: boolean):
     }
 
     if (parts.length === 0 && thinkingCount > 0) {
-        return isLive
-            ? "Reasoning..."
-            : `Reasoning · ${thinkingCount} ${thinkingCount === 1 ? "step" : "steps"}`;
+        return `${thinkingCount} ${thinkingCount === 1 ? "reasoning step" : "reasoning steps"}`;
+    }
+    if (parts.length === 0) {
+        return `${items.length} ${items.length === 1 ? "step" : "steps"}`;
+    }
+    return parts.join(", ");
+}
+
+function extractToolFilePath(input: JsonValue | undefined): string | undefined {
+    if (
+        input === undefined ||
+        input === null ||
+        typeof input !== "object" ||
+        Array.isArray(input)
+    ) {
+        return undefined;
+    }
+    for (const key of ["path", "filePath", "file_path", "targetPath"] as const) {
+        const val = input[key];
+        if (typeof val === "string" && val.trim().length > 0) {
+            return val.trim();
+        }
+    }
+    return undefined;
+}
+
+function classifyToolAction(toolName: string): "command" | "edit" | "read" | "search" | "other" {
+    const lower = toolName.toLowerCase();
+    if (
+        lower.includes("bash") ||
+        lower.includes("shell") ||
+        lower.includes("exec") ||
+        lower.includes("command") ||
+        lower.includes("terminal") ||
+        lower.includes("run")
+    ) {
+        return "command";
+    }
+    if (
+        lower.includes("edit") ||
+        lower.includes("write") ||
+        lower.includes("patch") ||
+        lower.includes("create") ||
+        lower.includes("delete") ||
+        lower.includes("apply") ||
+        lower.includes("replace")
+    ) {
+        return "edit";
+    }
+    if (
+        lower.includes("grep") ||
+        lower.includes("glob") ||
+        lower.includes("search") ||
+        lower.includes("find") ||
+        lower.includes("codegraph")
+    ) {
+        return "search";
+    }
+    if (
+        lower.includes("read") ||
+        lower.includes("file") ||
+        lower.includes("view") ||
+        lower.includes("open") ||
+        lower.includes("list") ||
+        lower.includes("cat")
+    ) {
+        return "read";
+    }
+    return "other";
+}
+
+function joinNaturalClauses(clauses: readonly string[]): string {
+    if (clauses.length === 0) {
+        return "";
+    }
+    const formatted =
+        clauses.length === 1
+            ? clauses[0]
+            : clauses.length === 2
+              ? `${clauses[0]} and ${clauses[1]}`
+              : `${clauses.slice(0, -1).join(", ")}, and ${clauses[clauses.length - 1]}`;
+    return formatted.length > 0 ? `${formatted[0].toUpperCase()}${formatted.slice(1)}` : "";
+}
+
+export function summarizeWorkGroupSemantic(items: readonly StepItem[]): string {
+    let commandCount = 0;
+    let editCallCount = 0;
+    const editedFiles = new Set<string>();
+    let readCallCount = 0;
+    const readFiles = new Set<string>();
+    let searchCount = 0;
+    let otherToolCount = 0;
+    let agentCount = 0;
+    let diffFileCount = 0;
+    let approvalCount = 0;
+    let thinkingCount = 0;
+
+    for (const item of items) {
+        switch (item.kind) {
+            case "tool_call": {
+                const action = classifyToolAction(item.toolName);
+                const filePath = extractToolFilePath(item.input);
+                if (action === "command") {
+                    commandCount += 1;
+                } else if (action === "edit") {
+                    editCallCount += 1;
+                    if (filePath !== undefined) {
+                        editedFiles.add(filePath);
+                    }
+                } else if (action === "read") {
+                    readCallCount += 1;
+                    if (filePath !== undefined) {
+                        readFiles.add(filePath);
+                    }
+                } else if (action === "search") {
+                    searchCount += 1;
+                } else {
+                    otherToolCount += 1;
+                }
+                break;
+            }
+            case "agent_event":
+                agentCount += 1;
+                break;
+            case "diff_summary":
+                diffFileCount += item.files.length;
+                break;
+            case "approval":
+                approvalCount += 1;
+                break;
+            case "thinking":
+                thinkingCount += 1;
+                break;
+            default:
+                break;
+        }
     }
 
-    const prefix = isLive ? "Working" : "Worked";
-    if (parts.length === 0) {
-        return `${prefix} · ${items.length} ${items.length === 1 ? "step" : "steps"}`;
+    const clauses: string[] = [];
+    if (commandCount > 0) {
+        clauses.push(`ran ${commandCount} ${commandCount === 1 ? "command" : "commands"}`);
     }
-    return `${prefix} · ${parts.join(", ")}`;
+    const editedCount = editedFiles.size > 0 ? editedFiles.size : editCallCount;
+    if (editedCount > 0) {
+        clauses.push(`edited ${editedCount} ${editedCount === 1 ? "file" : "files"}`);
+    } else if (diffFileCount > 0) {
+        clauses.push(`changed ${diffFileCount} ${diffFileCount === 1 ? "file" : "files"}`);
+    }
+    const readCount = readFiles.size > 0 ? readFiles.size : readCallCount;
+    if (readCount > 0) {
+        clauses.push(`read ${readCount} ${readCount === 1 ? "file" : "files"}`);
+    }
+    if (searchCount > 0) {
+        clauses.push(`ran ${searchCount} ${searchCount === 1 ? "search" : "searches"}`);
+    }
+    if (otherToolCount > 0) {
+        clauses.push(`called ${otherToolCount} ${otherToolCount === 1 ? "tool" : "tools"}`);
+    }
+    if (agentCount > 0) {
+        clauses.push(`coordinated ${agentCount} ${agentCount === 1 ? "subagent" : "subagents"}`);
+    }
+    if (approvalCount > 0) {
+        clauses.push(`checked ${approvalCount} ${approvalCount === 1 ? "approval" : "approvals"}`);
+    }
+
+    if (clauses.length === 0 && thinkingCount > 0) {
+        clauses.push(`reasoned through ${thinkingCount} ${thinkingCount === 1 ? "step" : "steps"}`);
+    }
+
+    return joinNaturalClauses(clauses);
+}
+
+export function summarizeWorkGroup(
+    items: readonly StepItem[],
+    isLive: boolean,
+    elapsedText?: string,
+): string {
+    const hasOnlyThinking = items.length > 0 && items.every((item) => item.kind === "thinking");
+    if (hasOnlyThinking) {
+        if (isLive) {
+            return elapsedText !== undefined && elapsedText.length > 0
+                ? `Reasoning for ${elapsedText}...`
+                : "Reasoning...";
+        }
+        if (elapsedText !== undefined && elapsedText.length > 0) {
+            return `Reasoned for ${elapsedText} · ${items.length} ${items.length === 1 ? "step" : "steps"}`;
+        }
+        return `Reasoning · ${items.length} ${items.length === 1 ? "step" : "steps"}`;
+    }
+
+    const prefix =
+        elapsedText !== undefined && elapsedText.length > 0
+            ? `${isLive ? "Working" : "Worked"} for ${elapsedText}`
+            : isLive
+              ? "Working"
+              : "Worked";
+    const counts = summarizeWorkGroupCounts(items);
+    return `${prefix} · ${counts}`;
 }
 
 export function groupTranscriptBlocks(
@@ -695,10 +989,12 @@ export function groupTranscriptBlocks(
                 (entry.kind === "tool_call" && entry.status === "running"),
         );
         const turnId = "turnId" in first ? first.turnId : undefined;
+        const turn = turnId !== undefined ? turnById.get(turnId) : undefined;
         blocks.push({
             kind: "work_group",
             id: `work-${first.id}`,
             turnId,
+            turn,
             items: currentWork,
             isLive: hasStreaming || (atTail && isThreadRunning),
         });

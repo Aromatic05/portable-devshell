@@ -5,27 +5,35 @@ import type {
     InstanceStatusEntry,
     MemoryRecord,
     MemoryScope,
+    ModelDescriptor,
+    PermissionRule,
     ProjectRecord,
     ProjectScriptRecord,
     ReasoningEffort,
     ScheduleRecord,
 } from "@portable-devshell/harness-contracts";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
     formatApprovalProfileLabel,
+    formatCompactNumber,
     formatDriverLabel,
+    formatReasoningEffortLabel,
+    formatRelativeTime,
+    formatTimeShort,
     getMonogramTone,
     getProjectMonogram,
 } from "../../lib/format.js";
+import "../../styles/settings.css";
 import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import {
     BrainIcon,
-    ChevronRightIcon,
     ClockIcon,
+    PencilIcon,
     PlayIcon,
     PlusIcon,
     ProviderGlyph,
+    ShieldIcon,
     TerminalIcon,
     TrashIcon,
 } from "../ui/Icons.js";
@@ -33,7 +41,10 @@ import { Input, Textarea } from "../ui/Input.js";
 import { PopoverMenu, type PopoverMenuOption } from "../ui/PopoverMenu.js";
 import { Switch } from "../ui/Switch.js";
 
-export type ProjectSettingsSubTab = "general" | "instructions" | "memory" | "automation";
+export type ProjectSettingsSectionId =
+    "general" | "instructions" | "memory" | "permissions" | "automation" | "danger";
+
+export type ProjectSettingsSubTab = ProjectSettingsSectionId;
 
 export interface ProjectUpdatePayload {
     projectId: string;
@@ -48,6 +59,7 @@ export interface ProjectUpdatePayload {
     gitWorktreeDefault?: boolean;
     worktreeBaseRef?: string | null;
     instructions?: string | null;
+    approvalRules?: readonly PermissionRule[] | null;
     scripts?: readonly ProjectScriptRecord[] | null;
 }
 
@@ -64,6 +76,9 @@ export interface ScheduleUpsertPayload {
 export interface ProjectSettingsEditorProps {
     project: ProjectRecord;
     initialSubTab?: ProjectSettingsSubTab;
+    activeSection?: ProjectSettingsSectionId;
+    hideHero?: boolean;
+    omitTestId?: boolean;
     drivers: readonly DriverStatusEntry[];
     instances: readonly InstanceStatusEntry[];
     memories: readonly MemoryRecord[];
@@ -105,9 +120,82 @@ const STARTER_RULES: ReadonlyArray<{ label: string; snippet: string }> = [
     },
 ];
 
+const REASONING_EFFORT_OPTIONS: readonly PopoverMenuOption[] = [
+    { value: "", label: "Inherit", description: "Use driver default" },
+    { value: "none", label: "None", description: "Disable extended reasoning" },
+    { value: "low", label: "Low", description: "Fast light reasoning" },
+    { value: "medium", label: "Medium", description: "Balanced depth and latency" },
+    { value: "high", label: "High", description: "Deeper multi-step reasoning" },
+    { value: "xhigh", label: "Extra High", description: "Extended reasoning budget" },
+    { value: "max", label: "Max", description: "Maximum reasoning depth" },
+];
+
+const RULE_ACTION_OPTIONS: readonly PopoverMenuOption[] = [
+    { value: "allow", label: "Allow", description: "Auto-approve matching calls" },
+    { value: "deny", label: "Deny", description: "Block matching calls" },
+];
+
+const APPROVAL_OPTIONS: readonly PopoverMenuOption[] = [
+    { value: "plan", label: "Plan", description: "Read-only planning" },
+    { value: "supervised", label: "Supervised", description: "Approve writes & commands" },
+    {
+        value: "workspace-auto",
+        label: "Workspace Auto",
+        description: "Auto-allow workspace edits",
+    },
+    { value: "full-auto", label: "Full Auto", description: "Unattended execution" },
+];
+
+const EXEC_MODE_OPTIONS: readonly PopoverMenuOption[] = [
+    { value: "local-hybrid", label: "Hybrid", description: "Local tools + DevShell bridge" },
+    { value: "devshell-strict", label: "Strict", description: "DevShell bridge tools only" },
+];
+
+function findFirstEnabledDriver(
+    drivers: readonly DriverStatusEntry[],
+): DriverStatusEntry | undefined {
+    return drivers.find((entry) => entry.config.enabled) ?? drivers[0];
+}
+
+function collectDriverModels(entry?: DriverStatusEntry): readonly ModelDescriptor[] {
+    if (entry === undefined) {
+        return [];
+    }
+    const seen = new Set<string>();
+    const list: ModelDescriptor[] = [];
+    if (entry.models !== undefined) {
+        for (const model of entry.models) {
+            if (!seen.has(model.id)) {
+                seen.add(model.id);
+                list.push(model);
+            }
+        }
+    }
+    if (entry.config.models !== undefined) {
+        for (const modelId of entry.config.models) {
+            const trimmed = modelId.trim();
+            if (trimmed.length > 0 && !seen.has(trimmed)) {
+                seen.add(trimmed);
+                list.push({ id: trimmed, isCustom: true });
+            }
+        }
+    }
+    if (entry.config.model !== undefined && entry.config.model.trim().length > 0) {
+        const trimmed = entry.config.model.trim();
+        if (!seen.has(trimmed)) {
+            seen.add(trimmed);
+            list.push({ id: trimmed, isDefault: true });
+        }
+    }
+    return list;
+}
+
 export function ProjectSettingsEditor({
     project,
     initialSubTab = "general",
+    activeSection,
+    hideHero = false,
+    omitTestId = false,
     drivers,
     instances,
     memories,
@@ -122,7 +210,8 @@ export function ProjectSettingsEditor({
     onRunScript,
     onDeleted,
 }: ProjectSettingsEditorProps) {
-    const [subTab, setSubTab] = useState<ProjectSettingsSubTab>(initialSubTab);
+    const currentSection: ProjectSettingsSectionId = activeSection ?? initialSubTab;
+    const firstEnabledDriverId = findFirstEnabledDriver(drivers)?.config.id ?? "";
 
     // General & Runtime fields
     const [name, setName] = useState(project.name);
@@ -136,26 +225,40 @@ export function ProjectSettingsEditor({
     const [defaultExecutionMode, setDefaultExecutionMode] = useState<ExecutionMode>(
         project.defaultExecutionMode ?? "local-hybrid",
     );
-    const [allowedInstances, setAllowedInstances] = useState<string[]>(() => [
-        ...(project.allowedInstances ?? []),
-    ]);
+    const [defaultReasoningEffort, setDefaultReasoningEffort] = useState<ReasoningEffort | "">(
+        project.defaultReasoningEffort ?? "",
+    );
     const [gitWorktreeDefault, setGitWorktreeDefault] = useState(
         project.gitWorktreeDefault ?? false,
     );
     const [worktreeBaseRef, setWorktreeBaseRef] = useState(project.worktreeBaseRef ?? "");
-    const [dangerOpen, setDangerOpen] = useState(false);
-    const [confirmDelete, setConfirmDelete] = useState(false);
+
+    // Permissions & ACL fields
+    const [allowedInstances, setAllowedInstances] = useState<string[]>(() => [
+        ...(project.allowedInstances ?? []),
+    ]);
+    const [approvalRules, setApprovalRules] = useState<PermissionRule[]>(() => [
+        ...(project.approvalRules ?? []),
+    ]);
+    const [ruleAction, setRuleAction] = useState<"allow" | "deny">("allow");
+    const [ruleToolName, setRuleToolName] = useState("");
+    const [rulePattern, setRulePattern] = useState("");
+    const [ruleLabel, setRuleLabel] = useState("");
 
     // Instructions
     const [instructions, setInstructions] = useState(project.instructions ?? "");
 
-    // Project Memory form
+    // Project Memory form & inline edit state
     const [memQuery, setMemQuery] = useState("");
     const [showAddMem, setShowAddMem] = useState(false);
     const [memKey, setMemKey] = useState("");
     const [memTitle, setMemTitle] = useState("");
     const [memContent, setMemContent] = useState("");
     const [memTags, setMemTags] = useState("");
+    const [editingMemId, setEditingMemId] = useState<string | undefined>(undefined);
+    const [editMemTitle, setEditMemTitle] = useState("");
+    const [editMemContent, setEditMemContent] = useState("");
+    const [editMemTags, setEditMemTags] = useState("");
 
     // Schedules & Scripts
     const [showAddSchedule, setShowAddSchedule] = useState(false);
@@ -163,7 +266,7 @@ export function ProjectSettingsEditor({
     const [schedCron, setSchedCron] = useState("0 9 * * 1-5");
     const [schedPrompt, setSchedPrompt] = useState("");
     const [schedDriver, setSchedDriver] = useState(
-        project.defaultDriverInstanceId ?? drivers[0]?.config.id ?? "",
+        project.defaultDriverInstanceId ?? firstEnabledDriverId,
     );
 
     const [scriptName, setScriptName] = useState("");
@@ -172,31 +275,109 @@ export function ProjectSettingsEditor({
         ...(project.scripts ?? []),
     ]);
 
+    // Danger Zone
+    const [confirmDelete, setConfirmDelete] = useState(false);
+
+    // Status & dirty tracking (prevent background WS updates from wiping active edits)
     const [saving, setSaving] = useState(false);
     const [savedHint, setSavedHint] = useState<string | undefined>(undefined);
     const [error, setError] = useState<string | undefined>(undefined);
+    const [generalDirty, setGeneralDirty] = useState(false);
+    const [instructionsDirty, setInstructionsDirty] = useState(false);
 
-    useEffect(() => {
-        setSubTab(initialSubTab);
-    }, [initialSubTab]);
+    const syncedProjectIdRef = useRef(project.id);
+    const generalDirtyRef = useRef(false);
+    const instructionsDirtyRef = useRef(false);
+    const savingRef = useRef(false);
+    savingRef.current = saving;
 
-    useEffect(() => {
-        setName(project.name);
-        setInstance(project.target.instance);
-        setPath(project.target.path);
-        setDefaultDriverId(project.defaultDriverInstanceId ?? "");
-        setDefaultModel(project.defaultModel ?? "");
-        setDefaultApprovalProfile(project.defaultApprovalProfile ?? "supervised");
-        setDefaultExecutionMode(project.defaultExecutionMode ?? "local-hybrid");
-        setAllowedInstances([...(project.allowedInstances ?? [])]);
-        setGitWorktreeDefault(project.gitWorktreeDefault ?? false);
-        setWorktreeBaseRef(project.worktreeBaseRef ?? "");
-        setInstructions(project.instructions ?? "");
-        setScripts([...(project.scripts ?? [])]);
-        setConfirmDelete(false);
+    const markGeneralDirty = (): void => {
+        generalDirtyRef.current = true;
+        setGeneralDirty(true);
         setSavedHint(undefined);
-        setError(undefined);
-    }, [project]);
+    };
+
+    const markInstructionsDirty = (): void => {
+        instructionsDirtyRef.current = true;
+        setInstructionsDirty(true);
+        setSavedHint(undefined);
+    };
+
+    const resetGeneralFromProject = (target: ProjectRecord): void => {
+        setName(target.name);
+        setInstance(target.target.instance);
+        setPath(target.target.path);
+        setDefaultDriverId(target.defaultDriverInstanceId ?? "");
+        setDefaultModel(target.defaultModel ?? "");
+        setDefaultApprovalProfile(target.defaultApprovalProfile ?? "supervised");
+        setDefaultExecutionMode(target.defaultExecutionMode ?? "local-hybrid");
+        setDefaultReasoningEffort(target.defaultReasoningEffort ?? "");
+        setGitWorktreeDefault(target.gitWorktreeDefault ?? false);
+        setWorktreeBaseRef(target.worktreeBaseRef ?? "");
+        generalDirtyRef.current = false;
+        setGeneralDirty(false);
+    };
+
+    const resetInstructionsFromProject = (target: ProjectRecord): void => {
+        setInstructions(target.instructions ?? "");
+        instructionsDirtyRef.current = false;
+        setInstructionsDirty(false);
+    };
+
+    // Sync persisted project fields ONLY when project.id changes or when section is clean
+    useEffect(() => {
+        const isDifferentProject = syncedProjectIdRef.current !== project.id;
+        if (isDifferentProject) {
+            syncedProjectIdRef.current = project.id;
+            resetGeneralFromProject(project);
+            resetInstructionsFromProject(project);
+            setAllowedInstances([...(project.allowedInstances ?? [])]);
+            setApprovalRules([...(project.approvalRules ?? [])]);
+            setScripts([...(project.scripts ?? [])]);
+
+            setMemQuery("");
+            setShowAddMem(false);
+            setMemKey("");
+            setMemTitle("");
+            setMemContent("");
+            setMemTags("");
+            setEditingMemId(undefined);
+            setEditMemTitle("");
+            setEditMemContent("");
+            setEditMemTags("");
+
+            setShowAddSchedule(false);
+            setSchedName("");
+            setSchedCron("0 9 * * 1-5");
+            setSchedPrompt("");
+            setSchedDriver(project.defaultDriverInstanceId ?? firstEnabledDriverId);
+
+            setScriptName("");
+            setScriptCmd("");
+
+            setRuleAction("allow");
+            setRuleToolName("");
+            setRulePattern("");
+            setRuleLabel("");
+
+            setConfirmDelete(false);
+            setSavedHint(undefined);
+            setError(undefined);
+            return;
+        }
+
+        if (!generalDirtyRef.current) {
+            resetGeneralFromProject(project);
+        }
+        if (!instructionsDirtyRef.current) {
+            resetInstructionsFromProject(project);
+        }
+        if (!savingRef.current) {
+            setAllowedInstances([...(project.allowedInstances ?? [])]);
+            setApprovalRules([...(project.approvalRules ?? [])]);
+            setScripts([...(project.scripts ?? [])]);
+        }
+    }, [project, firstEnabledDriverId]);
 
     const projectMemories = useMemo(() => {
         const needle = memQuery.trim().toLowerCase();
@@ -204,7 +385,7 @@ export function ProjectSettingsEditor({
             .filter((mem) => mem.projectId === project.id)
             .filter((mem) => {
                 if (needle.length === 0) return true;
-                return `${mem.key} ${mem.title} ${mem.content} ${mem.tags.join(" ")}`
+                return `${mem.key} ${mem.title} ${mem.content} ${mem.tags.join(" ")} ${mem.sourceThreadPath ?? ""}`
                     .toLowerCase()
                     .includes(needle);
             })
@@ -215,6 +396,53 @@ export function ProjectSettingsEditor({
         () => schedules.filter((s) => s.projectId === project.id),
         [schedules, project.id],
     );
+
+    const effectiveDriver = useMemo(() => {
+        if (defaultDriverId.length > 0) {
+            const matched = drivers.find((entry) => entry.config.id === defaultDriverId);
+            if (matched !== undefined) {
+                return matched;
+            }
+        }
+        return findFirstEnabledDriver(drivers);
+    }, [defaultDriverId, drivers]);
+
+    const availableModels = useMemo(() => collectDriverModels(effectiveDriver), [effectiveDriver]);
+
+    const modelPlaceholder =
+        availableModels[0]?.id ?? effectiveDriver?.config.model ?? "Inherit driver default";
+
+    const modelMenuOptions = useMemo<PopoverMenuOption[]>(() => {
+        const opts: PopoverMenuOption[] = [
+            { value: "", label: "Inherit driver default" },
+            ...availableModels.map((m) => {
+                const descParts: string[] = [];
+                if (m.contextWindow !== undefined) {
+                    descParts.push(`${formatCompactNumber(m.contextWindow)} ctx`);
+                }
+                if (m.reasoningLevels !== undefined && m.reasoningLevels.length > 0) {
+                    descParts.push(`${m.reasoningLevels.length} reasoning levels`);
+                }
+                if (m.supportsVision === true) {
+                    descParts.push("Vision");
+                }
+                if (m.isCustom === true) {
+                    descParts.push("Custom");
+                }
+                return {
+                    value: m.id,
+                    label: m.label ?? m.id,
+                    description:
+                        descParts.length > 0
+                            ? descParts.join(" · ")
+                            : m.label !== undefined && m.label !== m.id
+                              ? m.id
+                              : undefined,
+                };
+            }),
+        ];
+        return opts;
+    }, [availableModels]);
 
     const instanceOptions = useMemo<PopoverMenuOption[]>(() => {
         const opts: PopoverMenuOption[] = instances.map((inst) => ({
@@ -234,12 +462,28 @@ export function ProjectSettingsEditor({
     }, [instances, instance]);
 
     const driverOptions = useMemo<PopoverMenuOption[]>(() => {
+        const enabledFirst = [...drivers].sort((a, b) => {
+            if (a.config.enabled !== b.config.enabled) {
+                return a.config.enabled ? -1 : 1;
+            }
+            return 0;
+        });
+        const firstEnabled = findFirstEnabledDriver(drivers);
         const opts: PopoverMenuOption[] = [
-            { value: "", label: "Auto (Workspace default)" },
-            ...drivers.map((entry) => ({
+            {
+                value: "",
+                label: "Auto (Workspace default)",
+                description:
+                    firstEnabled !== undefined
+                        ? `Defaults to ${firstEnabled.config.name}`
+                        : undefined,
+            },
+            ...enabledFirst.map((entry) => ({
                 value: entry.config.id,
                 label: entry.config.name,
-                description: formatDriverLabel(entry.config.driver),
+                description: entry.config.enabled
+                    ? formatDriverLabel(entry.config.driver)
+                    : `${formatDriverLabel(entry.config.driver)} · Disabled`,
                 icon: (
                     <ProviderGlyph
                         driver={entry.config.driver}
@@ -252,21 +496,14 @@ export function ProjectSettingsEditor({
         return opts;
     }, [drivers]);
 
-    const approvalOptions: PopoverMenuOption[] = [
-        { value: "plan", label: "Plan", description: "Read-only planning" },
-        { value: "supervised", label: "Supervised", description: "Approve writes & commands" },
-        {
-            value: "workspace-auto",
-            label: "Workspace Auto",
-            description: "Auto-allow workspace edits",
-        },
-        { value: "full-auto", label: "Full Auto", description: "Unattended execution" },
-    ];
-
-    const execModeOptions: PopoverMenuOption[] = [
-        { value: "local-hybrid", label: "Hybrid", description: "Local tools + DevShell bridge" },
-        { value: "devshell-strict", label: "Strict", description: "DevShell bridge tools only" },
-    ];
+    const knownInstanceNames = useMemo(
+        () => new Set(instances.map((inst) => inst.name)),
+        [instances],
+    );
+    const staleAllowedInstances = useMemo(
+        () => allowedInstances.filter((instName) => !knownInstanceNames.has(instName)),
+        [allowedInstances, knownInstanceNames],
+    );
 
     const handleSaveGeneral = async (event: FormEvent): Promise<void> => {
         event.preventDefault();
@@ -289,10 +526,13 @@ export function ProjectSettingsEditor({
                 defaultModel: defaultModel.trim().length > 0 ? defaultModel.trim() : null,
                 defaultApprovalProfile,
                 defaultExecutionMode,
-                allowedInstances: allowedInstances.length > 0 ? allowedInstances : null,
+                defaultReasoningEffort:
+                    defaultReasoningEffort !== "" ? defaultReasoningEffort : null,
                 gitWorktreeDefault,
                 worktreeBaseRef: worktreeBaseRef.trim().length > 0 ? worktreeBaseRef.trim() : null,
             });
+            generalDirtyRef.current = false;
+            setGeneralDirty(false);
             setSavedHint("Project settings saved");
         } catch (err: unknown) {
             setError(err instanceof Error ? err.message : String(err));
@@ -311,6 +551,8 @@ export function ProjectSettingsEditor({
                 projectId: project.id,
                 instructions: instructions.trim().length > 0 ? instructions : null,
             });
+            instructionsDirtyRef.current = false;
+            setInstructionsDirty(false);
             setSavedHint("Instructions saved");
         } catch (err: unknown) {
             setError(err instanceof Error ? err.message : String(err));
@@ -347,11 +589,154 @@ export function ProjectSettingsEditor({
             setMemContent("");
             setMemTags("");
             setShowAddMem(false);
+            setSavedHint("Project memory saved");
         } catch (err: unknown) {
             setError(err instanceof Error ? err.message : String(err));
         } finally {
             setSaving(false);
         }
+    };
+
+    const handleStartEditMemory = (mem: MemoryRecord): void => {
+        setEditingMemId(mem.id);
+        setEditMemTitle(mem.title);
+        setEditMemContent(mem.content);
+        setEditMemTags(mem.tags.join(", "));
+        setError(undefined);
+    };
+
+    const handleSaveEditMemory = async (mem: MemoryRecord, event: FormEvent): Promise<void> => {
+        event.preventDefault();
+        if (editMemTitle.trim().length === 0 || editMemContent.trim().length === 0) {
+            setError("Memory title and content are required.");
+            return;
+        }
+        setSaving(true);
+        setError(undefined);
+        try {
+            await onUpsertMemory({
+                scope: mem.scope,
+                projectId: project.id,
+                key: mem.key,
+                title: editMemTitle.trim(),
+                content: editMemContent.trim(),
+                tags: editMemTags
+                    .split(",")
+                    .map((t) => t.trim())
+                    .filter((t) => t.length > 0),
+            });
+            setEditingMemId(undefined);
+            setSavedHint("Memory updated");
+        } catch (err: unknown) {
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const handleDeleteMemorySafe = async (memoryId: string): Promise<void> => {
+        setError(undefined);
+        try {
+            await onDeleteMemory(memoryId);
+            if (editingMemId === memoryId) {
+                setEditingMemId(undefined);
+            }
+        } catch (err: unknown) {
+            setError(err instanceof Error ? err.message : String(err));
+        }
+    };
+
+    const handleAddApprovalRule = async (event: FormEvent): Promise<void> => {
+        event.preventDefault();
+        const trimmedTool = ruleToolName.trim();
+        if (trimmedTool.length === 0) {
+            setError("Tool name is required for a permission rule.");
+            return;
+        }
+        const newRule: PermissionRule = {
+            id: `rule-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            scope: "project",
+            projectId: project.id,
+            toolName: trimmedTool,
+            ...(rulePattern.trim().length > 0 ? { pattern: rulePattern.trim() } : {}),
+            action: ruleAction,
+            ...(ruleLabel.trim().length > 0 ? { label: ruleLabel.trim() } : {}),
+            createdAt: new Date().toISOString(),
+        };
+        const previousRules = approvalRules;
+        const nextRules = [...approvalRules, newRule];
+        setApprovalRules(nextRules);
+        setSaving(true);
+        setError(undefined);
+        setSavedHint(undefined);
+        try {
+            await onUpdateProject({
+                projectId: project.id,
+                approvalRules: nextRules,
+            });
+            setRuleToolName("");
+            setRulePattern("");
+            setRuleLabel("");
+            setSavedHint("Permission rule added");
+        } catch (err: unknown) {
+            setApprovalRules(previousRules);
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const handleRevokeApprovalRule = async (ruleId: string): Promise<void> => {
+        const previousRules = approvalRules;
+        const nextRules = approvalRules.filter((rule) => rule.id !== ruleId);
+        setApprovalRules(nextRules);
+        setSaving(true);
+        setError(undefined);
+        setSavedHint(undefined);
+        try {
+            await onUpdateProject({
+                projectId: project.id,
+                approvalRules: nextRules.length > 0 ? nextRules : null,
+            });
+            setSavedHint("Permission rule revoked");
+        } catch (err: unknown) {
+            setApprovalRules(previousRules);
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const handlePersistAllowedInstances = async (nextAllowed: string[]): Promise<void> => {
+        const previousAllowed = allowedInstances;
+        setAllowedInstances(nextAllowed);
+        setSaving(true);
+        setError(undefined);
+        setSavedHint(undefined);
+        try {
+            await onUpdateProject({
+                projectId: project.id,
+                allowedInstances: nextAllowed.length > 0 ? nextAllowed : null,
+            });
+            setSavedHint("Allowed instances updated");
+        } catch (err: unknown) {
+            setAllowedInstances(previousAllowed);
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const toggleAllowedInstance = (instName: string): void => {
+        const next = allowedInstances.includes(instName)
+            ? allowedInstances.filter((item) => item !== instName)
+            : [...allowedInstances, instName];
+        void handlePersistAllowedInstances(next);
+    };
+
+    const handleClearStaleInstances = (): void => {
+        const next = allowedInstances.filter((instName) => knownInstanceNames.has(instName));
+        void handlePersistAllowedInstances(next);
     };
 
     const handleAddSchedule = async (event: FormEvent): Promise<void> => {
@@ -365,6 +750,7 @@ export function ProjectSettingsEditor({
         }
         setSaving(true);
         setError(undefined);
+        setSavedHint(undefined);
         try {
             await onUpsertSchedule({
                 projectId: project.id,
@@ -377,10 +763,46 @@ export function ProjectSettingsEditor({
             setSchedName("");
             setSchedPrompt("");
             setShowAddSchedule(false);
+            setSavedHint("Schedule saved");
         } catch (err: unknown) {
             setError(err instanceof Error ? err.message : String(err));
         } finally {
             setSaving(false);
+        }
+    };
+
+    const handleToggleSchedule = async (sched: ScheduleRecord, enabled: boolean): Promise<void> => {
+        setError(undefined);
+        try {
+            await onUpsertSchedule({
+                id: sched.id,
+                projectId: sched.projectId,
+                name: sched.name,
+                cronExpr: sched.cronExpr,
+                prompt: sched.prompt,
+                driverInstanceId: sched.driverInstanceId,
+                enabled,
+            });
+        } catch (err: unknown) {
+            setError(err instanceof Error ? err.message : String(err));
+        }
+    };
+
+    const handleTriggerScheduleSafe = async (scheduleId: string): Promise<void> => {
+        setError(undefined);
+        try {
+            await onTriggerSchedule(scheduleId);
+        } catch (err: unknown) {
+            setError(err instanceof Error ? err.message : String(err));
+        }
+    };
+
+    const handleDeleteScheduleSafe = async (scheduleId: string): Promise<void> => {
+        setError(undefined);
+        try {
+            await onDeleteSchedule(scheduleId);
+        } catch (err: unknown) {
+            setError(err instanceof Error ? err.message : String(err));
         }
     };
 
@@ -389,6 +811,7 @@ export function ProjectSettingsEditor({
         if (scriptName.trim().length === 0 || scriptCmd.trim().length === 0) {
             return;
         }
+        const previousScripts = scripts;
         const nextScripts: ProjectScriptRecord[] = [
             ...scripts,
             {
@@ -398,210 +821,288 @@ export function ProjectSettingsEditor({
             },
         ];
         setScripts(nextScripts);
-        setScriptName("");
-        setScriptCmd("");
-        await onUpdateProject({
-            projectId: project.id,
-            scripts: nextScripts,
-        });
+        setSaving(true);
+        setError(undefined);
+        setSavedHint(undefined);
+        try {
+            await onUpdateProject({
+                projectId: project.id,
+                scripts: nextScripts,
+            });
+            setScriptName("");
+            setScriptCmd("");
+            setSavedHint("Script added");
+        } catch (err: unknown) {
+            setScripts(previousScripts);
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setSaving(false);
+        }
     };
 
     const handleRemoveScript = async (scriptId: string): Promise<void> => {
+        const previousScripts = scripts;
         const nextScripts = scripts.filter((s) => s.id !== scriptId);
         setScripts(nextScripts);
-        await onUpdateProject({
-            projectId: project.id,
-            scripts: nextScripts,
-        });
+        setSaving(true);
+        setError(undefined);
+        setSavedHint(undefined);
+        try {
+            await onUpdateProject({
+                projectId: project.id,
+                scripts: nextScripts,
+            });
+            setSavedHint("Script removed");
+        } catch (err: unknown) {
+            setScripts(previousScripts);
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setSaving(false);
+        }
     };
 
-    const toggleAllowedInstance = (instName: string): void => {
-        setAllowedInstances((prev) =>
-            prev.includes(instName)
-                ? prev.filter((item) => item !== instName)
-                : [...prev, instName],
-        );
+    const handleConfirmDeleteProject = async (): Promise<void> => {
+        setSaving(true);
+        setError(undefined);
+        try {
+            await onDeleteProject(project.id);
+            onDeleted?.();
+        } catch (err: unknown) {
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setSaving(false);
+        }
     };
 
     const tone = getMonogramTone(name || project.name);
     const approxTokens = Math.ceil(instructions.length / 4);
 
     return (
-        <div className="project-settings-editor" data-testid="project-settings-editor">
-            <div className="project-settings-hero">
-                <span className={`project-monogram project-monogram--lg project-monogram--${tone}`}>
-                    {getProjectMonogram(name || project.name)}
-                </span>
-                <div className="project-settings-hero-copy">
-                    <div className="project-settings-hero-name">{name || project.name}</div>
-                    <div className="project-settings-hero-sub mono" dir="ltr">
-                        {instance}:{path}
+        <div
+            className="project-settings-editor"
+            data-testid={omitTestId ? undefined : "project-settings-editor"}
+        >
+            {!hideHero ? (
+                <div className="project-settings-hero">
+                    <span
+                        className={`project-monogram project-monogram--lg project-monogram--${tone}`}
+                    >
+                        {getProjectMonogram(name || project.name)}
+                    </span>
+                    <div className="project-settings-hero-copy">
+                        <div className="project-settings-hero-name">{name || project.name}</div>
+                        <div className="project-settings-hero-sub mono" dir="ltr">
+                            {instance}:{path}
+                        </div>
                     </div>
+                    {savedHint !== undefined ? (
+                        <Badge variant="emerald" size="xs">
+                            {savedHint}
+                        </Badge>
+                    ) : null}
                 </div>
-                {savedHint !== undefined ? (
+            ) : savedHint !== undefined ? (
+                <div style={{ display: "flex", justifyContent: "flex-end" }}>
                     <Badge variant="emerald" size="xs">
                         {savedHint}
                     </Badge>
-                ) : null}
-            </div>
+                </div>
+            ) : null}
 
-            <div className="project-subtabs" role="tablist" aria-label="Project settings sections">
-                {(
-                    [
-                        { id: "general", label: "General & Runtime" },
-                        { id: "instructions", label: "Instructions" },
-                        { id: "memory", label: `Project Memory (${projectMemories.length})` },
-                        { id: "automation", label: "Automation & Scripts" },
-                    ] as const
-                ).map((tab) => (
-                    <button
-                        key={tab.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={subTab === tab.id}
-                        className={`project-subtab-btn${subTab === tab.id ? " project-subtab-btn--active" : ""}`}
-                        onClick={() => setSubTab(tab.id)}
-                    >
-                        {tab.label}
-                    </button>
-                ))}
-            </div>
+            {error !== undefined ? (
+                <div className="form-error" role="alert">
+                    {error}
+                </div>
+            ) : null}
 
-            {error !== undefined ? <div className="form-error">{error}</div> : null}
-
-            {subTab === "general" ? (
+            {currentSection === "general" ? (
                 <form className="settings-form" onSubmit={(e) => void handleSaveGeneral(e)}>
-                    <div className="form-row">
+                    <div id="project-identity" className="settings-card">
+                        <div className="form-row">
+                            <div className="form-field">
+                                <label className="form-label" htmlFor="ps-name">
+                                    Project Name
+                                </label>
+                                <Input
+                                    id="ps-name"
+                                    size="sm"
+                                    value={name}
+                                    onChange={(e) => {
+                                        markGeneralDirty();
+                                        setName(e.target.value);
+                                    }}
+                                    required
+                                />
+                            </div>
+                            <div className="form-field">
+                                <label className="form-label" htmlFor="ps-instance">
+                                    Target DevShell Instance
+                                </label>
+                                <PopoverMenu
+                                    id="ps-instance"
+                                    ariaLabel="Target DevShell Instance"
+                                    value={instance}
+                                    options={instanceOptions}
+                                    onChange={(val) => {
+                                        markGeneralDirty();
+                                        setInstance(val);
+                                    }}
+                                />
+                            </div>
+                        </div>
+
                         <div className="form-field">
-                            <label className="form-label" htmlFor="ps-name">
-                                Project Name
+                            <label className="form-label" htmlFor="ps-path">
+                                Workspace Path
                             </label>
                             <Input
-                                id="ps-name"
+                                id="ps-path"
                                 size="sm"
-                                value={name}
-                                onChange={(e) => setName(e.target.value)}
+                                dir="ltr"
+                                value={path}
+                                onChange={(e) => {
+                                    markGeneralDirty();
+                                    setPath(e.target.value);
+                                }}
                                 required
                             />
                         </div>
-                        <div className="form-field">
-                            <label className="form-label" htmlFor="ps-instance">
-                                Target DevShell Instance
-                            </label>
-                            <PopoverMenu
-                                id="ps-instance"
-                                ariaLabel="Target DevShell Instance"
-                                value={instance}
-                                options={instanceOptions}
-                                onChange={setInstance}
-                            />
-                        </div>
                     </div>
 
-                    <div className="form-field">
-                        <label className="form-label" htmlFor="ps-path">
-                            Workspace Path
-                        </label>
-                        <Input
-                            id="ps-path"
-                            size="sm"
-                            dir="ltr"
-                            value={path}
-                            onChange={(e) => setPath(e.target.value)}
-                            required
-                        />
-                    </div>
-
-                    <div className="form-row">
-                        <div className="form-field">
-                            <label className="form-label" htmlFor="ps-driver">
-                                Default Driver
-                            </label>
-                            <PopoverMenu
-                                id="ps-driver"
-                                ariaLabel="Default Driver"
-                                value={defaultDriverId}
-                                options={driverOptions}
-                                onChange={setDefaultDriverId}
-                            />
-                        </div>
-                        <div className="form-field">
-                            <label className="form-label" htmlFor="ps-model">
-                                Default Model
-                            </label>
-                            <Input
-                                id="ps-model"
-                                size="sm"
-                                dir="ltr"
-                                placeholder="gpt-5.4 / claude-sonnet-4"
-                                value={defaultModel}
-                                onChange={(e) => setDefaultModel(e.target.value)}
-                            />
-                        </div>
-                    </div>
-
-                    <div className="form-row">
-                        <div className="form-field">
-                            <label className="form-label" htmlFor="ps-approval">
-                                Default Approval Profile
-                            </label>
-                            <PopoverMenu
-                                id="ps-approval"
-                                ariaLabel="Default Approval Profile"
-                                value={defaultApprovalProfile}
-                                options={approvalOptions}
-                                onChange={(val) =>
-                                    setDefaultApprovalProfile(val as ApprovalProfile)
-                                }
-                            />
-                        </div>
-                        <div className="form-field">
-                            <label className="form-label" htmlFor="ps-exec-mode">
-                                Default Execution Mode
-                            </label>
-                            <PopoverMenu
-                                id="ps-exec-mode"
-                                ariaLabel="Default Execution Mode"
-                                value={defaultExecutionMode}
-                                options={execModeOptions}
-                                onChange={(val) => setDefaultExecutionMode(val as ExecutionMode)}
-                            />
-                        </div>
-                    </div>
-
-                    {instances.length > 0 ? (
-                        <div className="form-field">
-                            <span className="form-label">
-                                Allowed Instances ACL{" "}
-                                <span className="form-label-hint">
-                                    (empty = allow target instance)
-                                </span>
-                            </span>
-                            <div className="acl-chips">
-                                {instances.map((inst) => {
-                                    const active = allowedInstances.includes(inst.name);
-                                    return (
-                                        <button
-                                            key={inst.name}
-                                            type="button"
-                                            className={`acl-chip${active ? " acl-chip--active" : ""}`}
-                                            onClick={() => toggleAllowedInstance(inst.name)}
-                                        >
-                                            <span
-                                                className={`status-dot ${inst.ready ? "status-dot--completed" : "status-dot--failed"}`}
-                                            />
-                                            <span className="mono">{inst.name}</span>
-                                        </button>
-                                    );
-                                })}
+                    <div id="project-default-model" className="settings-card">
+                        <div className="form-row">
+                            <div className="form-field">
+                                <label className="form-label" htmlFor="ps-driver">
+                                    Default Driver
+                                </label>
+                                <PopoverMenu
+                                    id="ps-driver"
+                                    ariaLabel="Default Driver"
+                                    value={defaultDriverId}
+                                    options={driverOptions}
+                                    onChange={(val) => {
+                                        markGeneralDirty();
+                                        setDefaultDriverId(val);
+                                    }}
+                                />
+                            </div>
+                            <div className="form-field">
+                                <label className="form-label" htmlFor="ps-model">
+                                    Default Model
+                                </label>
+                                <div className="model-input-combo">
+                                    <Input
+                                        id="ps-model"
+                                        size="sm"
+                                        dir="ltr"
+                                        placeholder={modelPlaceholder}
+                                        value={defaultModel}
+                                        onChange={(e) => {
+                                            markGeneralDirty();
+                                            setDefaultModel(e.target.value);
+                                        }}
+                                    />
+                                    {availableModels.length > 6 ? (
+                                        <PopoverMenu
+                                            ariaLabel="Pick model from driver"
+                                            value={defaultModel}
+                                            options={modelMenuOptions}
+                                            placeholder="Pick discovered model..."
+                                            searchable
+                                            searchPlaceholder="Filter models..."
+                                            onChange={(val) => {
+                                                markGeneralDirty();
+                                                setDefaultModel(val);
+                                            }}
+                                        />
+                                    ) : availableModels.length > 0 ? (
+                                        <div className="model-quick-chips">
+                                            {availableModels.map((m) => {
+                                                const active = defaultModel === m.id;
+                                                return (
+                                                    <button
+                                                        key={m.id}
+                                                        type="button"
+                                                        className={`model-quick-chip${active ? " model-quick-chip--active" : ""}`}
+                                                        onClick={() => {
+                                                            markGeneralDirty();
+                                                            setDefaultModel(m.id);
+                                                        }}
+                                                    >
+                                                        <span>{m.label ?? m.id}</span>
+                                                        {m.contextWindow !== undefined ? (
+                                                            <span className="tabular-nums">
+                                                                {formatCompactNumber(
+                                                                    m.contextWindow,
+                                                                )}
+                                                            </span>
+                                                        ) : null}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    ) : null}
+                                </div>
                             </div>
                         </div>
-                    ) : null}
 
-                    <div className="settings-card">
+                        <div className="form-row">
+                            <div id="project-approval-profile" className="form-field">
+                                <label className="form-label" htmlFor="ps-approval">
+                                    Default Approval Profile
+                                </label>
+                                <PopoverMenu
+                                    id="ps-approval"
+                                    ariaLabel="Default Approval Profile"
+                                    value={defaultApprovalProfile}
+                                    options={APPROVAL_OPTIONS}
+                                    onChange={(val) => {
+                                        markGeneralDirty();
+                                        setDefaultApprovalProfile(val as ApprovalProfile);
+                                    }}
+                                />
+                            </div>
+                            <div id="project-execution-mode" className="form-field">
+                                <label className="form-label" htmlFor="ps-exec-mode">
+                                    Default Execution Mode
+                                </label>
+                                <PopoverMenu
+                                    id="ps-exec-mode"
+                                    ariaLabel="Default Execution Mode"
+                                    value={defaultExecutionMode}
+                                    options={EXEC_MODE_OPTIONS}
+                                    onChange={(val) => {
+                                        markGeneralDirty();
+                                        setDefaultExecutionMode(val as ExecutionMode);
+                                    }}
+                                />
+                            </div>
+                        </div>
+
+                        <div id="project-reasoning-effort" className="form-field">
+                            <label className="form-label" htmlFor="ps-reasoning-effort">
+                                Default Reasoning Effort
+                            </label>
+                            <PopoverMenu
+                                id="ps-reasoning-effort"
+                                ariaLabel="Default Reasoning Effort"
+                                value={defaultReasoningEffort}
+                                options={REASONING_EFFORT_OPTIONS}
+                                onChange={(val) => {
+                                    markGeneralDirty();
+                                    setDefaultReasoningEffort(val as ReasoningEffort | "");
+                                }}
+                            />
+                        </div>
+                    </div>
+
+                    <div id="project-worktree" className="settings-card">
                         <Switch
                             checked={gitWorktreeDefault}
-                            onChange={setGitWorktreeDefault}
+                            onChange={(checked) => {
+                                markGeneralDirty();
+                                setGitWorktreeDefault(checked);
+                            }}
                             label="Default new sessions to isolated Git worktrees"
                             description="Automatically create a dedicated worktree branch per session."
                         />
@@ -616,7 +1117,10 @@ export function ProjectSettingsEditor({
                                     dir="ltr"
                                     placeholder="main"
                                     value={worktreeBaseRef}
-                                    onChange={(e) => setWorktreeBaseRef(e.target.value)}
+                                    onChange={(e) => {
+                                        markGeneralDirty();
+                                        setWorktreeBaseRef(e.target.value);
+                                    }}
                                 />
                             </div>
                         ) : null}
@@ -626,88 +1130,50 @@ export function ProjectSettingsEditor({
                         <span className="settings-muted">
                             {formatApprovalProfileLabel(defaultApprovalProfile)} ·{" "}
                             {defaultExecutionMode}
+                            {defaultReasoningEffort !== ""
+                                ? ` · ${formatReasoningEffortLabel(defaultReasoningEffort)}`
+                                : ""}
                         </span>
-                        <Button variant="primary" size="sm" type="submit" disabled={saving}>
-                            {saving ? "Saving..." : "Save Project Settings"}
-                        </Button>
-                    </div>
-
-                    <div className="danger-zone">
-                        <button
-                            type="button"
-                            className="danger-zone-toggle"
-                            aria-expanded={dangerOpen}
-                            onClick={() => setDangerOpen((prev) => !prev)}
-                        >
-                            <ChevronRightIcon
-                                size={12}
-                                className={`chevron-rot${dangerOpen ? " chevron-rot--open" : ""}`}
-                            />
-                            <span>Danger Zone</span>
-                        </button>
-                        {dangerOpen ? (
-                            <div className="danger-zone-body">
-                                <span className="settings-muted">
-                                    Remove this project configuration from DevShell Harness. Local
-                                    files on disk are never deleted.
-                                </span>
-                                {confirmDelete ? (
-                                    <div className="danger-confirm-row">
-                                        <Button
-                                            variant="ghost"
-                                            size="xs"
-                                            type="button"
-                                            onClick={() => setConfirmDelete(false)}
-                                        >
-                                            Cancel
-                                        </Button>
-                                        <Button
-                                            variant="danger"
-                                            size="xs"
-                                            type="button"
-                                            disabled={saving}
-                                            onClick={() => {
-                                                void onDeleteProject(project.id).then(() => {
-                                                    onDeleted?.();
-                                                });
-                                            }}
-                                        >
-                                            <TrashIcon size={12} />
-                                            <span>Confirm Delete Project</span>
-                                        </Button>
-                                    </div>
-                                ) : (
-                                    <Button
-                                        variant="danger"
-                                        size="xs"
-                                        type="button"
-                                        onClick={() => setConfirmDelete(true)}
-                                    >
-                                        <TrashIcon size={12} />
-                                        <span>Delete Project</span>
-                                    </Button>
-                                )}
-                            </div>
-                        ) : null}
+                        <div className="settings-card-actions">
+                            {generalDirty ? (
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() => resetGeneralFromProject(project)}
+                                >
+                                    Reset
+                                </Button>
+                            ) : null}
+                            <Button variant="primary" size="sm" type="submit" disabled={saving}>
+                                {saving ? "Saving..." : "Save Project Settings"}
+                            </Button>
+                        </div>
                     </div>
                 </form>
             ) : null}
 
-            {subTab === "instructions" ? (
-                <form className="settings-form" onSubmit={(e) => void handleSaveInstructions(e)}>
+            {currentSection === "instructions" ? (
+                <form
+                    id="project-instructions"
+                    className="settings-form"
+                    onSubmit={(e) => void handleSaveInstructions(e)}
+                >
                     <div className="instructions-starter-row">
                         {STARTER_RULES.map((rule) => (
                             <button
                                 key={rule.label}
                                 type="button"
                                 className="starter-rule-chip"
-                                onClick={() =>
+                                onClick={() => {
+                                    markInstructionsDirty();
                                     setInstructions((prev) =>
                                         prev.trim().length === 0
                                             ? rule.snippet
                                             : `${prev.trimEnd()}\n${rule.snippet}`,
-                                    )
-                                }
+                                    );
+                                }}
                             >
                                 <PlusIcon size={11} />
                                 <span>{rule.label}</span>
@@ -721,10 +1187,13 @@ export function ProjectSettingsEditor({
                         </label>
                         <Textarea
                             id="ps-instructions"
-                            rows={10}
+                            rows={11}
                             placeholder="Repository coding rules, architecture notes, test commands..."
                             value={instructions}
-                            onChange={(e) => setInstructions(e.target.value)}
+                            onChange={(e) => {
+                                markInstructionsDirty();
+                                setInstructions(e.target.value);
+                            }}
                         />
                     </div>
 
@@ -732,15 +1201,32 @@ export function ProjectSettingsEditor({
                         <span className="settings-muted mono tabular-nums">
                             {instructions.length} chars · ~{approxTokens} tokens
                         </span>
-                        <Button variant="primary" size="sm" type="submit" disabled={saving}>
-                            {saving ? "Saving..." : "Save Instructions"}
-                        </Button>
+                        <div className="settings-card-actions">
+                            {instructionsDirty ? (
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() => resetInstructionsFromProject(project)}
+                                >
+                                    Reset
+                                </Button>
+                            ) : null}
+                            <Button variant="primary" size="sm" type="submit" disabled={saving}>
+                                {saving ? "Saving..." : "Save Instructions"}
+                            </Button>
+                        </div>
                     </div>
                 </form>
             ) : null}
 
-            {subTab === "memory" ? (
-                <div className="settings-stack" data-testid="project-memory-panel">
+            {currentSection === "memory" ? (
+                <div
+                    id="project-memory-section"
+                    className="settings-stack"
+                    data-testid="project-memory-panel"
+                >
                     <div className="memory-toolbar">
                         <Input
                             type="search"
@@ -836,38 +1322,382 @@ export function ProjectSettingsEditor({
                         </div>
                     ) : (
                         <div className="memory-card-list">
-                            {projectMemories.map((mem) => (
-                                <div key={mem.id} className="settings-card memory-card">
-                                    <div className="memory-card-top">
-                                        <div className="memory-card-title-row">
-                                            <span className="memory-card-title">{mem.title}</span>
-                                            <Badge variant="blue" size="xs">
-                                                project
-                                            </Badge>
-                                        </div>
-                                        <Button
-                                            variant="ghost"
-                                            size="icon"
-                                            aria-label={`Delete project memory ${mem.key}`}
-                                            onClick={() => void onDeleteMemory(mem.id)}
-                                        >
-                                            <TrashIcon size={13} />
-                                        </Button>
+                            {projectMemories.map((mem) => {
+                                const isEditing = editingMemId === mem.id;
+                                return (
+                                    <div key={mem.id} className="settings-card memory-card">
+                                        {isEditing ? (
+                                            <form
+                                                className="settings-form"
+                                                onSubmit={(e) => void handleSaveEditMemory(mem, e)}
+                                            >
+                                                <div className="memory-card-key mono" dir="ltr">
+                                                    {mem.key}
+                                                </div>
+                                                <div className="form-field">
+                                                    <label
+                                                        className="form-label"
+                                                        htmlFor={`edit-mem-title-${mem.id}`}
+                                                    >
+                                                        Title
+                                                    </label>
+                                                    <Input
+                                                        id={`edit-mem-title-${mem.id}`}
+                                                        size="sm"
+                                                        value={editMemTitle}
+                                                        onChange={(e) =>
+                                                            setEditMemTitle(e.target.value)
+                                                        }
+                                                        required
+                                                    />
+                                                </div>
+                                                <div className="form-field">
+                                                    <label
+                                                        className="form-label"
+                                                        htmlFor={`edit-mem-content-${mem.id}`}
+                                                    >
+                                                        Content
+                                                    </label>
+                                                    <Textarea
+                                                        id={`edit-mem-content-${mem.id}`}
+                                                        rows={3}
+                                                        value={editMemContent}
+                                                        onChange={(e) =>
+                                                            setEditMemContent(e.target.value)
+                                                        }
+                                                        required
+                                                    />
+                                                </div>
+                                                <div className="form-field">
+                                                    <label
+                                                        className="form-label"
+                                                        htmlFor={`edit-mem-tags-${mem.id}`}
+                                                    >
+                                                        Tags (comma separated)
+                                                    </label>
+                                                    <Input
+                                                        id={`edit-mem-tags-${mem.id}`}
+                                                        size="sm"
+                                                        value={editMemTags}
+                                                        onChange={(e) =>
+                                                            setEditMemTags(e.target.value)
+                                                        }
+                                                    />
+                                                </div>
+                                                <div className="settings-form-actions">
+                                                    <Button
+                                                        variant="ghost"
+                                                        size="xs"
+                                                        type="button"
+                                                        onClick={() => setEditingMemId(undefined)}
+                                                    >
+                                                        Cancel
+                                                    </Button>
+                                                    <Button
+                                                        variant="primary"
+                                                        size="xs"
+                                                        type="submit"
+                                                        disabled={saving}
+                                                    >
+                                                        Save Changes
+                                                    </Button>
+                                                </div>
+                                            </form>
+                                        ) : (
+                                            <>
+                                                <div className="memory-card-top">
+                                                    <div className="memory-card-title-row">
+                                                        <span className="memory-card-title">
+                                                            {mem.title}
+                                                        </span>
+                                                        <Badge variant="blue" size="xs">
+                                                            project
+                                                        </Badge>
+                                                    </div>
+                                                    <div className="settings-card-actions">
+                                                        <Button
+                                                            variant="ghost"
+                                                            size="icon"
+                                                            aria-label={`Edit project memory ${mem.key}`}
+                                                            title="Edit memory"
+                                                            onClick={() =>
+                                                                handleStartEditMemory(mem)
+                                                            }
+                                                        >
+                                                            <PencilIcon size={12} />
+                                                        </Button>
+                                                        <Button
+                                                            variant="ghost"
+                                                            size="icon"
+                                                            aria-label={`Delete project memory ${mem.key}`}
+                                                            title="Delete memory"
+                                                            onClick={() =>
+                                                                void handleDeleteMemorySafe(mem.id)
+                                                            }
+                                                        >
+                                                            <TrashIcon size={13} />
+                                                        </Button>
+                                                    </div>
+                                                </div>
+                                                <div className="memory-card-key mono" dir="ltr">
+                                                    {mem.key}
+                                                </div>
+                                                <div className="memory-card-body">
+                                                    {mem.content}
+                                                </div>
+                                                {mem.tags.length > 0 ||
+                                                mem.sourceThreadPath !== undefined ? (
+                                                    <div className="memory-card-footer">
+                                                        <div className="memory-tag-row">
+                                                            {mem.tags.map((tag) => (
+                                                                <Badge
+                                                                    key={tag}
+                                                                    variant="neutral"
+                                                                    size="xs"
+                                                                >
+                                                                    #{tag}
+                                                                </Badge>
+                                                            ))}
+                                                        </div>
+                                                        {mem.sourceThreadPath !== undefined ? (
+                                                            <span
+                                                                className="mono memory-source-path"
+                                                                dir="ltr"
+                                                            >
+                                                                {mem.sourceThreadPath}
+                                                            </span>
+                                                        ) : null}
+                                                    </div>
+                                                ) : null}
+                                            </>
+                                        )}
                                     </div>
-                                    <div className="memory-card-key mono" dir="ltr">
-                                        {mem.key}
-                                    </div>
-                                    <div className="memory-card-body">{mem.content}</div>
-                                </div>
-                            ))}
+                                );
+                            })}
                         </div>
                     )}
                 </div>
             ) : null}
 
-            {subTab === "automation" ? (
+            {currentSection === "permissions" ? (
+                <div className="settings-stack" data-testid="project-permissions-panel">
+                    <section id="project-approval-rules" className="settings-group">
+                        <div>
+                            <h3 className="settings-section-title">
+                                Permission Rules ({approvalRules.length})
+                            </h3>
+                            <div className="settings-section-sub">
+                                Persistent allow and deny rules applied to tool calls in this
+                                project. Deny rules always take precedence.
+                            </div>
+                        </div>
+
+                        <form
+                            className="settings-card settings-form"
+                            onSubmit={(e) => void handleAddApprovalRule(e)}
+                        >
+                            <div className="permission-rule-form-grid">
+                                <div className="form-field">
+                                    <label className="form-label" htmlFor="pr-action">
+                                        Action
+                                    </label>
+                                    <PopoverMenu
+                                        id="pr-action"
+                                        ariaLabel="Permission rule action"
+                                        value={ruleAction}
+                                        options={RULE_ACTION_OPTIONS}
+                                        onChange={(val) => setRuleAction(val as "allow" | "deny")}
+                                    />
+                                </div>
+                                <div className="form-field">
+                                    <label className="form-label" htmlFor="pr-tool">
+                                        Tool Name
+                                    </label>
+                                    <Input
+                                        id="pr-tool"
+                                        size="sm"
+                                        dir="ltr"
+                                        placeholder="ds_bash_run or *"
+                                        value={ruleToolName}
+                                        onChange={(e) => setRuleToolName(e.target.value)}
+                                        required
+                                    />
+                                </div>
+                                <div className="form-field">
+                                    <label className="form-label" htmlFor="pr-pattern">
+                                        Pattern (optional)
+                                    </label>
+                                    <Input
+                                        id="pr-pattern"
+                                        size="sm"
+                                        dir="ltr"
+                                        placeholder="pnpm *"
+                                        value={rulePattern}
+                                        onChange={(e) => setRulePattern(e.target.value)}
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="form-row">
+                                <div className="form-field">
+                                    <label className="form-label" htmlFor="pr-label">
+                                        Description / Label (optional)
+                                    </label>
+                                    <Input
+                                        id="pr-label"
+                                        size="sm"
+                                        placeholder="Allow workspace package tests"
+                                        value={ruleLabel}
+                                        onChange={(e) => setRuleLabel(e.target.value)}
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="settings-form-actions">
+                                <span className="settings-muted">
+                                    Supports glob wildcards (`*` and `?`) on tool name and command
+                                    pattern.
+                                </span>
+                                <Button
+                                    variant="primary"
+                                    size="xs"
+                                    type="submit"
+                                    disabled={saving || ruleToolName.trim().length === 0}
+                                >
+                                    <PlusIcon size={12} />
+                                    <span>Add Rule</span>
+                                </Button>
+                            </div>
+                        </form>
+
+                        {approvalRules.length === 0 ? (
+                            <div className="settings-card settings-muted">
+                                <div className="settings-card-left">
+                                    <ShieldIcon size={14} />
+                                    <span>No project permission rules configured yet.</span>
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="permission-rules-table">
+                                {approvalRules.map((rule) => (
+                                    <div key={rule.id} className="permission-rule-row">
+                                        <Badge
+                                            variant={rule.action === "allow" ? "emerald" : "rose"}
+                                            size="xs"
+                                        >
+                                            {rule.action === "allow" ? "Allow" : "Deny"}
+                                        </Badge>
+                                        <div className="permission-rule-main">
+                                            <div className="permission-rule-tool">
+                                                <code className="mono" dir="ltr">
+                                                    {rule.toolName}
+                                                </code>
+                                                {rule.pattern !== undefined &&
+                                                rule.pattern.length > 0 ? (
+                                                    <code
+                                                        className="permission-rule-pattern mono"
+                                                        dir="ltr"
+                                                    >
+                                                        {rule.pattern}
+                                                    </code>
+                                                ) : null}
+                                            </div>
+                                            <div className="permission-rule-sub">
+                                                {rule.label ?? "Custom rule"}
+                                                {rule.createdAt.length > 0
+                                                    ? ` · Added ${formatRelativeTime(rule.createdAt)}`
+                                                    : ""}
+                                            </div>
+                                        </div>
+                                        <Button
+                                            variant="ghost"
+                                            size="xs"
+                                            disabled={saving}
+                                            aria-label={`Revoke rule ${rule.toolName}`}
+                                            onClick={() => void handleRevokeApprovalRule(rule.id)}
+                                        >
+                                            <TrashIcon size={12} />
+                                            <span>Revoke</span>
+                                        </Button>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </section>
+
+                    <section id="project-allowed-instances" className="settings-group">
+                        <div className="settings-card-row">
+                            <div>
+                                <h3 className="settings-section-title">Allowed Instances ACL</h3>
+                                <div className="settings-section-sub">
+                                    Restrict which DevShell worker instances agents can access in
+                                    this project. Leave empty to allow only the target instance (
+                                    <span className="mono">{project.target.instance}</span>).
+                                </div>
+                            </div>
+                            {staleAllowedInstances.length > 0 ? (
+                                <Button
+                                    variant="secondary"
+                                    size="xs"
+                                    disabled={saving}
+                                    onClick={handleClearStaleInstances}
+                                >
+                                    Clear stale ({staleAllowedInstances.length})
+                                </Button>
+                            ) : null}
+                        </div>
+
+                        <div className="settings-card">
+                            {instances.length === 0 && allowedInstances.length === 0 ? (
+                                <span className="settings-muted">
+                                    No worker instances currently reported. Saved ACL entries will
+                                    appear here automatically.
+                                </span>
+                            ) : (
+                                <div className="acl-chips">
+                                    {instances.map((inst) => {
+                                        const active = allowedInstances.includes(inst.name);
+                                        return (
+                                            <button
+                                                key={inst.name}
+                                                type="button"
+                                                aria-pressed={active}
+                                                disabled={saving}
+                                                className={`acl-chip${active ? " acl-chip--active" : ""}`}
+                                                onClick={() => toggleAllowedInstance(inst.name)}
+                                            >
+                                                <span
+                                                    className={`status-dot ${inst.ready ? "status-dot--completed" : "status-dot--failed"}`}
+                                                />
+                                                <span className="mono">{inst.name}</span>
+                                            </button>
+                                        );
+                                    })}
+                                    {staleAllowedInstances.map((instName) => (
+                                        <button
+                                            key={`stale-${instName}`}
+                                            type="button"
+                                            aria-pressed={true}
+                                            disabled={saving}
+                                            title="Saved instance currently not reported — click to remove"
+                                            className="acl-chip acl-chip--stale"
+                                            onClick={() => toggleAllowedInstance(instName)}
+                                        >
+                                            <span className="status-dot status-dot--idle" />
+                                            <span className="mono">{instName}</span>
+                                            <span>(offline)</span>
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    </section>
+                </div>
+            ) : null}
+
+            {currentSection === "automation" ? (
                 <div className="settings-stack" data-testid="project-automation-panel">
-                    <section className="settings-group">
+                    <section id="project-schedules" className="settings-group">
                         <div className="sheet-pane-head">
                             <h4 className="settings-subhead">
                                 Scheduled Runs ({projectSchedules.length})
@@ -978,22 +1808,15 @@ export function ProjectSettingsEditor({
                                                     checked={sched.enabled}
                                                     ariaLabel={`Toggle schedule ${sched.name}`}
                                                     onChange={(enabled) =>
-                                                        void onUpsertSchedule({
-                                                            id: sched.id,
-                                                            projectId: sched.projectId,
-                                                            name: sched.name,
-                                                            cronExpr: sched.cronExpr,
-                                                            prompt: sched.prompt,
-                                                            driverInstanceId:
-                                                                sched.driverInstanceId,
-                                                            enabled,
-                                                        })
+                                                        void handleToggleSchedule(sched, enabled)
                                                     }
                                                 />
                                                 <Button
                                                     variant="secondary"
                                                     size="xs"
-                                                    onClick={() => void onTriggerSchedule(sched.id)}
+                                                    onClick={() =>
+                                                        void handleTriggerScheduleSafe(sched.id)
+                                                    }
                                                 >
                                                     <PlayIcon size={10} />
                                                     <span>Run now</span>
@@ -1002,20 +1825,27 @@ export function ProjectSettingsEditor({
                                                     variant="ghost"
                                                     size="icon"
                                                     aria-label={`Delete schedule ${sched.name}`}
-                                                    onClick={() => void onDeleteSchedule(sched.id)}
+                                                    onClick={() =>
+                                                        void handleDeleteScheduleSafe(sched.id)
+                                                    }
                                                 >
                                                     <TrashIcon size={12} />
                                                 </Button>
                                             </div>
                                         </div>
                                         <div className="settings-muted">{sched.prompt}</div>
+                                        <div className="settings-muted tabular-nums">
+                                            {sched.lastRunAt !== undefined
+                                                ? `Last run ${formatRelativeTime(sched.lastRunAt)} (${formatTimeShort(sched.lastRunAt)})`
+                                                : "Never run"}
+                                        </div>
                                     </div>
                                 ))}
                             </div>
                         )}
                     </section>
 
-                    <section className="settings-group">
+                    <section id="project-scripts" className="settings-group">
                         <h4 className="settings-subhead">Project Scripts ({scripts.length})</h4>
                         <form className="script-add-form" onSubmit={(e) => void handleAddScript(e)}>
                             <Input
@@ -1038,7 +1868,9 @@ export function ProjectSettingsEditor({
                                 size="sm"
                                 type="submit"
                                 disabled={
-                                    scriptName.trim().length === 0 || scriptCmd.trim().length === 0
+                                    saving ||
+                                    scriptName.trim().length === 0 ||
+                                    scriptCmd.trim().length === 0
                                 }
                             >
                                 <PlusIcon size={12} />
@@ -1074,6 +1906,7 @@ export function ProjectSettingsEditor({
                                                 <Button
                                                     variant="ghost"
                                                     size="icon"
+                                                    disabled={saving}
                                                     aria-label={`Remove script ${script.name}`}
                                                     onClick={() =>
                                                         void handleRemoveScript(script.id)
@@ -1088,6 +1921,55 @@ export function ProjectSettingsEditor({
                             </div>
                         ) : null}
                     </section>
+                </div>
+            ) : null}
+
+            {currentSection === "danger" ? (
+                <div
+                    id="project-danger-zone"
+                    className="danger-zone-card"
+                    data-testid="project-danger-panel"
+                >
+                    <h3 className="danger-zone-card-title">Remove Project</h3>
+                    <div className="danger-zone-card-row">
+                        <span className="settings-muted">
+                            Remove <strong>{project.name}</strong> from DevShell Harness. Local
+                            repository files and Git history on disk are never deleted.
+                        </span>
+                        {confirmDelete ? (
+                            <div className="danger-confirm-row">
+                                <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() => setConfirmDelete(false)}
+                                >
+                                    Cancel
+                                </Button>
+                                <Button
+                                    variant="danger"
+                                    size="xs"
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() => void handleConfirmDeleteProject()}
+                                >
+                                    <TrashIcon size={12} />
+                                    <span>{saving ? "Deleting..." : "Confirm Delete Project"}</span>
+                                </Button>
+                            </div>
+                        ) : (
+                            <Button
+                                variant="danger"
+                                size="xs"
+                                type="button"
+                                onClick={() => setConfirmDelete(true)}
+                            >
+                                <TrashIcon size={12} />
+                                <span>Delete Project</span>
+                            </Button>
+                        )}
+                    </div>
                 </div>
             ) : null}
         </div>

@@ -1,18 +1,31 @@
-import type { DiffCommentRecord, DiffFileRecord } from "@portable-devshell/harness-contracts";
+import type {
+    DiffCommentRecord,
+    DiffFileRecord,
+    VcsBranchInfo,
+} from "@portable-devshell/harness-contracts";
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { buildSplitDiffRows, parseUnifiedPatch, type ParsedDiffLine } from "../../lib/format.js";
 import { inferLanguageFromPath, tokenizeLine } from "../../lib/syntax.js";
+import "../../styles/panels.css";
 import { Badge, type BadgeVariant } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import {
     CheckIcon,
+    ChevronDownIcon,
+    ChevronRightIcon,
     CopyIcon,
     FileDiffIcon,
+    GitBranchIcon,
     MessageSquareIcon,
+    PencilIcon,
     RefreshIcon,
     SendIcon,
+    TrashIcon,
 } from "../ui/Icons.js";
 import { Textarea } from "../ui/Input.js";
+import { PopoverMenu, type PopoverMenuOption } from "../ui/PopoverMenu.js";
+
+export type VcsBranchEntry = VcsBranchInfo;
 
 export interface DiffPanelProps {
     threadId?: string;
@@ -27,9 +40,16 @@ export interface DiffPanelProps {
     ) => void;
     onResolveComment?: (threadId: string, commentId: string, resolved: boolean) => void;
     onRefreshDiff?: (threadId: string) => void;
+    vcsBranches?: readonly VcsBranchEntry[];
+    compareBaseRef?: string;
+    onChangeCompareBaseRef?: (baseRef: string | undefined) => void;
+    onEditComment?: (threadId: string, commentId: string, body: string) => void;
+    onDeleteComment?: (threadId: string, commentId: string) => void;
 }
 
 type DiffViewMode = "unified" | "split";
+
+const HEAD_COMPARE_VALUE = "__head__";
 
 function statusBadge(status: DiffFileRecord["status"]): { letter: string; variant: BadgeVariant } {
     switch (status) {
@@ -77,15 +97,33 @@ export function DiffPanel({
     onAddComment,
     onResolveComment,
     onRefreshDiff,
+    vcsBranches,
+    compareBaseRef,
+    onChangeCompareBaseRef,
+    onEditComment,
+    onDeleteComment,
 }: DiffPanelProps) {
     const [selectedPath, setSelectedPath] = useState<string | undefined>(files[0]?.path);
     const [viewMode, setViewMode] = useState<DiffViewMode>("unified");
+    const [wordWrap, setWordWrap] = useState(false);
+    const [collapsedFiles, setCollapsedFiles] = useState<ReadonlySet<string>>(() => new Set());
     const [commentTarget, setCommentTarget] = useState<{ index: number; line: number } | undefined>(
         undefined,
     );
     const [commentBody, setCommentBody] = useState("");
+    const [editingCommentId, setEditingCommentId] = useState<string | undefined>(undefined);
+    const [editingCommentBody, setEditingCommentBody] = useState("");
     const diffLinesRef = useRef<HTMLDivElement | null>(null);
+    const copyTimerRef = useRef<number | null>(null);
     const [copiedFile, setCopiedFile] = useState(false);
+
+    useEffect(() => {
+        return () => {
+            if (copyTimerRef.current !== null) {
+                window.clearTimeout(copyTimerRef.current);
+            }
+        };
+    }, []);
 
     useEffect(() => {
         if (files.length === 0) {
@@ -100,7 +138,58 @@ export function DiffPanel({
     useEffect(() => {
         setCommentTarget(undefined);
         setCommentBody("");
+        setEditingCommentId(undefined);
+        setEditingCommentBody("");
     }, [selectedPath, threadId]);
+
+    useEffect(() => {
+        setCollapsedFiles(new Set());
+    }, [threadId]);
+
+    const compareOptions = useMemo<PopoverMenuOption[]>(() => {
+        const opts: PopoverMenuOption[] = [
+            {
+                value: HEAD_COMPARE_VALUE,
+                label: "Working tree (HEAD)",
+                description: "Uncommitted local changes",
+                icon: <GitBranchIcon size={12} />,
+            },
+        ];
+        const seen = new Set<string>();
+        for (const branch of vcsBranches ?? []) {
+            if (seen.has(branch.name)) {
+                continue;
+            }
+            seen.add(branch.name);
+            opts.push({
+                value: branch.name,
+                label: branch.name,
+                description: branch.current
+                    ? "current branch"
+                    : branch.remote === true
+                      ? "remote"
+                      : "local",
+                icon: <GitBranchIcon size={12} />,
+            });
+        }
+        if (
+            compareBaseRef !== undefined &&
+            compareBaseRef.length > 0 &&
+            !seen.has(compareBaseRef)
+        ) {
+            opts.push({
+                value: compareBaseRef,
+                label: compareBaseRef,
+                description: "custom ref",
+                icon: <GitBranchIcon size={12} />,
+            });
+        }
+        return opts;
+    }, [vcsBranches, compareBaseRef]);
+
+    const showCompareSelector =
+        onChangeCompareBaseRef !== undefined ||
+        (vcsBranches !== undefined && vcsBranches.length > 0);
 
     const activeFile = useMemo(
         () => files.find((f) => f.path === selectedPath) ?? files[0],
@@ -169,11 +258,37 @@ export function DiffPanel({
         );
     }
 
+    const renderCompareMenu = () =>
+        showCompareSelector ? (
+            <PopoverMenu
+                className="diff-compare-menu"
+                ariaLabel="Compare diff against branch"
+                value={
+                    compareBaseRef !== undefined && compareBaseRef.length > 0
+                        ? compareBaseRef
+                        : HEAD_COMPARE_VALUE
+                }
+                options={compareOptions}
+                disabled={onChangeCompareBaseRef === undefined}
+                size="sm"
+                searchable={compareOptions.length > 6}
+                searchPlaceholder="Filter branches..."
+                onChange={(next) => {
+                    onChangeCompareBaseRef?.(next === HEAD_COMPARE_VALUE ? undefined : next);
+                }}
+            />
+        ) : null;
+
     if (files.length === 0) {
         return (
             <div className="empty-panel-state">
                 <FileDiffIcon size={16} />
-                <span>No file changes yet.</span>
+                <span>
+                    {compareBaseRef !== undefined && compareBaseRef.length > 0
+                        ? `No differences against ${compareBaseRef}.`
+                        : "No file changes yet."}
+                </span>
+                {renderCompareMenu()}
                 {onRefreshDiff !== undefined ? (
                     <Button variant="secondary" size="xs" onClick={() => onRefreshDiff(threadId)}>
                         <RefreshIcon size={12} />
@@ -183,6 +298,29 @@ export function DiffPanel({
             </div>
         );
     }
+
+    const allCollapsed = files.length > 0 && files.every((file) => collapsedFiles.has(file.path));
+    const isActiveCollapsed = activeFile !== undefined && collapsedFiles.has(activeFile.path);
+
+    const handleToggleCollapseAll = (): void => {
+        if (allCollapsed) {
+            setCollapsedFiles(new Set());
+        } else {
+            setCollapsedFiles(new Set(files.map((file) => file.path)));
+        }
+    };
+
+    const handleToggleFileCollapsed = (filePath: string): void => {
+        setCollapsedFiles((prev) => {
+            const next = new Set(prev);
+            if (next.has(filePath)) {
+                next.delete(filePath);
+            } else {
+                next.add(filePath);
+            }
+            return next;
+        });
+    };
 
     const handleSubmitComment = (sendToAgent: boolean): void => {
         const trimmed = commentBody.trim();
@@ -214,6 +352,36 @@ export function DiffPanel({
         }
     };
 
+    const handleSaveEditedComment = (commentId: string): void => {
+        const trimmed = editingCommentBody.trim();
+        if (trimmed.length === 0 || onEditComment === undefined) {
+            return;
+        }
+        onEditComment(threadId, commentId, trimmed);
+        setEditingCommentId(undefined);
+        setEditingCommentBody("");
+    };
+
+    const handleEditKeyDown = (
+        event: KeyboardEvent<HTMLTextAreaElement>,
+        commentId: string,
+    ): void => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) {
+            return;
+        }
+        if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            setEditingCommentId(undefined);
+            setEditingCommentBody("");
+            return;
+        }
+        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            handleSaveEditedComment(commentId);
+        }
+    };
+
     const handleCopyPath = (): void => {
         if (activeFile === undefined) {
             return;
@@ -222,41 +390,112 @@ export function DiffPanel({
             void navigator.clipboard.writeText(activeFile.path).then(
                 () => {
                     setCopiedFile(true);
-                    setTimeout(() => setCopiedFile(false), 1400);
+                    if (copyTimerRef.current !== null) {
+                        window.clearTimeout(copyTimerRef.current);
+                    }
+                    copyTimerRef.current = window.setTimeout(() => {
+                        setCopiedFile(false);
+                        copyTimerRef.current = null;
+                    }, 1400);
                 },
                 () => undefined,
             );
         }
     };
 
-    const renderCommentCard = (comment: DiffCommentRecord) => (
-        <div
-            key={comment.id}
-            className={`diff-comment-thread${comment.resolved ? " diff-comment-thread--resolved" : ""}`}
-        >
-            <div className="diff-comment-meta">
-                <div className="diff-comment-meta-left">
-                    <MessageSquareIcon size={11} />
-                    <span className="mono tabular-nums">L{comment.line}</span>
-                    <Badge variant={comment.resolved ? "emerald" : "blue"} size="xs">
-                        {comment.resolved ? "resolved" : "review note"}
-                    </Badge>
+    const renderCommentCard = (comment: DiffCommentRecord) => {
+        const isEditing = editingCommentId === comment.id;
+        return (
+            <div
+                key={comment.id}
+                className={`diff-comment-thread${comment.resolved ? " diff-comment-thread--resolved" : ""}`}
+            >
+                <div className="diff-comment-meta">
+                    <div className="diff-comment-meta-left">
+                        <MessageSquareIcon size={11} />
+                        <span className="mono tabular-nums">L{comment.line}</span>
+                        <Badge variant={comment.resolved ? "emerald" : "blue"} size="xs">
+                            {comment.resolved ? "resolved" : "review note"}
+                        </Badge>
+                    </div>
+                    <div className="diff-comment-actions">
+                        {onEditComment !== undefined && !isEditing ? (
+                            <button
+                                type="button"
+                                className="diff-comment-icon-btn"
+                                aria-label="Edit comment"
+                                title="Edit comment"
+                                onClick={() => {
+                                    setEditingCommentId(comment.id);
+                                    setEditingCommentBody(comment.body);
+                                }}
+                            >
+                                <PencilIcon size={11} />
+                            </button>
+                        ) : null}
+                        {onDeleteComment !== undefined ? (
+                            <button
+                                type="button"
+                                className="diff-comment-icon-btn diff-comment-icon-btn--danger"
+                                aria-label="Delete comment"
+                                title="Delete comment"
+                                onClick={() => onDeleteComment(threadId, comment.id)}
+                            >
+                                <TrashIcon size={11} />
+                            </button>
+                        ) : null}
+                        {onResolveComment !== undefined ? (
+                            <button
+                                type="button"
+                                className="diff-resolve-btn"
+                                aria-pressed={comment.resolved}
+                                onClick={() =>
+                                    onResolveComment(threadId, comment.id, !comment.resolved)
+                                }
+                            >
+                                <CheckIcon size={11} />
+                                <span>{comment.resolved ? "Reopen" : "Resolve"}</span>
+                            </button>
+                        ) : null}
+                    </div>
                 </div>
-                {onResolveComment !== undefined ? (
-                    <button
-                        type="button"
-                        className="diff-resolve-btn"
-                        aria-pressed={comment.resolved}
-                        onClick={() => onResolveComment(threadId, comment.id, !comment.resolved)}
-                    >
-                        <CheckIcon size={11} />
-                        <span>{comment.resolved ? "Reopen" : "Resolve"}</span>
-                    </button>
-                ) : null}
+                {isEditing ? (
+                    <div className="diff-comment-edit-box">
+                        <Textarea
+                            rows={2}
+                            autoFocus
+                            aria-label="Edit diff review comment"
+                            value={editingCommentBody}
+                            onChange={(event) => setEditingCommentBody(event.target.value)}
+                            onKeyDown={(event) => handleEditKeyDown(event, comment.id)}
+                        />
+                        <div className="diff-comment-edit-actions">
+                            <Button
+                                variant="ghost"
+                                size="xs"
+                                onClick={() => {
+                                    setEditingCommentId(undefined);
+                                    setEditingCommentBody("");
+                                }}
+                            >
+                                Cancel
+                            </Button>
+                            <Button
+                                variant="primary"
+                                size="xs"
+                                disabled={editingCommentBody.trim().length === 0}
+                                onClick={() => handleSaveEditedComment(comment.id)}
+                            >
+                                Update
+                            </Button>
+                        </div>
+                    </div>
+                ) : (
+                    <div className="diff-comment-text">{comment.body}</div>
+                )}
             </div>
-            <div className="diff-comment-text">{comment.body}</div>
-        </div>
-    );
+        );
+    };
 
     const renderCommentBox = (targetLine: number) => (
         <div className="diff-comment-box" data-testid="diff-comment-box">
@@ -307,38 +546,67 @@ export function DiffPanel({
         </div>
     );
 
+    const wrapClass = wordWrap ? " diff-lines--wrap" : "";
+
     return (
         <div className="diff-panel" data-testid="diff-panel">
-            <div className="diff-toolbar">
-                <div className="segmented-control" role="group" aria-label="Diff view mode">
-                    <button
-                        type="button"
-                        className={`segmented-btn${viewMode === "unified" ? " segmented-btn--active" : ""}`}
-                        onClick={() => setViewMode("unified")}
-                    >
-                        Unified
-                    </button>
-                    <button
-                        type="button"
-                        className={`segmented-btn${viewMode === "split" ? " segmented-btn--active" : ""}`}
-                        onClick={() => setViewMode("split")}
-                    >
-                        Split
-                    </button>
+            <div className="diff-toolbar diff-toolbar--extended">
+                <div className="diff-toolbar-left">
+                    <div className="segmented-control" role="group" aria-label="Diff view mode">
+                        <button
+                            type="button"
+                            className={`segmented-btn${viewMode === "unified" ? " segmented-btn--active" : ""}`}
+                            onClick={() => setViewMode("unified")}
+                        >
+                            Unified
+                        </button>
+                        <button
+                            type="button"
+                            className={`segmented-btn${viewMode === "split" ? " segmented-btn--active" : ""}`}
+                            onClick={() => setViewMode("split")}
+                        >
+                            Split
+                        </button>
+                    </div>
+
+                    {renderCompareMenu()}
                 </div>
 
-                {onRefreshDiff !== undefined ? (
-                    <Button
-                        variant="ghost"
-                        size="xs"
-                        aria-label="Refresh diff"
-                        title="Refresh diff"
-                        onClick={() => onRefreshDiff(threadId)}
+                <div className="diff-toolbar-right">
+                    <button
+                        type="button"
+                        className={`diff-toggle-btn${wordWrap ? " diff-toggle-btn--active" : ""}`}
+                        aria-pressed={wordWrap}
+                        aria-label="Toggle word wrap"
+                        title="Toggle word wrap"
+                        onClick={() => setWordWrap((prev) => !prev)}
                     >
-                        <RefreshIcon size={12} />
-                        <span>Refresh</span>
-                    </Button>
-                ) : null}
+                        <span>Wrap</span>
+                    </button>
+
+                    <button
+                        type="button"
+                        className="diff-toggle-btn"
+                        aria-label={allCollapsed ? "Expand all files" : "Collapse all files"}
+                        title={allCollapsed ? "Expand all files" : "Collapse all files"}
+                        onClick={handleToggleCollapseAll}
+                    >
+                        <span>{allCollapsed ? "Expand All" : "Collapse All"}</span>
+                    </button>
+
+                    {onRefreshDiff !== undefined ? (
+                        <Button
+                            variant="ghost"
+                            size="xs"
+                            aria-label="Refresh diff"
+                            title="Refresh diff"
+                            onClick={() => onRefreshDiff(threadId)}
+                        >
+                            <RefreshIcon size={12} />
+                            <span>Refresh</span>
+                        </Button>
+                    ) : null}
+                </div>
             </div>
 
             <div className="diff-file-list" aria-label="Changed files">
@@ -346,12 +614,18 @@ export function DiffPanel({
                     const badge = statusBadge(file.status);
                     const active = file.path === activeFile?.path;
                     const fileComments = comments.filter((c) => c.filePath === file.path).length;
+                    const isFileCollapsed = collapsedFiles.has(file.path);
                     return (
                         <button
                             key={file.path}
                             type="button"
                             className={`diff-file-btn${active ? " diff-file-btn--active" : ""}`}
-                            onClick={() => setSelectedPath(file.path)}
+                            onClick={() => {
+                                if (active && isFileCollapsed) {
+                                    handleToggleFileCollapsed(file.path);
+                                }
+                                setSelectedPath(file.path);
+                            }}
                         >
                             <div className="diff-file-btn-left">
                                 <Badge variant={badge.variant} size="xs" mono>
@@ -378,22 +652,52 @@ export function DiffPanel({
             {activeFile !== undefined ? (
                 <div className="diff-viewer">
                     <div className="diff-viewer-header" dir="ltr">
-                        <span className="diff-viewer-filename" title={activeFile.path}>
-                            {activeFile.path}
-                        </span>
-                        <Button
-                            variant="ghost"
-                            size="icon"
-                            className="diff-copy-btn"
-                            aria-label="Copy file path"
-                            title={copiedFile ? "Copied path" : "Copy file path"}
-                            onClick={handleCopyPath}
-                        >
-                            {copiedFile ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                        </Button>
+                        <div className="diff-viewer-header-left">
+                            <button
+                                type="button"
+                                className="diff-collapse-btn"
+                                aria-expanded={!isActiveCollapsed}
+                                aria-label={
+                                    isActiveCollapsed
+                                        ? `Expand ${activeFile.path}`
+                                        : `Collapse ${activeFile.path}`
+                                }
+                                onClick={() => handleToggleFileCollapsed(activeFile.path)}
+                            >
+                                {isActiveCollapsed ? (
+                                    <ChevronRightIcon size={12} />
+                                ) : (
+                                    <ChevronDownIcon size={12} />
+                                )}
+                            </button>
+                            <span className="diff-viewer-filename" title={activeFile.path}>
+                                {activeFile.path}
+                            </span>
+                        </div>
+                        <div className="diff-viewer-header-right">
+                            <Button
+                                variant="ghost"
+                                size="icon"
+                                className="diff-copy-btn"
+                                aria-label="Copy file path"
+                                title={copiedFile ? "Copied path" : "Copy file path"}
+                                onClick={handleCopyPath}
+                            >
+                                {copiedFile ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+                            </Button>
+                        </div>
                     </div>
 
-                    {parsedLines.length === 0 ? (
+                    {isActiveCollapsed ? (
+                        <button
+                            type="button"
+                            className="diff-collapsed-notice"
+                            onClick={() => handleToggleFileCollapsed(activeFile.path)}
+                        >
+                            Diff collapsed (+{activeFile.additions} -{activeFile.deletions}) · Click
+                            to expand
+                        </button>
+                    ) : parsedLines.length === 0 ? (
                         <div className="diff-empty-patch">
                             Patch preview unavailable (
                             {`+${activeFile.additions} -${activeFile.deletions}`}).
@@ -401,7 +705,7 @@ export function DiffPanel({
                     ) : viewMode === "split" ? (
                         <div
                             ref={diffLinesRef}
-                            className="diff-lines diff-lines--split"
+                            className={`diff-lines diff-lines--split${wrapClass}`}
                             dir="ltr"
                             data-testid="diff-split-view"
                         >
@@ -543,7 +847,7 @@ export function DiffPanel({
                             </div>
                         </div>
                     ) : (
-                        <div ref={diffLinesRef} className="diff-lines" dir="ltr">
+                        <div ref={diffLinesRef} className={`diff-lines${wrapClass}`} dir="ltr">
                             <div className="diff-lines-inner">
                                 {parsedLines.map((line, index) => {
                                     const isNonInteractive =
@@ -623,7 +927,7 @@ export function DiffPanel({
                         </div>
                     )}
 
-                    {unmatchedComments.length > 0 ? (
+                    {!isActiveCollapsed && unmatchedComments.length > 0 ? (
                         <div className="diff-unmatched-footer">
                             <div className="diff-unmatched-title">
                                 Additional comments ({unmatchedComments.length})

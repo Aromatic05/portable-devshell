@@ -1,27 +1,30 @@
 import type {
     DiffFileRecord,
     DriverStatusEntry,
+    InstanceStatusEntry,
     ProjectRecord,
     ProjectScriptRecord,
     ThreadRecord,
     TurnRecord,
+    VcsStatusResponse,
 } from "@portable-devshell/harness-contracts";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
     computeTokenUsageSummary,
     formatCompactNumber,
     formatDriverLabel,
+    formatTimeShort,
 } from "../../lib/format.js";
+import "../../styles/panels.css";
+import { BranchToolbar } from "../chat/BranchToolbar.js";
 import {
     BotIcon,
     ChevronRightIcon,
     FileDiffIcon,
-    FolderIcon,
-    GitBranchIcon,
-    MonitorIcon,
     PlayIcon,
     PlusIcon,
     ProviderGlyph,
+    RefreshIcon,
     SettingsIcon,
     SparklesIcon,
 } from "../ui/Icons.js";
@@ -39,9 +42,70 @@ export interface ThreadDetailsCardProps {
     onOpenSubagentsSheet: () => void;
     onRunScript: (script: ProjectScriptRecord) => void;
     onCompactContext: () => void;
+    vcsStatus?: VcsStatusResponse;
+    vcsLoading?: boolean;
+    instances?: readonly InstanceStatusEntry[];
+    onSwitchBranch?: (branch: string, options?: { create?: boolean }) => void | Promise<void>;
+    onRefreshVcs?: () => void;
+    onSwitchInstance?: (instanceName: string) => void;
+    onToggleWorktree?: (useWorktree: boolean) => void;
+    onCopyPath?: (path: string) => void;
+    onRefreshDriverUsage?: (driverInstanceId: string) => Promise<void>;
 }
 
-const DEFAULT_CONTEXT_WINDOW = 200_000;
+function formatCheckedAgo(iso: string, nowMs: number): string {
+    const parsed = Date.parse(iso);
+    if (Number.isNaN(parsed)) {
+        return "";
+    }
+    const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
+    if (diffSec < 60) {
+        return "Checked just now";
+    }
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) {
+        return `Checked ${diffMin}m ago`;
+    }
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) {
+        return `Checked ${diffHr}h ago`;
+    }
+    return `Checked ${Math.floor(diffHr / 24)}d ago`;
+}
+
+function formatResetLabel(iso: string | undefined, nowMs: number): string | undefined {
+    if (iso === undefined || iso.length === 0) {
+        return undefined;
+    }
+    const targetMs = Date.parse(iso);
+    if (Number.isNaN(targetMs)) {
+        return undefined;
+    }
+    const diffSec = Math.floor((targetMs - nowMs) / 1000);
+    if (diffSec <= 0) {
+        return "Resets soon";
+    }
+    if (diffSec < 3600) {
+        const mins = Math.max(1, Math.ceil(diffSec / 60));
+        return `Resets in ${mins}m`;
+    }
+    if (diffSec < 86_400) {
+        const hrs = Math.floor(diffSec / 3600);
+        const mins = Math.floor((diffSec % 3600) / 60);
+        return mins > 0 ? `Resets in ${hrs}h ${mins}m` : `Resets in ${hrs}h`;
+    }
+    const shortTime = formatTimeShort(iso);
+    return shortTime.length > 0 ? `Resets ${shortTime}` : undefined;
+}
+
+function formatCooldownSeconds(seconds: number): string {
+    if (seconds < 60) {
+        return `${seconds}s`;
+    }
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+}
 
 export function ThreadDetailsCard({
     open,
@@ -56,7 +120,21 @@ export function ThreadDetailsCard({
     onOpenSubagentsSheet,
     onRunScript,
     onCompactContext,
+    vcsStatus,
+    vcsLoading,
+    instances,
+    onSwitchBranch,
+    onRefreshVcs,
+    onSwitchInstance,
+    onToggleWorktree,
+    onCopyPath,
+    onRefreshDriverUsage,
 }: ThreadDetailsCardProps) {
+    const [refreshingDriverIds, setRefreshingDriverIds] = useState<ReadonlySet<string>>(
+        () => new Set(),
+    );
+    const [nowMs, setNowMs] = useState(() => Date.now());
+
     const tokenSummary = useMemo(() => computeTokenUsageSummary(turns), [turns]);
 
     const subagentCount = useMemo(() => {
@@ -76,6 +154,44 @@ export function ThreadDetailsCard({
         [activeThread, drivers],
     );
 
+    const usageLimits = activeDriver?.usageLimits;
+
+    const cooldownUntilMs = useMemo(() => {
+        const nextAllowed =
+            usageLimits?.nextAllowedAt !== undefined
+                ? Date.parse(usageLimits.nextAllowedAt)
+                : Number.NaN;
+        const backoff =
+            usageLimits?.backoffUntil !== undefined
+                ? Date.parse(usageLimits.backoffUntil)
+                : Number.NaN;
+        const candidates = [nextAllowed, backoff].filter((val) => !Number.isNaN(val));
+        if (candidates.length === 0) {
+            return undefined;
+        }
+        return Math.max(...candidates);
+    }, [usageLimits?.nextAllowedAt, usageLimits?.backoffUntil]);
+
+    const cooldownRemainingSec =
+        cooldownUntilMs !== undefined && cooldownUntilMs > nowMs
+            ? Math.ceil((cooldownUntilMs - nowMs) / 1000)
+            : 0;
+
+    // Tick 1s while in active cooldown, or 30s to keep relative timestamps fresh; NEVER auto-poll quota
+    useEffect(() => {
+        if (!open || usageLimits === undefined) {
+            return undefined;
+        }
+        const current = Date.now();
+        setNowMs(current);
+        const inCooldown = cooldownUntilMs !== undefined && cooldownUntilMs > current;
+        const intervalMs = inCooldown ? 1_000 : 30_000;
+        const timer = setInterval(() => {
+            setNowMs(Date.now());
+        }, intervalMs);
+        return () => clearInterval(timer);
+    }, [open, usageLimits, cooldownUntilMs]);
+
     if (!open || activeThread === undefined) {
         return null;
     }
@@ -88,11 +204,30 @@ export function ThreadDetailsCard({
         activeDriver?.config.model ??
         formatDriverLabel(activeThread.driverKind);
     const modelDescriptor = activeDriver?.models?.find((m) => m.id === modelName);
-    const contextWindow =
-        activeThread.contextWindow ?? modelDescriptor?.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
-    const usedTokens = activeThread.totalTokens ?? tokenSummary.totalTokens;
-    const usagePct = Math.min(100, Math.round((usedTokens / Math.max(1, contextWindow)) * 100));
-    const isNearLimit = usagePct >= 80;
+    const contextWindow = activeThread.contextWindow ?? modelDescriptor?.contextWindow;
+
+    const hasLatestInput = activeThread.latestInputTokens !== undefined;
+    const usedTokens = hasLatestInput
+        ? (activeThread.latestInputTokens ?? 0) + (activeThread.latestCachedTokens ?? 0)
+        : (activeThread.totalTokens ?? tokenSummary.totalTokens);
+    const usagePct =
+        contextWindow !== undefined && contextWindow > 0
+            ? Math.min(100, Math.round((usedTokens / contextWindow) * 100))
+            : undefined;
+    const isDangerLimit = usagePct !== undefined && usagePct >= 90;
+    const isWarnLimit = usagePct !== undefined && usagePct >= 80 && !isDangerLimit;
+
+    const inputBreakdown = activeThread.latestInputTokens ?? tokenSummary.inputTokens;
+    const cachedBreakdown = activeThread.latestCachedTokens ?? tokenSummary.cachedTokens;
+    const outputBreakdown = activeThread.latestOutputTokens ?? tokenSummary.outputTokens;
+    const totalBreakdown = activeThread.totalTokens ?? tokenSummary.totalTokens;
+    const contextTooltip = [
+        contextWindow !== undefined && usagePct !== undefined
+            ? `Context window: ${usedTokens.toLocaleString()} / ${contextWindow.toLocaleString()} (${usagePct}%)`
+            : `Context usage: ${usedTokens.toLocaleString()} tokens`,
+        `Input: ${inputBreakdown.toLocaleString()} · Cached: ${cachedBreakdown.toLocaleString()}`,
+        `Output: ${outputBreakdown.toLocaleString()} · Total: ${totalBreakdown.toLocaleString()}`,
+    ].join("\n");
 
     const scripts = activeProject?.scripts ?? [];
     const driverHint =
@@ -100,77 +235,73 @@ export function ThreadDetailsCard({
             ? `${activeDriver.config.name} ${activeDriver.config.command ?? ""}`
             : "";
 
+    const worktreeBranch = activeThread.target.worktree?.branch;
+
+    const showQuotaBlock =
+        activeDriver !== undefined &&
+        (usageLimits !== undefined || onRefreshDriverUsage !== undefined);
+
+    const refreshingQuota =
+        activeDriver !== undefined && refreshingDriverIds.has(activeDriver.config.id);
+
+    const handleRefreshQuota = (): void => {
+        if (
+            activeDriver === undefined ||
+            onRefreshDriverUsage === undefined ||
+            refreshingQuota ||
+            cooldownRemainingSec > 0
+        ) {
+            return;
+        }
+        const targetDriverId = activeDriver.config.id;
+        setRefreshingDriverIds((prev) => {
+            const next = new Set(prev);
+            next.add(targetDriverId);
+            return next;
+        });
+        void onRefreshDriverUsage(targetDriverId)
+            .catch(() => undefined)
+            .finally(() => {
+                setRefreshingDriverIds((prev) => {
+                    const next = new Set(prev);
+                    next.delete(targetDriverId);
+                    return next;
+                });
+                setNowMs(Date.now());
+            });
+    };
+
+    const compactBtnToneClass = isDangerLimit
+        ? " details-compact-btn--danger"
+        : isWarnLimit
+          ? ""
+          : " details-compact-btn--subtle";
+
     return (
         <aside
             className="thread-details-card"
             aria-label="Thread details"
             data-testid="thread-details-card"
         >
-            {/* Block 1: Instance, Copy/Worktree, Project Settings & Scripts */}
+            {/* Block 1: Interactive Instance, Worktree/Branch & Changes */}
             <div className="details-block">
-                <div className="details-info-row" dir="ltr">
-                    <MonitorIcon size={13} className="details-row-icon" />
-                    <span className="details-row-text">{activeThread.target.instance}</span>
-                    <span className="meta-dot">·</span>
-                    <FolderIcon size={13} className="details-row-icon" />
-                    <span className="details-row-text" title={activeThread.target.path}>
-                        {activeThread.target.worktree !== undefined ? "Worktree" : "Local copy"}
-                    </span>
-                </div>
-
-                {activeProject !== undefined ? (
-                    <button
-                        type="button"
-                        className="details-action-row"
-                        onClick={() => onOpenProjectSettings(activeProject.id, "general")}
-                    >
-                        <SettingsIcon size={13} className="details-row-icon" />
-                        <span className="details-row-text">Project Settings</span>
-                        <ChevronRightIcon size={12} className="details-row-chevron" />
-                    </button>
-                ) : null}
-
-                {scripts.length > 0 ? (
-                    <div className="details-scripts-list">
-                        {scripts.slice(0, 4).map((script) => (
-                            <button
-                                key={script.id}
-                                type="button"
-                                className="details-action-row"
-                                title={script.command}
-                                onClick={() => onRunScript(script)}
-                            >
-                                <PlayIcon size={11} className="details-row-icon" />
-                                <span className="details-row-text">{script.name}</span>
-                                <span className="details-script-cmd mono" dir="ltr">
-                                    {script.command}
-                                </span>
-                            </button>
-                        ))}
-                    </div>
-                ) : activeProject !== undefined ? (
-                    <button
-                        type="button"
-                        className="details-action-row details-action-row--muted"
-                        onClick={() => onOpenProjectSettings(activeProject.id, "automation")}
-                    >
-                        <PlusIcon size={13} className="details-row-icon" />
-                        <span className="details-row-text">Project Scripts</span>
-                    </button>
-                ) : null}
-            </div>
-
-            <div className="details-divider" />
-
-            {/* Block 2: Git Branch & Changes */}
-            <div className="details-block">
-                <div className="details-info-row" dir="ltr">
-                    <GitBranchIcon size={13} className="details-row-icon" />
-                    <span className="details-row-text">
-                        {activeThread.target.worktree?.branch ??
-                            activeProject?.worktreeBaseRef ??
-                            "main"}
-                    </span>
+                <div className="details-branch-wrap">
+                    <BranchToolbar
+                        instanceName={activeThread.target.instance}
+                        workspacePath={activeThread.target.path}
+                        isWorktree={activeThread.target.worktree !== undefined}
+                        worktreeBranch={worktreeBranch}
+                        vcsStatus={vcsStatus}
+                        vcsLoading={vcsLoading}
+                        instances={instances}
+                        compact
+                        popoverPlacement="bottom"
+                        onSwitchBranch={onSwitchBranch}
+                        onRefreshVcs={onRefreshVcs}
+                        onChangeInstance={onSwitchInstance}
+                        onToggleWorktree={onToggleWorktree}
+                        onCopyPath={onCopyPath}
+                    />
                 </div>
 
                 <button type="button" className="details-action-row" onClick={onOpenDiffSheet}>
@@ -186,7 +317,57 @@ export function ThreadDetailsCard({
 
             <div className="details-divider" />
 
-            {/* Block 3: Driver/Model & Subagents */}
+            {/* Block 2: Project Settings & Scripts (Manage Scripts ALWAYS visible) */}
+            {activeProject !== undefined ? (
+                <>
+                    <div className="details-block">
+                        <button
+                            type="button"
+                            className="details-action-row"
+                            onClick={() => onOpenProjectSettings(activeProject.id, "general")}
+                        >
+                            <SettingsIcon size={13} className="details-row-icon" />
+                            <span className="details-row-text">Project Settings</span>
+                            <ChevronRightIcon size={12} className="details-row-chevron" />
+                        </button>
+
+                        {scripts.length > 0 ? (
+                            <div className="details-scripts-list">
+                                {scripts.slice(0, 4).map((script) => (
+                                    <button
+                                        key={script.id}
+                                        type="button"
+                                        className="details-action-row"
+                                        title={script.command}
+                                        onClick={() => onRunScript(script)}
+                                    >
+                                        <PlayIcon size={11} className="details-row-icon" />
+                                        <span className="details-row-text">{script.name}</span>
+                                        <span className="details-script-cmd mono" dir="ltr">
+                                            {script.command}
+                                        </span>
+                                    </button>
+                                ))}
+                            </div>
+                        ) : null}
+
+                        <button
+                            type="button"
+                            className="details-action-row details-action-row--muted"
+                            onClick={() => onOpenProjectSettings(activeProject.id, "automation")}
+                        >
+                            <PlusIcon size={13} className="details-row-icon" />
+                            <span className="details-row-text">
+                                {scripts.length > 0 ? "Manage Scripts" : "Project Scripts"}
+                            </span>
+                        </button>
+                    </div>
+
+                    <div className="details-divider" />
+                </>
+            ) : null}
+
+            {/* Block 3: Driver/Model, Provider Quota & Subagents */}
             <div className="details-block">
                 <div className="details-info-row">
                     <ProviderGlyph
@@ -200,6 +381,101 @@ export function ThreadDetailsCard({
                         {modelName.length > 0 ? ` · ${modelName}` : ""}
                     </span>
                 </div>
+
+                {showQuotaBlock ? (
+                    <div className="details-quota-block" data-testid="details-quota-block">
+                        <div className="details-quota-header">
+                            <div className="details-quota-title-group">
+                                <span className="details-quota-label">Quota</span>
+                                {usageLimits !== undefined ? (
+                                    <span className="details-quota-checked">
+                                        {formatCheckedAgo(usageLimits.checkedAt, nowMs)}
+                                    </span>
+                                ) : null}
+                            </div>
+                            {onRefreshDriverUsage !== undefined ? (
+                                <button
+                                    type="button"
+                                    className="details-quota-refresh-btn"
+                                    aria-label="Refresh Quota"
+                                    disabled={refreshingQuota || cooldownRemainingSec > 0}
+                                    title={
+                                        cooldownRemainingSec > 0
+                                            ? `Quota refresh available in ${formatCooldownSeconds(cooldownRemainingSec)}`
+                                            : "Refresh provider usage quota"
+                                    }
+                                    onClick={handleRefreshQuota}
+                                >
+                                    <RefreshIcon size={10} />
+                                    <span className="tabular-nums">
+                                        {refreshingQuota
+                                            ? "Checking..."
+                                            : cooldownRemainingSec > 0
+                                              ? formatCooldownSeconds(cooldownRemainingSec)
+                                              : "Refresh Quota"}
+                                    </span>
+                                </button>
+                            ) : null}
+                        </div>
+
+                        {usageLimits !== undefined && usageLimits.windows.length > 0 ? (
+                            <div className="details-quota-list">
+                                {usageLimits.windows.map((win) => {
+                                    const remaining = Math.max(
+                                        0,
+                                        Math.min(100, Math.round(win.remainingPercent)),
+                                    );
+                                    const tone =
+                                        remaining <= 15
+                                            ? "danger"
+                                            : remaining <= 35
+                                              ? "warn"
+                                              : "ok";
+                                    const resetLabel = formatResetLabel(win.resetsAt, nowMs);
+                                    return (
+                                        <div key={win.id} className="details-quota-item">
+                                            <div className="details-quota-item-top">
+                                                <span className="details-quota-window-label">
+                                                    {win.label}
+                                                </span>
+                                                <span
+                                                    className={`details-quota-window-pct mono tabular-nums${
+                                                        tone !== "ok"
+                                                            ? ` details-quota-window-pct--${tone}`
+                                                            : ""
+                                                    }`}
+                                                >
+                                                    {remaining}% left
+                                                </span>
+                                            </div>
+                                            <div className="details-quota-bar" aria-hidden="true">
+                                                <div
+                                                    className={`details-quota-fill${
+                                                        tone !== "ok"
+                                                            ? ` details-quota-fill--${tone}`
+                                                            : ""
+                                                    }`}
+                                                    style={{ width: `${remaining}%` }}
+                                                />
+                                            </div>
+                                            {resetLabel !== undefined ? (
+                                                <span className="details-quota-reset">
+                                                    {resetLabel}
+                                                </span>
+                                            ) : null}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        ) : usageLimits?.unsupported === true ||
+                          (usageLimits?.message !== undefined && usageLimits.message.length > 0) ? (
+                            <div className="details-quota-note">
+                                {usageLimits.message ??
+                                    "Quota reporting unavailable for this provider."}
+                            </div>
+                        ) : null}
+                    </div>
+                ) : null}
 
                 {subagentCount > 0 ? (
                     <button
@@ -218,31 +494,51 @@ export function ThreadDetailsCard({
 
             <div className="details-divider" />
 
-            {/* Block 4: Context Window Meter */}
+            {/* Block 4: Context Window Meter & Always-Accessible /compact */}
             <div className="details-block">
-                <div className="details-context-row">
+                <div
+                    className="details-context-row"
+                    title={contextTooltip}
+                    data-testid="details-context-meter"
+                >
                     <span className="details-context-label">Context</span>
-                    <div className="details-context-bar" aria-hidden="true">
-                        <div
-                            className={`details-context-fill${isNearLimit ? " details-context-fill--warn" : ""}`}
-                            style={{ width: `${usagePct}%` }}
-                        />
-                    </div>
-                    <span className="details-context-val mono tabular-nums">
-                        {formatCompactNumber(usedTokens)} / {formatCompactNumber(contextWindow)}
+                    {usagePct !== undefined ? (
+                        <div className="details-context-bar" aria-hidden="true">
+                            <div
+                                className={`details-context-fill${
+                                    isDangerLimit
+                                        ? " details-context-fill--danger"
+                                        : isWarnLimit
+                                          ? " details-context-fill--warn"
+                                          : ""
+                                }`}
+                                style={{ width: `${usagePct}%` }}
+                            />
+                        </div>
+                    ) : null}
+                    <span
+                        className={`details-context-val mono tabular-nums${
+                            isDangerLimit
+                                ? " details-context-val--danger"
+                                : isWarnLimit
+                                  ? " details-context-val--warn"
+                                  : ""
+                        }`}
+                    >
+                        {contextWindow !== undefined && contextWindow > 0
+                            ? `${formatCompactNumber(usedTokens)} / ${formatCompactNumber(contextWindow)}`
+                            : `${formatCompactNumber(usedTokens)} tokens`}
                     </span>
                 </div>
 
-                {isNearLimit ? (
-                    <button
-                        type="button"
-                        className="details-compact-btn"
-                        onClick={onCompactContext}
-                    >
-                        <SparklesIcon size={12} />
-                        <span>Compact context (/compact)</span>
-                    </button>
-                ) : null}
+                <button
+                    type="button"
+                    className={`details-compact-btn${compactBtnToneClass}`}
+                    onClick={onCompactContext}
+                >
+                    <SparklesIcon size={12} />
+                    <span>Compact context (/compact)</span>
+                </button>
             </div>
         </aside>
     );

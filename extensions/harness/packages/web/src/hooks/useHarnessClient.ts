@@ -19,7 +19,7 @@ export function useHarnessClient(injectedClient?: HarnessClient): UseHarnessClie
                 wsUrl: endpoints.wsUrl,
                 rpcUrl: endpoints.rpcUrl,
                 transportMode: "devshell-rpc",
-                getToken: () => getStoredToken(),
+                getToken: () => getStoredToken() ?? endpoints.token,
                 clientKind: "web",
             }),
             ownsLifecycle: true,
