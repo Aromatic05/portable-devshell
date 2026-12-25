@@ -578,6 +578,7 @@ test("Extension static Web contribution serves only files contained by the immut
 });
 
 test("Extension Web gateway owns 404/502/503 semantics without leaking host or upstream failures", async (t) => {
+    const warnings = t.mock.method(console, "warn", () => undefined);
     const unavailableUpstream = await unusedLoopbackUrl();
     let leases = 0,
         releases = 0;
@@ -607,7 +608,9 @@ test("Extension Web gateway owns 404/502/503 semantics without leaking host or u
                             resolve:
                                 id === "source-fails"
                                     ? () => {
-                                          throw new Error("SOURCE_SECRET /private/provider/socket");
+                                          throw new Error(
+                                              "SOURCE_SECRET http://devshell:URL_CRED_SECRET@127.0.0.1:9999/?token=QUERY_TOKEN_SECRET /private/provider/socket",
+                                          );
                                       }
                                     : () => unavailableUpstream,
                         },
@@ -662,6 +665,18 @@ test("Extension Web gateway owns 404/502/503 semantics without leaking host or u
         assert.doesNotMatch(up.body, forbid);
     }
     assert.deepEqual([leases, releases], [0, 4]);
+    assert.ok(
+        warnings.mock.calls.some((call) =>
+            JSON.stringify(call.arguments).includes("ACTIVATION_SECRET"),
+        ),
+    );
+    const sourceLog = warnings.mock.calls
+        .map((call) => JSON.stringify(call.arguments))
+        .find((entry) => entry.includes("SOURCE_SECRET"));
+    assert.ok(sourceLog !== undefined);
+    assert.match(sourceLog, /http:\/\/\*\*\*@127\.0\.0\.1:9999\/\?token=\*\*\*/u);
+    assert.equal(sourceLog.includes("URL_CRED_SECRET"), false);
+    assert.equal(sourceLog.includes("QUERY_TOKEN_SECRET"), false);
 });
 
 test("Extension Web gateway enforces same-origin verification on HTTP and WebSocket proxy", async (t) => {
