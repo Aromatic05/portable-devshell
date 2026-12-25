@@ -51,6 +51,16 @@ export {
     type ResolvedInstanceLocality,
 } from "./Orchestrator.js";
 export {
+    DEFAULT_BACKGROUND_REFRESH_DELAY_MS,
+    DEFAULT_PROVIDER_PROBE_TIMEOUT_MS,
+    ProviderStatusStore,
+    computeDriverStatusesDigest,
+    isCorrelated,
+    toSafeProviderId,
+    type DiscoveredDriverMetadata,
+    type ProviderStatusStoreOptions,
+} from "./ProviderStatusStore.js";
+export {
     getRuntimeStatePath,
     isProcessAlive,
     readRuntimeState,
@@ -77,10 +87,42 @@ export {
     type StartedHarnessDaemonServer,
 } from "./Server.js";
 export {
+    MAX_SKILLS_PER_TURN,
+    MAX_SKILL_FILE_BYTES,
+    MAX_SKILL_INJECT_BYTES,
+    MAX_SKILL_SCAN_ENTRIES,
+    SkillScanner,
+    extractSkillTokens,
+    parseSkillFrontmatter,
+    type ExpandedSkillMatch,
+    type SkillExpansionResult,
+    type SkillFrontmatter,
+    type SkillScanRoot,
+    type SkillScannerOptions,
+    type SkillScope,
+} from "./SkillScanner.js";
+export {
     TERMINAL_SCROLLBACK_MAX_BYTES,
     TerminalSessionManager,
     type TerminalClientMessage,
 } from "./TerminalSessionManager.js";
+export {
+    DEFAULT_USAGE_COOLDOWN_MS,
+    DEFAULT_USAGE_ERROR_COOLDOWN_MS,
+    DEFAULT_USAGE_PROBE_TIMEOUT_MS,
+    MIN_USAGE_COOLDOWN_MS,
+    RATE_LIMIT_BACKOFF_SCHEDULE_MS,
+    UsageQuotaManager,
+    computeUsageCredentialHash,
+    formatQuotaSummary,
+    isRateLimitError,
+    usageLimitsToJson,
+    usageRefreshResultToJson,
+    type PassiveUsageUpdateResult,
+    type PersistedUsageState,
+    type UsageQuotaManagerOptions,
+    type UsageRefreshResult,
+} from "./UsageQuotaManager.js";
 export {
     VcsService,
     parseGitDiffPatches,

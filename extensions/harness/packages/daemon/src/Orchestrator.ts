@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, open, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -48,7 +48,6 @@ import {
     type InteractMode,
     type JsonValue,
     type MemoryRecord,
-    type ModelDescriptor,
     type PermissionRule,
     type ProjectRecord,
     type ReasoningEffort,
@@ -82,12 +81,15 @@ import { NativeDriver } from "@portable-devshell/harness-driver-native";
 import { ChannelManager, WebhookChannelAdapter } from "./ChannelManager.js";
 import { normalizeApprovalDecision, validateHarnessCommand } from "./CommandValidation.js";
 import { EffectWorker } from "./EffectWorker.js";
-import { EventStore, orderDriverConfigs, orderDriverStatuses } from "./EventStore.js";
+import { EventStore, orderDriverConfigs } from "./EventStore.js";
+import { ProviderStatusStore } from "./ProviderStatusStore.js";
 import {
     ScopedMcpBridge,
     type BridgeMemoryUpsertInput,
     type BridgeScopeGrant,
 } from "./ScopedMcpBridge.js";
+import { SkillScanner } from "./SkillScanner.js";
+import { UsageQuotaManager, usageRefreshResultToJson } from "./UsageQuotaManager.js";
 import {
     VcsService,
     parseGitDiffPatches,
@@ -99,8 +101,6 @@ const execFileAsync = promisify(execFile);
 
 export const DEFAULT_MAX_AGENT_DEPTH = 2;
 export const DEFAULT_MAX_AUTO_WAKEUPS = 6;
-const DRIVER_STATUS_CACHE_TTL_MS = 30_000;
-const SKILLS_CACHE_TTL_MS = 60_000;
 const INSTANCE_CACHE_TTL_MS = 15_000;
 const MAX_WORKSPACE_FILE_READ_BYTES = 256 * 1024;
 const MAX_WORKSPACE_BFS_ENTRIES = 20_000;
@@ -238,53 +238,6 @@ function normalizeAttachments(
         ...(att.url !== undefined ? { url: att.url } : {}),
         ...(att.previewDataUrl !== undefined ? { previewDataUrl: att.previewDataUrl } : {}),
     }));
-}
-
-function parseSkillFrontmatter(content: string): { name?: string; description?: string } {
-    const match = /^---\r?\n([\s\S]*?)\r?\n---/u.exec(content);
-    if (!match) return {};
-    let name: string | undefined;
-    let description: string | undefined;
-    for (const line of match[1].split(/\r?\n/u)) {
-        const nameMatch = /^name\s*:\s*(.+)$/u.exec(line);
-        if (nameMatch) {
-            name = nameMatch[1].trim().replace(/^["']|["']$/gu, "");
-            continue;
-        }
-        const descMatch = /^description\s*:\s*(.+)$/u.exec(line);
-        if (descMatch) {
-            description = descMatch[1].trim().replace(/^["']|["']$/gu, "");
-        }
-    }
-    return { name, description };
-}
-
-async function scanSkillsDirectory(dir: string): Promise<SlashCommandDescriptor[]> {
-    const found: SlashCommandDescriptor[] = [];
-    let entries;
-    try {
-        entries = await readdir(dir, { withFileTypes: true });
-    } catch {
-        return found;
-    }
-    for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-        const skillFile = join(dir, entry.name, "SKILL.md");
-        try {
-            const raw = await readFile(skillFile, "utf8");
-            const meta = parseSkillFrontmatter(raw);
-            const name = meta.name?.trim() || entry.name;
-            const description = meta.description?.trim() || `Skill ${name}`;
-            found.push({
-                name,
-                description,
-                source: "skill",
-            });
-        } catch {
-            // Skip directories without readable SKILL.md
-        }
-    }
-    return found;
 }
 
 /**
@@ -554,6 +507,13 @@ export interface HarnessOrchestratorOptions {
     readonly autoStartSchedules?: boolean;
     readonly registerDefaultWebhook?: boolean;
     readonly defaultWebhookSecret?: string;
+    readonly homeDir?: string;
+    readonly providerProbeTimeoutMs?: number;
+    readonly backgroundRefreshDelayMs?: number;
+    readonly autoBackgroundRefresh?: boolean;
+    readonly usageCooldownMs?: number;
+    readonly usageMinCooldownMs?: number;
+    readonly usageNow?: () => number;
 }
 
 export class HarnessOrchestrator {
@@ -564,11 +524,15 @@ export class HarnessOrchestrator {
     readonly approvals: ApprovalQueue;
     readonly bridge: ScopedMcpBridge;
     readonly channels: ChannelManager;
+    readonly usageQuota: UsageQuotaManager;
+    readonly providerStatus: ProviderStatusStore;
+    readonly skillScanner: SkillScanner;
 
     readonly #controlClient?: ControlClientLike;
     readonly #dataDir: string;
     readonly #maxAgentDepth: number;
     readonly #maxAutoWakeups: number;
+    readonly #autoBackgroundRefresh: boolean;
     readonly #activeTurnControllers = new Map<string, AbortController>();
     readonly #busyThreads = new Set<string>();
     readonly #pendingDriverTurns = new Map<string, number>();
@@ -577,8 +541,6 @@ export class HarnessOrchestrator {
     readonly #queuedTurnsByThread = new Map<string, QueuedTurnEntry[]>();
     readonly #autoWakeupCounts = new Map<string, number>();
     readonly #threadAvailableCommands = new Map<string, readonly SlashCommandDescriptor[]>();
-    #driverStatusCache?: { expiresAt: number; entries: DriverStatusEntry[] };
-    #skillsCache?: { expiresAt: number; skills: SlashCommandDescriptor[] };
     #instanceCache?: {
         expiresAt: number;
         entries: ControlInstanceInfo[];
@@ -596,6 +558,7 @@ export class HarnessOrchestrator {
         this.#dataDir = options.dataDir ?? join(tmpdir(), "devshell-harness-data");
         this.#maxAgentDepth = options.maxAgentDepth ?? DEFAULT_MAX_AGENT_DEPTH;
         this.#maxAutoWakeups = options.maxAutoWakeups ?? DEFAULT_MAX_AUTO_WAKEUPS;
+        this.#autoBackgroundRefresh = options.autoBackgroundRefresh ?? true;
         this.#bridgeEndpointUrl = options.bridgeEndpointUrl;
 
         // Register first-party drivers if caller did not supply overrides
@@ -611,6 +574,34 @@ export class HarnessOrchestrator {
         if (!this.registry.has("acp")) {
             this.registry.register(new AcpDriver());
         }
+
+        this.usageQuota = new UsageQuotaManager({
+            dataDir: this.#dataDir,
+            ...(options.usageCooldownMs !== undefined
+                ? { cooldownMs: options.usageCooldownMs }
+                : {}),
+            ...(options.usageMinCooldownMs !== undefined
+                ? { minCooldownMs: options.usageMinCooldownMs }
+                : {}),
+            ...(options.usageNow !== undefined ? { now: options.usageNow } : {}),
+        });
+
+        this.providerStatus = new ProviderStatusStore({
+            dataDir: this.#dataDir,
+            store: this.store,
+            registry: this.registry,
+            usageQuota: this.usageQuota,
+            ...(options.providerProbeTimeoutMs !== undefined
+                ? { probeTimeoutMs: options.providerProbeTimeoutMs }
+                : {}),
+            ...(options.backgroundRefreshDelayMs !== undefined
+                ? { backgroundRefreshDelayMs: options.backgroundRefreshDelayMs }
+                : {}),
+        });
+
+        this.skillScanner = new SkillScanner({
+            ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+        });
 
         this.approvals = new ApprovalQueue(this.store);
         this.bridge = new ScopedMcpBridge({
@@ -709,10 +700,15 @@ export class HarnessOrchestrator {
 
     async start(): Promise<void> {
         this.store.recoverInterruptedRuns();
+        await this.providerStatus.hydrate();
+        if (this.#autoBackgroundRefresh) {
+            this.providerStatus.scheduleBackgroundRefresh();
+        }
         await this.channels.start();
     }
 
     async close(): Promise<void> {
+        this.providerStatus.close();
         await this.channels.stop();
         this.approvals.cancelAll();
         for (const [threadId, controller] of this.#activeTurnControllers.entries()) {
@@ -800,115 +796,43 @@ export class HarnessOrchestrator {
     }
 
     invalidateDriverStatusCache(): void {
-        this.#driverStatusCache = undefined;
+        this.providerStatus.invalidateMemoryCache();
     }
 
     async getDriverStatuses(forceRefresh = false): Promise<DriverStatusEntry[]> {
-        const now = Date.now();
-        if (!forceRefresh && this.#driverStatusCache && now < this.#driverStatusCache.expiresAt) {
-            return this.#driverStatusCache.entries;
+        if (forceRefresh) {
+            return await this.providerStatus.probeAllEnabled();
         }
-        const configs = this.store.listDriverConfigs();
-        const entries = await Promise.all(
-            configs.map(async (config): Promise<DriverStatusEntry> => {
-                const driver = this.registry.get(config.driver);
-                if (!driver) {
-                    return {
-                        config,
-                        capabilities: {
-                            streaming: false,
-                            thinking: false,
-                            resume: false,
-                            steer: false,
-                            followUp: false,
-                            fork: false,
-                            rollbackConversation: false,
-                            approvalInterception: false,
-                            mcpInjection: false,
-                            disableBuiltinTools: false,
-                            modelSelection: false,
-                        },
-                        available: false,
-                        detail: `Driver "${config.driver}" is not registered.`,
-                    };
-                }
-                if (!config.enabled) {
-                    return {
-                        config,
-                        capabilities: driver.capabilities,
-                        available: false,
-                        detail: "Disabled in configuration",
-                    };
-                }
-                try {
-                    const health = await driver.probe(config);
-                    const models: readonly ModelDescriptor[] | undefined =
-                        health.modelDescriptors !== undefined
-                            ? health.modelDescriptors
-                            : health.models !== undefined
-                              ? health.models.map((id) => ({ id }))
-                              : undefined;
-                    return {
-                        config,
-                        capabilities: driver.capabilities,
-                        available: health.available,
-                        ...(health.detail !== undefined ? { detail: health.detail } : {}),
-                        ...(health.version !== undefined ? { version: health.version } : {}),
-                        ...(models !== undefined ? { models } : {}),
-                        ...(health.modes !== undefined ? { modes: health.modes } : {}),
-                        ...(health.reasoningLevels !== undefined
-                            ? { reasoningLevels: health.reasoningLevels }
-                            : {}),
-                        ...(health.commands !== undefined ? { commands: health.commands } : {}),
-                        ...(health.accountLabel !== undefined
-                            ? { accountLabel: health.accountLabel }
-                            : {}),
-                        ...(health.quotaSummary !== undefined
-                            ? { quotaSummary: health.quotaSummary }
-                            : {}),
-                    };
-                } catch (error: unknown) {
-                    return {
-                        config,
-                        capabilities: driver.capabilities,
-                        available: false,
-                        detail: error instanceof Error ? error.message : String(error),
-                    };
-                }
-            }),
-        );
-        const ordered = orderDriverStatuses(entries);
-        this.#driverStatusCache = {
-            expiresAt: Date.now() + DRIVER_STATUS_CACHE_TTL_MS,
-            entries: ordered,
-        };
-        return ordered;
+        return this.providerStatus.getStatuses();
     }
 
-    async getDiscoveredSkills(): Promise<SlashCommandDescriptor[]> {
-        const now = Date.now();
-        if (this.#skillsCache && now < this.#skillsCache.expiresAt) {
-            return this.#skillsCache.skills;
-        }
-        const dirs = [
-            join(homedir(), ".devshell", "skills"),
-            join(process.cwd(), ".agents", "skills"),
-        ];
-        const lists = await Promise.all(dirs.map((dir) => scanSkillsDirectory(dir)));
-        const byName = new Map<string, SlashCommandDescriptor>();
-        for (const list of lists) {
-            for (const skill of list) {
-                if (!byName.has(skill.name)) {
-                    byName.set(skill.name, skill);
+    #listLocalProjectWorkspaceRoots(): string[] {
+        const localInstanceNames = new Set<string>(["", "local"]);
+        if (this.#instanceCache?.controlConnected) {
+            for (const entry of this.#instanceCache.entries) {
+                if (entry.kind === "local") {
+                    localInstanceNames.add(entry.name);
                 }
             }
         }
-        const skills = [...byName.values()];
-        this.#skillsCache = {
-            expiresAt: Date.now() + SKILLS_CACHE_TTL_MS,
-            skills,
-        };
-        return skills;
+        const roots: string[] = [];
+        for (const project of this.store.listProjects()) {
+            const inst = project.target.instance.trim();
+            if (localInstanceNames.has(inst) && project.target.path.trim().length > 0) {
+                roots.push(project.target.path);
+            }
+        }
+        return roots;
+    }
+
+    async getDiscoveredSkills(
+        workspaceRoots?: readonly string[],
+    ): Promise<SlashCommandDescriptor[]> {
+        const roots =
+            workspaceRoots !== undefined
+                ? [...workspaceRoots]
+                : this.#listLocalProjectWorkspaceRoots();
+        return await this.skillScanner.scan(roots);
     }
 
     async #fetchControlInstances(
@@ -1880,28 +1804,33 @@ export class HarnessOrchestrator {
                 return this.#handleDiffResolveComment(command);
             case "driver.upsert": {
                 const saved = this.store.upsertDriverConfig(command.config);
-                this.invalidateDriverStatusCache();
-                const drivers = await this.getDriverStatuses(true);
-                this.store.appendEvent({ type: "drivers.updated", drivers });
+                await this.providerStatus.probeInstance(saved.id);
                 return { driverInstanceId: saved.id };
             }
             case "driver.delete": {
                 const deleted = this.store.deleteDriverConfig(command.driverInstanceId);
-                this.invalidateDriverStatusCache();
-                const drivers = await this.getDriverStatuses(true);
-                this.store.appendEvent({ type: "drivers.updated", drivers });
+                await this.providerStatus.deleteInstance(command.driverInstanceId);
                 return { driverInstanceId: command.driverInstanceId, deleted };
             }
             case "driver.probe": {
-                this.invalidateDriverStatusCache();
-                const drivers = await this.getDriverStatuses(true);
-                this.store.appendEvent({ type: "drivers.updated", drivers });
-                const matched = command.driverInstanceId
-                    ? drivers.filter((d) => d.config.id === command.driverInstanceId)
-                    : drivers;
+                if (command.driverInstanceId) {
+                    const existing = this.store.getDriverConfig(command.driverInstanceId);
+                    if (!existing) {
+                        throw new OrchestratorError(
+                            "driver.not_found",
+                            `Driver instance "${command.driverInstanceId}" not found.`,
+                        );
+                    }
+                    const entry = await this.providerStatus.probeInstance(command.driverInstanceId);
+                    return {
+                        probed: 1,
+                        available: entry.available ? 1 : 0,
+                    };
+                }
+                const drivers = await this.providerStatus.probeAllEnabled();
                 return {
-                    probed: matched.length,
-                    available: matched.filter((d) => d.available).length,
+                    probed: drivers.filter((d) => d.config.enabled).length,
+                    available: drivers.filter((d) => d.available).length,
                 };
             }
             case "driver.refresh_usage": {
@@ -1912,10 +1841,16 @@ export class HarnessOrchestrator {
                         `Driver instance "${command.driverInstanceId}" not found.`,
                     );
                 }
-                this.invalidateDriverStatusCache();
-                const drivers = await this.getDriverStatuses(true);
-                this.store.appendEvent({ type: "drivers.updated", drivers });
-                return { driverInstanceId: command.driverInstanceId, refreshed: true };
+                const driver = this.registry.get(existing.driver);
+                const result = await this.usageQuota.refreshUsage(existing, driver);
+                if (!result.skipped) {
+                    await this.providerStatus.applyUsageLimits(
+                        existing,
+                        result.limits,
+                        result.quotaSummary,
+                    );
+                }
+                return usageRefreshResultToJson(command.driverInstanceId, result);
             }
             case "driver.refresh_models": {
                 const existing = this.store.getDriverConfig(command.driverInstanceId);
@@ -1925,13 +1860,10 @@ export class HarnessOrchestrator {
                         `Driver instance "${command.driverInstanceId}" not found.`,
                     );
                 }
-                this.invalidateDriverStatusCache();
-                const drivers = await this.getDriverStatuses(true);
-                this.store.appendEvent({ type: "drivers.updated", drivers });
-                const matched = drivers.find((d) => d.config.id === command.driverInstanceId);
+                const updated = await this.providerStatus.refreshModels(command.driverInstanceId);
                 return {
                     driverInstanceId: command.driverInstanceId,
-                    modelCount: matched?.models?.length ?? 0,
+                    modelCount: updated.models?.length ?? 0,
                 };
             }
             case "favorites.toggle": {
@@ -2106,6 +2038,7 @@ export class HarnessOrchestrator {
             updatedAt: now,
         };
         this.store.appendEvent({ type: "project.upserted", project }, { projectId: project.id });
+        this.skillScanner.invalidateCache();
         return { projectId: project.id };
     }
 
@@ -2184,6 +2117,7 @@ export class HarnessOrchestrator {
             { type: "project.upserted", project: updated },
             { projectId: updated.id },
         );
+        this.skillScanner.invalidateCache();
         return { projectId: updated.id };
     }
 
@@ -2199,6 +2133,7 @@ export class HarnessOrchestrator {
             await this.#cleanupThreadWorktree(thread);
         }
         this.store.appendEvent({ type: "project.deleted", projectId }, { projectId });
+        this.skillScanner.invalidateCache();
         return { projectId, deleted: true };
     }
 
@@ -3556,9 +3491,7 @@ export class HarnessOrchestrator {
         if (thread.contextWindow !== undefined) {
             return thread.contextWindow;
         }
-        const entries = this.#driverStatusCache?.entries;
-        if (!entries) return undefined;
-        const driverStatus = entries.find((entry) => entry.config.id === thread.driverInstanceId);
+        const driverStatus = this.providerStatus.getStatus(thread.driverInstanceId);
         const models = driverStatus?.models;
         if (!models || models.length === 0) return undefined;
         if (thread.model) {
@@ -3738,6 +3671,7 @@ export class HarnessOrchestrator {
             const createdItems = new Set<string>();
             const toolCallItemIds = new Map<string, string>();
             const streamingItemIds = new Set<string>();
+            const pendingMetadataOps: Promise<void>[] = [];
 
             const emitDriverEvent = (ev: DriverTurnEvent): void => {
                 const now = new Date().toISOString();
@@ -3959,15 +3893,79 @@ export class HarnessOrchestrator {
                         );
                         return;
                     }
+
+                    case "rate_limit_update": {
+                        const op = this.usageQuota
+                            .recordPassiveUpdate(driverConfig, ev.limits)
+                            .then(async (res) => {
+                                if (res.changed) {
+                                    await this.providerStatus.applyUsageLimits(
+                                        driverConfig,
+                                        res.limits,
+                                        res.quotaSummary,
+                                    );
+                                }
+                            })
+                            .catch(() => undefined);
+                        pendingMetadataOps.push(op);
+                        return;
+                    }
+
+                    case "driver_metadata_discovered": {
+                        const latest = this.store.getThread(threadId) ?? thread;
+                        if (
+                            ev.contextWindow !== undefined &&
+                            latest.contextWindow !== ev.contextWindow
+                        ) {
+                            this.store.appendEvent(
+                                {
+                                    type: "thread.usage_updated",
+                                    threadId,
+                                    contextWindow: ev.contextWindow,
+                                },
+                                eventScope,
+                            );
+                        }
+                        const op = this.providerStatus
+                            .mergeDiscoveredMetadata(driverConfig.id, {
+                                ...(ev.models !== undefined ? { models: ev.models } : {}),
+                                ...(ev.modes !== undefined ? { modes: ev.modes } : {}),
+                                ...(ev.commands !== undefined ? { commands: ev.commands } : {}),
+                                ...(ev.contextWindow !== undefined
+                                    ? { contextWindow: ev.contextWindow }
+                                    : {}),
+                                ...(latest.model !== undefined
+                                    ? { activeModelId: latest.model }
+                                    : {}),
+                            })
+                            .then(() => undefined)
+                            .catch(() => undefined);
+                        pendingMetadataOps.push(op);
+                        return;
+                    }
                 }
             };
 
             const latestThread = this.store.getThread(threadId) ?? thread;
             const normalizedAttachments = normalizeAttachments(attachments);
+
+            const skillWorkspaceRoots: string[] = [];
+            if (locality.isLocalHost) {
+                if (workPath) skillWorkspaceRoots.push(workPath);
+                if (latestThread.target.path && latestThread.target.path !== workPath) {
+                    skillWorkspaceRoots.push(latestThread.target.path);
+                }
+            }
+            const skillExpansion = await this.skillScanner.expandSkillsForPrompt(
+                inputText,
+                skillWorkspaceRoots,
+            );
+            const effectiveInputText = skillExpansion.expandedPrompt;
+
             const result = await driver.runTurn(driverConfig, {
                 thread: latestThread,
                 turnId,
-                inputText,
+                inputText: effectiveInputText,
                 mode,
                 approvalProfile: effectivePolicy.approvalProfile,
                 ...(latestThread.reasoningEffort !== undefined
@@ -3998,6 +3996,10 @@ export class HarnessOrchestrator {
                 emit: emitDriverEvent,
                 signal: abortController.signal,
             });
+
+            if (pendingMetadataOps.length > 0) {
+                await Promise.allSettled(pendingMetadataOps);
+            }
 
             // Close streaming flags on any streamed assistant/thinking items
             for (const itemId of streamingItemIds) {
@@ -4728,8 +4730,8 @@ export class HarnessOrchestrator {
                 "No enabled driver instances configured.",
             );
         }
-        const cached = this.#driverStatusCache?.entries;
-        if (cached && cached.length > 0) {
+        const cached = this.providerStatus.getStatuses();
+        if (cached.length > 0) {
             const availableIds = new Set(
                 cached.filter((entry) => entry.available).map((entry) => entry.config.id),
             );
